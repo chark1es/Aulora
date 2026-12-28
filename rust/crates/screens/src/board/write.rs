@@ -2,9 +2,7 @@
 //! to the same text meanwhile comes in around the caret, and only what both changed in the
 //! same place needs a decision.
 
-use std::ops::Range;
-
-use aulora_account::{Account, Do, Now};
+use aulora_account::Account;
 use aulora_api::board::{MAX_COMMENT, MAX_NOTES};
 use aulora_boards::{BoardSpot, Form, FormState, Spot};
 use aulora_client_chat::{
@@ -15,36 +13,12 @@ use aulora_conversation::nameable;
 
 use super::{Act, List, Pane, Seen, Text, action, desks::Desk, listed, words};
 use crate::{
-    Client, Numbers,
-    input::{Fill, Held},
+    Numbers,
+    input::Held,
     naming::Offer,
+    paper::{Field, Page, Paper, Typing},
     view::{Button, View},
 };
-
-/// Names the text of a screen: the account, and what it is for.
-pub type Page = (u64, Text);
-
-/// What the screen of a text shows now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Paper {
-    /// What the field is called.
-    pub label: &'static str,
-    /// Put this into the field. Nothing while it has the right text.
-    pub fill: Option<Fill>,
-    /// It has several lines, and a new one doesn't save it.
-    pub is_long: bool,
-    /// Only digits are of use.
-    pub is_number: bool,
-    /// Nobody may write here any more, but it can be copied.
-    pub is_locked: bool,
-    /// How far it is, and whether it needs this person.
-    pub state: Option<(String, bool)>,
-    /// What somebody else wrote in the same place. Show it whole.
-    pub theirs: Option<String>,
-    pub buttons: Vec<Button>,
-    /// Names for what someone is typing. [`Client::name_in_text`] takes one.
-    pub offers: Vec<Offer>,
-}
 
 impl Text {
     fn label(&self) -> &'static str {
@@ -188,7 +162,7 @@ impl Seen<'_> {
         };
         let mut view = listed(title, None, vec![]);
         view.shape.is_list = false;
-        view.shape.page = Some((self.account, text.clone()));
+        view.shape.paper = Some((self.account, Paper::Board(text.clone())));
         view
     }
 
@@ -208,7 +182,7 @@ impl Seen<'_> {
             let row = list.tap(key, words, detail, Act::NewPrivate(private), "Choose");
             row.check = Some(desk.is_private == private);
         }
-        view.rows = list.rows;
+        view.rows = list.rows();
         view
     }
 
@@ -231,11 +205,9 @@ impl Seen<'_> {
     }
 }
 
-impl Client {
-    /// What the screen of a text shows. Nothing if the account is gone.
-    pub fn paper(&self, page: &Page) -> Option<Paper> {
-        let (account, text) = page;
-        let (seen, _, desk) = self.seen_boards(*account)?;
+impl Seen<'_> {
+    pub(super) fn page(&self, desk: &Desk, text: &Text) -> Page {
+        let account = self.account;
         let known = desk.text(text);
         let form = desk.form(text);
         let held = desk.held.as_ref().filter(|(own, _)| own == text);
@@ -244,21 +216,26 @@ impl Client {
             None => Held::default().fill(&known),
         };
         let contested = form.is_some_and(|form| form.state == FormState::Contested);
-        let theirs = contested.then(|| match text {
-            Text::Card(card, spot) => seen.boards.card(card)?.saved(spot).map(str::to_owned),
-            Text::Board(board, spot) => seen.boards.board(board)?.saved(spot).map(str::to_owned),
+        let theirs = match text {
+            Text::Card(card, spot) if contested => {
+                let sheet = self.boards.card(card);
+                sheet.and_then(|sheet| sheet.saved(spot))
+            }
+            Text::Board(board, spot) if contested => {
+                let open = self.boards.board(board);
+                open.and_then(|open| open.saved(spot))
+            }
             _ => None,
-        });
-        let over = text
-            .most()
-            .and_then(|most| known.chars().count().checked_sub(most + 1));
-        let long = over.map(|over| {
-            let count = words::many(over + 1, "character", "characters");
-            (format!("This is {count} too long."), true)
+        };
+        let count = known.chars().count();
+        let over = text.most().map_or(0, |most| count.saturating_sub(most));
+        let long = (over > 0).then(|| {
+            let over = words::many(over, "character", "characters");
+            (format!("This is {over} too long."), true)
         });
         let problem = desk.problems.get(text).map(|why| (why.clone(), true));
-        let may = seen.may_write(text);
-        let act = |act| action(*account, act);
+        let may = self.may_write(text);
+        let act = |act| action(account, act);
         let mut buttons = vec![];
         if contested {
             buttons.push(Button::main(act(Act::Replace(text.clone())), "Use mine"));
@@ -274,34 +251,36 @@ impl Client {
                 buttons.push(Button::other(act(Act::Copy(known.clone())), "Copy"));
             }
         }
-        Some(Paper {
-            label: text.label(),
-            fill,
-            is_long: text.is_long(),
-            is_number: matches!(text, Text::Estimate(_) | Text::Limit(..)),
-            is_locked: !may,
-            state: long.or(problem).or(words::state(form)),
-            theirs: theirs.flatten(),
+        Page {
+            fields: vec![Field {
+                label: text.label(),
+                fill,
+                is_long: text.is_long(),
+                is_number: matches!(text, Text::Estimate(_) | Text::Limit(..)),
+                is_locked: !may,
+                state: long.or(problem).or(words::state(form)),
+                theirs: theirs.map(str::to_owned),
+                offers: self.offers(desk, text),
+            }],
             buttons,
-            offers: self.text_offers(desk, page, seen.lists),
-        })
+            has_marks: matches!(text, Text::Card(_, Spot::Notes)),
+        }
     }
 
-    fn text_offers(&self, desk: &Desk, page: &Page, lists: &aulora_account::Lists) -> Vec<Offer> {
-        let names_people = matches!(page.1, Text::Card(_, Spot::Comment | Spot::EditComment(_)));
-        let held = desk.held.as_ref().filter(|(own, _)| *own == page.1);
+    /// The people whom a comment can call while someone types a name.
+    fn offers(&self, desk: &Desk, text: &Text) -> Vec<Offer> {
+        let names_people = matches!(text, Text::Card(_, Spot::Comment | Spot::EditComment(_)));
+        let held = desk.held.as_ref().filter(|(own, _)| own == text);
         let Some((_, held)) = held.filter(|_| names_people) else {
             return vec![];
         };
-        let (known, chosen) = (desk.text(&page.1), held.chosen());
-        if !chosen.is_empty() {
-            return vec![];
-        }
-        let Some(token) = token(&known, chosen.start).filter(|token| token.mark == '@') else {
+        let (known, chosen) = (desk.text(text), held.chosen());
+        let found = token(&known, chosen.start).filter(|token| token.mark == '@');
+        let Some(token) = found.filter(|_| chosen.is_empty()) else {
             return vec![];
         };
         // The server leaves out whoever can't see the board.
-        let mut names = nameable(lists, None, false);
+        let mut names = nameable(self.lists, None, false);
         names.roles.clear();
         let offers = offers(&names, &token).into_iter();
         let offers = offers.map(|one| Offer {
@@ -310,89 +289,29 @@ impl Client {
         });
         offers.collect()
     }
+}
 
-    /// The field has this text now, because someone typed it or because of [`Paper::fill`],
-    /// and this is selected in it, in UTF-16 units.
-    pub fn write_text(
-        &mut self,
-        (account, text): &Page,
-        typed: String,
-        chosen: Range<usize>,
-        is_composing: bool,
-        now: Now,
-    ) -> Vec<Do> {
-        let Some(desk) = self.sections.board.get_mut(*account) else {
-            return vec![];
-        };
-        let known = desk.text(text);
-        if desk.held.as_ref().is_none_or(|(own, _)| own != text) {
-            desk.held = Some((text.clone(), Held::default()));
+impl Desk {
+    /// The field has this now. Returns the text to keep, if it is another one.
+    pub fn wrote(&mut self, text: &Text, typing: Typing) -> Option<String> {
+        let known = self.text(text);
+        if self.held.as_ref().is_none_or(|(own, _)| own != text) {
+            self.held = Some((text.clone(), Held::default()));
         }
-        let Some((_, held)) = &mut desk.held else {
-            return vec![];
-        };
-        let both = held.wrote(typed, chosen, is_composing, &known);
-        if both == known {
-            return vec![];
-        }
-        self.put_text(*account, text, both, now)
+        let (_, held) = self.held.as_mut()?;
+        let both = held.wrote(typing.text, typing.chosen, typing.is_composing, &known);
+        (both != known).then_some(both)
     }
 
-    /// Only the caret or the selection moved.
-    pub fn choose_in_text(&mut self, (account, text): &Page, chosen: Range<usize>) {
-        let desk = self.sections.board.get_mut(*account);
-        let held = desk.and_then(|desk| desk.held.as_mut());
-        if let Some((_, held)) = held.filter(|(own, _)| own == text) {
-            held.chose(chosen);
-        }
-    }
-
-    fn put_text(&mut self, account: u64, text: &Text, words: String, now: Now) -> Vec<Do> {
-        self.now = now;
-        let mut out = match text {
-            Text::Card(card, spot) => self.with_boards(account, now, |boards, now| {
-                boards.write(card, spot, words, now)
-            }),
-            Text::Board(board, spot) => self.with_boards(account, now, |boards, now| {
-                boards.write_board(board, spot, words, now)
-            }),
-            _ => {
-                if let Some(desk) = self.sections.board.get_mut(account) {
-                    desk.problems.remove(text);
-                    desk.own.insert(text.clone(), words);
-                }
-                vec![]
-            }
-        };
-        self.settled(&mut out, now);
-        out
-    }
-
-    /// Someone chose one of [`Paper::offers`].
-    pub fn name_in_text(&mut self, page: &Page, offer: &str, now: Now) -> Vec<Do> {
-        let (account, text) = page;
-        let desk = self.sections.board.get(*account);
-        let found = desk.and_then(|desk| {
-            let (_, held) = desk.held.as_ref().filter(|(own, _)| own == text)?;
-            let (known, caret) = (desk.text(text), held.chosen().start);
-            let token = token(&known, caret)?;
-            Some(complete(
-                &known,
-                caret,
-                &token,
-                offer.trim_start_matches('@'),
-            ))
-        });
-        let Some((words, caret)) = found else {
-            return vec![];
-        };
-        // The fill that follows puts the caret behind the name.
-        let caret = to_utf16(&words, caret);
-        if let Some(desk) = self.sections.board.get_mut(*account)
-            && let Some((_, held)) = &mut desk.held
-        {
-            held.goes_to(words.clone(), caret);
-        }
-        self.put_text(*account, text, words, now)
+    /// Someone took an offered name. Returns the text with it.
+    pub fn take_offer(&mut self, text: &Text, name: &str) -> Option<String> {
+        let known = self.text(text);
+        let (_, held) = self.held.as_mut().filter(|(own, _)| own == text)?;
+        let caret = held.chosen().start;
+        let token = token(&known, caret)?;
+        let (words, caret) = complete(&known, caret, &token, name.trim_start_matches('@'));
+        // The next fill puts the caret behind the name.
+        held.goes_to(words.clone(), to_utf16(&words, caret));
+        Some(words)
     }
 }

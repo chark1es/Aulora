@@ -105,7 +105,7 @@ impl Seen<'_> {
         let mut list = List::new(account, numbers, &Pane::Filter(id.clone()));
         let looking = desk.looking.get(id).cloned().unwrap_or_default();
         self.filter(&mut list, board, &looking.filter);
-        Some(listed("Filter", sifted(&looking.filter), list.rows))
+        Some(listed("Filter", sifted(&looking.filter), list.rows()))
     }
 }
 

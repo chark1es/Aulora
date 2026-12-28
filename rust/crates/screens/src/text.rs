@@ -32,7 +32,8 @@ struct Paper<'a> {
     /// The length of `text` in UTF-16 units.
     units: usize,
     marks: Vec<Mark>,
-    me: &'a Id,
+    /// Nobody in a text that names nobody.
+    me: Option<&'a Id>,
 }
 
 impl Paper<'_> {
@@ -66,7 +67,7 @@ impl Paper<'_> {
                 }
                 Span::Name { text, named } => {
                     let mine = match named {
-                        Named::People(people) => people.contains(self.me),
+                        Named::People(people) => self.me.is_some_and(|me| people.contains(me)),
                         Named::Everyone | Named::Here => true,
                         _ => false,
                     };
@@ -83,7 +84,7 @@ pub(crate) fn draw(lists: &Lists, me: &Id, body: &str, mentions: &Mentions) -> (
         text: String::new(),
         units: 0,
         marks: vec![],
-        me,
+        me: Some(me),
     };
     for block in markup::parse(body, &named(lists, mentions)) {
         if !paper.text.is_empty() {
@@ -94,6 +95,18 @@ pub(crate) fn draw(lists: &Lists, me: &Id, body: &str, mentions: &Mentions) -> (
             Block::Paragraph(spans) => paper.spans(&spans),
         }
     }
+    (paper.text, paper.marks)
+}
+
+/// The same for a part of a longer text, such as one line of a list.
+pub(crate) fn draw_spans(spans: &[Span]) -> (String, Vec<Mark>) {
+    let mut paper = Paper {
+        text: String::new(),
+        units: 0,
+        marks: vec![],
+        me: None,
+    };
+    paper.spans(spans);
     (paper.text, paper.marks)
 }
 

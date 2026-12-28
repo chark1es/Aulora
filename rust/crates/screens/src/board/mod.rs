@@ -27,10 +27,9 @@ pub use self::{
     settings::Sift,
     tile::{Fact, Mark, State, Tile, Tone},
     wall::{Cards, Wall, Walled},
-    write::{Page, Paper},
 };
 use crate::{
-    Numbers,
+    Numbers, rows,
     view::{Action, Button, Kind, Row, Shape, View},
 };
 
@@ -99,6 +98,8 @@ pub enum Pane {
     /// A line of the checklist.
     Item(Id, String),
     Comment(Id, Id),
+    /// The addresses in this piece of its description.
+    Links(Id, usize),
     Write(Text),
     Ask(Ask),
     Filter(Id),
@@ -130,6 +131,7 @@ impl Pane {
             Self::Choices(_)
             | Self::Item(..)
             | Self::Comment(..)
+            | Self::Links(..)
             | Self::Column(..)
             | Self::Label(..)
             | Self::Ask(_) => true,
@@ -166,6 +168,7 @@ impl Pane {
             Self::Card(card)
             | Self::Item(card, _)
             | Self::Comment(card, _)
+            | Self::Links(card, _)
             | Self::Write(Text::Card(card, _) | Text::Link(card) | Text::Estimate(card))
             | Self::Ask(
                 Ask::DeleteComment(card, _) | Ask::Detach(card, _) | Ask::Unlink(card, _),
@@ -243,41 +246,25 @@ pub(crate) fn action(account: u64, act: Act) -> Action {
     Action::Board(account, act)
 }
 
-/// The rows of one screen while they are being put together.
+/// The rows of one screen, where a tap is something about boards.
 pub(crate) struct List<'a> {
-    account: &'a Account,
-    numbers: &'a mut Numbers,
-    /// Goes in front of every key, because the same one can be on several screens.
-    screen: String,
-    pub rows: Vec<Row>,
+    account: u64,
+    all: rows::List<'a>,
 }
 
 impl<'a> List<'a> {
     fn new(account: &'a Account, numbers: &'a mut Numbers, pane: &Pane) -> Self {
+        let screen = format!("board {pane:?}");
         Self {
-            account,
-            numbers,
-            screen: format!("{pane:?}"),
-            rows: vec![],
+            account: account.number,
+            all: rows::List::new(account, numbers, screen),
         }
     }
 
-    /// `key` names it while others come and go.
     fn row(&mut self, key: &str, title: impl Into<String>, detail: impl Into<String>) -> &mut Row {
-        let id = self
-            .numbers
-            .of(self.account, format!("{} {key}", self.screen));
-        self.rows.push(Row {
-            id,
-            title: title.into(),
-            detail: detail.into(),
-            ..Row::default()
-        });
-        let last = self.rows.len() - 1;
-        &mut self.rows[last]
+        self.all.row(key, title, detail)
     }
 
-    /// One that a tap does something with. `spoken` is what a screen reader calls that.
     fn tap(
         &mut self,
         key: &str,
@@ -286,18 +273,16 @@ impl<'a> List<'a> {
         act: Act,
         spoken: &'static str,
     ) -> &mut Row {
-        let account = self.account.number;
-        let row = self.row(key, title, detail);
-        row.tap = Some((action(account, act), spoken));
-        row
+        let action = action(self.account, act);
+        self.all.tap(key, title, detail, action, spoken)
     }
 
     fn heading(&mut self, title: impl Into<String>) {
-        let title = title.into();
-        // What comes after a comma can change, and it stays the same heading.
-        let name = title.split(',').next().unwrap_or_default();
-        let key = format!("heading {name}");
-        self.row(&key, title, "").is_heading = true;
+        self.all.heading(title);
+    }
+
+    fn rows(self) -> Vec<Row> {
+        self.all.rows
     }
 }
 
@@ -425,7 +410,7 @@ impl Seen<'_> {
                         "Boards"
                     },
                     self.no_boards(archived),
-                    list.rows,
+                    list.rows(),
                 );
                 if !archived {
                     let buttons = &mut view.shape.buttons;
@@ -438,7 +423,7 @@ impl Seen<'_> {
             }
             Pane::Search => {
                 let status = self.hits(&mut list, desks::VIEW);
-                let mut view = listed("Search cards", status, list.rows);
+                let mut view = listed("Search cards", status, list.rows());
                 view.shape.fields = vec![Kind::SearchCards];
                 view
             }
@@ -451,17 +436,17 @@ impl Seen<'_> {
                 let away = away.map(|_| "This card is archived. Restore it to change it.".into());
                 let title = card.and_then(|card| self.board(&card.board));
                 let title = title.map_or("Card", |(_, board)| board.name.as_str());
-                listed(title, state.or(away), list.rows)
+                listed(title, state.or(away), list.rows())
             }
             Pane::Choices(id) => {
                 self.choices(&mut list, id);
-                let gone = list.rows.is_empty();
+                let gone = list.all.rows.is_empty();
                 let gone = gone.then(|| "This card isn’t here any more.".into());
-                listed(self.title(id), gone, list.rows)
+                listed(self.title(id), gone, list.rows())
             }
             Pane::Pick(id, pick) => {
                 self.picks(&mut list, id, *pick);
-                let mut view = listed(pick.title(), None, list.rows);
+                let mut view = listed(pick.title(), None, list.rows());
                 if let Pick::OtherDay(when) = pick {
                     view.shape.is_list = false;
                     view.shape.day = self.first_day(id, *when);
@@ -470,58 +455,62 @@ impl Seen<'_> {
             }
             Pane::Item(id, item) => {
                 self.item(&mut list, id, item);
-                listed("Checklist", None, list.rows)
+                listed("Checklist", None, list.rows())
             }
             Pane::Comment(id, comment) => {
                 self.comment_choices(&mut list, id, comment);
-                listed("Comment", None, list.rows)
+                listed("Comment", None, list.rows())
+            }
+            Pane::Links(id, at) => {
+                self.addresses(&mut list, id, *at);
+                listed("Links", None, list.rows())
             }
             Pane::Ask(ask) => self.asks(ask),
             Pane::Menu(_) => {
                 let (open, board) = board?;
                 self.menu(&mut list, open, board);
-                listed(board.name.as_str(), gone, list.rows)
+                listed(board.name.as_str(), gone, list.rows())
             }
             Pane::About(_) => {
                 let (open, board) = board?;
                 self.about(&mut list, open, board);
-                listed("Name and description", gone, list.rows)
+                listed("Name and description", gone, list.rows())
             }
             Pane::Columns(_) => {
                 let (open, board) = board?;
                 self.columns(&mut list, open, board);
-                listed("Columns", gone, list.rows)
+                listed("Columns", gone, list.rows())
             }
             Pane::Column(_, column) => {
                 let (_, board) = board?;
                 self.column(&mut list, board, column);
                 let name = board.columns.iter().find(|own| own.id == *column);
                 let name = name.map_or("Column", |own| own.name.as_str());
-                listed(name, gone, list.rows)
+                listed(name, gone, list.rows())
             }
             Pane::Labels(_) => {
                 let (open, board) = board?;
                 self.labels(&mut list, open, board);
-                listed("Labels", gone, list.rows)
+                listed("Labels", gone, list.rows())
             }
             Pane::Label(_, label) => {
                 let (_, board) = board?;
                 self.label(&mut list, board, label);
                 let name = board.labels.iter().find(|own| own.id == *label);
                 let name = name.map_or("Label", |own| own.name.as_str());
-                listed(name, gone, list.rows)
+                listed(name, gone, list.rows())
             }
             Pane::People(_) => {
                 let (_, board) = board?;
                 self.readers(&mut list, board);
-                listed("Who can see it", gone, list.rows)
+                listed("Who can see it", gone, list.rows())
             }
             Pane::Stored(_) => {
                 let (open, _) = board?;
                 self.stored(&mut list, open);
-                let none = list.rows.is_empty();
+                let none = list.all.rows.is_empty();
                 let none = none.then(|| "There are no archived cards.".into());
-                listed("Archived cards", gone.or(none), list.rows)
+                listed("Archived cards", gone.or(none), list.rows())
             }
             Pane::Board(_) | Pane::Filter(_) | Pane::Write(_) | Pane::New => return None,
         })

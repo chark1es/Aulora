@@ -16,13 +16,7 @@ use super::{
     tile::UNREADABLE,
     words::{day, due, duration, priority, state},
 };
-
-/// A longer text as rows, a paragraph in each, so that a screen reader can go through it.
-fn paragraphs(text: &str) -> impl Iterator<Item = &str> {
-    text.split('\n')
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty())
-}
+use crate::prose;
 
 fn joined(names: Vec<&str>, none: &str) -> String {
     if names.is_empty() {
@@ -80,8 +74,15 @@ impl Seen<'_> {
             list.row("notes state", words, "");
         }
         let notes = sheet.text(&Spot::Notes);
-        for (at, line) in paragraphs(notes).enumerate() {
-            list.row(&format!("notes {at}"), "", line);
+        for (at, line) in prose::lines(notes).into_iter().enumerate() {
+            let links = line.prose.links().len();
+            let row = list.all.line(&format!("notes {at}"), line);
+            // A box in a text is ticked where the text is written.
+            row.tap = None;
+            if links > 0 {
+                let more = Pane::Links(id.clone(), at);
+                row.more = Some(super::action(self.account, Act::Open(more)));
+            }
         }
         if may {
             let words = if notes.trim().is_empty() {
@@ -553,6 +554,20 @@ impl Seen<'_> {
         }
         let remove = Act::RemoveItem(card.clone(), item.into());
         list.tap("remove", "Remove", "", remove, "Remove");
+    }
+
+    /// The addresses in a piece of the description.
+    pub(super) fn addresses(&self, list: &mut List<'_>, card: &Id, at: usize) {
+        let sheet = self.boards.card(card);
+        let notes = sheet.map(|sheet| sheet.text(&Spot::Notes));
+        let lines = prose::lines(notes.unwrap_or_default());
+        for url in lines
+            .get(at)
+            .map(|line| line.prose.links())
+            .unwrap_or_default()
+        {
+            list.tap(url, url, "", Act::Browse(url.into()), "Open");
+        }
     }
 
     /// What someone can do with a comment.

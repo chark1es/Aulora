@@ -14,6 +14,7 @@ use crate::{
     chat::Hint,
     files::{Chore, Read},
     input::Held,
+    paper::{At, Page, Paper, Typing},
     sections::{Outcome, Part},
     stores::Work,
     view::View,
@@ -129,6 +130,54 @@ impl Desks {
 
     pub fn get_mut(&mut self, account: u64) -> Option<&mut Desk> {
         self.desks.get_mut(&account)
+    }
+
+    fn seen<'a>(
+        &'a self,
+        accounts: &'a Accounts,
+        account: u64,
+        now: Clock,
+    ) -> Option<(Seen<'a>, &'a Account, &'a Desk)> {
+        let own = accounts.account(account)?;
+        let desk = self.desks.get(&account)?;
+        let server = own.server_time(now.ticks).unwrap_or(now.unix);
+        let seen = Seen {
+            account,
+            me: &own.kept.user,
+            boards: desk.boards(),
+            coming: &desk.coming,
+            lists: &own.lists,
+            now: Now {
+                ticks: now.ticks,
+                server,
+            },
+        };
+        Some((seen, own, desk))
+    }
+
+    /// Keeps what someone wrote.
+    fn put(
+        &mut self,
+        accounts: &mut Accounts,
+        (account, text): (u64, &Text),
+        words: String,
+        now: Clock,
+    ) -> Outcome {
+        match text {
+            Text::Card(card, spot) => self.with(accounts, account, now, |boards, now| {
+                boards.write(card, spot, words, now)
+            }),
+            Text::Board(board, spot) => self.with(accounts, account, now, |boards, now| {
+                boards.write_board(board, spot, words, now)
+            }),
+            _ => {
+                if let Some(desk) = self.desks.get_mut(&account) {
+                    desk.problems.remove(text);
+                    desk.own.insert(text.clone(), words);
+                }
+                Outcome::default()
+            }
+        }
     }
 
     /// Lets the boards of an account decide something.
@@ -321,6 +370,63 @@ impl Part for Desks {
         }
         self.all(accounts, now, Boards::tick)
     }
+
+    fn page(
+        &self,
+        accounts: &Accounts,
+        (account, paper): (u64, &Paper),
+        now: Clock,
+    ) -> Option<Page> {
+        let text = written(paper)?;
+        let (seen, _, desk) = self.seen(accounts, account, now)?;
+        Some(seen.page(desk, text))
+    }
+
+    fn held(&mut self, (account, paper, field): At<'_>) -> Option<&mut Held> {
+        let text = written(paper).filter(|_| field == 0)?;
+        let (own, held) = self.desks.get_mut(&account)?.held.as_mut()?;
+        (own == text).then_some(held)
+    }
+
+    fn wrote(
+        &mut self,
+        accounts: &mut Accounts,
+        (account, paper, _): At<'_>,
+        typing: Typing,
+        now: Clock,
+    ) -> Outcome {
+        let kept = written(paper).and_then(|text| {
+            let words = self.desks.get_mut(&account)?.wrote(text, typing)?;
+            Some((text, words))
+        });
+        match kept {
+            Some((text, words)) => self.put(accounts, (account, text), words, now),
+            None => Outcome::default(),
+        }
+    }
+
+    fn take_offer(
+        &mut self,
+        accounts: &mut Accounts,
+        (account, paper, _): At<'_>,
+        name: &str,
+        now: Clock,
+    ) -> Outcome {
+        let kept = written(paper).and_then(|text| {
+            let words = self.desks.get_mut(&account)?.take_offer(text, name)?;
+            Some((text, words))
+        });
+        match kept {
+            Some((text, words)) => self.put(accounts, (account, text), words, now),
+            None => Outcome::default(),
+        }
+    }
+}
+
+/// The text of boards that a screen is for. Every other one belongs to another section.
+fn written(paper: &Paper) -> Option<&Text> {
+    let Paper::Board(text) = paper;
+    Some(text)
 }
 
 /// The part of the text of a field that says something.
@@ -333,21 +439,7 @@ fn number(text: &str) -> Option<Option<u32>> {
 
 impl Client {
     pub(super) fn seen_boards(&self, account: u64) -> Option<(Seen<'_>, &Account, &Desk)> {
-        let own = self.accounts.account(account)?;
-        let desk = self.sections.board.get(account)?;
-        let server = own.server_time(self.now.ticks).unwrap_or(self.now.unix);
-        let seen = Seen {
-            account,
-            me: &own.kept.user,
-            boards: desk.boards(),
-            coming: &desk.coming,
-            lists: &own.lists,
-            now: Now {
-                ticks: self.now.ticks,
-                server,
-            },
-        };
-        Some((seen, own, desk))
+        self.sections.board.seen(&self.accounts, account, self.now)
     }
 
     /// One screen of boards.
