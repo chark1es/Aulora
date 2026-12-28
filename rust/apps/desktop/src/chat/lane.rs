@@ -1756,6 +1756,12 @@ impl Render for Lane {
         if self.ended.take().is_some_and(|field| field.is_focused(w)) {
             w.focus(&self.composer.focus_handle(cx), cx);
         }
+        // This one stays for as long as it is so, whatever someone types.
+        let trouble = self.people.read(cx).trouble(self.number);
+        let trouble = trouble.map(|why| ("trouble", SharedString::from(why)));
+        let problem = self.problem.clone().map(|problem| ("problem", problem));
+        let mut problems: Vec<_> = trouble.into_iter().chain(problem).collect();
+        problems.dedup_by(|one, other| one.1 == other.1);
         let line = self.line(cx);
         let loaded = line.is_some_and(Line::is_loaded);
         let empty = loaded && self.rows.is_empty();
@@ -1864,11 +1870,11 @@ impl Render for Lane {
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.drop_files(files, cx)))
             .child(messages)
             .children(self.waiting(cx))
-            .children(self.problem.clone().map(|problem| {
+            .children(problems.into_iter().map(|(name, problem)| {
                 div()
                     .px_6()
                     .py_1()
-                    .child(kit::status(colors, self.id("problem"), problem, true))
+                    .child(kit::status(colors, self.id(name), problem, true))
             }))
             .children(self.edit_panel(w, cx))
             .child(
