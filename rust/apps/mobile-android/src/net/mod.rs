@@ -2,7 +2,6 @@
 //! connections, pauses, and the sealed file with the sign-ins. It carries out what
 //! `client` decides, and hands what happened to the main thread.
 
-mod server;
 mod trust;
 mod vault;
 
@@ -21,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+use aulora_account::net::{End, Server};
 use aulora_api_client::{Gate, Origin, check};
 use jni::{
     Env, JavaVM,
@@ -33,7 +33,7 @@ use tokio::{
     time::sleep,
 };
 
-use self::{server::Server, vault::Vault};
+use self::{trust::AndroidTrust, vault::Vault};
 use crate::{
     android::*,
     client::{Do, Event, Timer, VERSION},
@@ -225,7 +225,8 @@ impl Worker {
         if let Some(server) = self.servers.get(origin.as_str()) {
             return Some(server.clone());
         }
-        let server = Rc::new(Server::new(origin.clone())?);
+        let agent = format!("Aulora/{VERSION} (Android)");
+        let server = Rc::new(Server::new(origin.clone(), &agent, AndroidTrust::new)?);
         self.servers
             .insert(origin.as_str().to_owned(), server.clone());
         Some(server)
@@ -295,14 +296,14 @@ impl Worker {
                             let received = |frame| desk.tell(Event::Received { socket, frame });
                             server.live(&token, waiting, received).await
                         }
-                        None => server::End::Closed(None),
+                        None => End::Closed(None),
                     };
                     match end {
-                        server::End::Asked => {}
-                        server::End::Closed(refused) => {
+                        End::Asked => {}
+                        End::Closed(refused) => {
                             desk.tell(Event::Closed { socket, refused });
                         }
-                        server::End::Unauthorized => desk.tell(Event::Unauthorized { socket }),
+                        End::Unauthorized => desk.tell(Event::Unauthorized { socket }),
                     }
                 });
             }

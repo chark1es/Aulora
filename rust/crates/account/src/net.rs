@@ -1,4 +1,5 @@
-//! Requests and the live connection to one server.
+//! Requests and the live connection to one server, over a TLS that asks the app whom to
+//! trust.
 
 use std::{sync::Arc, time::Duration};
 
@@ -6,7 +7,7 @@ use aulora_api::{MAX_SERVER_FRAME, Server as Frame};
 use aulora_api_client::{Fetch, Origin, Reply, Secret, sign_in::Method};
 use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::{Client, header::CONTENT_TYPE, redirect::Policy};
-use rustls::ClientConfig;
+use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::CryptoProvider};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
@@ -18,19 +19,26 @@ use tokio_tungstenite::{
     },
 };
 
-use super::trust::AndroidTrust;
-use crate::client::{Ask, Refusal, VERSION};
+use crate::{Ask, Refusal};
 
 const CONNECT: Duration = Duration::from_secs(10);
 const REQUEST: Duration = Duration::from_secs(20);
 /// How long a connection may take to close politely.
 const GOODBYE: Duration = Duration::from_secs(2);
 
+/// The system's own judgement of certificates. Never one that is less strict than what
+/// other apps on the device do.
+pub trait Trust: ServerCertVerifier {
+    /// Why the last certificate was refused since the last call, if it was. `rustls` only
+    /// passes on that it was.
+    fn refused(&self) -> Option<Refusal>;
+}
+
 pub struct Server {
     origin: Origin,
     http: Client,
     tls: Arc<ClientConfig>,
-    trust: Arc<AndroidTrust>,
+    trust: Arc<dyn Trust>,
 }
 
 /// How a live connection ended.
@@ -42,12 +50,17 @@ pub enum End {
 }
 
 impl Server {
-    pub fn new(origin: Origin) -> Option<Self> {
+    /// `agent` names the app and its version. `trust` makes the judge for this server.
+    pub fn new<T: Trust + 'static>(
+        origin: Origin,
+        agent: &str,
+        trust: impl FnOnce(&CryptoProvider) -> T,
+    ) -> Option<Self> {
         let builder = ClientConfig::builder();
-        let trust = Arc::new(AndroidTrust::new(builder.crypto_provider()));
+        let trust = Arc::new(trust(builder.crypto_provider()));
         let tls = builder
             .dangerous()
-            // Not less strict: Android decides, as for every other app.
+            // Not less strict: see `Trust`.
             .with_custom_certificate_verifier(trust.clone())
             .with_no_client_auth();
         let http = Client::builder()
@@ -56,7 +69,7 @@ impl Server {
             .redirect(Policy::none())
             .connect_timeout(CONNECT)
             .timeout(REQUEST)
-            .user_agent(format!("Aulora/{VERSION} (Android)"))
+            .user_agent(agent)
             .build()
             .ok()?;
         Some(Self {
@@ -67,7 +80,7 @@ impl Server {
         })
     }
 
-    /// Why Android refused the certificate since the last call, if it did.
+    /// Why the system refused the certificate since the last call, if it did.
     pub fn refused(&self) -> Option<Refusal> {
         self.trust.refused()
     }

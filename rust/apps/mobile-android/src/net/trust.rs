@@ -4,6 +4,7 @@
 
 use std::{fmt, sync::Mutex};
 
+use aulora_account::net::Trust;
 use jni::{Env, errors::Result, objects::JObjectArray};
 use rustls::{
     CertificateError, DigitallySignedStruct, Error, SignatureScheme,
@@ -40,8 +41,10 @@ impl AndroidTrust {
             refused: Mutex::new(None),
         }
     }
+}
 
-    pub fn refused(&self) -> Option<Refusal> {
+impl Trust for AndroidTrust {
+    fn refused(&self) -> Option<Refusal> {
         self.refused.lock().ok()?.take()
     }
 }

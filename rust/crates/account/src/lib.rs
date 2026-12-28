@@ -1,2 +1,233 @@
 //! Everyone who is signed in on this device: their connections, their stores and
 //! their sign-ins. Phones and the desktop share it. See the README.
+//!
+//! [`Accounts`] decides. It is told what happened and answers with what to do about it, so
+//! it has no thread, clock, network or file, and all of it runs in host tests. [`net`]
+//! carries out requests and live connections.
+
+mod account;
+mod client;
+mod enter;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;
+mod lists;
+pub mod net;
+mod refusal;
+
+use std::collections::BTreeMap;
+
+use aulora_api::{Server, identity::Removed};
+use aulora_api_client::{
+    Gate, Origin, Reply, Secret,
+    sign_in::{Method, PendingVisit, Request, Ticket},
+};
+use serde::{Deserialize, Serialize};
+
+pub use self::{
+    account::{Account, Kept, Status},
+    client::Accounts,
+    enter::{Act, Enter, Problem, explain},
+    lists::{Entry, Group, GroupKind, Lists, Need, Standing},
+    refusal::Refusal,
+};
+
+/// One request, to a path on a server that is named apart from it.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub method: Method,
+    pub path: String,
+    /// JSON. It can hold a password.
+    pub body: Option<Secret>,
+}
+
+impl From<Request> for Ask {
+    fn from(request: Request) -> Self {
+        Self {
+            method: request.method,
+            path: request.path.to_owned(),
+            body: request.body,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Timer {
+    /// An account's connection.
+    Live(u64),
+    /// Questions that an account asks again.
+    Again(u64),
+}
+
+/// What to do, in order.
+#[derive(Debug)]
+pub enum Do {
+    /// Read what [`Do::Keep`] wrote.
+    Recall,
+    /// Seal it and write it. The ticket comes back with [`Event::Saved`].
+    Keep {
+        ticket: u64,
+        saved: Saved,
+    },
+    /// See which version a server runs.
+    Check {
+        ticket: u64,
+        origin: Origin,
+    },
+    Send {
+        ticket: u64,
+        origin: Origin,
+        token: Option<Secret>,
+        ask: Ask,
+    },
+    /// Open the live connection.
+    Open {
+        socket: u64,
+        origin: Origin,
+        token: Secret,
+    },
+    Frame {
+        socket: u64,
+        text: String,
+    },
+    /// Says nothing more about it.
+    Close {
+        socket: u64,
+    },
+    /// Replaces an earlier one for the same timer.
+    Wake {
+        timer: Timer,
+        after: u64,
+    },
+    /// Open a page in the system browser.
+    Browse(String),
+}
+
+/// Why the saved sign-ins can't be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unopened {
+    /// Not now. Another try may work.
+    Busy,
+    /// Never again, such as after the system's secure storage was reset.
+    Lost,
+}
+
+/// What happened.
+pub enum Event {
+    Recalled(Result<Saved, Unopened>),
+    Saved {
+        ticket: u64,
+        /// False if it lasts only until the app ends.
+        kept: bool,
+    },
+    Checked {
+        ticket: u64,
+        gate: Gate,
+        refused: Option<Refusal>,
+    },
+    Replied {
+        ticket: u64,
+        /// Nothing if nobody answered.
+        reply: Option<Reply>,
+        refused: Option<Refusal>,
+    },
+    Received {
+        socket: u64,
+        frame: Server,
+    },
+    /// The socket ended, or never opened.
+    Closed {
+        socket: u64,
+        refused: Option<Refusal>,
+    },
+    /// The server doesn't know the token.
+    Unauthorized {
+        socket: u64,
+    },
+    Woke(Timer),
+}
+
+/// Everything that outlives the app.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    pub accounts: Vec<Kept>,
+    /// The browser is in front, and the system may end the app meanwhile.
+    pub visit: Option<PendingVisit>,
+}
+
+/// What a request was for.
+#[derive(Debug)]
+pub(crate) enum Asked {
+    Check,
+    SignIn(Ticket),
+    Need(u64, Need),
+    Sessions(u64),
+    SignOut,
+    /// The session that a newer sign-in to the same account replaced.
+    Nothing,
+    /// The page to open once the visit is saved.
+    Browse(String),
+}
+
+/// Numbers for requests and sockets. None is used twice.
+#[derive(Default)]
+pub(crate) struct Tickets {
+    last: u64,
+    waiting: BTreeMap<u64, Asked>,
+}
+
+impl Tickets {
+    fn next(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    fn ask(&mut self, asked: Asked) -> u64 {
+        let ticket = self.next();
+        self.waiting.insert(ticket, asked);
+        ticket
+    }
+}
+
+/// Where chance comes from. Tests use their own.
+#[derive(Clone, Copy)]
+pub struct Chance {
+    /// 0 to 1, for pauses.
+    pub unit: fn() -> f64,
+    /// Fit for secrets. Nothing if the system has none to give.
+    pub bytes: fn() -> Option<[u8; 64]>,
+}
+
+/// The two clocks. `ticks` goes on while the device sleeps, and nobody can set it.
+#[derive(Clone, Copy, Debug)]
+pub struct Now {
+    pub ticks: u64,
+    /// Unix milliseconds.
+    pub unix: i64,
+}
+
+/// What came of the last calls, beyond what to do. An app goes elsewhere because of it, or
+/// says it once. See [`Accounts::told`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Told {
+    /// The saved sign-ins are here, or were lost for good and there are none.
+    Ready { lost: bool },
+    /// Someone signed in. If they already were, this account takes the place of the older
+    /// one, which has another number and isn't in [`Told::Left`]. `removed` are older ways into the account that the server took
+    /// away. Show that once, such as with [`explain`].
+    SignedIn {
+        number: u64,
+        removed: Option<Removed>,
+    },
+    /// This account is gone from this device, with everything that it showed.
+    Left {
+        number: u64,
+        name: String,
+        /// The server ended its session. Otherwise someone signed out here.
+        by_server: bool,
+    },
+    /// A sign-in lasts only until the app ends, because it couldn't be saved.
+    Unsaved,
+    /// Someone signed out here, and the server couldn't be told. The session is still
+    /// there.
+    Untold,
+}

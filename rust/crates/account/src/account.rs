@@ -1,6 +1,6 @@
 //! Someone who is signed in to one server: the live connection, and what it brings.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use aulora_api::{
     Code, Command, Failure, Id, Query, Server,
@@ -14,7 +14,7 @@ use aulora_api_client::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{
+use crate::{
     Ask, Asked, Do, Refusal, Tickets, Timer,
     lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
 };
@@ -22,7 +22,7 @@ use super::{
 /// How long to wait before a question that the server couldn't answer is asked again.
 const AGAIN: u64 = 5_000;
 
-/// What stays on the phone when the app ends. It is sealed before it is written.
+/// What stays on the device when the app ends. It is sealed before it is written.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub origin: Origin,
@@ -31,10 +31,38 @@ pub struct Kept {
     pub token: Secret,
 }
 
-pub enum Work {
+pub(crate) enum Work {
     /// Ends this session, which is another device's.
     End(Id),
     Join,
+}
+
+/// Why an account shows nothing, or nothing new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Connected, and not in the workspace.
+    Outside,
+    /// Connected, and its lists are on their way.
+    Loading,
+    Connecting,
+    /// It tries again by itself.
+    Offline,
+    /// Trying again won't help until someone does something about it.
+    Refused(Refusal),
+    SignedOut,
+}
+
+impl Status {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Outside => "This account isn’t in the workspace yet.",
+            Self::Loading => "Loading…",
+            Self::Connecting => "Connecting…",
+            Self::Offline => "Offline. Trying again by itself.",
+            Self::Refused(refusal) => refusal.message(),
+            Self::SignedOut => "Signed out.",
+        }
+    }
 }
 
 pub struct Account {
@@ -44,8 +72,6 @@ pub struct Account {
     pub lists: Lists,
     /// The devices that are signed in to this account, once someone looks at them.
     pub sessions: Option<Vec<identity::Session>>,
-    /// Row ids by session, which stay while others leave the list.
-    numbers: BTreeMap<Id, i64>,
     /// What this account changes now, under its operation. One thing at a time.
     work: Option<(Id, Work)>,
     /// How it can get into the workspace, while it is outside.
@@ -53,7 +79,7 @@ pub struct Account {
     /// Why the last question or change failed.
     pub problem: Option<String>,
     /// The server ended this session.
-    pub over: bool,
+    pub(crate) over: bool,
     live: Connection,
     /// The one socket that counts.
     socket: Option<u64>,
@@ -67,13 +93,12 @@ pub struct Account {
 }
 
 impl Account {
-    pub fn new(number: u64, kept: Kept, random: fn() -> f64) -> Self {
+    pub(crate) fn new(number: u64, kept: Kept, random: fn() -> f64) -> Self {
         Self {
             number,
             lists: Lists::new(kept.user.clone()),
             kept,
             sessions: None,
-            numbers: BTreeMap::new(),
             work: None,
             joining: None,
             problem: None,
@@ -97,16 +122,6 @@ impl Account {
         self.lists.name().unwrap_or(self.host())
     }
 
-    /// A row id for each of `sessions`, in their order.
-    pub fn number_sessions(&mut self) -> Vec<i64> {
-        let mut ids = Vec::new();
-        for session in self.sessions.iter().flatten() {
-            let next = self.numbers.len() as i64;
-            ids.push(*self.numbers.entry(session.id.clone()).or_insert(next));
-        }
-        ids
-    }
-
     pub fn is_ending(&self, session: &Id) -> bool {
         matches!(&self.work, Some((_, Work::End(ending))) if ending == session)
     }
@@ -116,7 +131,7 @@ impl Account {
     }
 
     /// Sends one change. The answer comes on the live connection.
-    pub(super) fn change<C: Command>(
+    pub(crate) fn change<C: Command>(
         &mut self,
         op: Id,
         work: Work,
@@ -141,26 +156,25 @@ impl Account {
     }
 
     /// Nothing while all is well.
-    pub fn status(&self) -> Option<&'static str> {
-        match self.live.link() {
-            Link::Online if self.lists.standing() == Standing::Outside => {
-                Some("This account isn’t in the workspace yet.")
-            }
-            Link::Online if self.lists.standing() == Standing::Unknown => Some("Loading…"),
-            Link::Online => None,
-            // Trying again won't help until someone does something about it.
-            _ if self.refused.is_some() => self.refused.map(Refusal::message),
-            Link::Connecting => Some("Connecting…"),
-            Link::Offline => Some("Offline. Trying again by itself."),
-            Link::SignedOut | Link::Suspended => Some("Signed out."),
+    pub fn status(&self) -> Option<Status> {
+        match (self.live.link(), self.refused) {
+            (Link::Online, _) => match self.lists.standing() {
+                Standing::Outside => Some(Status::Outside),
+                Standing::Unknown => Some(Status::Loading),
+                Standing::Member => None,
+            },
+            (_, Some(refusal)) => Some(Status::Refused(refusal)),
+            (Link::Connecting, None) => Some(Status::Connecting),
+            (Link::Offline, None) => Some(Status::Offline),
+            (Link::SignedOut | Link::Suspended, None) => Some(Status::SignedOut),
         }
     }
 
-    pub fn has_socket(&self, socket: u64) -> bool {
+    pub(crate) fn has_socket(&self, socket: u64) -> bool {
         self.socket == Some(socket)
     }
 
-    pub(super) fn start(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn start(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.live.belongs_to(self.kept.user.clone());
         let stream = self.own_stream();
         let (own, mut effects) = self.live.subscribe(&stream, None);
@@ -170,7 +184,7 @@ impl Account {
     }
 
     /// Lets the connection decide, and does what it says.
-    pub(super) fn act(
+    pub(crate) fn act(
         &mut self,
         now: u64,
         tickets: &mut Tickets,
@@ -180,12 +194,12 @@ impl Account {
         self.carry_out(effects, now, tickets)
     }
 
-    pub(super) fn received(&mut self, frame: Server, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn received(&mut self, frame: Server, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.act(now, tickets, |live, now| live.received(frame, now))
     }
 
     /// The socket is gone, or never opened.
-    pub(super) fn closed(
+    pub(crate) fn closed(
         &mut self,
         refused: Option<Refusal>,
         now: u64,
@@ -197,13 +211,13 @@ impl Account {
     }
 
     /// The server doesn't know the token any more.
-    pub(super) fn unauthorized(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn unauthorized(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         // The token is the account's for good, so this is always about its session.
         self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
     /// No window is shown. The account's own stream goes on.
-    pub(super) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         let own = self.own_stream();
         self.act(now, tickets, |live, _| {
             let mut effects = live.background(&[own.as_str()]);
@@ -212,7 +226,7 @@ impl Account {
         })
     }
 
-    pub(super) fn foreground(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn foreground(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.act(now, tickets, |live, now| {
             let mut effects = live.foreground(now);
             effects.extend(live.activity(true));
@@ -220,13 +234,13 @@ impl Account {
         })
     }
 
-    /// Someone removes the account from this phone. Nothing is sent or tried again
+    /// Someone removes the account from this device. Nothing is sent or tried again
     /// after this.
-    pub(super) fn leave(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn leave(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.act(now, tickets, |live, _| live.sign_out())
     }
 
-    pub fn close(&mut self) -> Vec<Do> {
+    pub(crate) fn close(&mut self) -> Vec<Do> {
         let socket = self.socket.take();
         socket
             .map(|socket| Do::Close { socket })
@@ -321,13 +335,13 @@ impl Account {
         Some(self.send(ask, Asked::Need(self.number, need), tickets))
     }
 
-    pub(super) fn ask_sessions(&mut self, tickets: &mut Tickets) -> Do {
+    pub(crate) fn ask_sessions(&mut self, tickets: &mut Tickets) -> Do {
         self.problem = None;
         self.send(query(&Sessions {}), Asked::Sessions(self.number), tickets)
     }
 
     /// A request that carries this account's token.
-    pub(super) fn send(&self, ask: Ask, asked: Asked, tickets: &mut Tickets) -> Do {
+    pub(crate) fn send(&self, ask: Ask, asked: Asked, tickets: &mut Tickets) -> Do {
         Do::Send {
             ticket: tickets.ask(asked),
             origin: self.kept.origin.clone(),
@@ -337,7 +351,7 @@ impl Account {
     }
 
     /// The answer to what [`Lists`] needed.
-    pub(super) fn answered(
+    pub(crate) fn answered(
         &mut self,
         need: Need,
         answer: Result<String, Failure>,
@@ -383,7 +397,7 @@ impl Account {
     }
 
     /// Asks what couldn't be answered before.
-    pub(super) fn retry(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+    pub(crate) fn retry(&mut self, tickets: &mut Tickets) -> Vec<Do> {
         let again = std::mem::take(&mut self.again);
         again
             .into_iter()
@@ -441,7 +455,7 @@ fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_str(text).ok()
 }
 
-pub fn query<Q: Query>(query: &Q) -> Ask {
+fn query<Q: Query>(query: &Q) -> Ask {
     Ask {
         method: Method::Post,
         path: format!("{}/{}", aulora_api::QUERY, Q::NAME),

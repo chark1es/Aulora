@@ -14,5 +14,21 @@ first. Add only what both need. What one app alone uses stays in that app.
 | `vault` | The sign-ins in a computer's key store | Desktop |
 | `shelf` | One account's `aulora-storage` in a thread of its own | Desktop |
 
+`Accounts` does nothing by itself. An app tells it what happened, and carries out the answer in order:
+
+```rust
+let (mut accounts, first) = Accounts::new(device, chance);
+// `first` asks for the saved sign-ins. Do that, and say what came of it:
+let next = accounts.handle(Event::Recalled(saved), now);
+// After each call, see whether to go elsewhere or to say something:
+for told in accounts.told() {}
+```
+
+While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into
+an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do::Check`, `Do::Send` and
+`Do::Open`. An app gives it a `Trust`, which has to be as strict as the system.
+
+The feature `fixtures` has made-up answers of a server for the tests of apps.
+
 The rules that every part keeps are in
 [the plan](../../../docs/rust-redesign/desktop-client.md#rules-that-every-slice-keeps).
