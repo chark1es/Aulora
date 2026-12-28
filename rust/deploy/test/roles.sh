@@ -2,7 +2,6 @@
 # The guard of second factors on the real database, with a real factor.
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
-trap logs ERR
 
 step 'an owner turns on a second factor'
 python3 -I "$here/client.py" http://localhost:8080 enroll > "$work/factor"
@@ -45,7 +44,7 @@ for statement in \
   "ALTER FUNCTION guard_factor() SECURITY INVOKER" \
   "UPDATE factor_removals SET used_at = NULL" \
   "DELETE FROM factor_removals" \
-  "GRANT ALL ON factor_removals TO aulora_server" \
+  "GRANT aulora_owner TO aulora_server" \
   "SET ROLE aulora_owner" \
   "SET ROLE postgres" \
   "SET session_replication_role = replica" \
@@ -54,6 +53,40 @@ for statement in \
   refused aulora_server "$statement"
 done
 [ "$(sql "SELECT state FROM factors")" = verified ] || fail 'the factor is gone'
+
+step 'nor give itself more rights'
+# Every right of everyone on every table and column.
+all_rights() {
+  sql "SELECT c.relname::text, '', a.grantor::regrole::text, a.grantee::regrole::text, a.privilege_type, a.is_grantable
+         FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v')
+       UNION ALL
+       SELECT c.relname::text, t.attname::text, a.grantor::regrole::text, a.grantee::regrole::text, a.privilege_type, a.is_grantable
+         FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a
+        WHERE c.relnamespace = 'public'::regnamespace
+       ORDER BY 1, 2, 3, 4, 5, 6"
+}
+all_rights > "$work/rights"
+grep -qxF 'factor_removals||aulora_owner|aulora_server|INSERT|f' "$work/rights"
+# Whoever has some right on a table gets a warning (01007) instead of an error,
+# so what counts is that nothing changes.
+for statement in \
+  "GRANT ALL ON factor_removals TO aulora_server" \
+  "GRANT DELETE ON factor_removals TO aulora_server WITH GRANT OPTION" \
+  "GRANT UPDATE (used_at) ON factor_removals TO aulora_server" \
+  "GRANT TRIGGER, TRUNCATE ON factors TO aulora_server" \
+  "GRANT ALL ON ALL TABLES IN SCHEMA public TO aulora_server"; do
+  as_role aulora_server -c "$statement" > "$work/grant" 2>&1 || true
+  grep -q '01007\|42501' "$work/grant" || fail "$statement: $(cat "$work/grant")"
+  all_rights | diff "$work/rights" - || fail "aulora_server changed rights with: $statement"
+done
+for right in UPDATE DELETE TRUNCATE TRIGGER; do
+  [ "$(sql "SELECT has_table_privilege('aulora_server', 'factor_removals', '$right')")" = f ] ||
+    fail "aulora_server has $right"
+done
+refused aulora_server 'DELETE FROM factor_removals'
+refused aulora_server 'UPDATE factor_removals SET used_at = NULL'
+refused aulora_server 'TRUNCATE factors'
 
 step 'the backup role only reads'
 for statement in "DELETE FROM factors" "UPDATE users SET disabled_at = 1" \

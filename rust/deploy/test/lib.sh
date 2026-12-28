@@ -13,7 +13,26 @@ relay=aulora-test-mail
 # shellcheck source=wait.sh
 . "$here/wait.sh"
 
-step() { printf '\n=== %s\n' "$*"; }
+current='the beginning'
+step() {
+  current=$*
+  printf '\n=== %s\n' "$*"
+}
+
+# Says where and why a script stops, also inside a function. The command is
+# printed as it is written, so no secret is in it. The workflow shows the logs.
+stopped() {
+  local status=$1 command=$2 depth
+  # What fails in a subshell fails out here too, if it matters.
+  if ((BASH_SUBSHELL > 0)); then return; fi
+  printf 'FAILED in "%s", exit code %s: %s\n' "$current" "$status" "$command" >&2
+  for ((depth = 1; depth < ${#FUNCNAME[@]}; depth++)); do
+    printf '  at %s line %s\n' "$(basename "${BASH_SOURCE[depth]}")" "${BASH_LINENO[depth - 1]}" >&2
+  done
+}
+set -o errtrace
+trap 'stopped "$?" "$BASH_COMMAND"' ERR
+
 fail() {
   printf 'FAILED: %s\n' "$*" >&2
   exit 1
@@ -109,8 +128,3 @@ clean_install() {
   proxy_ready
 }
 setup_token() { sed -n 's/^    \([^ ]\{20,\}\)$/\1/p' "$work/output"; }
-
-logs() {
-  compose ps -a || true
-  compose logs --no-color --tail=80 || true
-}

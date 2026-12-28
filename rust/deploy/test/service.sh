@@ -3,7 +3,6 @@
 # which somebody is logged in, so that part stays with the owner.
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
-trap logs ERR
 
 step 'a systemd of this user'
 sudo loginctl enable-linger "$(id -un)"
