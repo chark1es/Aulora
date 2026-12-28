@@ -6,6 +6,7 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod chat;
 mod command;
 mod env;
 mod error;
@@ -22,9 +23,14 @@ mod outbound;
 mod roles;
 mod session;
 mod socket;
+// Once for all unit tests, because Clippy refuses a file that is two modules.
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 mod view;
 
 pub use address::{Address, Proxies};
+pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
@@ -64,6 +70,7 @@ pub fn modules() -> Vec<Module> {
         identity::module(),
         import::module(),
         mail::module(),
+        chat::module(),
     ]
 }
 

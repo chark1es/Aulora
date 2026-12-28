@@ -43,6 +43,7 @@ fn secret() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
+/// Only for random secrets. What someone could guess needs a fingerprint.
 fn digest(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
 }
@@ -51,9 +52,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A key for a limit on one email address, without storing the address.
-fn email_key(action: &str, email: &str) -> String {
-    format!("{action}:{}", hex(&digest(email)))
+/// A key for a limit on one email address, without storing the address. Nobody
+/// can look for an address in it, not even with a copy of the database.
+fn email_key(state: &State, action: &str, email: &str) -> Result<String> {
+    let data = format!("{action}:{email}");
+    let digest = state.keys().fingerprint("address", data.as_bytes());
+    Ok(format!("{action}:{}", digest.map_err(anyhow::Error::from)?))
 }
 
 /// Counts an attempt on a connection of its own, so that failures count too.

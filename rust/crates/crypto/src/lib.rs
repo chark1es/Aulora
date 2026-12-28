@@ -13,6 +13,7 @@ mod encoding;
 mod envelope;
 mod error;
 mod factor;
+mod fingerprint;
 mod head;
 mod key;
 mod keyring;

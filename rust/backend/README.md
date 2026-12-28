@@ -59,8 +59,9 @@ proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without
 everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 
 **Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
-put a password, code or token into a command: its receipt keeps a digest of the arguments and a
-copy of the output for 31 days. Use a route instead.
+put a password, code or token into a command: its receipt keeps a copy of the output for 31 days.
+Use a route instead. Never store a plain hash of something that a person could guess, such as text, a
+short code or an address. `state.keys().fingerprint` makes one that needs the server's key.
 
 **People.** Check `access` for what someone may do. For a sensitive change also call
 `identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
@@ -85,6 +86,10 @@ people, so never put internal detail or private text in it.
   client has read `Absent`.
 - **Retry epochs** are the server's time when the connection opened. They accept new operations
   for 14 days. Receipts are kept for 31 days, so an operation never outlives its receipt.
+- **Receipts recognize a command by a keyed digest** of its content, its ID and who sent it. A plain
+  digest would let anyone with a copy of the database confirm a guess of a short message. The digest
+  names its key version, so a retry is recognized after a rotation, a restart and on another server.
+  If that key is gone, the retry is refused. So keep an old key for at least 31 days.
 - **Revocation** (replaces the M0b delivery leases). A batch must be written within two seconds
   of the moment before its access check. A revoking command answers three seconds after its commit.
   Nothing that was allowed before can still be written then, and no write needs a row in the
