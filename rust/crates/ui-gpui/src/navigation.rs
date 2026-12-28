@@ -68,7 +68,10 @@ pub(super) fn badge(colors: Colors, count: u32) -> Div {
         .text_center()
         .rounded_full()
 }
-pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
+/// A picture with a dot that has a shape of its own for each state, so that
+/// it doesn't take the color to tell them apart.
+pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::Presence) -> Div {
+    use profile::Presence::{Away, DoNotDisturb, Offline, Online};
     let dot = div()
         .absolute()
         .bottom_0()
@@ -82,8 +85,8 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
         .relative()
         .size(s(units))
         .child(avatar(name, units))
-        .child(match name {
-            "offline" => dot.child(
+        .child(match state {
+            Offline => dot.child(
                 div()
                     .size_full()
                     .rounded_full()
@@ -91,7 +94,7 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
                     .border_color(c(colors.text_muted))
                     .bg(c(colors.surface_1)),
             ),
-            "liv" => dot.bg(c(colors.away)).child(
+            Away => dot.bg(c(colors.away)).child(
                 div()
                     .absolute()
                     .left(d(3.))
@@ -100,7 +103,13 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
                     .rounded_full()
                     .bg(c(colors.surface_1)),
             ),
-            _ => dot.bg(c(colors.success)),
+            DoNotDisturb => dot
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c(colors.danger))
+                .child(div().w(relative(0.6)).h(d(2.)).bg(c(colors.surface_1))),
+            Online => dot.bg(c(colors.success)),
         })
 }
 fn tab_group(id: &'static str, name: &'static str) -> Control {
@@ -549,7 +558,10 @@ impl Shell {
                 )
                 .size(s(9))
                 .debug_selector(|| "account".into())
-                .child(presence(colors, "eli", 9)),
+                .child({
+                    let state = self.profile.read(cx).account.presence;
+                    presence(colors, "eli", 9, state)
+                }),
             )
     }
     fn return_to_call(&self, cx: &Context<Self>) -> Control {

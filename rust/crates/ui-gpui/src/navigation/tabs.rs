@@ -42,7 +42,9 @@ impl Shell {
     }
     fn tab_label(colors: Colors, button: Control, route: Tab, name: SharedString) -> Control {
         button
-            .when(route == THEO, |x| x.child(presence(colors, "theo", 4)))
+            .when(route == THEO, |x| {
+                x.child(presence(colors, "theo", 4, profile::Presence::Online))
+            })
             .when(route != THEO, |x| {
                 x.child(icon(
                     colors,

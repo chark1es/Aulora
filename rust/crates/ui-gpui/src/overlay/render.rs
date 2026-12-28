@@ -59,7 +59,7 @@ fn modal(b: &mut A11ySubtreeBuilder) {
 }
 // 01g `.account .who`: 12px inside the popover's 4px, so a 16px inset; `b`
 // is semibold.
-fn account_header(colors: Colors, name: SharedString, status: Control) -> Div {
+fn account_header(colors: Colors, account: &profile::Account, status: Control) -> Div {
     row()
         .debug_selector(|| "menu.header".into())
         .mx(-s(1))
@@ -68,10 +68,10 @@ fn account_header(colors: Colors, name: SharedString, status: Control) -> Div {
         .gap_3()
         .border_b_1()
         .border_color(c(colors.border))
-        .child(navigation::presence(colors, "eli", 10))
+        .child(navigation::presence(colors, "eli", 10, account.presence))
         .child(
             col()
-                .child(label(name).font_weight(weight(Weight::Semibold)))
+                .child(label(account.name.clone()).font_weight(weight(Weight::Semibold)))
                 .child(
                     status
                         .ml(-s(1))
@@ -192,7 +192,15 @@ impl Shell {
                     .child(icon(colors, "side"));
                 None
             }
-            _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => Some(i == 1),
+            _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => {
+                let place = match self.profile.read(cx).account.presence {
+                    profile::Presence::Online => 1,
+                    profile::Presence::Away => 2,
+                    profile::Presence::DoNotDisturb => 3,
+                    profile::Presence::Offline => 4,
+                };
+                Some(i == place)
+            }
             _ => None,
         };
         self.menu_label(row, item, checked, cx)
@@ -343,8 +351,7 @@ impl Shell {
             }
             let entry = self.menu_row(p, i, item, cx);
             entries.push(if menu == Menu::Account && i == 0 {
-                account_header(colors, self.profile.read(cx).account.name.clone(), entry)
-                    .into_any_element()
+                account_header(colors, &self.profile.read(cx).account, entry).into_any_element()
             } else if let Action::Tab(_, Some(name)) = action
                 && group != Some(name)
             {

@@ -254,3 +254,63 @@ fn a_server_that_goes_live_loses_its_sample_tabs() {
     v.run_until_parked();
     check(&mut v, &s);
 }
+
+#[test]
+fn the_account_looks_as_present_as_it_says() {
+    let (mut v, s) = shell();
+    for (place, presence) in [
+        Presence::Online,
+        Presence::Away,
+        Presence::DoNotDisturb,
+        Presence::Offline,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ink = v.update(|w, cx| {
+            let ink = s.update(cx, |s, cx| {
+                s.dismiss(w, cx);
+                let mut profile = Profile::default();
+                profile.account.presence = presence;
+                s.set_profile(profile, cx).unwrap();
+                // The directory has dots of its own.
+                s.visit(BOARD, false, false, false, w, cx);
+                let colors = s.colors();
+                match presence {
+                    Presence::Online => colors.success,
+                    Presence::Away => colors.away,
+                    Presence::DoNotDisturb => colors.danger,
+                    Presence::Offline => colors.surface_1,
+                }
+            });
+            Background::from(c(ink))
+        });
+        v.run_until_parked();
+        assert!(label(&mut v, "account").contains(presence.name()));
+        let account = v.debug_bounds("account").unwrap();
+        let quads = v.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.painted_quads()
+        });
+        let scale = v.update(|w, _| w.scale_factor());
+        let inside = |bounds: Bounds<ScaledPixels>| {
+            let (at, size) = (bounds.origin, bounds.size);
+            let x = at.x.as_f32() + size.width.as_f32() / 2.;
+            let y = at.y.as_f32() + size.height.as_f32() / 2.;
+            account.contains(&point(px(x / scale), px(y / scale)))
+        };
+        let dot = quads
+            .iter()
+            .any(|quad| inside(quad.bounds) && quad.background == ink);
+        assert!(dot, "{presence:?}");
+        v.update(|w, cx| s.update(cx, |s, cx| s.open_menu(Menu::Account, None, w, cx)));
+        v.run_until_parked();
+        let page = tree(&mut v);
+        let nodes = crate::tests::manifest::controls(&page);
+        for item in 1..=4 {
+            let on = if item == place + 1 { "True" } else { "False" };
+            let id = format!("menu.{item}");
+            assert_eq!(nodes[id.as_str()]["toggled"], on, "{presence:?} {item}");
+        }
+    }
+}
