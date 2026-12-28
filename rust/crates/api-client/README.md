@@ -76,7 +76,11 @@ assert_eq!(app.sent, [Client::Subscribe { stream: "channel:general".into(), curs
 assert!(matches!(app.news.last(), Some(News::Welcome { .. })));
 ```
 
-Each `Connection` stands alone. A client with several servers or accounts keeps one for each.
+Each `Connection` stands alone and belongs to one account on one server. A client with several keeps
+one for each. Nothing of one account is ever sent as another: if the server greets someone else, such
+as after a sign-in in another tab, the link is `Suspended`, `News::OtherAccount` says who it is, and
+the work waits for its own account. Call `signed_in` to go on with whoever has the session. If you
+know the account before connecting, say so with `belongs_to`.
 
 | When | Call |
 | --- | --- |

@@ -441,7 +441,7 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
-            News::Link(_) | News::Welcome { .. } => {}
+            News::Link(_) | News::Welcome { .. } | News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {
