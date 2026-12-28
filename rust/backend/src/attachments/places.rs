@@ -107,9 +107,31 @@ pub(super) async fn finished(_ctx: &mut Ctx, _place: &Place, _file: &Id) -> Resu
 }
 
 /// Whether something shows this file, though `attachment_uses` doesn't know: a card
-/// (`board::is_shown`) or a profile (`people::is_avatar`).
-pub(super) async fn shown(_db: &mut PgConnection, _place: &Place, _file: &Id) -> Result<bool> {
+/// (`board::is_shown`) or a profile (`people::is_avatar`). Whoever deletes a file asks.
+pub(super) async fn shown(db: &mut PgConnection, _place: &Place, file: &Id) -> Result<bool> {
+    #[cfg(test)]
+    if pretended(db, file).await? {
+        return Ok(true);
+    }
+    let _ = (db, file);
     Ok(false)
+}
+
+/// Stands in for a feature with a list of its own: the table `test_shown`, if a test
+/// has made one.
+#[cfg(test)]
+async fn pretended(db: &mut PgConnection, file: &Id) -> Result<bool> {
+    let made: bool = sqlx::query_scalar("SELECT to_regclass('test_shown') IS NOT NULL")
+        .fetch_one(&mut *db)
+        .await?;
+    if !made {
+        return Ok(false);
+    }
+    let shown = sqlx::query_scalar("SELECT EXISTS (SELECT FROM test_shown WHERE file = $1)")
+        .bind(file.as_str())
+        .fetch_one(db)
+        .await?;
+    Ok(shown)
 }
 
 /// Nothing does, and it is deleted in this transaction: `board::upload_deleted`.

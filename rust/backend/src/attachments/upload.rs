@@ -414,9 +414,11 @@ impl Handle for Discard {
         .bind(self.id.as_str())
         .fetch_one(ctx.db())
         .await?;
-        if used {
+        // The board and profiles keep lists of their own.
+        if used || places::shown(ctx.db(), &row.place, &self.id).await? {
             return Err(Error::conflict("Something still uses that file."));
         }
+        places::deleted(ctx.db(), &row.place, &self.id).await?;
         remove(ctx.db(), &[self.id.to_string()], now).await
     }
 }

@@ -825,3 +825,53 @@ async fn each_shown_type_comes_back_as_what_it_was_sent_as() {
     }
     world.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_deletes_a_file_that_is_shown_whatever_its_place() {
+    let Some(world) = world().await else { return };
+    let gone = async |user: &str, file: &Id| world.see(user, file).await.is_none();
+    let places = [
+        ("mira", Place::Own),
+        ("mira", channel("secret")),
+        ("mira", Place::Profile),
+        ("owner", Place::Workspace),
+    ];
+    // Held through `attach`, by any feature.
+    for (n, (user, place)) in places.iter().enumerate() {
+        let file = world.upload(user, place.clone(), "image/png", PNG).await;
+        let holder = format!("h{n}");
+        let ids = std::slice::from_ref(&file);
+        world
+            .attach(user, &holder, place.clone(), ids)
+            .await
+            .unwrap();
+        let discard = Discard { id: file.clone() };
+        let refused = world.run(user, discard.clone()).await;
+        assert_eq!(code(refused), Code::Conflict, "{place:?}");
+        assert!(!gone(user, &file).await, "{place:?}");
+        world.release(&holder).await;
+        world.run(user, discard).await.unwrap();
+        assert!(gone(user, &file).await, "{place:?}");
+    }
+
+    // Shown by a feature that keeps a list of its own.
+    world.sql("CREATE TABLE test_shown (file text)").await;
+    for (user, place) in &places {
+        let file = world.upload(user, place.clone(), "image/png", PNG).await;
+        world
+            .sql(&format!("INSERT INTO test_shown VALUES ('{file}')"))
+            .await;
+        let discard = Discard { id: file.clone() };
+        let refused = world.run(user, discard.clone()).await;
+        assert_eq!(code(refused), Code::Conflict, "{place:?}");
+        world.server.advance(2 * DAY);
+        world.sweep().await;
+        assert!(!gone(user, &file).await, "{place:?}");
+        world.sql("DELETE FROM test_shown").await;
+        // The sweep asks again a day later.
+        world.server.advance(DAY);
+        world.sweep().await;
+        assert!(gone(user, &file).await, "{place:?}");
+    }
+    world.server.close().await;
+}

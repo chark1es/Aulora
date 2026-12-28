@@ -51,7 +51,8 @@ attached first, and whoever reads that place reads the file.
   and [`places.rs`](places.rs) has a function for each question of the uploads, which now has the
   answer for "nobody": `finished`, `shown`, `deleted` and `released`. Each names the function of
   theirs to call. The branch for `Place::Board` in `check` needs `may_upload` and `may_download`.
-  Until then no upload for a board starts. What a card or a profile shows is asked about once a day.
+  Until then no upload for a board starts. What a card or a profile shows is asked about once a day, and
+  whenever somebody discards a file.
 - **Pictures of people** also need a command here, like `attachments.setLogo`: the caller's own image
   for `Place::Profile`, up to 4 MB, and then `people::set_avatar`.
 - **The logo** is finished: `attachments.setLogo`, and `GET /v2/workspace/logo` for anybody.
@@ -80,8 +81,18 @@ An account that is deleted takes its unused uploads with it. What it shared stay
 
 ## For the importer
 
-Every row of 1.x fits, with its ID and time. Each stored file of 1.x becomes one part:
-`attachment_objects.record` is what its seal is bound to, the ID of the original upload, and that ID
-with `:thumb` for a preview. `size` is the length before sealing, `bytes` and `sha256` are those of the
-sealed object. Names keep the scopes of 1.x, so they aren't sealed again. Give every imported file its
-row in `attachment_uses` and leave `idle_since` empty, or the sweep takes it for an unused upload.
+Every row of `files` in 1.x fits, with its ID and time, those of boards too. Each stored file becomes one
+part: `attachment_objects.record` is what its seal is bound to, the ID of the original upload, and that
+ID with `:thumb` for a preview. `size` is the length before sealing, `bytes` and `sha256` are those of
+the sealed object. Names keep the scopes of 1.x, so they aren't sealed again.
+
+| 1.x | `place`, `place_id` | Kept by |
+| --- | --- | --- |
+| `files.channelId` | `channel`, the channel | A row in `attachment_uses` for each message, and an empty `idle_since` |
+| `files.kanbanBoardId` | `board`, the board | The board. Its importer writes `board_files` and `card_files`. Here `idle_since` is the time of the import |
+| `members.avatarStorageId` | `profile`, the person | The profile. The attachment's ID is the storage ID. `idle_since` as for a board |
+| The logo | `workspace` | A row in `attachment_uses` for the holder `workspace`, `logo` |
+| Neither | `own` | Nothing. It is an unused upload, and goes a day later |
+
+Avatars and the logo weren't sealed in 1.x and have no row in `files`. The importer seals them, bound to
+the storage ID, and takes size and type from the stored object.
