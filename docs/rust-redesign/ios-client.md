@@ -115,7 +115,7 @@ these Macs, so [`bucket.mjs`](../../rust/apps/mobile-ios/device/bucket.mjs) keep
 **Conversations** have their checks in [`talk.rs`](../../rust/apps/mobile-ios/device/talk.rs): answering, an emoji found by
 its name, a photo from the library, the search and its way back, and a server without calls. Apple's audit then looks at
 each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose. One check runs with
-the largest letters and keeps pictures of four screens, for people to look at.
+the largest letters, also while someone writes, and keeps pictures for people to look at.
 
 **Boards** have theirs in [`boards.rs`](../../rust/apps/mobile-ios/device/boards.rs): it makes and moves a card, writes the
 same title as somebody else, and loses a board in the middle of a sentence. Android's checks do the same.
