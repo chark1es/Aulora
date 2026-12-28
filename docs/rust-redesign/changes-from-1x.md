@@ -284,6 +284,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 - Office files, PDFs, pictures and text can be edited on the server. When two people edit the same
   version, both changes are kept if they are in different places. Otherwise the second person is told
   and decides. They can always keep their version beside the other.
+- Before others can read a picture, the app offers to remove the place and camera data. PDFs and Office
+  files aren't looked at, so the names, places and photos inside them stay as they are.
 - An animated GIF is only shown, because an edit would lose its animation.
 - Formulas are worked out as Excel does. The app says where LibreOffice shows something else, and
   where a result can't be told.
