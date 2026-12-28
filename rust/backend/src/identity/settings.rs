@@ -1,7 +1,8 @@
 //! How people may sign in: the environment, with an owner's values on top.
 use super::{Private, sessions::confirmed};
 use crate::{
-    Answer, Caller, Ctx, Error, Result, State, View, access, limit, outbound::https_url, trouble,
+    Answer, Caller, Ctx, Error, Result, State, View, access, http::Body, limit,
+    outbound::https_url, trouble,
 };
 use aulora_api::{
     Code,
@@ -381,7 +382,7 @@ fn known(key: &str) -> Result<&'static Variable> {
 pub(super) async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeSettings>,
+    Body(wire): Body<ChangeSettings>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
@@ -469,7 +470,7 @@ async fn log(ctx: &mut Ctx, wire: &ChangeSettings) -> Result<()> {
 pub(super) async fn probe(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Probe>,
+    Body(wire): Body<Probe>,
 ) -> Result<Json<()>> {
     let now = state.now();
     let config = {

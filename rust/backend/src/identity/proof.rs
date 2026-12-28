@@ -7,7 +7,9 @@ use super::{
     digest, email_key, secret, sessions, sign_in,
 };
 use crate::{
-    Caller, Ctx, Error, Result, State, access, limit,
+    Caller, Ctx, Error, Result, State, access,
+    http::Body,
+    limit,
     mail::{self, Letter},
     stored_id,
 };
@@ -127,7 +129,7 @@ type Row = (
 pub(super) async fn verify(
     client: Client,
     Shared(state): Shared<State>,
-    Json(wire): Json<Verify>,
+    Body(wire): Body<Verify>,
 ) -> Result<Response> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let (now, id) = (ctx.now, digest(&wire.proof));
@@ -202,7 +204,7 @@ pub(super) async fn verify(
 pub(super) async fn resend(
     _: Client,
     Shared(state): Shared<State>,
-    Json(wire): Json<Resend>,
+    Body(wire): Body<Resend>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let (now, id, code) = (ctx.now, digest(&wire.proof), new_code());

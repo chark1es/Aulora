@@ -800,6 +800,53 @@ async fn storage_limits_come_from_the_owner_once_saved() {
     office.server.close().await;
 }
 
+/// Someone may have typed a password into the wrong field, so no refusal says
+/// what was sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_route_repeats_what_it_could_not_read() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let token = office.token("mira").await;
+    let sent = "typed-typed-typed";
+    let overview = format!("{}/{}", aulora_api::QUERY, GetOverview::NAME);
+    for route in [
+        auth::REGISTER,
+        auth::VERIFY,
+        auth::RESEND,
+        auth::SIGN_IN,
+        auth::FACTOR,
+        auth::EXCHANGE,
+        auth::CONNECT,
+        auth::RESET,
+        auth::RESET_FINISH,
+        auth::CONFIRM,
+        auth::PASSWORD,
+        auth::FACTOR_ENABLE,
+        auth::FACTOR_REMOVE,
+        auth::CLAIM,
+        auth::SETTINGS,
+        auth::PROBE,
+        auth::MAIL,
+        auth::MAIL_TEST,
+        path::SETTINGS,
+        licensing::path::KEY,
+        aulora_api::COMMAND,
+        &overview,
+    ] {
+        let answer = office.post(route, Some(&token), json!(sent)).await;
+        answer.refused("invalid");
+        assert!(
+            answer.body["message"]
+                .as_str()
+                .unwrap()
+                .contains("malformed")
+        );
+        assert!(!answer.text.contains(sent), "{route}: {}", answer.text);
+    }
+    office.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_promises_more_than_the_proxy_lets_through() {
     let Some(office) = office(&[("AULORA_MAX_UPLOAD", "1m")]).await else {

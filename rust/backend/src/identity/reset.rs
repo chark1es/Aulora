@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     Address, Ctx, Error, Job, Result, Run, State,
+    http::Body,
     mail::{self, Letter},
     stored_id,
 };
@@ -61,7 +62,7 @@ pub(super) async fn forgot(
     _: Client,
     address: Address,
     Shared(state): Shared<State>,
-    Json(wire): Json<Forgot>,
+    Body(wire): Body<Forgot>,
 ) -> Result<Json<()>> {
     let email = mail::address(&wire.email)?;
     {
@@ -89,7 +90,7 @@ pub(super) async fn finish(
     _: Client,
     address: Address,
     Shared(state): Shared<State>,
-    Json(wire): Json<Reset>,
+    Body(wire): Body<Reset>,
 ) -> Result<Json<Option<Removed>>> {
     limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
     let gone = || Error::invalid("This link was already used or has expired. Ask for a new one.");

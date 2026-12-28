@@ -2,8 +2,8 @@
 //! over the deployment's, on every server process and from the next request.
 use super::changed;
 use crate::{
-    Answer, Caller, Ctx, Env, Error, Handle, Result, State, View, access, identity, limit,
-    outbound::https_url, trouble,
+    Answer, Caller, Ctx, Env, Error, Handle, Result, State, View, access, http::Body, identity,
+    limit, outbound::https_url, trouble,
 };
 use aulora_api::{
     Code,
@@ -14,10 +14,7 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use aulora_operator::settings::{SETTINGS, Setting, To};
-use axum::{
-    Json,
-    extract::{State as Shared, rejection::JsonRejection},
-};
+use axum::{Json, extract::State as Shared};
 use serde_json::json;
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -288,18 +285,12 @@ fn locked(state: &State) -> bool {
     state.env().get("AULORA_ALLOW_UI_ENV_OVERRIDES") == Some("false")
 }
 
-/// The rejection's own words can quote what was sent, and that can be a secret.
-pub(crate) fn malformed(_: JsonRejection) -> Error {
-    Error::invalid("The request has missing or malformed fields.")
-}
-
 /// Applies an owner's changes together.
 pub(super) async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    wire: Result<Json<ChangeOverrides>, JsonRejection>,
+    Body(wire): Body<ChangeOverrides>,
 ) -> Result<Json<()>> {
-    let Json(wire) = wire.map_err(malformed)?;
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
     caller.again(ctx.db(), now, true).await?;

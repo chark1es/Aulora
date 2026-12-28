@@ -8,7 +8,7 @@ use super::{
     sessions::{self, Proof},
     settings, setup,
 };
-use crate::{Address, Ctx, Error, Result, State, access, mail, stored_id};
+use crate::{Address, Ctx, Error, Result, State, access, http::Body, mail, stored_id};
 use aulora_api::{
     Code, Id,
     identity::{Answer, Device, Mailed, Password, Register, Removed, SignIn},
@@ -74,7 +74,7 @@ pub(super) async fn register(
     _: Client,
     address: Address,
     Shared(state): Shared<State>,
-    Json(wire): Json<Register>,
+    Body(wire): Body<Register>,
 ) -> Result<Private<Json<Mailed>>> {
     let email = mail::address(&wire.email)?;
     let name = accounts::name(&wire.name)?;
@@ -115,7 +115,7 @@ pub(super) async fn password(
     client: Client,
     address: Address,
     Shared(state): Shared<State>,
-    Json(wire): Json<Password>,
+    Body(wire): Body<Password>,
 ) -> Result<Response> {
     // An address that can't exist gets the answer of one that doesn't.
     let email = mail::address(&wire.email).unwrap_or_default();
@@ -155,7 +155,7 @@ pub(super) async fn password(
 pub(super) async fn factor(
     client: Client,
     Shared(state): Shared<State>,
-    Json(wire): Json<Answer>,
+    Body(wire): Body<Answer>,
 ) -> Result<Response> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let (now, id) = (ctx.now, digest(&wire.challenge));

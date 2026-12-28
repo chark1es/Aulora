@@ -66,6 +66,7 @@ everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 **Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
 put a password, code or token into a command: its receipt keeps a digest of the arguments and a
 copy of the output for 31 days. Use a route instead.
+Take its JSON with `http::Body` and never with axum's `Json`, whose refusal quotes what was sent.
 
 **People.** Check `access` for what someone may do. For a sensitive change also call
 `identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
