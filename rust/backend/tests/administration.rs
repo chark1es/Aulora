@@ -7,7 +7,7 @@ use aulora_api::{
     administration::*,
     identity::{Source, path as auth},
 };
-use aulora_backend::{execute, query};
+use aulora_backend::{execute, modules, query, run_next, start};
 use serde_json::{Value, json};
 use support::{
     authority::{DAY, RELAY},
@@ -235,6 +235,40 @@ async fn a_server_that_never_had_a_backup_says_so_after_two_days() {
     assert!(letters[0].1.contains("There is no backup"));
     let none = overview(&office).await;
     assert_eq!(about(&none, "backups")[0].0, Level::Broken);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_copy_leaves_everyone_alone() {
+    let relay = [("PUSH_RELAY_URL", RELAY), ("PUSH_RELAY_TOKEN", "synthetic")];
+    let Some(office) = office(&relay).await else {
+        return;
+    };
+    backup(&office, "failed", 0).await;
+    let token = office.token("mira").await;
+    let key = json!({"key": format!("AULORA2_{}", "a".repeat(43))});
+    let route = aulora_api::licensing::path::KEY;
+    office.post(route, Some(&token), key).await.ok();
+    // The same database at another address, before the real server did anything.
+    let mut settings = office.server.state.settings().clone();
+    settings.origin = "https://copy.example".into();
+    let pool = office.server.state.pool().clone();
+    let (_, copy) = start(pool, settings, modules()).await.unwrap();
+    assert!(copy.held().is_some());
+    while run_next(&copy).await.unwrap() {}
+    for end in ["/health", "/emails", "/validate", "/usage"] {
+        assert!(office.net.take(end).is_empty(), "{end}");
+    }
+    let looked = "SELECT count(*) FROM checkup WHERE at IS NOT NULL
+        OR backups_mailed_at IS NOT NULL";
+    assert_eq!(office.number(looked).await, 0);
+    // It still counts, and it says why no license can be checked.
+    assert_eq!(
+        office.number("SELECT count(*) FROM instance_counts").await,
+        2
+    );
+    let problems = "SELECT count(*) FROM license WHERE problem IS NOT NULL";
+    assert_eq!(office.number(problems).await, 1);
     office.server.close().await;
 }
 

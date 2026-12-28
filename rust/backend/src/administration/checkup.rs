@@ -99,12 +99,17 @@ async fn mail_owners(ctx: &mut Ctx, state: &State, troubles: &[Check]) -> Result
     Ok(!owners.is_empty())
 }
 
-async fn look(run: &Run) -> Result<()> {
+async fn look(run: &Run, asked: bool) -> Result<()> {
     let state = &run.state;
     alarm(run).await?;
     {
         let mut db = state.pool().acquire().await?;
         counts::measure(&mut db, state.now()).await?;
+    }
+    // A restored copy has the real server's settings, so by itself it leaves
+    // the services of that server alone.
+    if state.held().is_some() && !asked {
+        return Ok(());
     }
     // This talks to other servers, so nothing is locked meanwhile.
     let mut findings = operations::examine(state).await;
@@ -132,7 +137,7 @@ impl Job for Checkup {
     }
 
     async fn run(self, run: &Run) -> Result<()> {
-        look(run).await
+        look(run, false).await
     }
 }
 
@@ -143,7 +148,7 @@ impl Job for Now {
     const KIND: &'static str = "administration.checkup_now";
 
     async fn run(self, run: &Run) -> Result<()> {
-        look(run).await
+        look(run, true).await
     }
 }
 

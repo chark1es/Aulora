@@ -33,8 +33,9 @@ server process.
   `aulora doctor`. The overview reads its last findings and says when they are old.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.
 - **Owners hear about backups by mail:** at once when one fails or none was made for two days, then weekly
-  until it works. A restored copy stays quiet. So does a server with `BACKUP_ENABLED=false`, which only
-  shows a warning.
+  until it works. A server with `BACKUP_ENABLED=false` only shows a warning.
+- **A restored copy leaves everyone alone.** It sends no such mail, and it tries the services that it depends
+  on only when an owner asks.
 - **A list of what may change.** `CATALOG` has every variable that an owner may set here. Whatever could
   lock people out, make data unreadable or weaken the license stays with the deployment.
 - **The relay's address and token come from one place,** so the deployment's token never goes to an address
