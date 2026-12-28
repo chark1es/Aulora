@@ -7,16 +7,51 @@ use aulora_client_connections::{
     words::{ago, as_of},
 };
 use aulora_connections::{Letter, List, Loaded, Standing};
+use aulora_feature::HostAccount as _;
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
     features::{Host, Place},
     kit::{self, Kind},
 };
-use gpui::{App, ClickEvent, Div, Entity, SharedString, Stateful, Window, div, prelude::*};
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, SharedString, Stateful, Window, div, prelude::*,
+};
 
 use crate::model::{Model, press};
 
-pub const NOBODY: &str = "Nobody is signed in here.";
+const NOBODY: &str = "Nobody is signed in here.";
+
+/// A page that shows something of the account that its tab belongs to.
+pub trait OfAccount: Sized + 'static {
+    fn host(&self) -> &Host;
+    fn model(&self) -> Option<&Entity<Model>>;
+    /// The account is there now, or it is there again under another number.
+    fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>);
+}
+
+/// Finds the account of a page, whenever it is drawn. A tab can be there before anybody is
+/// signed in, such as after a restart. Nothing of the window can be asked while the shell
+/// opens a screen, and nothing can be changed while it draws, so the page follows its account
+/// right after that. Returns what to say as long as there is nothing else.
+pub fn find_account<V: OfAccount>(page: &V, cx: &mut Context<V>) -> &'static str {
+    let there = page.host().account(cx).map(|access| access.number());
+    let own = page.model().map(|model| model.read(cx).access().number());
+    if there.is_none() || there == own {
+        return NOBODY;
+    }
+    let this = cx.weak_entity();
+    cx.defer(move |cx| {
+        // The tab may be gone.
+        let _ = this.update(cx, |this, cx| {
+            if let Some(access) = this.host().account(cx) {
+                let model = Model::open(&access, cx);
+                this.attach(model, cx);
+                cx.notify();
+            }
+        });
+    });
+    "Loading…"
+}
 
 /// The look of one page: its colors, and IDs that no other tab has.
 #[derive(Clone)]

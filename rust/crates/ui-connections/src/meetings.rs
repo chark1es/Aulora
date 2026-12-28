@@ -29,7 +29,7 @@ use crate::{
     calendar::copy,
     github::{clock, page},
     model::{Model, press},
-    parts::{Look, NOBODY, line, place_of, stack},
+    parts::{Look, OfAccount, find_account, line, place_of, stack},
 };
 
 const DRAFT: &str = "meeting";
@@ -67,7 +67,7 @@ pub struct MeetingsView {
     /// Someone wants to cancel it, until they have confirmed it.
     cancels: bool,
     focus: FocusHandle,
-    _follows: Vec<Subscription>,
+    _follows: Option<Subscription>,
 }
 
 /// What joins a meeting of a server, by the ID that the server has in the shell.
@@ -161,39 +161,17 @@ impl Plan {
 }
 
 impl MeetingsView {
-    pub fn new(
-        model: Option<Entity<Model>>,
-        host: Host,
-        meeting: Option<Id>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut follows = vec![];
-        if let Some(model) = &model {
-            follows.push(cx.observe(model, |this: &mut Self, _, cx| {
-                this.settle(cx);
-                cx.notify();
-            }));
-            model.update(cx, |model, cx| {
-                model.drive(cx, |services, accounts, now| {
-                    services.open_draft(accounts, DRAFT, now)
-                });
-            });
-        }
-        let mut this = Self {
-            model,
+    pub fn new(host: Host, meeting: Option<Id>, cx: &mut Context<Self>) -> Self {
+        Self {
+            model: None,
             host,
             past: false,
             plan: None,
             cancels: false,
             focus: cx.focus_handle().tab_stop(true),
-            _follows: follows,
+            _follows: None,
             meeting,
-        };
-        // It may be one of those that are over.
-        if this.meeting.is_some() {
-            this.open_past(cx);
         }
-        this
     }
 
     fn open_past(&mut self, cx: &mut Context<Self>) {
@@ -906,6 +884,31 @@ pub fn enter(server: &str, model: &Entity<Model>, say: &Say, cx: &mut App) {
     }
 }
 
+impl OfAccount for MeetingsView {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+    fn model(&self) -> Option<&Entity<Model>> {
+        self.model.as_ref()
+    }
+    fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
+        self._follows = Some(cx.observe(&model, |this, _, cx| {
+            this.settle(cx);
+            cx.notify();
+        }));
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.open_draft(accounts, DRAFT, now)
+            });
+        });
+        self.model = Some(model);
+        // It may be one of those that are over.
+        if self.meeting.is_some() {
+            self.open_past(cx);
+        }
+    }
+}
+
 impl Focusable for MeetingsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -914,6 +917,7 @@ impl Focusable for MeetingsView {
 
 impl Render for MeetingsView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let missing = find_account(self, cx);
         let look = Look::new(&self.host, "meetings", cx);
         let alone = |words: SharedString| -> AnyElement {
             kit::page(look.id("page"), "Meetings")
@@ -924,7 +928,7 @@ impl Render for MeetingsView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(NOBODY.into());
+            return alone(missing.into());
         };
         let shown = if let Some(plan) = &self.plan {
             self.form(&look, model, services, plan, w, cx)
@@ -983,7 +987,7 @@ mod tests {
         let mira = Id::new("mira").unwrap();
         let mut people = vec![];
         toggle(&mut people, &mira);
-        assert_eq!(people, [mira.clone()]);
+        assert_eq!(people, std::slice::from_ref(&mira));
         toggle(&mut people, &mira);
         assert!(people.is_empty());
     }

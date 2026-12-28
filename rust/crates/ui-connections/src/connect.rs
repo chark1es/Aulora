@@ -19,7 +19,7 @@ use gpui::{Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, p
 
 use crate::{
     model::{Model, press},
-    parts::{Age, Look, NOBODY, line, stack},
+    parts::{Age, Look, OfAccount, find_account, line, stack},
 };
 
 pub struct ConnectView {
@@ -43,11 +43,8 @@ fn key(service: Service) -> &'static str {
 }
 
 impl ConnectView {
-    pub fn new(model: Option<Entity<Model>>, host: Host, cx: &mut Context<Self>) -> Self {
-        let follows = model
-            .as_ref()
-            .map(|model| cx.observe(model, |_, _, cx| cx.notify()));
-        let this = Self {
+    pub fn new(host: Host, cx: &mut Context<Self>) -> Self {
+        Self {
             organization: Field::line(
                 host.control_id("connect.organization"),
                 "Organization at GitHub, or nothing for your own account",
@@ -55,21 +52,10 @@ impl ConnectView {
             ),
             focus: cx.focus_handle().tab_stop(true),
             leaves: None,
-            _follows: follows,
-            model,
+            _follows: None,
+            model: None,
             host,
-        };
-        // Whoever opens this page wants to see how things are now.
-        if let Some(model) = &this.model {
-            let owner = is_owner(model.read(cx), cx);
-            model.update(cx, |model, cx| {
-                model.drive(cx, Services::refresh_links);
-                if owner {
-                    model.drive(cx, Services::open_setup);
-                }
-            });
         }
-        this
     }
 
     fn leave(&mut self, service: Service, cx: &mut Context<Self>) {
@@ -313,6 +299,27 @@ fn is_owner(model: &Model, cx: &gpui::App) -> bool {
     me.is_some_and(|me| me.owner)
 }
 
+impl OfAccount for ConnectView {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+    fn model(&self) -> Option<&Entity<Model>> {
+        self.model.as_ref()
+    }
+    fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
+        self._follows = Some(cx.observe(&model, |_, _, cx| cx.notify()));
+        // Whoever opens this page wants to see how things are now.
+        let owner = is_owner(model.read(cx), cx);
+        model.update(cx, |model, cx| {
+            model.drive(cx, Services::refresh_links);
+            if owner {
+                model.drive(cx, Services::open_setup);
+            }
+        });
+        self.model = Some(model);
+    }
+}
+
 impl Focusable for ConnectView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -321,16 +328,17 @@ impl Focusable for ConnectView {
 
 impl Render for ConnectView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let missing = find_account(self, cx);
         let look = Look::new(&self.host, "connect", cx);
         let page = kit::page(look.id("page"), "Connected accounts").track_focus(&self.focus);
         let column = kit::column().child(kit::title(look.id("title"), "Connected accounts"));
         let model = self.model.clone();
         let Some(model) = model else {
-            return page.child(column.child(kit::text(NOBODY)));
+            return page.child(column.child(kit::text(missing)));
         };
         let read = model.read(cx);
         let Some(services) = read.services(cx) else {
-            return page.child(column.child(kit::text(NOBODY)));
+            return page.child(column.child(kit::text(missing)));
         };
         let (offset, now) = (read.offset(), read.access().server_time(cx));
         let links = services.links();

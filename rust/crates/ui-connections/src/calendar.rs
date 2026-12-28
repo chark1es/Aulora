@@ -28,7 +28,7 @@ use crate::{
     form::{DRAFT, EventForm, delete},
     github::clock,
     model::{Model, press},
-    parts::{Age, Look, NOBODY, line, place_of, stack},
+    parts::{Age, Look, OfAccount, find_account, line, place_of, stack},
 };
 
 /// Weeks begin on Monday.
@@ -53,6 +53,8 @@ pub struct CalendarView {
     host: Host,
     view: View,
     on: Date,
+    /// Whether that is a day that someone wants to see.
+    begun: bool,
     side: Side,
     focus: FocusHandle,
     _follows: Option<Subscription>,
@@ -80,37 +82,18 @@ pub fn remind(model: &Entity<Model>, say: &Say, cx: &mut App) {
 }
 
 impl CalendarView {
-    pub fn new(
-        model: Option<Entity<Model>>,
-        host: Host,
-        on: Option<Date>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let follows = model.as_ref().map(|model| {
-            cx.observe(model, |this: &mut Self, _, cx| {
-                this.look(cx);
-                cx.notify();
-            })
-        });
-        let today = model.as_ref().map(|model| today(model, cx));
-        let mut this = Self {
+    /// Nothing begins with today, which only the account's time and zone tell.
+    pub fn new(host: Host, on: Option<Date>, cx: &mut Context<Self>) -> Self {
+        Self {
             view: if on.is_some() { View::Day } else { View::Week },
-            on: on.or(today).unwrap_or_else(|| local(0, &|_| 0).0),
+            begun: on.is_some(),
+            on: on.unwrap_or_else(|| local(0, &|_| 0).0),
             side: Side::None,
             focus: cx.focus_handle().tab_stop(true),
-            _follows: follows,
-            model,
+            _follows: None,
+            model: None,
             host,
-        };
-        if let Some(model) = &this.model {
-            model.update(cx, |model, cx| {
-                model.drive(cx, |services, accounts, now| {
-                    services.open_draft(accounts, DRAFT, now)
-                });
-            });
         }
-        this.look(cx);
-        this
     }
 
     fn range(&self, model: &Entity<Model>, cx: &App) -> (i64, i64) {
@@ -1181,6 +1164,31 @@ pub fn copy(
     )
 }
 
+impl OfAccount for CalendarView {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+    fn model(&self) -> Option<&Entity<Model>> {
+        self.model.as_ref()
+    }
+    fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
+        self._follows = Some(cx.observe(&model, |this, _, cx| {
+            this.look(cx);
+            cx.notify();
+        }));
+        if !std::mem::replace(&mut self.begun, true) {
+            self.on = today(&model, cx);
+        }
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.open_draft(accounts, DRAFT, now)
+            });
+        });
+        self.model = Some(model);
+        self.look(cx);
+    }
+}
+
 impl Focusable for CalendarView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1189,6 +1197,7 @@ impl Focusable for CalendarView {
 
 impl Render for CalendarView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let missing = find_account(self, cx);
         let look = Look::new(&self.host, "calendar", cx);
         let alone = |column: Div| -> AnyElement {
             kit::page(look.id("page"), "Calendar")
@@ -1199,7 +1208,7 @@ impl Render for CalendarView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(kit::column().child(kit::text(NOBODY)));
+            return alone(kit::column().child(kit::text(missing)));
         };
         let (offset, now) = clock(model, cx);
         let (today, minutes) = local(now, &offset);

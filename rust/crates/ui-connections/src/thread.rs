@@ -23,7 +23,7 @@ use gpui::{
 use crate::{
     github::{Page, clock, is_connected, page, to, unconnected},
     model::{Model, press},
-    parts::{Age, Look, NOBODY, line, stack},
+    parts::{Age, Look, OfAccount, find_account, line, stack},
     written::Written,
 };
 
@@ -41,47 +41,31 @@ pub struct ThreadView {
     open: BTreeSet<String>,
     whole: BTreeSet<String>,
     focus: FocusHandle,
-    _follows: Vec<Subscription>,
+    _types: Subscription,
+    _follows: Option<Subscription>,
 }
 
 impl ThreadView {
-    pub fn new(
-        model: Option<Entity<Model>>,
-        host: Host,
-        subject: Subject,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(host: Host, subject: Subject, cx: &mut Context<Self>) -> Self {
         let field = Field::text(host.control_id("thread.comment"), "Write a comment", 4, cx);
-        let mut follows = vec![field.observe(cx, |this: &mut Self, cx| {
+        let types = field.observe(cx, |this: &mut Self, cx| {
             if let Some(model) = &this.model {
                 this.comment.typed(model, cx);
             }
             cx.notify();
-        })];
-        if let Some(model) = &model {
-            follows.push(cx.observe(model, |this, model, cx| {
-                this.comment.follow(&model, cx);
-                this.look(cx);
-                cx.notify();
-            }));
-        }
-        let mut this = Self {
+        });
+        Self {
             comment: Written::new(field, comment_draft(&subject)),
-            model,
+            model: None,
             host,
             subject,
             changes: false,
             open: BTreeSet::new(),
             whole: BTreeSet::new(),
             focus: cx.focus_handle().tab_stop(true),
-            _follows: follows,
-        };
-        if let Some(model) = this.model.clone() {
-            this.comment.open(&model, cx);
-            this.comment.follow(&model, cx);
+            _types: types,
+            _follows: None,
         }
-        this.look(cx);
-        this
     }
 
     /// Asks for the page, once its connection is there.
@@ -501,6 +485,26 @@ impl ThreadView {
     }
 }
 
+impl OfAccount for ThreadView {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+    fn model(&self) -> Option<&Entity<Model>> {
+        self.model.as_ref()
+    }
+    fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
+        self._follows = Some(cx.observe(&model, |this, model, cx| {
+            this.comment.follow(&model, cx);
+            this.look(cx);
+            cx.notify();
+        }));
+        self.comment.open(&model, cx);
+        self.comment.follow(&model, cx);
+        self.model = Some(model);
+        self.look(cx);
+    }
+}
+
 impl Focusable for ThreadView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -509,6 +513,7 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let missing = find_account(self, cx);
         let look = Look::new(&self.host, "thread", cx);
         let name = Page::Thread(self.subject.clone()).title();
         let alone = |column: Div| -> AnyElement {
@@ -520,7 +525,7 @@ impl Render for ThreadView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(kit::column().child(kit::text(NOBODY)));
+            return alone(kit::column().child(kit::text(missing)));
         };
         if services.links().all().get().is_some() && !is_connected(services) {
             return alone(unconnected(

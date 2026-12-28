@@ -14,7 +14,6 @@ use std::rc::Rc;
 
 use aulora_api::Id;
 use aulora_client_connections::day::Date;
-use aulora_feature::HostAccount as _;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register};
 use aulora_workspace::Route;
 use gpui::{
@@ -56,11 +55,6 @@ impl<V: Render + Focusable> Screen for Tab<V> {
     fn revision(&self, _: &App) -> u64 {
         0
     }
-}
-
-fn model(host: &Host, cx: &mut App) -> Option<Entity<Model>> {
-    let access = host.account(cx)?;
-    Some(Model::open(&access, cx))
 }
 
 /// The accounts whose reminders and doors go on without a tab.
@@ -109,8 +103,7 @@ impl Feature for Connections {
         route.kind().is_none().then(|| "Connected accounts".into())
     }
     fn open(&self, _: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let model = model(&host, cx);
-        Rc::new(Tab(cx.new(|cx| ConnectView::new(model, host, cx))))
+        Rc::new(Tab(cx.new(|cx| ConnectView::new(host, cx))))
     }
 }
 
@@ -127,15 +120,14 @@ impl Feature for GitHub {
         Page::of(route).map(|page| page.title())
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let model = model(&host, cx);
         let repository = match Page::of(route) {
             Some(Page::Thread(subject)) => {
-                return Rc::new(Tab(cx.new(|cx| ThreadView::new(model, host, subject, cx))));
+                return Rc::new(Tab(cx.new(|cx| ThreadView::new(host, subject, cx))));
             }
             Some(Page::Repository(name)) => Some(name),
             Some(Page::Home) | None => None,
         };
-        Rc::new(Tab(cx.new(|cx| HubView::new(model, host, repository, cx))))
+        Rc::new(Tab(cx.new(|cx| HubView::new(host, repository, cx))))
     }
 }
 
@@ -156,9 +148,8 @@ impl Feature for Calendar {
         }
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let model = model(&host, cx);
         let day = day(route);
-        Rc::new(Tab(cx.new(|cx| CalendarView::new(model, host, day, cx))))
+        Rc::new(Tab(cx.new(|cx| CalendarView::new(host, day, cx))))
     }
 }
 
@@ -183,8 +174,7 @@ impl Feature for Meetings {
         }
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let model = model(&host, cx);
         let meeting = route.id().and_then(Id::new);
-        Rc::new(Tab(cx.new(|cx| MeetingsView::new(model, host, meeting, cx))))
+        Rc::new(Tab(cx.new(|cx| MeetingsView::new(host, meeting, cx))))
     }
 }

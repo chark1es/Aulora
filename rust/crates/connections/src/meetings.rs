@@ -222,6 +222,11 @@ impl Meetings {
         ctx.changed(Part::Meetings);
     }
 
+    /// Whether an operation asks at a door.
+    pub(crate) fn knows(&self, op: &Id) -> bool {
+        self.asks.iter().any(|(own, _)| own == op)
+    }
+
     /// Whether it was an answer from a door.
     pub(crate) fn done(
         &mut self,

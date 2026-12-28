@@ -269,6 +269,10 @@ impl App {
     }
 
     fn tell(&mut self, told: &Told) {
+        // As an app does. If this leaves too much out, the tests notice.
+        if !self.services.concerns(told) {
+            return;
+        }
         let now = self.now();
         let step = self.services.told(&mut self.accounts, told, now);
         self.take(step);
@@ -606,6 +610,28 @@ fn whoever_opens_the_first_page_late_is_online_all_the_same() {
         meetings(&[meeting("roadmap", START + HOUR, true)]),
     );
     assert!(app.services.meetings().is_live());
+}
+
+#[test]
+fn what_is_said_in_conversations_wakes_nobody_here() {
+    let app = App::connected();
+    let concerns = |news: News| {
+        let number = app.number;
+        app.services.concerns(&Told::News { number, news })
+    };
+    let said = |stream: &str| News::Event {
+        stream: stream.into(),
+        seq: 1,
+        kind: "message".into(),
+        data: None,
+    };
+    assert!(!concerns(said("chat:general")) && !concerns(said("user:eli")));
+    assert!(concerns(said("user:mira")) && concerns(said("meetings")));
+    let done = News::Done {
+        op: id("sent"),
+        output: json!(null),
+    };
+    assert!(!concerns(done));
 }
 
 #[test]

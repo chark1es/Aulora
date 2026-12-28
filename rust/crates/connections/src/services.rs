@@ -14,7 +14,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Link, News};
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::github::check;
+use aulora_client_connections::{github::check, meeting::STREAM};
 use serde_json::Value;
 
 use crate::{
@@ -179,6 +179,35 @@ impl Services {
         let (github, calendar) = (id(Service::Github), id(Service::GoogleCalendar));
         self.github.whose(ctx, github.as_ref());
         self.agenda.whose(ctx, calendar.as_ref());
+    }
+
+    /// Whether [`Services::told`] would do anything with this. An app can leave the rest out,
+    /// such as everything about conversations.
+    pub fn concerns(&self, told: &Told) -> bool {
+        let news = match told {
+            Told::Returned { .. } => return true,
+            Told::Answer { number, .. } => return *number == self.number,
+            Told::News { number, news } if *number == self.number => news,
+            _ => return false,
+        };
+        match news {
+            News::Welcome { .. } | News::Link(_) => true,
+            News::Snapshot { stream, .. }
+            | News::Event { stream, .. }
+            | News::Ready { stream }
+            | News::Delayed { stream, .. }
+            | News::Closed { stream, .. } => {
+                let own = stream.strip_prefix("user:");
+                stream == WORKSPACE || stream == STREAM || own == Some(self.me.as_str())
+            }
+            News::Done { op, .. } | News::Failed { op, .. } => {
+                self.acts.iter().any(|act| act.op == *op)
+                    || self.letters.all().iter().any(|one| one.op == *op)
+                    || self.links.knows(op)
+                    || self.meetings.knows(op)
+            }
+            _ => false,
+        }
     }
 
     /// What [`Accounts::told`] said. What isn't about this account changes nothing.

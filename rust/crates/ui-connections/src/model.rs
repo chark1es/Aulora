@@ -49,6 +49,11 @@ impl Model {
     fn new(access: Access, cx: &mut Context<Self>) -> Self {
         let hears = [
             access.hear(cx, |this, told, cx| {
+                // Each run draws the window again, and most of this is about conversations.
+                let services = this.services.as_ref();
+                if !services.is_some_and(|services| services.concerns(told)) {
+                    return;
+                }
                 this.drive(cx, |services, accounts, now| {
                     services.told(accounts, told, now)
                 });
@@ -174,6 +179,7 @@ impl Model {
                 Order::GiveUp(op) => self.access.give_up(op, cx),
             }
         }
+        let quiet = step.says.is_empty();
         for say in step.says {
             match &say {
                 Say::Tell(words) => self.notice = Some(words.clone().into()),
@@ -193,7 +199,9 @@ impl Model {
                 let _ = this.update(cx, |this, cx| this.drive(cx, Services::tick));
             })
         });
-        cx.notify();
+        if !quiet {
+            cx.notify();
+        }
     }
 
     fn follow_outbox(&mut self, cx: &mut Context<Self>) {

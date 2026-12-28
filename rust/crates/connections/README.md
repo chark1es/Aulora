@@ -22,6 +22,7 @@ Tell it what happens:
 
 1. Everything that `Accounts::told` says goes to `told`, also what is about another account. `Told::Returned` names
    none, and only the visit tells whose it is.
+   `concerns` says beforehand whether something matters here, which most of it doesn't.
 2. After an `Order::Post`, say with `written` whether the device has the command.
 3. Whenever the outbox is different, and once after a start, give all of `Talks::posted` to `outbox`.
 

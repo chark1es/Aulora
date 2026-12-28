@@ -370,6 +370,11 @@ impl Links {
         Some(false)
     }
 
+    /// Whether an operation is one of these.
+    pub(crate) fn knows(&self, op: &Id) -> bool {
+        self.acts.iter().any(|(own, _)| own == op)
+    }
+
     /// Whether it was one of these.
     pub(crate) fn done(
         &mut self,

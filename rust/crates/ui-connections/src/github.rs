@@ -20,7 +20,7 @@ use gpui::{
 
 use crate::{
     model::{Model, press},
-    parts::{Age, Look, NOBODY, line, place_of, stack},
+    parts::{Age, Look, OfAccount, find_account, line, place_of, stack},
 };
 
 /// What a tab of GitHub shows.
@@ -156,37 +156,25 @@ pub struct HubView {
     filter: Filter,
     find: Field,
     focus: FocusHandle,
-    _follows: Vec<Subscription>,
+    _types: Subscription,
+    _follows: Option<Subscription>,
 }
 
 impl HubView {
-    pub fn new(
-        model: Option<Entity<Model>>,
-        host: Host,
-        repository: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(host: Host, repository: Option<String>, cx: &mut Context<Self>) -> Self {
         let find = Field::line(host.control_id("github.find"), "Find a repository", cx)
             .placeholder("Find a repository", cx);
-        let mut follows = vec![find.observe(cx, |_, cx| cx.notify())];
-        if let Some(model) = &model {
-            follows.push(cx.observe(model, |this, _, cx| {
-                this.look(cx);
-                cx.notify();
-            }));
-        }
-        let mut this = Self {
-            model,
+        Self {
+            _types: find.observe(cx, |_, cx| cx.notify()),
+            _follows: None,
+            model: None,
             host,
             repository,
             kind: Sort::Pull,
             filter: Filter::Open,
             find,
             focus: cx.focus_handle().tab_stop(true),
-            _follows: follows,
-        };
-        this.look(cx);
-        this
+        }
     }
 
     fn shown(&self) -> Option<Shown> {
@@ -512,6 +500,23 @@ pub fn page(look: &Look, head: Div, body: Stateful<Div>) -> Div {
         .child(body)
 }
 
+impl OfAccount for HubView {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+    fn model(&self) -> Option<&Entity<Model>> {
+        self.model.as_ref()
+    }
+    fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
+        self._follows = Some(cx.observe(&model, |this, _, cx| {
+            this.look(cx);
+            cx.notify();
+        }));
+        self.model = Some(model);
+        self.look(cx);
+    }
+}
+
 impl Focusable for HubView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -520,6 +525,7 @@ impl Focusable for HubView {
 
 impl Render for HubView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let missing = find_account(self, cx);
         let look = Look::new(&self.host, "github", cx);
         let alone = |column: Div| -> AnyElement {
             kit::page(look.id("page"), "GitHub")
@@ -530,7 +536,7 @@ impl Render for HubView {
         let model = self.model.clone();
         let services = model.as_ref().and_then(|model| model.read(cx).services(cx));
         let (Some(model), Some(services)) = (&model, services) else {
-            return alone(kit::column().child(kit::text(NOBODY)));
+            return alone(kit::column().child(kit::text(missing)));
         };
         if services.links().all().get().is_none() {
             let (offset, now) = clock(model, cx);
