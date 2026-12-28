@@ -2,7 +2,7 @@ name: Rust release part (Android)
 
 # The APK and the bundle that replace 1.x. docs/rust-redesign/phone-packages.md explains it.
 #
-# A pull request builds the same packages with a test key and puts them over the released 1.x
+# A label on a pull request builds the same packages with a test key and puts them over the released 1.x
 # on an emulator. The owner's key is only used if rust-release.yml asks for it.
 #
 # Compiling runs hundreds of build scripts and plugins of others, so `build` has no
@@ -27,19 +27,17 @@ on:
       ANDROID_KEYSTORE_PASSWORD: { required: true }
       ANDROID_KEY_ALIAS: { required: true }
       ANDROID_KEY_PASSWORD: { required: true }
+  # With the label test:release or test:all, and not again with each push.
   pull_request:
-    paths:
-      - "rust/apps/mobile-android/*"
-      - "rust/apps/mobile-android/manifests/**"
-      - "rust/apps/mobile-android/packaging/**"
-      - "rust/apps/mobile-android/res/**"
-      - "rust/apps/mobile-android/device/emulator.sh"
-      - "rust/apps/mobile-android/device/update.sh"
-      - "rust/deploy/release/sizes.py"
-      - ".github/workflows/rust-release-android.yml"
+    types: [labeled]
 
 permissions:
   contents: read
+
+# Only the same label ends an older run. Anything else has a group of its own.
+concurrency:
+  group: rust-release-android-${{ contains(fromJSON('["test:release", "test:all"]'), github.event.label.name) && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -73,7 +71,7 @@ jobs:
   build:
     needs: google
     # Without a signature there are no values, and Firebase stays off.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && (github.event_name != 'pull_request' || contains(fromJSON('["test:release", "test:all"]'), github.event.label.name)) }}
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
     runs-on: ubuntu-24.04
@@ -155,7 +153,7 @@ jobs:
 
   sign:
     needs: build
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # No name means no environment, and then there are no secrets.
@@ -223,7 +221,7 @@ jobs:
   update:
     # Over the released 1.x, with made-up data in it.
     needs: sign
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:

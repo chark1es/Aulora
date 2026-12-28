@@ -2,7 +2,7 @@ name: Rust release part (iOS)
 
 # The .ipa that replaces 1.x. docs/rust-redesign/phone-packages.md explains it.
 #
-# A pull request builds the same package without signing it. The owner's identity is only
+# A label on a pull request builds the same package without signing it. The owner's identity is only
 # used if rust-release.yml asks for it.
 #
 # Compiling runs hundreds of build scripts of others, so `build` has no environment and no
@@ -29,16 +29,17 @@ on:
       IOS_SIGNING_IDENTITY: { required: true }
       # Empty until the owner has a profile for the process for pushes.
       IOS_NOTICES_PROFILE_BASE64: { required: true }
+  # With the label test:release or test:all, and not again with each push.
   pull_request:
-    paths:
-      - "rust/apps/mobile-ios/*"
-      - "rust/apps/mobile-ios/ios/**"
-      - "rust/apps/mobile-ios/device/leftovers.sh"
-      - "rust/deploy/release/sizes.py"
-      - ".github/workflows/rust-release-ios.yml"
+    types: [labeled]
 
 permissions:
   contents: read
+
+# Only the same label ends an older run. Anything else has a group of its own.
+concurrency:
+  group: rust-release-ios-${{ contains(fromJSON('["test:release", "test:all"]'), github.event.label.name) && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -50,6 +51,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || contains(fromJSON('["test:release", "test:all"]'), github.event.label.name)
     runs-on: macos-15
     timeout-minutes: 60
     outputs:
@@ -164,6 +166,7 @@ jobs:
 
   leftovers:
     # Over what 1.x leaves on a phone, and on an iPad.
+    if: github.event_name != 'pull_request' || contains(fromJSON('["test:release", "test:all"]'), github.event.label.name)
     runs-on: macos-15
     timeout-minutes: 40
     steps:

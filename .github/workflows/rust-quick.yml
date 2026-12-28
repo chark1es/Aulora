@@ -1,0 +1,115 @@
+name: Rust quick
+
+# What starts by itself, for each push to a pull request and to main: does it compile, is it
+# clean, and do the tests pass that need no browser, no phone and no installed server. Each
+# workspace is only looked at if something of it changed. Everything else is in rust-tests.yml.
+#
+# It borrows these jobs from the workflows that they belong to. It has a name of its own because
+# a release asks whether each of those workflows has passed, and half a run must not look like one.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - "!rust/BACKLOG.md"
+      - ".github/workflows/rust-quick.yml"
+      - ".github/workflows/rust-shell.yml"
+      - ".github/workflows/rust-web.yml"
+      - ".github/workflows/rust-files.yml"
+      - ".github/workflows/rust-media.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "!rust/BACKLOG.md"
+      - ".github/workflows/rust-quick.yml"
+      - ".github/workflows/rust-shell.yml"
+      - ".github/workflows/rust-web.yml"
+      - ".github/workflows/rust-files.yml"
+      - ".github/workflows/rust-media.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-quick-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.changed.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # A pull request is checked out as its merge, whose first parent is what it goes into.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+      - id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base=$BEFORE
+          fi
+          changed() { [ -n "$(git diff --name-only --no-renames "$base" HEAD -- "$@")" ]; }
+          run=,
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
+            changed rust/rust-toolchain.toml rust/deny.toml .github/workflows/rust-quick.yml; then
+            run=,shell,web,files,media,
+          else
+            # The excluded folders are workspaces of their own. Of them the large one is only
+            # built with what the second list names.
+            if changed rust/ .github/workflows/rust-shell.yml ':!rust/files' ':!rust/web' \
+              ':!rust/crates/media' ':!rust/m0e' ':!rust/pdf-pages' ':!rust/BACKLOG.md' ||
+              changed rust/files/{Cargo.toml,src,migrations} \
+                rust/files/{documents,pdf,plain,sync,sync/google}/{Cargo.toml,src} \
+                rust/files/sync/migrations rust/files/sync/google/tests/google \
+                rust/crates/media/{Cargo.toml,src} \
+                rust/pdf-pages/{Cargo.toml,fetch.sh,pdfium.sha256,src}; then
+              run+=shell,
+            fi
+            if changed rust/web/ rust/crates/{account,api,api-client,chat,crypto,notices,person} \
+              rust/crates/{storage,tokens} 'rust/crates/client-*' rust/crates/ui-gpui/assets \
+              rust/deploy/licenses/web rust/deploy/release/release.py .github/workflows/rust-web.yml; then
+              run+=web,
+            fi
+            if changed rust/files/ rust/server/ rust/crates/protocol .github/workflows/rust-files.yml; then
+              run+=files,
+            fi
+            if changed rust/crates/media/ rust/crates/person rust/m0e/ .github/workflows/rust-media.yml; then
+              run+=media,
+            fi
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
+  # Lint, licences and every test of the large workspace, with Postgres. The server is in it.
+  shell:
+    needs: changes
+    if: contains(needs.changes.outputs.run, ',shell,')
+    uses: ./.github/workflows/rust-shell.yml
+    with: { quick: true }
+
+  # The web client is a workspace of its own, and nothing above compiles it for a browser.
+  web:
+    needs: changes
+    if: contains(needs.changes.outputs.run, ',web,')
+    uses: ./.github/workflows/rust-web.yml
+    with: { quick: true }
+
+  # The log of files, its editors and the sync with Drive.
+  files:
+    needs: changes
+    if: contains(needs.changes.outputs.run, ',files,')
+    uses: ./.github/workflows/rust-files.yml
+    with: { quick: true }
+
+  # The call engine, without libwebrtc.
+  media:
+    needs: changes
+    if: contains(needs.changes.outputs.run, ',media,')
+    uses: ./.github/workflows/rust-media.yml
+    with: { quick: true }
