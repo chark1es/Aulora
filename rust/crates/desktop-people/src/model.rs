@@ -68,6 +68,8 @@ impl Model {
                     let words = people.leave();
                     cx.defer(move |cx| crate::rescue(words, cx));
                 }
+                // The logo can be another one.
+                this.load_faces(cx);
                 cx.notify();
             }),
         ];
@@ -154,6 +156,11 @@ impl Model {
             }
         };
         self.access.store(write, cx).detach();
+    }
+
+    /// Of the account that this belongs to. Whoever signs in again has another one.
+    pub fn number(&self) -> u64 {
+        self.access.number()
     }
 
     /// Nothing once the account is gone, and then nothing of it may be shown.

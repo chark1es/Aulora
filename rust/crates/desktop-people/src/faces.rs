@@ -8,14 +8,15 @@ use std::{
 
 use aulora_api::{
     Id,
-    attachments::{Attachment, Get, MAX_IDS},
+    attachments::{Attachment, Get},
 };
-use aulora_client_avatars::svg;
+use aulora_client_avatars::{person, svg};
 use aulora_local_files::picture::{drawn, is_picture};
 use aulora_people::Picture;
-use aulora_ui_gpui::kit;
+use aulora_ui_gpui::{kit, profile::Drawing};
 use gpui::{
-    AnyElement, Context, Image, ImageFormat, ObjectFit, RenderImage, Task, div, img, prelude::*,
+    AnyElement, App, Context, EntityId, Image, ImageFormat, ObjectFit, RenderImage, Task, img,
+    prelude::*,
 };
 
 use crate::model::Model;
@@ -45,10 +46,12 @@ pub(crate) struct Faces {
     turn: u64,
     /// Drawn from a text that never changes.
     made: RefCell<BTreeMap<String, Arc<Image>>>,
+    /// The window's frame shows the logo.
+    shows_logo: bool,
 }
 
 impl Faces {
-    pub fn clear(&mut self, cx: &mut gpui::App) {
+    pub fn clear(&mut self, cx: &mut App) {
         for (_, (_, face)) in self.all.drain() {
             if let Face::Here(picture) = face {
                 cx.drop_image(picture, None);
@@ -92,50 +95,77 @@ impl Faces {
 }
 
 impl Model {
-    /// What stands for someone, `units` wide and high. Their name has to be beside it, because
-    /// screen readers pass over this.
-    pub fn face(&self, user: &Id, units: u16) -> AnyElement {
+    /// What stands for someone. The generated picture is there until the uploaded one is.
+    pub fn drawing(&self, user: &Id) -> Drawing {
         let picture = self
             .people()
             .map_or_else(|| Picture::drawn(user), |people| people.picture(user));
-        let round = div()
-            .flex_none()
-            .size(kit::space(units))
-            .rounded_full()
-            .overflow_hidden();
         let seed = match picture {
             Picture::Uploaded(file) => match self.faces.all.get(&file) {
-                Some((_, Face::Here(picture))) => {
-                    let picture = img(picture.clone())
-                        .size_full()
-                        .rounded_full()
-                        .object_fit(ObjectFit::Cover);
-                    return round.child(picture).into_any_element();
-                }
-                _ => match Picture::drawn(user) {
-                    Picture::Drawn(seed) => seed,
-                    Picture::Uploaded(_) => return round.into_any_element(),
-                },
+                Some((_, Face::Here(picture))) => return Drawing::Loaded(picture.clone()),
+                _ => person(user.as_str()),
             },
             Picture::Drawn(seed) => seed,
         };
-        let picture = img(self.faces.made(&seed)).size_full();
-        round.child(picture).into_any_element()
+        Drawing::Made(self.faces.made(&seed))
+    }
+
+    /// The same, `units` wide and high. Their name has to be beside it, because screen readers
+    /// pass over this.
+    pub fn face(&self, user: &Id, units: u16) -> AnyElement {
+        let picture = img(self.drawing(user))
+            .flex_none()
+            .size(kit::space(units))
+            .rounded_full()
+            .object_fit(ObjectFit::Cover);
+        picture.into_any_element()
+    }
+
+    /// The logo of the workspace, or the picture that its seed makes. Nothing until the
+    /// workspace is known.
+    pub fn logo(&self, cx: &App) -> Option<Drawing> {
+        let about = self.access.workspace(cx)?.lists.workspace()?;
+        let logo = about.logo.as_ref();
+        let logo = logo.and_then(|logo| self.faces.all.get(logo));
+        if let Some((_, Face::Here(picture))) = logo {
+            return Some(Drawing::Loaded(picture.clone()));
+        }
+        Some(Drawing::Made(self.faces.made(&about.icon_seed)))
+    }
+
+    /// Whose picture and which logo the window's frame needs, from now on.
+    pub fn frame(&mut self, view: EntityId, me: Id, cx: &mut Context<Self>) {
+        self.faces.shows_logo = true;
+        self.look(view, vec![me], cx);
+        self.load_faces(cx);
+    }
+
+    /// The files of everything that is shown somewhere.
+    fn wanted(&self, cx: &App) -> Vec<Id> {
+        let people = self.people();
+        let faces = self.seen().into_iter();
+        let faces = faces.filter_map(|user| match people?.picture(&user) {
+            Picture::Uploaded(file) => Some(file),
+            Picture::Drawn(_) => None,
+        });
+        let about = self
+            .access
+            .workspace(cx)
+            .and_then(|it| it.lists.workspace());
+        let logo = about.and_then(|about| about.logo.clone());
+        let logo = logo.filter(|_| self.faces.shows_logo);
+        logo.into_iter().chain(faces).collect()
     }
 
     /// Loads the pictures of everybody who is shown somewhere.
     pub(crate) fn load_faces(&mut self, cx: &mut Context<Self>) {
         let room = LOADS.saturating_sub(self.faces.loading());
-        let Some(people) = self.people().filter(|_| room > 0) else {
+        if room == 0 || self.people().is_none() {
             return;
-        };
-        let wanted = self.seen().into_iter().filter_map(|user| {
-            let Picture::Uploaded(file) = people.picture(&user) else {
-                return None;
-            };
-            (!self.faces.all.contains_key(&file)).then_some(file)
-        });
-        let wanted: Vec<Id> = wanted.take(room.min(MAX_IDS)).collect();
+        }
+        let mut wanted = self.wanted(cx);
+        wanted.retain(|file| !self.faces.all.contains_key(file));
+        wanted.truncate(room);
         for file in wanted {
             let task = self.load_face(file.clone(), cx);
             self.faces.put(file, Face::Loading { _task: task });
@@ -179,14 +209,7 @@ impl Model {
         let Some(over) = self.faces.all.len().checked_sub(MOST + 1) else {
             return;
         };
-        let people = self.people();
-        let seen = self.seen().into_iter().filter_map(|user| {
-            match people.map(|people| people.picture(&user)) {
-                Some(Picture::Uploaded(file)) => Some(file),
-                _ => None,
-            }
-        });
-        let seen: Vec<Id> = seen.collect();
+        let seen = self.wanted(cx);
         let mut old: Vec<(u64, Id)> = self
             .faces
             .all

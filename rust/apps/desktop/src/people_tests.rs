@@ -3,8 +3,9 @@ use crate::{
     chat::tests::{Stage, id, message},
     desktop::tests::type_in,
 };
-use aulora_account::fixtures;
+use aulora_account::{Bytes, Event, fixtures};
 use aulora_api::Server;
+use aulora_ui_gpui::profile::Drawing;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -187,4 +188,67 @@ fn whoever_wrote_a_message_has_a_page(cx: &mut TestAppContext) {
         let mut asked = this.asked.iter();
         asked.any(|(_, to)| to.ends_with("/people.profile"))
     });
+}
+
+#[gpui::test]
+fn the_frame_has_the_logo_and_the_picture_of_the_account(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let pictures = |stage: &Stage, cx: &mut TestAppContext| {
+        let shown = stage
+            .window
+            .update(cx, |shell, _, cx| shell.pictures_of(&server, cx));
+        shown.unwrap()
+    };
+    // Those that every app makes by itself are there at once.
+    let first = pictures(&stage, cx);
+    let (logo, face) = (first.logo.unwrap(), first.face.unwrap());
+    assert!(matches!(logo, Drawing::Made(_)) && matches!(face, Drawing::Made(_)));
+    assert_ne!(logo, face);
+
+    let general = fixtures::channel("general", "text", 0);
+    let mut workspace = fixtures::workspace(&[], &[general]);
+    workspace["workspace"]["logo"] = "l1".into();
+    stage.snapshot("workspace", 2, workspace, cx);
+    let about = json!([{"id": "l1", "uploader": "theo", "size": 90, "name": "logo",
+        "mime": "image/png", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/l1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.wait("the logo", cx, |this, _| !this.fetches.is_empty());
+    let mut bytes = vec![];
+    let picture = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 8, 7, 255]));
+    let to = &mut std::io::Cursor::new(&mut bytes);
+    picture.write_to(to, image::ImageFormat::Png).unwrap();
+    let fetched = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status: 206,
+        bytes: Some(Bytes(bytes)),
+    };
+    stage.happens(fetched, cx);
+    stage.wait("the picture", cx, |this, cx| {
+        matches!(pictures(this, cx).logo, Some(Drawing::Loaded(_)))
+    });
+    assert_eq!(pictures(&stage, cx).face, Some(face));
+}
+
+#[gpui::test]
+fn a_conversation_of_two_says_whether_the_other_one_is_there(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let event = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "direct".into(),
+        data: Some(fixtures::direct("d1", &["mira", "theo"])),
+    };
+    stage.hear(event, cx);
+    stage.name_everyone(cx);
+    stage.go("chat/channel/d1", cx);
+    stage.page(cx);
+    // Whoever is shown is asked about a moment later.
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let mut theo = fixtures::person("theo", "Theo Park", None);
+    theo["presence"]["text"] = json!({"text": "On the roof", "until": null});
+    stage.answer("people.by_id", &json!([theo]), cx);
+    assert!(stage.reads("Online · On the roof", cx));
 }

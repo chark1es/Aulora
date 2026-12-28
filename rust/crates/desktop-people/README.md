@@ -37,6 +37,9 @@ people.read(cx).face(&user, 9)
 `face` is the uploaded picture, or the generated one until that is here and for people without one. An observer of the
 model draws again when something is different. Call `look_away` when the view is gone.
 
+`drawing` gives the same for an element of one's own, and `logo` the workspace's. The window's frame has both for every
+server.
+
 An uploaded picture comes from anyone, so it is decoded away from the interface and within the limits of
 [`aulora-local-files`](../local-files/README.md). At most 4 load at a time, and 200 stay.
 

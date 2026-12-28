@@ -384,6 +384,7 @@ impl ChatView {
         let title = lists.zip(channel).map(|(lists, it)| lists.title(it));
         let topic = channel.and_then(|channel| channel.topic.clone());
         let topic = topic.filter(|topic| !topic.trim().is_empty());
+        let topic = topic.or_else(|| self.main.read(cx).presence(cx));
         div()
             .flex()
             .flex_none()

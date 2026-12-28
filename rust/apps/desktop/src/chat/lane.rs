@@ -14,6 +14,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
+    access::ChannelKind,
     chat::{Message, Reaction, Reactors},
 };
 use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
@@ -433,11 +434,32 @@ impl Lane {
         self.meet(&ids, cx);
     }
 
+    /// The other one in a conversation of two.
+    fn other(&self, cx: &App) -> Option<Id> {
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        let channel = account.lists.channel(&self.channel)?;
+        let mut others = channel.people.iter();
+        let other = others.find(|person| **person != account.kept.user);
+        other.filter(|_| channel.kind == ChannelKind::Dm).cloned()
+    }
+
+    /// Whether that one is there, and what they say about themselves. Nothing without a
+    /// connection, because then nobody knows.
+    pub(super) fn presence(&self, cx: &App) -> Option<String> {
+        let (known, _) = self.faces.as_ref()?;
+        let presence = known.read(cx).people()?.presence(&self.other(cx)?)?;
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        let now = aulora_account::now();
+        let now = account.server_time(now.ticks).unwrap_or(now.unix);
+        Some(aulora_people::words::presence(presence, now))
+    }
+
     /// Everyone in view needs a picture, and nobody else does.
     fn show_faces(&mut self, cx: &mut Context<Self>) {
         let Some(line) = self.line(cx) else { return };
         let rows = self.list.in_view().filter_map(|at| line.row(at));
         let mut users: Vec<Id> = rows.map(|row| row.message.author.clone()).collect();
+        users.extend(self.other(cx));
         users.sort();
         users.dedup();
         if self.faces.is_none()
