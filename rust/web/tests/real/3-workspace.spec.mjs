@@ -11,6 +11,7 @@ import {
   test,
   view,
 } from "./people.mjs";
+import { watch } from "../support.mjs";
 
 test("a new channel is made, renamed and archived in the client", async ({ owner }) => {
   const page = await owner.open("/chat");
@@ -74,7 +75,12 @@ test("a conversation starts from a person's page", async ({ owner, member }) => 
   await expect(page).toHaveURL(/\/chat\//);
 });
 
-test("an invite lets someone in, and removal shuts the door", async ({ owner, browser, contextOptions }) => {
+test("an invite lets someone in, and removal shuts the door", async ({
+  owner,
+  browser,
+  contextOptions,
+  crashes,
+}) => {
   const page = await owner.open("/admin/invites");
   await view(page).getByRole("button", { name: "Make an invite" }).click();
   const link = await view(page).locator("code").textContent();
@@ -82,6 +88,7 @@ test("an invite lets someone in, and removal shuts the door", async ({ owner, br
 
   await owner.run("access.update_settings", { inviteOnly: true });
   const context = await browser.newContext(contextOptions);
+  watch(context, crashes);
   const guest = new Person(context);
   const email = fresh("nora");
   const name = "Nora Finch";

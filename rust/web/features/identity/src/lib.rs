@@ -18,21 +18,22 @@ pub use server::{MailPage, SignInPage, unfinished};
 pub(crate) use sessions::NOTHING;
 pub use sessions::{moment, sign_out};
 pub use sign_in::{Recovery, sign_in};
-pub use visits::arrive;
+pub use visits::{arrive, finish_visit};
 
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell};
 use leptos::prelude::*;
 
-/// Once, before anything is drawn.
-pub fn begin(shell: Shell) {
+/// Once, before anything is drawn. `visit` is the part that calls
+/// [`finish_visit`]. Few need it, and it brings all rules for addresses.
+pub fn begin(shell: Shell, visit: Part) {
     account::begin(shell);
-    act::begin();
+    act::begin(shell);
     server::begin(shell);
     let user = shell.account();
     let user = Memo::new(move |_| user.get());
     Effect::new(move |_| {
         if user.get().is_some() {
-            visits::finish_connecting(shell);
+            visits::settle(shell, visit);
         }
     });
 }

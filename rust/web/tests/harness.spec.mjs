@@ -17,6 +17,23 @@ test.describe("version gate", () => {
   });
 });
 
+test("a crash says so outside of the client, and offers to reload", async ({
+  page,
+  rust,
+  crashes,
+}) => {
+  await start(page);
+  await rust("crash").catch(() => null);
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText("Aulora has stopped working on this page.");
+  // Where, and not with which words.
+  await expect.poll(() => crashes.length).toBe(1);
+  expect(crashes.pop()).toMatch(/^Aulora stopped at .*lib\.rs:\d+/);
+  await notice.getByRole("link", { name: "Reload" }).click();
+  await expect(notice).toHaveCount(0);
+  expect(await rust("id_is_valid")).toBe(true);
+});
+
 test.describe("connection", () => {
   const followed = (rust) => rust("followed");
 
@@ -242,6 +259,43 @@ test.describe("local data", () => {
     expect(await rust("open_account", "leaver")).toMatchObject({ denied: true });
     await rust("authorize");
     expect(await rust("draft")).toBe("");
+  });
+
+  test("the browser's letters split words as ours do, and a change rebuilds the index", async ({
+    page,
+    rust,
+  }) => {
+    await start(page);
+    await rust("open_account", "letters");
+    for (const [text, sought, found] of [
+      ["Hello, HELLO snake_case x2!", "hello SNAKE_CASE", true],
+      ["ＡＢＣ ﬁle cafe\u0301", "abc file café", true],
+      ["café", "cafe", false],
+      ["ΟΔΥΣΣΕΥΣ", "οδυσσευς", true],
+      ["οδυσσευς πάει", "ΟΔΥΣ", true],
+      // The vowel signs belong to the word, or its first letter would be one.
+      ["हिन्दी", "हिन्दी", true],
+      ["हिन्दी", "ह", false],
+      ["明日は東京タワーに行きます", "東京タワー", true],
+      ["明日は東京タワーに行きます", "京東", false],
+    ]) {
+      expect(await rust("finds", text, sought), `${sought} in ${text}`).toBe(found);
+    }
+    expect(await rust("finds", "one needle", "needle")).toBe(true);
+    expect(await rust("settle", 10_000)).toBe(true);
+    await page.reload();
+    await start(page);
+    await rust("open_account", "letters");
+    expect(await rust("indexed", "needle")).toBe(1);
+    // As if an update of the browser had changed something about its letters.
+    await page.evaluate(() => {
+      const [, ...browser] = localStorage.getItem("aulora.unicode").split(" ");
+      localStorage.setItem("aulora.unicode", ["other", ...browser].join(" "));
+    });
+    await page.reload();
+    await start(page);
+    await rust("open_account", "letters");
+    expect(await rust("indexed", "needle")).toBe(0);
   });
 
   // The whole account is in memory. This says what that costs.

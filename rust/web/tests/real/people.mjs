@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test as base } from "@playwright/test";
+import { watch } from "../support.mjs";
 
 export { expect };
 export const SITE = "https://localhost:38443";
@@ -99,24 +100,40 @@ let count = 0;
 export const fresh = (name) => `${name}-${++count}-${Date.now().toString(36)}@example.test`;
 
 export const test = base.extend({
+  /** No test passes with a crash in any of its browsers. */
+  crashes: [
+    async ({}, use) => {
+      const crashes = [];
+      await use(crashes);
+      expect(crashes).toEqual([]);
+    },
+    { auto: true },
+  ],
+  context: async ({ context, crashes }, use) => {
+    watch(context, crashes);
+    await use(context);
+  },
   /** The first owner, signed in. */
-  owner: async ({ browser, contextOptions }, use) => {
+  owner: async ({ browser, contextOptions, crashes }, use) => {
     const context = await browser.newContext(contextOptions);
+    watch(context, crashes);
     const owner = new Person(context);
     await claim(owner);
     await use(owner);
     await stage(context, "outage", { on: false });
     await stage(context, "mute", { on: false });
     await stage(context, "hold");
+    await stage(context, "lose");
     await stage(context, "limit", { on: false });
     await context.close();
   },
   /** Makes a new member with their own browser: `await member("Theo Park")`. */
-  member: async ({ browser, contextOptions, owner }, use) => {
+  member: async ({ browser, contextOptions, owner, crashes }, use) => {
     const open = [];
     await owner.run("access.update_settings", { signupEnabled: true, inviteOnly: false });
     await use(async (name) => {
       const context = await browser.newContext(contextOptions);
+      watch(context, crashes);
       open.push(context);
       const person = new Person(context);
       const email = fresh(name.split(" ")[0].toLowerCase());
