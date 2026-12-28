@@ -97,7 +97,6 @@ impl Field {
 
     /// The label and the field below it.
     pub fn show(&self, colors: Colors, w: &Window, cx: &App) -> impl IntoElement + use<> {
-        let handle = self.focus_handle(cx);
         col()
             .w_full()
             .gap_1()
@@ -106,29 +105,34 @@ impl Field {
                     .text_color(c(colors.text))
                     .whitespace_normal(),
             )
+            .child(self.show_bare(colors, w, cx))
+    }
+
+    /// Only the field, for a place where a placeholder is enough, such as a filter.
+    /// Screen readers still say the label.
+    pub fn show_bare(&self, colors: Colors, w: &Window, cx: &App) -> impl IntoElement + use<> {
+        let handle = self.focus_handle(cx);
+        row()
+            .min_h(s(9))
+            .px_2()
+            .py_1()
+            .gap_2()
+            .rounded(s(1))
+            .bg(c(colors.surface_1))
+            .border_1()
+            .border_color(c(colors.control))
+            .when(handle.is_focused(w), |x| x.shadow(ring(colors)))
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                w.focus(&handle, cx);
+                w.prevent_default();
+            })
             .child(
-                row()
-                    .min_h(s(9))
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .rounded(s(1))
-                    .bg(c(colors.surface_1))
-                    .border_1()
-                    .border_color(c(colors.control))
-                    .when(handle.is_focused(w), |x| x.shadow(ring(colors)))
-                    .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                        w.focus(&handle, cx);
-                        w.prevent_default();
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(input::themed(&self.input, colors, cx)),
-                    )
-                    .when(self.password, |x| x.child(self.eye(colors, cx))),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input::themed(&self.input, colors, cx)),
             )
+            .when(self.password, |x| x.child(self.eye(colors, cx)))
     }
 
     fn eye(&self, colors: Colors, cx: &App) -> Control {

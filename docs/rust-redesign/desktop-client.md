@@ -51,7 +51,7 @@ Each one is a PR with tests for refusal, retry, two windows, a restart and acces
 | **0. Groundwork** | The composer grows with its text, with Shift+Enter for a new line. Password fields. Servers can go and change places. Nothing is connected yet | M1 |
 | **1. Accounts** | Nothing new on screen. `aulora-account` signs in to a server and stays connected, in tests and against the real server in CI | 0, the shared parts below |
 | **2. Connect and sign in** | The first start asks for a server's address. Then password, second factor or a provider in the browser, also registering and a new password. After a restart one is still signed in. Several servers stand in the column. Settings list the signed-in devices and end them. Signing out | 1 |
-| **3. Workspace** | The real name of the workspace, its categories, channels and conversations with their counts, current while others change them. Someone who is not in the workspace gets the way in: invite, request, or joining | 2 |
+| **3. Workspace** (being built) | The real name of the workspace, its categories, channels and conversations with their counts, current while others change them. Someone who is not in the workspace gets the way in: invite, request, or joining | 2 |
 | **4. Reading** | A channel with its messages, older ones on the way up, threads, who is typing, where the unread ones begin. Cached content at once and offline | 3 |
 | **5. Writing** | Send, answer, edit, delete, react, pin, mention. Drafts and unsent messages survive a crash. The question about unsent messages when quitting goes away | 4 |
 | **6. Finding** | Search over all that one may read, Jump to people and channels, links to messages | 4 |

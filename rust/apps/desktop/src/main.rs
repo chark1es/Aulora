@@ -8,6 +8,7 @@ mod sign_in;
 mod tray;
 mod trust;
 mod window;
+mod workspace;
 
 use async_channel::Sender;
 use aulora_preferences::{

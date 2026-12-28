@@ -182,8 +182,8 @@ impl People {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
                 monogram: monogram(account.name()),
-                for_you: 0,
-                unread: false,
+                for_you: account.waiting().for_you,
+                unread: account.waiting().activity,
                 live: true,
                 account: Some(profile::Account {
                     name: me
@@ -396,6 +396,11 @@ impl People {
 
     pub fn ask_sessions(&mut self, number: u64, cx: &mut Context<Self>) {
         self.run(|accounts, _| accounts.ask_sessions(number), cx);
+    }
+
+    /// Joins the workspace, with an invite or without one.
+    pub fn join(&mut self, number: u64, invite: Option<&str>, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.join(number, invite, now), cx);
     }
 
     pub fn end_session(&mut self, number: u64, session: Id, cx: &mut Context<Self>) {

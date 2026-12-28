@@ -138,3 +138,96 @@ pub fn page(id: impl Into<SharedString>, name: impl Into<SharedString>) -> State
 pub fn column() -> Div {
     col().w_full().max_w(s(96)).my_auto().flex_none().gap_4()
 }
+
+/// How a [`row`] looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    /// It is what is shown beside the list.
+    pub chosen: bool,
+    /// Something new is in it.
+    pub strong: bool,
+    /// How much of that is for the reader.
+    pub count: u32,
+}
+
+/// A list at the left of what it leads to.
+pub fn side_list(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let id = id.into();
+    col()
+        .id(id.clone())
+        .stable(id)
+        .role(Role::Navigation)
+        .aria_label(name)
+        .flex_none()
+        .h_full()
+        .w(d(t::DIRECTORY_WIDTH))
+        .overflow_y_scroll()
+        .p_2()
+        .bg(c(colors.surface_1))
+        .text_color(c(colors.rail_text))
+}
+
+/// The heading of a group that can be closed.
+pub fn fold(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    words: impl Into<SharedString>,
+    open: bool,
+) -> Stateful<Div> {
+    let words = words.into();
+    control(colors, id, words.clone())
+        .aria_expanded(open)
+        .w_full()
+        .justify_start()
+        .h(s(8))
+        .mt_3()
+        .gap_2()
+        .px_2()
+        .text_color(c(colors.text_muted))
+        .hover(|x| x.bg(c(colors.surface_3)))
+        .child(icon(colors, if open { "down" } else { "right" }).size(s(3)))
+        .child(
+            tiny(words)
+                .min_w_0()
+                .truncate()
+                .font_weight(weight(Weight::Semibold)),
+        )
+}
+
+/// One entry of a [`side_list`]. `spoken` is what screen readers say, with all that the
+/// marks at its end mean.
+pub fn row(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    words: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+    look: Row,
+) -> Stateful<Div> {
+    control(colors, id, spoken)
+        .aria_selected(look.chosen)
+        .w_full()
+        .justify_start()
+        .h(s(8))
+        .gap_2()
+        .px_2()
+        .font_weight(weight(Weight::Medium))
+        .hover(|x| x.bg(c(colors.surface_2)))
+        .when(look.strong || look.count > 0, |x| {
+            x.font_weight(weight(Weight::Bold))
+                .text_color(c(colors.text))
+        })
+        .when(look.chosen, |x| {
+            x.bg(c(colors.surface_3)).text_color(c(colors.text))
+        })
+        .child(label(words).flex_1().min_w_0().truncate())
+        .when(look.count > 0, |x| {
+            x.child(navigation::badge(colors, look.count))
+        })
+        .when(look.count == 0 && look.strong, |x| {
+            x.child(navigation::dot(colors))
+        })
+}

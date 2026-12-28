@@ -2,7 +2,7 @@
 //! menus and links from outside.
 use crate::{
     Event, account::AccountFeature, instance::Handed, motion, open, people::People, session,
-    sign_in::SignIn, tray, window::Windows,
+    sign_in::SignIn, tray, window::Windows, workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
@@ -429,6 +429,7 @@ impl Desktop {
             }
         };
         features::register(AccountFeature(people.clone()));
+        features::register(WorkspaceFeature(people.clone()));
         self.connect(people, cx);
     }
 
