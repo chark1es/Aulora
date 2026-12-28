@@ -646,6 +646,23 @@ name = "aulora-board"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-boards"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-bot"
 version = "0.1.0"
 dependencies = [
@@ -665,6 +682,13 @@ version = "0.1.0"
 [[package]]
 name = "aulora-chat"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-client-avatars"
+version = "0.1.0"
+dependencies = [
+ "unicode-normalization",
+]
 
 [[package]]
 name = "aulora-client-board"
@@ -726,6 +750,20 @@ dependencies = [
  "aulora-api",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aulora-client-notices"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -796,13 +834,18 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-emoji",
  "aulora-client-files",
+ "aulora-client-notices",
  "aulora-conversation",
+ "aulora-desktop-board",
  "aulora-desktop-notes",
  "aulora-drive-gpui",
  "aulora-feature",
+ "aulora-for-you",
  "aulora-local-files",
+ "aulora-player",
  "aulora-preferences",
  "aulora-prose",
+ "aulora-settings-desktop",
  "aulora-storage",
  "aulora-tokens",
  "aulora-ui-connections",
@@ -815,6 +858,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
@@ -822,6 +866,28 @@ dependencies = [
  "windows 0.62.2",
  "zbus 5.19.0",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-desktop-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-boards",
+ "aulora-client-board",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-prose",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
@@ -937,6 +1003,22 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-for-you"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-notices",
+ "aulora-feature",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
@@ -1133,6 +1215,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-player"
+version = "0.1.0"
+dependencies = [
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "libloading",
+ "objc2 0.6.5",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "aulora-preferences"
 version = "0.1.0"
 dependencies = [
@@ -1190,6 +1290,37 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+]
+
+[[package]]
+name = "aulora-settings"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-clean",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-settings-desktop"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-settings",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "qrcodegen",
+ "serde_json",
 ]
 
 [[package]]
@@ -5017,6 +5148,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-av-foundation"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "478ae33fcac9df0a18db8302387c666b8ef08a3e2d62b510ca4fc278a384b6c0"
+dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
+dependencies = [
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-core-audio-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c"
+dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
+]
+
+[[package]]
 name = "objc2-core-data"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5067,6 +5234,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-media"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05ec576860167a15dd9fce7fbee7512beb4e31f532159d3482d1f9c6caedf31d"
+dependencies = [
+ "bitflags",
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-video",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5083,6 +5266,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
 dependencies = [
  "bitflags",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -5864,6 +6048,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

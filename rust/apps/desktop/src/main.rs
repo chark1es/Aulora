@@ -1,4 +1,5 @@
-mod account;
+#[cfg(test)]
+mod board_tests;
 mod body;
 mod chat;
 mod desktop;
@@ -8,10 +9,13 @@ mod instance;
 mod motion;
 #[cfg(test)]
 mod notes;
+mod notices;
 mod people;
 #[cfg(test)]
 mod services;
 mod session;
+#[cfg(test)]
+mod settings_tests;
 mod sign_in;
 mod spare;
 mod tray;
@@ -56,6 +60,8 @@ pub enum Event {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Tray(tray::Choice),
     ReducedMotion(bool),
+    /// Someone clicked on a notice, by its ID.
+    Notice(String),
     /// The system wants the app to end, and something would be lost.
     Quit,
     /// Someone logs out, and the desktop waits for an answer.

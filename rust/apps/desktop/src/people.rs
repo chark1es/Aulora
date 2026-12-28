@@ -1,9 +1,13 @@
 //! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
 //! and does the work. This turns it into what the shell shows.
 mod features;
+mod plays;
 mod transfers;
 
-pub use self::transfers::{NO_DIALOG, Picture, Saving};
+pub use self::{
+    plays::Play,
+    transfers::{NO_DIALOG, Picture, Saving},
+};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
     Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
@@ -14,7 +18,7 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
-use aulora_client_chat::{Names, text::Unsendable};
+use aulora_client_chat::{Names, text::Unsendable, unread::Total};
 use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
@@ -97,6 +101,10 @@ pub struct People {
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
+    /// The folder for copies that a player reads.
+    copies: PathBuf,
+    /// What waits in each account, from whoever knows more than its lists do.
+    waiting: BTreeMap<u64, Total>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -125,6 +133,8 @@ struct Talking {
     loads: BTreeMap<u64, transfers::Sink>,
     /// What someone saves, or has saved, by its file.
     saving: BTreeMap<Id, Saving>,
+    /// Sound and video, and how many tabs have each open.
+    plays: BTreeMap<Id, (usize, Play)>,
 }
 
 /// How the index of the search is being filled.
@@ -190,6 +200,14 @@ impl People {
     pub fn start(folder: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
         let (sender, happened) = async_channel::unbounded();
         let device = device();
+        let copies = match &folder {
+            Some(folder) => folder.join("play"),
+            None => std::env::temp_dir(),
+        };
+        let left = copies.clone();
+        cx.background_executor()
+            .spawn(async move { aulora_player::clear(&left) })
+            .detach();
         // Fails only once the app is ending.
         let tell = move |it| drop(sender.try_send(it));
         let setup = Setup {
@@ -201,7 +219,12 @@ impl People {
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
-        Ok(Self::with_desk(Desk::new(setup, tell)?, happened, cx))
+        Ok(Self::with_desk(
+            Desk::new(setup, tell)?,
+            happened,
+            copies,
+            cx,
+        ))
     }
 
     /// A test plays the network, the key store and the server.
@@ -209,7 +232,7 @@ impl People {
     pub fn played(cx: &mut App) -> Entity<Self> {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
-        Self::with_desk(desk, happened, cx)
+        Self::with_desk(desk, happened, std::env::temp_dir(), cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -228,6 +251,7 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
+        copies: PathBuf,
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
@@ -241,11 +265,20 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
+            copies,
+            waiting: BTreeMap::new(),
             backs,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        // From the tray it still tells about new messages and calls.
+        people.update(cx, |people, _| {
+            people.desk.act(|accounts, _| {
+                accounts.keep_hearing(true);
+                vec![]
+            });
+        });
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok((number, backs)) = came.recv().await {
@@ -318,12 +351,13 @@ impl People {
             } else {
                 Presence::Offline
             };
+            let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
                 monogram: monogram(account.name()),
-                for_you: account.waiting().for_you,
-                unread: account.waiting().activity,
+                for_you: waiting.for_you,
+                unread: waiting.activity,
                 live: true,
                 account: Some(profile::Account {
                     name: me
@@ -337,6 +371,21 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What waits for the person in this account. The same numbers wherever they are shown.
+    pub fn waiting(&self, account: &Account) -> Total {
+        let waiting = self.waiting.get(&account.number).copied();
+        waiting.unwrap_or_else(|| account.waiting())
+    }
+
+    /// What waits for the person in this account, from now on instead of what its lists say:
+    /// with their levels and mutes, and also what isn't a message.
+    pub fn set_waiting(&mut self, number: u64, total: Total, cx: &mut Context<Self>) {
+        let is_here = self.accounts().account(number).is_some();
+        if is_here && self.waiting.insert(number, total) != Some(total) {
+            cx.notify();
+        }
     }
 
     fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
@@ -453,6 +502,7 @@ impl People {
                 large: BTreeMap::new(),
                 loads: BTreeMap::new(),
                 saving: BTreeMap::new(),
+                plays: BTreeMap::new(),
             };
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
@@ -741,6 +791,7 @@ impl People {
                 by_server,
             } => {
                 self.names.remove(number);
+                self.waiting.remove(number);
                 self.talking.remove(number);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
@@ -786,7 +837,7 @@ impl People {
     }
 
     /// On the page for signing in if that is open, and otherwise in a notice.
-    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let alone = self.accounts().all().is_empty();
         if !alone || !self.say_there(text) {
             self.said.push(text.to_owned());
@@ -879,18 +930,9 @@ impl People {
         self.run(|accounts, now| accounts.network(true, now), cx);
     }
 
-    pub fn ask_sessions(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.run(|accounts, _| accounts.ask_sessions(number), cx);
-    }
-
     /// Joins the workspace, with an invite or without one.
     pub fn join(&mut self, number: u64, invite: Option<&str>, cx: &mut Context<Self>) {
         self.run(|accounts, now| accounts.join(number, invite, now), cx);
-    }
-
-    pub fn end_session(&mut self, number: u64, session: Id, cx: &mut Context<Self>) {
-        let end = |accounts: &mut Accounts, now| accounts.end_session(number, session, now);
-        self.run(end, cx);
     }
 
     /// Ask first if anything there isn't saved or sent.
