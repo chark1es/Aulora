@@ -263,6 +263,9 @@ pub struct Shell {
     arrow_pane: bool,
     /// The next frame moves focus to the active tab, whose place was taken.
     refocus: bool,
+    /// Another server took the place of one that has gone, which the window's
+    /// title and focus don't know yet.
+    arrived: bool,
     /// The key is being held down, so this is a repeat of it.
     held: bool,
     /// The system draws the window's buttons, as macOS does.
@@ -403,6 +406,7 @@ impl Shell {
             asking: false,
             arrow_pane: false,
             refocus: false,
+            arrived: false,
             held: false,
             system_buttons: false,
             openers: Self::menu_handles(cx),

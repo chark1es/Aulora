@@ -381,7 +381,14 @@ impl Shell {
                     .children(self.window_buttons(w, cx)),
             )
     }
-    fn server_tile(&self, i: usize, server: &profile::Server, cx: &Context<Self>) -> Control {
+    /// `i` is its slot, and `place` where it stands.
+    fn server_tile(
+        &self,
+        i: usize,
+        place: usize,
+        server: &profile::Server,
+        cx: &Context<Self>,
+    ) -> Control {
         let colors = self.colors();
         // 01g: a 40px button around a 36px monogram.
         let tile = row()
@@ -410,10 +417,10 @@ impl Shell {
             .relative()
             .role(Role::Tab)
             .aria_selected(i == self.server)
-            .aria_position_in_set(i + 1)
+            .aria_position_in_set(place + 1)
             .aria_size_of_set(self.profile.read(cx).servers.len())
             .track_focus(&self.server_tiles[i])
-            .debug_selector(|| format!("server.{i}"))
+            .debug_selector(|| format!("server.{place}"))
             .size(s(10))
             .rounded(s(2))
             .child(tile)
@@ -424,8 +431,9 @@ impl Shell {
     /// for fewer.
     pub(super) fn servers(&self, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let count = self.profile.read(cx).servers.len();
-        let tiles = self.server_tiles.iter().take(count);
+        let servers = self.profile.read(cx).shown().enumerate();
+        let servers: Vec<_> = servers.collect();
+        let tiles = servers.iter().map(|(_, (i, _))| &self.server_tiles[*i]);
         let tiles = tiles.chain([&self.join_server]);
         self.server_column.reveal(tiles, room_below_title(w), w);
         tab_group("servers", "Servers")
@@ -442,12 +450,9 @@ impl Shell {
             .border_r_1()
             .border_color(c(colors.border))
             .children(
-                self.profile
-                    .read(cx)
-                    .servers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, server)| self.server_tile(i, server, cx)),
+                servers
+                    .into_iter()
+                    .map(|(place, (i, server))| self.server_tile(i, place, server, cx)),
             )
             .child(
                 control(colors, "Join or create a server", "Join or create a server")

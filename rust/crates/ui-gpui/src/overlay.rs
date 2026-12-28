@@ -334,9 +334,7 @@ impl Shell {
             Menu::Servers => self
                 .profile
                 .read(cx)
-                .servers
-                .iter()
-                .enumerate()
+                .shown()
                 .map(|(i, server)| Item::new(server.name.clone(), Server(i)))
                 .chain([
                     Item::new("Join or create a server", Fixture),
@@ -437,9 +435,7 @@ impl Shell {
             items.extend(
                 self.profile
                     .read(cx)
-                    .servers
-                    .iter()
-                    .enumerate()
+                    .shown()
                     .filter(|(i, _)| *i != self.server)
                     .map(|(i, server)| Item::new(server.name.clone(), Action::Server(i))),
             );
@@ -528,7 +524,7 @@ impl Shell {
         let count = items.len();
         let selected = match menu {
             Menu::Account => 1,
-            Menu::Servers => self.server,
+            Menu::Servers => self.server_place(cx),
             Menu::Tabs(p) => {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()

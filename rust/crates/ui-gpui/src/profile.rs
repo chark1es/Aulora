@@ -70,7 +70,12 @@ pub struct Badge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub account: Account,
+    /// In the order that the column shows them in.
     pub servers: Vec<Server>,
+    /// The ID that each slot belongs to. Windows keep tabs, drafts and closed
+    /// tabs by slot, so a server keeps its own wherever it stands. No slot is
+    /// ever given to another server.
+    slots: Vec<SharedString>,
     /// By the feature's ID.
     pub badges: HashMap<SharedString, Badge>,
 }
@@ -82,9 +87,6 @@ pub enum BadProfile {
     NoServer,
     /// Missing, repeated or not usable in a link.
     ServerId,
-    /// Tabs, drafts and closed tabs are kept by position, so servers can only
-    /// be added at the end. Signing out of one needs a new shell.
-    Order,
 }
 
 impl Default for Profile {
@@ -105,12 +107,14 @@ impl Default for Profile {
             let label = label.into();
             (id.into(), Badge { count, label })
         };
+        let servers: Vec<_> = servers.collect();
         Self {
+            slots: servers.iter().map(|server| server.id.clone()).collect(),
             account: Account {
                 name: "Eli Rowan".into(),
                 presence: Presence::Online,
             },
-            servers: servers.collect(),
+            servers,
             badges: HashMap::from([
                 badge("chat", 4, "Chat and Calls, 4 for you, more unread"),
                 badge("github", 2, "GitHub, 2 review requests"),
@@ -121,6 +125,23 @@ impl Default for Profile {
 }
 
 impl Profile {
+    /// Where everything of this server is kept, for as long as the app runs.
+    /// `None` if the account isn't signed in to it.
+    pub(super) fn slot(&self, id: &str) -> Option<usize> {
+        let slot = self.slots.iter().position(|known| **known == *id)?;
+        self.at(slot).map(|_| slot)
+    }
+    /// The server of a slot, unless someone has signed out of it.
+    pub(super) fn at(&self, slot: usize) -> Option<&Server> {
+        let id = self.slots.get(slot)?;
+        self.servers.iter().find(|server| server.id == *id)
+    }
+    /// The slots of the servers in the order that they are shown in.
+    pub(super) fn shown(&self) -> impl Iterator<Item = (usize, &Server)> {
+        let servers = self.servers.iter();
+        servers.filter_map(|server| Some((self.slot(&server.id)?, server)))
+    }
+
     fn check(&self) -> Result<(), BadProfile> {
         if self.servers.is_empty() {
             return Err(BadProfile::NoServer);
@@ -137,30 +158,43 @@ impl Profile {
 
 impl Shell {
     pub(super) fn server_info<'a>(&self, cx: &'a App) -> &'a Server {
-        &self.profile.read(cx).servers[self.server]
+        let profile = self.profile.read(cx);
+        // A profile always has a server. Another window can have signed out of
+        // this one a moment ago.
+        profile.at(self.server).unwrap_or(&profile.servers[0])
+    }
+
+    /// Where the shown server stands among the others.
+    pub(super) fn server_place(&self, cx: &App) -> usize {
+        let mut shown = self.profile.read(cx).shown();
+        shown
+            .position(|(slot, _)| slot == self.server)
+            .unwrap_or_default()
     }
 
     pub(super) fn server_index(&self, id: &str, cx: &App) -> Option<usize> {
-        let servers = &self.profile.read(cx).servers;
-        servers.iter().position(|server| &*server.id == id)
+        self.profile.read(cx).slot(id)
     }
 
     /// Shows new data in every window that shares the profile. Tabs and focus
-    /// stay as they are.
+    /// stay as they are, in whichever order the servers come. Whatever belongs to
+    /// a server that is no longer there goes at once, also what isn't saved. If
+    /// someone signs out, ask about [`Self::unsaved_on`] first.
     pub fn set_profile(
         &mut self,
-        profile: Profile,
+        mut profile: Profile,
         cx: &mut Context<Self>,
     ) -> Result<(), BadProfile> {
         profile.check()?;
-        let old = &self.profile.read(cx).servers;
-        let kept = old.len() <= profile.servers.len()
-            && old.iter().zip(&profile.servers).all(|(a, b)| a.id == b.id);
-        if !kept {
-            return Err(BadProfile::Order);
+        let mut slots = self.profile.read(cx).slots.clone();
+        for server in &profile.servers {
+            if !slots.contains(&server.id) {
+                slots.push(server.id.clone());
+            }
         }
         // Before any window draws the new servers.
-        self.fit_servers(profile.servers.len(), cx);
+        self.fit_servers(slots.len(), cx);
+        profile.slots = slots;
         self.profile.update(cx, |shown, cx| {
             *shown = profile;
             cx.notify();
@@ -170,8 +204,9 @@ impl Shell {
 
     /// Fits this window to the servers of the shared profile.
     pub(super) fn follow_profile(&mut self, cx: &mut Context<Self>) {
-        let count = self.profile.read(cx).servers.len();
+        let count = self.profile.read(cx).slots.len();
         self.fit_servers(count, cx);
+        self.leave_servers(count, cx);
         self.leave_samples(cx);
         // A server that went live has other things to find.
         self.lookup.dirty = true;
@@ -193,6 +228,64 @@ impl Shell {
         }
     }
 
+    /// Whether a window loses work if someone signs out of this server.
+    pub fn unsaved_on(&self, id: &str, cx: &App) -> bool {
+        let Some(slot) = self.server_index(id, cx) else {
+            return false;
+        };
+        let mut tabs = self.open_tabs().into_iter();
+        let mut drafts = self.views.drafts.iter();
+        tabs.any(|(server, tab)| server == slot && self.unsaved_in(tab, cx))
+            || drafts.any(|((server, _), text)| *server == slot && !text.trim().is_empty())
+    }
+
+    /// Forgets the servers that are no longer in the profile, and shows another
+    /// one if this window was on one of them.
+    fn leave_servers(&mut self, count: usize, cx: &mut Context<Self>) {
+        let profile = self.profile.read(cx);
+        let gone: Vec<_> = (0..count).filter(|it| profile.at(*it).is_none()).collect();
+        let next = profile.shown().next().map(|(slot, _)| slot);
+        if gone.contains(&self.server)
+            && let Some(next) = next
+        {
+            // A menu or a question can be about what goes now.
+            self.popup = None;
+            self.show_server(next, cx);
+            self.arrived = true;
+        }
+        for slot in gone {
+            self.forget_server(slot, cx);
+        }
+    }
+
+    fn forget_server(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if let Some(session) = self.sessions.remove(&slot) {
+            let leaves = session.workspace.root().leaves();
+            let tabs: Vec<_> = leaves.iter().flat_map(|it| it.tabs()).copied().collect();
+            for tab in tabs {
+                self.views.history.remove(&tab);
+                self.forget_tab(tab);
+            }
+        }
+        self.views.closed[slot].clear();
+        self.design_tail[slot].clear();
+        let gone = |(server, _): &drafts::DraftKey| *server == slot;
+        self.views.drafts.retain(|key, _| !gone(key));
+        self.views.replies.retain(|key, _| !gone(key));
+        self.views.edits.retain(|(_, key), _| !gone(key));
+        self.views.local_history.retain(|key, _| !gone(key));
+        if let Some(shared) = self.shared_chat.clone() {
+            shared.update(cx, |shared, _| shared.forget(gone));
+        }
+        // All windows share these, and each of them comes here.
+        self.boards
+            .update(cx, |all, _| all[slot] = Default::default());
+        self.notes
+            .update(cx, |all, _| all[slot] = Default::default());
+        let schedules = &self.schedules;
+        schedules.update(cx, |all, _| all[slot] = Default::default());
+    }
+
     /// What was written in a sample conversation goes with it, or quitting would
     /// ask about messages that nobody can find or send.
     fn leave_sample_drafts(&mut self, live: &[usize], cx: &mut Context<Self>) {
@@ -210,8 +303,9 @@ impl Shell {
     /// Closes the sample tabs of servers that have gone live. What they show
     /// doesn't exist there.
     pub(super) fn leave_samples(&mut self, cx: &mut Context<Self>) {
-        let servers = &self.profile.read(cx).servers;
-        let live: Vec<_> = (0..servers.len()).filter(|i| servers[*i].live).collect();
+        let servers = self.profile.read(cx).shown();
+        let live = servers.filter(|(_, server)| server.live);
+        let live: Vec<_> = live.map(|(slot, _)| slot).collect();
         self.leave_sample_drafts(&live, cx);
         let shown = self.server;
         for server in live {

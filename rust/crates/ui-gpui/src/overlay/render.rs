@@ -146,7 +146,10 @@ impl Shell {
         let row = row()
             .id(("menu-item", i))
             .aria_label(match action {
-                Action::Server(i) => self.profile.read(cx).servers[i].label(),
+                Action::Server(i) => {
+                    let server = self.profile.read(cx).at(i);
+                    server.map_or(id, |server| server.label())
+                }
                 _ => id,
             })
             .flex_none()
@@ -209,7 +212,7 @@ impl Shell {
         let colors = self.colors();
         let id = item.label;
         let server = match item.action {
-            Action::Server(i) => self.profile.read(cx).servers.get(i),
+            Action::Server(i) => self.profile.read(cx).at(i),
             _ => None,
         };
         row.when(&*id == "Set a status message", |x| {

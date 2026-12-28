@@ -91,10 +91,11 @@ impl Shell {
             return true;
         }
         if let Some(n) = number("server-") {
-            if n > self.profile.read(cx).servers.len() {
+            let nth = self.profile.read(cx).shown().nth(n - 1);
+            let Some((slot, _)) = nth else {
                 return false;
-            }
-            self.switch_server(n - 1, w, cx);
+            };
+            self.switch_server(slot, w, cx);
             return true;
         }
         match id {

@@ -291,13 +291,14 @@ impl Shell {
     }
 
     fn layout(&self, reader: Reader, cx: &App) -> Option<String> {
-        let servers = &self.profile.read(cx).servers;
+        let profile = self.profile.read(cx);
+        let id = |slot: usize| profile.at(slot).map(|server| server.id.clone());
         let kept = match reader {
             Reader::Restart(_) => self.kept_tabs(),
             Reader::Window => None,
         };
         let keep = |tab: Tab| kept.as_ref().is_none_or(|kept| kept.contains(&tab));
-        let mut out = format!("v1 {} {}", servers[self.server].id, self.server_list);
+        let mut out = format!("v1 {} {}", id(self.server)?, self.server_list);
         let mut trees = self.trees();
         if reader != Reader::Window && trees.len() > MAX_SERVERS {
             // The one on screen, and those with something open.
@@ -310,7 +311,7 @@ impl Shell {
             if !empty && !leaves.all(|leaf| keep(leaf.active())) {
                 continue;
             }
-            write!(out, "\n{} {ratio} ", servers[server].id).ok()?;
+            write!(out, "\n{} {ratio} ", id(server)?).ok()?;
             if empty {
                 out.push('-');
             } else {

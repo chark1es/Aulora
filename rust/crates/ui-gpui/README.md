@@ -86,7 +86,10 @@ a time:
 
 - **[`profile`](src/profile.rs)** holds what the frame shows: the account, its
   servers and their badges. A client calls `Shell::set_profile`, and every window
-  follows. A server marked `live` never shows a sample screen. A feature that
+  follows. Servers can come, go and change places: everything is kept by ID, and
+  what belongs to a server that goes is forgotten at once. Ask about
+  `Shell::unsaved_on` before someone signs out. A server marked `live` never shows
+  a sample screen. A feature that
   isn't registered says there that it isn't available yet.
 - **A registered feature** brings its own data for its screens.
 

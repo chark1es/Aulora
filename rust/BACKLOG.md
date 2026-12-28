@@ -23,8 +23,6 @@ The measurements above still decide whether it is enough.
   Settings only lists them. Matching physical keys (I-15) needs scancodes that
   GPUI 0.3 doesn't pass on. So on Linux, Shift with a digit reaches a server only
   on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
-- **Servers** can only be added to the end of a running shell's profile. Removing
-  or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
 - **Logging out on Linux** ends Aulora without that question. Asking needs the

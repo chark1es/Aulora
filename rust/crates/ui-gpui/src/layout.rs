@@ -311,6 +311,14 @@ impl Shell {
     /// Per-frame work before the views render. Returns the live diagnostic
     /// marker, if any.
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        if std::mem::take(&mut self.arrived) {
+            self.update_conversation(w);
+            let shell = cx.weak_entity();
+            // It changes the search field, which is drawn in this frame too.
+            w.defer(cx, move |w, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.focus_server(w, cx));
+            });
+        }
         if std::mem::take(&mut self.refocus) {
             w.focus(&self.target(self.workspace.current().active(), cx), cx);
         }

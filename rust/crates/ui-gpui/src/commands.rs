@@ -426,11 +426,19 @@ impl Shell {
             cx,
         )
     }
+    /// `index` is the server's slot. See [`profile::Profile`].
     pub(super) fn switch_server(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.server == index {
+        // A menu can still offer one that has just gone.
+        if self.server == index || self.profile.read(cx).at(index).is_none() {
             return;
         }
         self.remember(w, cx);
+        self.show_server(index, cx);
+        self.update_conversation(w);
+        self.focus_server(w, cx)
+    }
+    /// The part that needs no window.
+    pub(super) fn show_server(&mut self, index: usize, cx: &mut Context<Self>) {
         // First, because a new tab belongs to the server that is shown.
         let from = std::mem::replace(&mut self.server, index);
         let next = self.sessions.remove(&index).unwrap_or_else(|| {
@@ -454,9 +462,7 @@ impl Shell {
         self.lookup = lookup::Search::default();
         self.saved_ratio = next.ratio;
         self.detached = next.empty;
-        self.update_conversation(w);
         self.directory_overlay = None;
-        self.focus_server(w, cx)
     }
     pub(super) fn focus_server(&self, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.server_info(cx).name.clone();

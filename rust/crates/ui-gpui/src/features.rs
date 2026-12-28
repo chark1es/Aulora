@@ -109,8 +109,7 @@ impl Host {
     /// The ID of the server this tab belongs to. It never changes.
     pub fn server(&self, cx: &App) -> Option<SharedString> {
         self.read(cx, |shell| {
-            let servers = &shell.profile.read(cx).servers;
-            Some(servers.get(self.server)?.id.clone())
+            Some(shell.profile.read(cx).at(self.server)?.id.clone())
         })?
     }
 
