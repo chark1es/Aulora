@@ -54,7 +54,7 @@ let mut connection = Connection::new(|| 0.5);
 
 app.run(connection.start());
 app.run(connection.probed(Some(true), 0));
-app.run(connection.subscribe("channel:general"));
+app.run(connection.subscribe("channel:general", None));
 app.run(connection.received(
     Server::Welcome { epoch: 1_800_000_000_000, user: id("mira"), session: id("laptop") },
     40,

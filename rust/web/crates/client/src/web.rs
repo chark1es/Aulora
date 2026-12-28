@@ -286,7 +286,7 @@ impl Live {
             .entry(stream.into())
             .or_default()
             .push((id, Rc::new(listener)));
-        self.act(|c, _| c.subscribe(stream));
+        self.act(|c, _| c.subscribe(stream, None));
         Subscription {
             live: Rc::downgrade(&self.0),
             stream: stream.into(),
@@ -416,7 +416,7 @@ impl Live {
         match &news {
             News::Done { op, output } => self.answer(op, Ok(output.clone())),
             News::Failed { op, error } => self.answer(op, Err(error.clone())),
-            News::Snapshot { stream, data } => {
+            News::Snapshot { stream, data, .. } => {
                 self.update(stream, &Update::Snapshot(data.clone()));
             }
             News::Event {
@@ -436,6 +436,8 @@ impl Live {
             News::Closed { stream, error } => {
                 self.update(stream, &Update::Closed(error.clone()));
             }
+            // An operation from the outbox, which watches for its answers.
+            News::Absent { .. } => {}
             News::Link(_) | News::Welcome { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();

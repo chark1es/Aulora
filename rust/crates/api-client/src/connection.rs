@@ -37,9 +37,10 @@ pub enum News {
         epoch: i64,
         user: Id,
     },
-    /// Replaces everything held for the stream.
+    /// Replaces everything held for the stream, up to and with event `head`.
     Snapshot {
         stream: String,
+        head: i64,
         data: Value,
     },
     Event {
@@ -71,6 +72,11 @@ pub enum News {
     Failed {
         op: Id,
         error: Failure,
+    },
+    /// The answer to [`Connection::check`]: nothing was committed under this
+    /// ID, and nothing older can be any more.
+    Absent {
+        op: Id,
     },
 }
 
@@ -118,6 +124,11 @@ pub struct Connection {
     retry: Option<u64>,
     streams: BTreeMap<String, Stream>,
     pending: Vec<Pending>,
+    /// How many answers are due on this socket for operations that are kept
+    /// elsewhere. Each frame gets one.
+    relayed: BTreeMap<Id, u32>,
+    /// The server's time less ours.
+    ahead: Option<i64>,
     /// 0 to 1, for jitter.
     random: fn() -> f64,
 }
@@ -136,12 +147,20 @@ impl Connection {
             retry: None,
             streams: BTreeMap::new(),
             pending: vec![],
+            relayed: BTreeMap::new(),
+            ahead: None,
             random,
         }
     }
 
     pub fn link(&self) -> Link {
         self.link
+    }
+
+    /// The server's time in Unix milliseconds, as of the last `Welcome`. Use it
+    /// for what the server dates, such as the end of a typing notice.
+    pub fn server_time(&self, now: u64) -> Option<i64> {
+        self.ahead.map(|ahead| now as i64 + ahead)
     }
 
     fn become_link(&mut self, link: Link, out: &mut Effects) {
@@ -217,6 +236,7 @@ impl Connection {
     fn sign_out(&mut self) -> Effects {
         // Another account may sign in next. Nothing of this one goes with it.
         self.streams.clear();
+        self.relayed.clear();
         self.retry = None;
         self.asked = None;
         let mut out = vec![Effect::Close];
@@ -244,6 +264,7 @@ impl Connection {
             Link::Offline | Link::SignedOut => return out,
         };
         self.asked = None;
+        self.relayed.clear();
         self.become_link(Link::Offline, &mut out);
         self.back_off(now, &mut out);
         if refused {
@@ -316,17 +337,25 @@ impl Connection {
         self.asked = Some(now);
     }
 
-    /// Asks for a new snapshot too when the stream is already open, for a
-    /// view that joins later.
-    pub fn subscribe(&mut self, stream: &str) -> Effects {
+    /// Follows a stream from the last event that the caller holds. Without one,
+    /// it asks for a new snapshot, also when the stream is already open, for a
+    /// view that joins later. Whoever follows the same stream hears everything
+    /// that is sent again, so skip events that you have.
+    pub fn subscribe(&mut self, stream: &str, from: Option<i64>) -> Effects {
         if self.link == Link::SignedOut {
             return vec![];
         }
+        let open = self.streams.contains_key(stream);
         let held = self.streams.entry(stream.into()).or_default();
-        held.cursor = None;
+        let covered = |from: i64| held.cursor.is_none_or(|at| at <= from);
+        if open && from.is_some_and(covered) {
+            // Everything after it is on its way already.
+            return vec![];
+        }
+        held.cursor = from;
         held.after = None;
         if self.link == Link::Online {
-            vec![subscribe(stream, None)]
+            vec![subscribe(stream, from)]
         } else {
             vec![]
         }
@@ -355,9 +384,46 @@ impl Connection {
         })]
     }
 
+    /// Sends an operation that is kept elsewhere, such as in the outbox, just
+    /// as it is and once. Does nothing unless online. The answer is told as
+    /// `Done` or `Failed`, whatever the reason. If the connection ends first,
+    /// nothing is told, and whoever keeps the operation sends it again.
+    pub fn transmit(&mut self, call: Call, now: u64) -> Effects {
+        self.relay(call.op.clone(), Client::Command(call), now)
+    }
+
+    /// Asks what became of an operation, under the same rules as
+    /// [`Connection::transmit`]. The answer can also be `Absent`.
+    pub fn check(&mut self, call: Call, now: u64) -> Effects {
+        self.relay(call.op.clone(), Client::Check(call), now)
+    }
+
+    fn relay(&mut self, op: Id, frame: Client, now: u64) -> Effects {
+        if self.link != Link::Online {
+            return vec![];
+        }
+        *self.relayed.entry(op).or_default() += 1;
+        self.asked.get_or_insert(now);
+        let mut out = vec![Effect::Send(frame)];
+        self.schedule(now, &mut out);
+        out
+    }
+
+    /// Whether this answers something that [`Connection::relay`] sent.
+    fn relayed(&mut self, op: &Id) -> bool {
+        let Some(due) = self.relayed.get_mut(op) else {
+            return false;
+        };
+        *due -= 1;
+        if *due == 0 {
+            self.relayed.remove(op);
+        }
+        true
+    }
+
     /// Sends an operation, now or once online, until it has an answer. It
-    /// lives as long as the page. What must survive a reload goes through the
-    /// outbox first.
+    /// lives as long as this connection. What must survive a restart goes
+    /// through the outbox first, and then to [`Connection::transmit`].
     pub fn command(&mut self, op: Id, name: &str, args: Value, now: u64) -> Effects {
         if self.link == Link::SignedOut {
             return vec![Effect::Tell(News::Failed {
@@ -432,6 +498,7 @@ impl Connection {
         match frame {
             Server::Welcome { epoch, user, .. } => {
                 self.epoch = epoch;
+                self.ahead = Some(epoch - now as i64);
                 self.welcomed = now;
                 self.asked = None;
                 self.become_link(Link::Online, &mut out);
@@ -449,7 +516,7 @@ impl Connection {
             Server::Snapshot { stream, head, data } => {
                 if let Some(held) = self.streams.get_mut(&stream) {
                     held.cursor = Some(head);
-                    out.push(Effect::Tell(News::Snapshot { stream, data }));
+                    out.push(Effect::Tell(News::Snapshot { stream, head, data }));
                 }
             }
             Server::Event {
@@ -500,14 +567,19 @@ impl Connection {
                 }
             }
             Server::Done { op, output } => {
-                if self.settle(&op) {
+                if self.relayed(&op) || self.settle(&op) {
                     out.push(Effect::Tell(News::Done { op, output }));
                 }
             }
             Server::Failed { op, error } => self.failed(op, error, now, &mut out),
             // Hearing it was the point.
             Server::Pong => {}
-            Server::Absent { .. } | Server::Invalid => {}
+            Server::Absent { op } => {
+                if self.relayed(&op) {
+                    out.push(Effect::Tell(News::Absent { op }));
+                }
+            }
+            Server::Invalid => {}
             Server::SignInRequired => return self.sign_out(),
         }
         self.schedule(now, &mut out);
@@ -515,6 +587,10 @@ impl Connection {
     }
 
     fn failed(&mut self, op: Id, error: Failure, now: u64, out: &mut Effects) {
+        if self.relayed(&op) {
+            out.push(Effect::Tell(News::Failed { op, error }));
+            return;
+        }
         let again = matches!(error.code, Code::Unavailable | Code::RateLimited);
         if let Some(p) = self.pending.iter_mut().find(|p| p.call.op == op)
             && again
@@ -644,7 +720,7 @@ mod tests {
     #[test]
     fn resumes_each_stream_from_its_last_event() {
         let mut c = online();
-        assert_eq!(sent(&c.subscribe("chat:a")).len(), 1);
+        assert_eq!(sent(&c.subscribe("chat:a", None)).len(), 1);
         c.received(snapshot(4), 1);
         c.received(event(5), 2);
         c.closed(3);
@@ -659,7 +735,7 @@ mod tests {
     #[test]
     fn repeats_are_dropped_and_gaps_are_asked_for() {
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.received(snapshot(4), 1);
         assert!(told(&c.received(event(4), 2)).is_empty());
         assert_eq!(told(&c.received(event(5), 2)).len(), 1);
@@ -676,13 +752,13 @@ mod tests {
     #[test]
     fn a_second_view_gets_a_snapshot_of_its_own() {
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.received(snapshot(4), 1);
         let fresh = Client::Subscribe {
             stream: "chat:a".into(),
             cursor: None,
         };
-        assert_eq!(sent(&c.subscribe("chat:a")), [fresh]);
+        assert_eq!(sent(&c.subscribe("chat:a", None)), [fresh]);
         // Sent before the server read the new request.
         assert!(told(&c.received(event(5), 2)).is_empty());
         assert_eq!(told(&c.received(snapshot(5), 3)).len(), 1);
@@ -692,7 +768,7 @@ mod tests {
     #[test]
     fn a_closed_stream_is_not_resumed() {
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.received(snapshot(4), 1);
         let closed = Server::Closed {
             stream: "chat:a".into(),
@@ -723,7 +799,7 @@ mod tests {
             cursor: 4,
         };
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.received(snapshot(4), 0);
         // Nobody hears of it, because it says nothing about access.
         let out = c.received(closed(Code::Unavailable, None), 0);
@@ -788,6 +864,90 @@ mod tests {
             _ => None,
         });
         assert_eq!(failed, Some(Code::Expired));
+    }
+
+    #[test]
+    fn a_stored_operation_goes_out_as_it_is_and_only_once() {
+        let call = |op: &str| Call {
+            op: id(op),
+            epoch: 7,
+            name: "chat.send".into(),
+            args: json!({"body": "hi"}),
+        };
+        let done = |op: &str| Server::Done {
+            op: id(op),
+            output: json!(9),
+        };
+        let mut c = Connection::new(|| 0.);
+        c.start();
+        assert!(c.transmit(call("op-1"), 0).is_empty());
+        let mut c = online();
+        let out = c.transmit(call("op-1"), 0);
+        assert_eq!(sent(&out), [Client::Command(call("op-1"))]);
+        // A dead socket is noticed as for every other operation.
+        assert_eq!(wake(&out), ANSWER);
+        // Whoever keeps it decides about another try.
+        let busy = Server::Failed {
+            op: id("op-1"),
+            error: failure(Code::Unavailable, ""),
+        };
+        assert!(matches!(
+            told(&c.received(busy, 1))[..],
+            [News::Failed { .. }]
+        ));
+        assert!(commands(&c.tick(5000)).is_empty());
+
+        assert_eq!(
+            sent(&c.check(call("op-1"), 5000)),
+            [Client::Check(call("op-1"))]
+        );
+        c.transmit(call("op-1"), 5000);
+        // Each of the two has an answer of its own, and there is no third.
+        let absent = Server::Absent { op: id("op-1") };
+        let news = News::Absent { op: id("op-1") };
+        assert_eq!(told(&c.received(absent.clone(), 5001)), [news]);
+        assert_eq!(told(&c.received(done("op-1"), 5002)).len(), 1);
+        assert!(told(&c.received(done("op-1"), 5003)).is_empty());
+        assert!(told(&c.received(absent, 5003)).is_empty());
+
+        // A new connection neither repeats it nor expects its answer.
+        c.transmit(call("op-2"), 6000);
+        c.closed(6001);
+        c.nudge(6002);
+        assert!(commands(&c.received(welcome(2000), 6003)).is_empty());
+        assert!(told(&c.received(done("op-2"), 6004)).is_empty());
+    }
+
+    #[test]
+    fn a_stored_stream_goes_on_from_its_last_event() {
+        let from = |cursor| Client::Subscribe {
+            stream: "chat:a".into(),
+            cursor,
+        };
+        let mut c = online();
+        assert_eq!(sent(&c.subscribe("chat:a", Some(4))), [from(Some(4))]);
+        assert_eq!(told(&c.received(event(5), 1)).len(), 1);
+        assert_eq!(told(&c.received(event(6), 1)).len(), 1);
+        // The second one has as much, or less.
+        assert!(c.subscribe("chat:a", Some(6)).is_empty());
+        assert_eq!(sent(&c.subscribe("chat:a", Some(5))), [from(Some(5))]);
+        assert_eq!(told(&c.received(event(6), 2)).len(), 1);
+        // The snapshot that is on its way will do for a later one.
+        assert_eq!(sent(&c.subscribe("chat:a", None)), [from(None)]);
+        assert!(c.subscribe("chat:a", Some(2)).is_empty());
+        let news = told(&c.received(snapshot(8), 3));
+        assert!(matches!(news[..], [News::Snapshot { head: 8, .. }]));
+    }
+
+    #[test]
+    fn the_servers_time_goes_on_between_connections() {
+        let mut c = Connection::new(|| 0.);
+        assert_eq!(c.server_time(5), None);
+        c.signed_in(100);
+        c.received(welcome(1_800_000_000_000), 100);
+        assert_eq!(c.server_time(350), Some(1_800_000_000_250));
+        c.closed(400);
+        assert_eq!(c.server_time(500), Some(1_800_000_000_400));
     }
 
     #[test]
@@ -917,7 +1077,7 @@ mod tests {
     #[test]
     fn any_frame_proves_that_the_connection_works() {
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.received(snapshot(4), 0);
         c.command(id("op-1"), "a.b", json!({}), 1000);
         c.received(event(5), 2000);
@@ -949,7 +1109,7 @@ mod tests {
     #[test]
     fn signing_out_forgets_the_account() {
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.command(id("op-1"), "a.b", json!({}), 0);
         let out = c.received(Server::SignInRequired, 1);
         assert_eq!(out[0], Effect::Close);
@@ -961,7 +1121,7 @@ mod tests {
     #[test]
     fn a_late_frame_after_the_end_changes_nothing() {
         let mut c = online();
-        c.subscribe("chat:a");
+        c.subscribe("chat:a", None);
         c.closed(1);
         assert!(c.received(snapshot(9), 2).is_empty());
         assert!(c.signal("chat:a", "typing", json!({})).is_empty());
