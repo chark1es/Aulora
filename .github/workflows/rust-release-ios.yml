@@ -1,14 +1,10 @@
 name: Rust release part (iOS)
 
-# The place for the signed IPA. Its worker replaces the
-# job below, and then sets "ready" in rust/deploy/release/parts.json. Until then the
-# release leaves it out.
+# The .ipa that replaces 1.x. docs/rust-redesign/phone-packages.md explains it.
 #
-# What it has to do:
-#   - upload one artifact `part-ios` with exactly the files that parts.json names,
-#   - sign with the identities of 1.x, so that apps can update in place, in an
-#     environment that holds those secrets,
-#   - publish nothing. Stores and feeds follow after the release.
+# A pull request builds the same package without signing it. The owner's identity is only
+# used if rust-release.yml calls this for `main` or for a tag of a release. Then the job runs
+# in the environment `release-signing`, which holds it. Nothing is published here.
 on:
   workflow_call:
     inputs:
@@ -16,17 +12,121 @@ on:
         description: Such as 2.0.0, without a v
         type: string
         required: true
+  pull_request:
+    paths:
+      - "rust/apps/mobile-ios/*"
+      - "rust/apps/mobile-ios/ios/**"
+      - "rust/apps/mobile-ios/device/leftovers.sh"
+      - "rust/deploy/release/sizes.py"
+      - ".github/workflows/rust-release-ios.yml"
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The store takes only what a current SDK built.
+  DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: macos-15
+    timeout-minutes: 60
+    # No name means no environment, and then there are no secrets.
+    environment: ${{ inputs.version != '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/aulora-')) && 'release-signing' || '' }}
+    env:
+      RELEASE_VERSION: ${{ inputs.version || '2.0.0-test' }}
+      SIGNED: ${{ inputs.version != '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/aulora-')) }}
+      # The one switch for calls in both phones' packages. The owner sets it.
+      CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
     steps:
-      - env:
-          VERSION: ${{ inputs.version }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Calls aren't in this package yet
+        if: env.CALLS == 'true'
         run: |
-          echo "::error::Nobody has written the iOS part of $VERSION yet, so parts.json must not call it ready"
+          echo "::error::AULORA_RELEASE_CALLS is on, and package.sh can't build calls yet"
           exit 1
+      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios
+      # Not for a release, because another run could have put something into it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: env.SIGNED != 'true'
+        with:
+          workspaces: rust
+          key: ios-ship
+      - name: Build, without any key
+        run: |
+          # 1.x counts its runs from 1, so everything of 2.x is above it.
+          export BUILD_NUMBER=$((1000000 + GITHUB_RUN_NUMBER))
+          rust/apps/mobile-ios/package.sh "$RUNNER_TEMP/app"
+      - uses: ./.github/actions/apple-signing
+        if: env.SIGNED == 'true'
+        with:
+          platform: ios
+          certificate: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          profile: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          team: ${{ secrets.APPLE_TEAM_ID }}
+          identity: ${{ secrets.IOS_SIGNING_IDENTITY }}
+      - name: Make the .ipa
+        run: |
+          [[ $SIGNED != true ]] || export AULORA_RELEASE_BUILD=true
+          rust/apps/mobile-ios/sign.py "$RUNNER_TEMP/app/Aulora.app" \
+            "$RUNNER_TEMP/part/Aulora_${RELEASE_VERSION}_ios.ipa"
+      - name: Remove Apple signing material
+        if: always()
+        run: python3 scripts/ci/apple-signing.py cleanup
+      - name: Check what is in it
+        run: |
+          [[ $SIGNED != true ]] || export AULORA_RELEASE_BUILD=true
+          ipa=$RUNNER_TEMP/part/Aulora_${RELEASE_VERSION}_ios.ipa
+          rust/apps/mobile-ios/check.py "$ipa"
+          {
+            echo "## iPhone and iPad"
+            [[ $SIGNED = true ]] || echo "**Not signed.** No phone installs it."
+            echo
+            python3 -B rust/deploy/release/sizes.py "$ipa"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          (cd "$RUNNER_TEMP/app" && zip -qr "$RUNNER_TEMP/ios-symbols.zip" Aulora.app.dSYM)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-ios
+          path: ${{ runner.temp }}/part
+          if-no-files-found: error
+          retention-days: 14
+      # What turns the addresses in a crash report into names. Not a part of the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-ios
+          path: ${{ runner.temp }}/ios-symbols.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ env.SIGNED == 'true' && 90 || 7 }}
+
+  leftovers:
+    # Over what 1.x leaves on a phone, and on an iPad.
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          # What the checks of the app itself build, too.
+          key: ios-v1
+          save-if: "false"
+      - run: rust/apps/mobile-ios/device/leftovers.sh 26.2 "$RUNNER_TEMP/leftovers"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-leftovers-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leftovers
+          retention-days: 7
+          if-no-files-found: warn

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that a bundle from build.sh is what the store needs: signed, and with the code
 # for every ABI, the shrunk classes and the merged manifest.
-# Usage: apps/mobile-android/check-aab.sh <aab> <abi>...
+# Usage: apps/mobile-android/check-aab.sh [--ships] <aab> <abi>...
 set -euo pipefail
 
 fail() {
@@ -10,6 +10,8 @@ fail() {
 }
 # shellcheck source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/signer.sh"
+ships=
+if [[ ${1:-} = --ships ]]; then ships=yes; shift; fi
 aab=$1
 shift
 [[ -s $aab ]] || fail "there is no bundle at $aab"
@@ -20,8 +22,8 @@ grep -qx 'jar verified.' <<<"$signature" || fail "it isn't signed"
 fingerprints=$(LC_ALL=C keytool -printcert -jarfile "$aab" | sed -n 's/^.*SHA256: //p' | sort -u)
 name_signer check-aab "$fingerprints" || fail "see above"
 
-python3 - "$aab" "$@" <<'PYTHON'
-import sys, zipfile
+SHIPS=$ships python3 - "$aab" "$@" <<'PYTHON'
+import os, sys, zipfile
 
 path, *abis = sys.argv[1:]
 bundle = zipfile.ZipFile(path)
@@ -47,5 +49,8 @@ for name in [
     "com.google.firebase.provider.FirebaseInitProvider",
 ]:
     need(name.encode() in manifest, f"the manifest lacks {name}")
+if os.environ["SHIPS"]:
+    for name in ["dev.spwnd.aulora.preview", "SpikeActivity"]:
+        need(name.encode() not in manifest, f"the manifest still names {name}")
 print(f"{path}: {', '.join(abis)}, {len(files)} files")
 PYTHON

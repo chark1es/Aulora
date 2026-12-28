@@ -39,6 +39,8 @@ for argument in "$@"; do
     esac
 done
 [[ -z $tests || -z $ships ]] || fail "what ships has no hook for the device tests"
+# Take this out together with the first call, or the app would ask for a microphone in vain.
+[[ -z $ships || -z $calls ]] || fail "calls aren't in the app yet"
 [[ ${#abis[@]} -gt 0 ]] || abis=(arm64-v8a armeabi-v7a x86_64)
 
 # shellcheck source-path=SCRIPTDIR

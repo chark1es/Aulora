@@ -235,12 +235,16 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'android')
     uses: ./.github/workflows/rust-release-android.yml
+    # Its job takes them from the environment `release-signing`, and only with this.
+    secrets: inherit
     with:
       version: ${{ needs.plan.outputs.version }}
   ios:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'ios')
     uses: ./.github/workflows/rust-release-ios.yml
+    # Its job takes them from the environment `release-signing`, and only with this.
+    secrets: inherit
     with:
       version: ${{ needs.plan.outputs.version }}
 
