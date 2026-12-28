@@ -566,6 +566,7 @@ impl Desk {
                     .update_value(|all| all.retain(|one| one.number != number));
                 if self.connections.with_value(Vec::is_empty) {
                     self.microphone.set_value(None);
+                    self.write_from(None);
                     self.quiet_down();
                     self.trouble.set(None);
                     self.picture.set(None);
