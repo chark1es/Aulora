@@ -1,0 +1,728 @@
+//! The workspace as this account sees it, kept current by two streams.
+//!
+//! What the server says about rights replaces what was held before. Whatever a
+//! channel left behind here goes at the same moment: see [`Workspace::settle`].
+use aulora_api::{
+    Code, Id, Query,
+    access::{
+        self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, Permission,
+        Preference, Role, UserSnapshot, WorkspaceSnapshot,
+    },
+    people::{MAX_LOOKUP, PeopleById, Person, Presence},
+};
+use aulora_web_client::{Link, StreamUpdate, Subscription};
+use aulora_web_identity::account;
+use aulora_web_shell::{Shell, pause};
+use leptos::{prelude::*, task::spawn_local};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    time::Duration,
+};
+
+/// Names that are asked for within this time share one question.
+const GATHER: Duration = Duration::from_millis(20);
+const AGAIN: Duration = Duration::from_secs(5);
+
+/// The stream with the content of a channel.
+pub fn chat_stream(channel: &Id) -> String {
+    format!("chat:{channel}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Not known yet.
+    Unknown,
+    Member,
+    /// Signed in, and not in the workspace.
+    Outside,
+}
+
+type Listener = Rc<dyn Fn(&str, &Value)>;
+
+#[derive(Clone, Copy)]
+pub struct Workspace {
+    shell: Shell,
+    standing: RwSignal<Standing>,
+    about: RwSignal<Option<access::Workspace>>,
+    me: RwSignal<Option<access::Me>>,
+    roles: RwSignal<Vec<Role>>,
+    categories: RwSignal<Vec<Category>>,
+    channels: RwSignal<BTreeMap<Id, Channel>>,
+    preferences: RwSignal<BTreeMap<Id, Preference>>,
+    /// `None` for someone who isn't a member any more.
+    members: RwSignal<BTreeMap<Id, Option<MemberView>>>,
+    /// Names, pictures and presence. Whoever was asked for in vain is here
+    /// with `None`.
+    people: RwSignal<BTreeMap<Id, Option<Person>>>,
+    wanted: StoredValue<BTreeSet<Id>>,
+    asking: StoredValue<bool>,
+    /// Changes with the account, so that a late answer isn't used for another.
+    round: StoredValue<u32>,
+    personal: StoredValue<Option<Subscription>, LocalStorage>,
+    shared: StoredValue<Option<Subscription>, LocalStorage>,
+    profiles: StoredValue<Option<Subscription>, LocalStorage>,
+    /// Which of the two lists of channels are here in full.
+    whole: StoredValue<(bool, bool)>,
+    listeners: StoredValue<Vec<Listener>, LocalStorage>,
+}
+
+thread_local! {
+    static WORKSPACE: Cell<Option<Workspace>> = const { Cell::new(None) };
+}
+
+/// The page has one. It is empty while nobody is signed in.
+pub fn workspace() -> Workspace {
+    WORKSPACE.get().expect("begin ran first")
+}
+
+pub(crate) fn begin(shell: Shell) {
+    let workspace = Workspace {
+        shell,
+        standing: RwSignal::new(Standing::Unknown),
+        about: RwSignal::new(None),
+        me: RwSignal::new(None),
+        roles: RwSignal::new(vec![]),
+        categories: RwSignal::new(vec![]),
+        channels: RwSignal::new(BTreeMap::new()),
+        preferences: RwSignal::new(BTreeMap::new()),
+        members: RwSignal::new(BTreeMap::new()),
+        people: RwSignal::new(BTreeMap::new()),
+        wanted: StoredValue::new(BTreeSet::new()),
+        asking: StoredValue::new(false),
+        round: StoredValue::new(0),
+        personal: StoredValue::new_local(None),
+        shared: StoredValue::new_local(None),
+        profiles: StoredValue::new_local(None),
+        whole: StoredValue::new((false, false)),
+        listeners: StoredValue::new_local(vec![]),
+    };
+    WORKSPACE.set(Some(workspace));
+    let user = shell.account();
+    let user = Memo::new(move |_| user.get());
+    Effect::new(move |_| {
+        workspace.clear();
+        if let Some(user) = user.get() {
+            workspace.start(&user);
+        }
+    });
+}
+
+fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
+    T::deserialize(data).ok()
+}
+
+/// By place, and in a fixed order where two have the same.
+fn in_order(channels: &mut [Channel]) {
+    channels.sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+}
+
+impl Workspace {
+    // What views read. Everything here tracks.
+
+    pub fn shell(&self) -> Shell {
+        self.shell
+    }
+
+    pub fn standing(&self) -> Signal<Standing> {
+        self.standing.into()
+    }
+
+    pub fn about(&self) -> Signal<Option<access::Workspace>> {
+        self.about.into()
+    }
+
+    pub fn me(&self) -> Signal<Option<access::Me>> {
+        self.me.into()
+    }
+
+    /// Highest first.
+    pub fn roles(&self) -> Signal<Vec<Role>> {
+        self.roles.into()
+    }
+
+    pub fn categories(&self) -> Signal<Vec<Category>> {
+        self.categories.into()
+    }
+
+    pub fn channels(&self) -> Signal<BTreeMap<Id, Channel>> {
+        self.channels.into()
+    }
+
+    pub fn preferences(&self) -> Signal<BTreeMap<Id, Preference>> {
+        self.preferences.into()
+    }
+
+    pub fn members(&self) -> Signal<BTreeMap<Id, Option<MemberView>>> {
+        self.members.into()
+    }
+
+    /// In the workspace, before any override. A channel has rights of its own.
+    pub fn can(&self, permission: Permission) -> bool {
+        self.me
+            .with(|me| me.as_ref().is_some_and(|me| me.permissions.has(permission)))
+    }
+
+    pub fn is_owner(&self) -> bool {
+        self.me.with(|me| me.as_ref().is_some_and(|me| me.owner))
+    }
+
+    pub fn channel(&self, id: &Id) -> Option<Channel> {
+        self.channels.with(|channels| channels.get(id).cloned())
+    }
+
+    /// Channels by category, those without one first. Without conversations.
+    pub fn arranged(&self) -> Vec<(Option<Category>, Vec<Channel>)> {
+        let mut groups: BTreeMap<Option<Id>, Vec<Channel>> = BTreeMap::new();
+        self.channels.with(|channels| {
+            for channel in channels.values().filter(|c| !c.kind.is_direct()) {
+                let group = groups.entry(channel.category.clone()).or_default();
+                group.push(channel.clone());
+            }
+        });
+        let mut arranged = vec![(None, groups.remove(&None).unwrap_or_default())];
+        for category in self.categories.get() {
+            let own = groups
+                .remove(&Some(category.id.clone()))
+                .unwrap_or_default();
+            arranged.push((Some(category), own));
+        }
+        // Their category is being deleted or is on its way.
+        arranged[0].1.extend(groups.into_values().flatten());
+        for (_, channels) in &mut arranged {
+            in_order(channels);
+        }
+        arranged
+    }
+
+    /// What this person calls a channel: its name, or the others in it.
+    pub fn title(&self, channel: &Channel) -> String {
+        if let Some(name) = &channel.name {
+            return name.clone();
+        }
+        let user = self.shell.user().get();
+        let others: Vec<String> = channel
+            .people
+            .iter()
+            .filter(|id| Some(*id) != user.as_ref())
+            .map(|id| self.name(id))
+            .collect();
+        if others.is_empty() {
+            "Just you".into()
+        } else {
+            others.join(", ")
+        }
+    }
+
+    /// The nickname, or else the account's own name.
+    pub fn name(&self, user: &Id) -> String {
+        let nickname = self
+            .members
+            .with(|members| members.get(user)?.as_ref()?.nickname.clone());
+        let person = self.people.with(|people| {
+            people
+                .get(user)
+                .map(|person| person.as_ref().and_then(|person| person.name.clone()))
+        });
+        if person.is_none() {
+            self.want(user);
+        }
+        let own = || {
+            account().me().with(|me| {
+                let me = me.as_ref().filter(|me| me.user == *user)?;
+                Some(me.name.clone())
+            })
+        };
+        let known = person.is_some();
+        nickname
+            .or(person.flatten())
+            .or_else(own)
+            .unwrap_or_else(|| if known { "Former member" } else { "…" }.to_owned())
+    }
+
+    /// The name for something that is said once and can't be corrected. It
+    /// waits a moment if the server has to be asked.
+    pub async fn name_soon(&self, user: &Id) -> String {
+        for _ in 0..20 {
+            let name = self.name(user);
+            if self
+                .people
+                .with_untracked(|people| people.contains_key(user))
+            {
+                return name;
+            }
+            pause(Duration::from_millis(100)).await;
+        }
+        self.name(user)
+    }
+
+    /// Whether someone is here now. Tracks it.
+    pub fn presence(&self, user: &Id) -> Option<Presence> {
+        self.people
+            .with(|people| Some(people.get(user)?.as_ref()?.presence.clone()))
+    }
+
+    /// The color of their highest role that has one.
+    pub fn color(&self, user: &Id) -> Option<String> {
+        let held = self.members.with(|members| {
+            let member = members.get(user)?.as_ref()?;
+            Some(member.roles.clone())
+        })?;
+        self.roles.with(|roles| {
+            roles
+                .iter()
+                .filter(|role| held.contains(&role.id))
+                .find_map(|role| role.color.clone())
+        })
+    }
+
+    /// Hears what other features send to this account on `user:<id>`.
+    pub fn hear(&self, listener: impl Fn(&str, &Value) + 'static) {
+        self.listeners.update_value(|l| l.push(Rc::new(listener)));
+    }
+
+    // Keeping it current.
+
+    fn clear(&self) {
+        self.round.update_value(|round| *round += 1);
+        self.personal.set_value(None);
+        self.shared.set_value(None);
+        self.profiles.set_value(None);
+        self.whole.set_value((false, false));
+        self.wanted.update_value(BTreeSet::clear);
+        self.standing.set(Standing::Unknown);
+        self.about.set(None);
+        self.me.set(None);
+        self.roles.set(vec![]);
+        self.categories.set(vec![]);
+        self.channels.set(BTreeMap::new());
+        self.preferences.set(BTreeMap::new());
+        self.members.set(BTreeMap::new());
+        self.people.set(BTreeMap::new());
+    }
+
+    fn start(&self, user: &Id) {
+        let workspace = *self;
+        let stream = format!("user:{user}");
+        let subscription = self
+            .shell
+            .live()
+            .subscribe(&stream, move |update| workspace.personal(update));
+        self.personal.set_value(Some(subscription));
+    }
+
+    fn follow_workspace(&self) {
+        if self.shared.with_value(Option::is_some) {
+            return;
+        }
+        let workspace = *self;
+        let subscription = self
+            .shell
+            .live()
+            .subscribe("workspace", move |update| workspace.shared(update));
+        self.shared.set_value(Some(subscription));
+        // Before anyone is asked for, so that no change falls in between.
+        let subscription = self
+            .shell
+            .live()
+            .subscribe("people", move |update| workspace.profiles(update));
+        self.profiles.set_value(Some(subscription));
+    }
+
+    fn personal(&self, update: &StreamUpdate) {
+        match update {
+            StreamUpdate::Snapshot { data, .. } => {
+                let Some(found) = read::<UserSnapshot>(data) else {
+                    return;
+                };
+                let preferences = found.preferences.into_iter();
+                self.preferences
+                    .set(preferences.map(|p| (p.channel.clone(), p)).collect());
+                if found.member {
+                    self.follow_workspace();
+                    if found.more {
+                        self.load_directs();
+                    } else {
+                        self.settle(found.directs, true);
+                    }
+                } else {
+                    self.outside();
+                }
+            }
+            StreamUpdate::Event {
+                kind,
+                data: Some(data),
+                ..
+            } => match kind.as_str() {
+                "access" => {
+                    if let Some(access) = read::<Access>(data) {
+                        if access.me.is_some() {
+                            self.follow_workspace();
+                        }
+                        self.set_access(access);
+                    }
+                }
+                "direct" => {
+                    if let Some(channel) = read::<Channel>(data) {
+                        self.set_channel(channel);
+                    }
+                }
+                "preference" => {
+                    if let Some(found) = read::<Preference>(data) {
+                        self.preferences.update(|p| {
+                            p.insert(found.channel.clone(), found);
+                        });
+                    }
+                }
+                other => {
+                    for listener in self.listeners.with_value(Clone::clone) {
+                        listener(other, data);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn shared(&self, update: &StreamUpdate) {
+        match update {
+            StreamUpdate::Snapshot { data, .. } => {
+                let Some(found) = read::<WorkspaceSnapshot>(data) else {
+                    return;
+                };
+                self.about.set(Some(found.workspace));
+                self.roles.set(found.roles);
+                self.categories.set(found.categories);
+                self.set_access(found.access);
+                // Who changed meanwhile is unknown.
+                self.members.set(BTreeMap::new());
+                self.ask_everyone_again();
+            }
+            StreamUpdate::Event {
+                kind,
+                data: Some(data),
+                ..
+            } => match kind.as_str() {
+                "workspace" => self.about.set(read(data)),
+                "roles" => self.roles.set(read(data).unwrap_or_default()),
+                "categories" => self.categories.set(read(data).unwrap_or_default()),
+                "access" => {
+                    if let Some(access) = read::<Access>(data) {
+                        self.set_access(access);
+                    }
+                }
+                "channel" => {
+                    if let Some(channel) = read::<Channel>(data) {
+                        self.set_channel(channel);
+                    }
+                }
+                "member" => {
+                    if let Some(MemberChange { user, member }) = read(data) {
+                        // Someone who is back has a name again.
+                        let back = member.is_some()
+                            && self.people.with_untracked(|p| p.get(&user) == Some(&None));
+                        if back {
+                            self.people.update(|people| {
+                                people.remove(&user);
+                            });
+                        }
+                        self.members.update(|members| {
+                            members.insert(user, member);
+                        });
+                    }
+                }
+                _ => {}
+            },
+            // Not a member any more. `user:<id>` says so too.
+            StreamUpdate::Closed(_) => self.outside(),
+            _ => {}
+        }
+    }
+
+    fn profiles(&self, update: &StreamUpdate) {
+        match update {
+            // What changed before it is unknown, so ask for everyone again.
+            StreamUpdate::Snapshot { .. } => self.ask_everyone_again(),
+            StreamUpdate::Event {
+                kind,
+                data: Some(data),
+                ..
+            } => match kind.as_str() {
+                "profile" => {
+                    if let Some(person) = read::<Person>(data) {
+                        self.meet(vec![person]);
+                    }
+                }
+                "presence" => {
+                    let changed = read::<Vec<Presence>>(data).unwrap_or_default();
+                    self.people.update(|people| {
+                        for presence in changed {
+                            if let Some(Some(person)) = people.get_mut(&presence.user)
+                                && person.presence.version < presence.version
+                            {
+                                person.presence = presence;
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn ask_everyone_again(&self) {
+        let known: Vec<Id> = self
+            .people
+            .with_untracked(|people| people.keys().cloned().collect());
+        if !known.is_empty() {
+            self.wanted.update_value(|wanted| wanted.extend(known));
+            self.ask_soon(GATHER);
+        }
+    }
+
+    /// Takes people from an answer or an event.
+    pub fn meet(&self, found: Vec<Person>) {
+        self.members.update(|members| {
+            for person in &found {
+                // An answer can be older than an event about the membership.
+                members
+                    .entry(person.user.clone())
+                    .or_insert_with(|| person.member.clone());
+            }
+        });
+        self.people.update(|people| {
+            for mut person in found {
+                if let Some(Some(known)) = people.get(&person.user)
+                    && known.presence.version > person.presence.version
+                {
+                    person.presence = known.presence.clone();
+                }
+                people.insert(person.user.clone(), Some(person));
+            }
+        });
+    }
+
+    fn outside(&self) {
+        // Dropped later, because this can run inside its listener.
+        let old =
+            [self.shared, self.profiles].map(|held| held.try_update_value(Option::take).flatten());
+        spawn_local(async move { drop(old) });
+        self.standing.set(Standing::Outside);
+        self.me.set(None);
+        self.about.set(None);
+        self.members.set(BTreeMap::new());
+        self.people.set(BTreeMap::new());
+        self.whole.set_value((true, true));
+        let gone: Vec<Id> = self
+            .channels
+            .try_update(|channels| std::mem::take(channels).into_keys().collect())
+            .unwrap_or_default();
+        self.forget(gone);
+    }
+
+    fn set_channel(&self, channel: Channel) {
+        let lost = !channel.permissions.has(Permission::ReadHistory);
+        let id = channel.id.clone();
+        self.channels.update(|channels| {
+            channels.insert(id.clone(), channel);
+        });
+        if lost {
+            self.forget(vec![id]);
+        }
+    }
+
+    fn set_access(&self, access: Access) {
+        let Some(me) = access.me else {
+            self.outside();
+            return;
+        };
+        self.me.set(Some(me));
+        self.standing.set(Standing::Member);
+        if !access.more {
+            self.settle(access.channels, false);
+            return;
+        }
+        let (workspace, round) = (*self, self.round.get_value());
+        let mut channels = access.channels;
+        spawn_local(async move {
+            loop {
+                let after = channels.last().map(|c| c.id.clone());
+                let Some(page) = workspace.patiently(round, &Channels { after }).await else {
+                    return;
+                };
+                let more = page.more && !page.channels.is_empty();
+                channels.extend(page.channels);
+                if !more {
+                    break;
+                }
+            }
+            workspace.settle(channels, false);
+        });
+    }
+
+    fn load_directs(&self) {
+        let (workspace, round) = (*self, self.round.get_value());
+        spawn_local(async move {
+            let mut directs = vec![];
+            let mut before = None;
+            loop {
+                let Some(page) = workspace.patiently(round, &Directs { before }).await else {
+                    return;
+                };
+                directs.extend(page.items);
+                before = page.next;
+                if before.is_none() {
+                    break;
+                }
+            }
+            workspace.settle(directs, true);
+        });
+    }
+
+    /// Asks until there is an answer. `None` once someone else is signed in,
+    /// or if the server refuses.
+    async fn patiently<Q: Query>(&self, round: u32, question: &Q) -> Option<Q::Output> {
+        loop {
+            let answer = self.shell.http().ask(question).await;
+            if self.round.get_value() != round {
+                return None;
+            }
+            match answer {
+                Ok(found) => return Some(found),
+                Err(failure) if failure.code == Code::Unavailable => {
+                    pause(AGAIN).await;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Takes a complete list, of conversations or of the other channels. What
+    /// is missing from it is gone for this person: from the page, and from
+    /// what this browser stored.
+    fn settle(&self, list: Vec<Channel>, direct: bool) {
+        let mut gone = vec![];
+        self.channels.update(|channels| {
+            let kept: BTreeSet<Id> = list.iter().map(|c| c.id.clone()).collect();
+            channels.retain(|id, channel| {
+                let stays = channel.kind.is_direct() != direct || kept.contains(id);
+                if !stays {
+                    gone.push(id.clone());
+                }
+                stays
+            });
+            for channel in list {
+                if !channel.permissions.has(Permission::ReadHistory) {
+                    gone.push(channel.id.clone());
+                }
+                channels.insert(channel.id.clone(), channel);
+            }
+        });
+        self.forget(gone);
+        self.whole.update_value(|whole| {
+            if direct {
+                whole.1 = true;
+            } else {
+                whole.0 = true;
+            }
+        });
+        if self.whole.get_value() == (true, true) {
+            // Finds what was lost while this browser was closed.
+            let streams: Vec<String> = self.channels.with_untracked(|channels| {
+                channels
+                    .values()
+                    .filter(|c| c.permissions.has(Permission::ReadHistory))
+                    .map(|c| chat_stream(&c.id))
+                    .collect()
+            });
+            self.shell
+                .retain(&streams.iter().map(String::as_str).collect());
+        }
+    }
+
+    fn forget(&self, channels: Vec<Id>) {
+        if channels.is_empty() {
+            return;
+        }
+        let streams: Vec<String> = channels.iter().map(chat_stream).collect();
+        let streams: Vec<&str> = streams.iter().map(String::as_str).collect();
+        self.shell.purge(&streams);
+    }
+
+    // Names.
+
+    fn want(&self, user: &Id) {
+        self.wanted.update_value(|wanted| {
+            wanted.insert(user.clone());
+        });
+        self.ask_soon(GATHER);
+    }
+
+    fn ask_soon(&self, wait: Duration) {
+        if self.asking.get_value() {
+            return;
+        }
+        self.asking.set_value(true);
+        let workspace = *self;
+        set_timeout(
+            move || spawn_local(async move { workspace.ask_names().await }),
+            wait,
+        );
+    }
+
+    async fn ask_names(&self) {
+        let round = self.round.get_value();
+        let users: Vec<Id> = self
+            .wanted
+            .with_value(|wanted| wanted.iter().take(MAX_LOOKUP).cloned().collect());
+        // Nobody may look someone up before being a member.
+        let ready = !users.is_empty() && self.standing.get_untracked() == Standing::Member;
+        let question = PeopleById {
+            users: users.clone(),
+        };
+        let answer = if ready {
+            self.shell.http().ask(&question).await.ok()
+        } else {
+            None
+        };
+        self.asking.set_value(false);
+        if self.round.get_value() != round {
+            return;
+        }
+        let Some(found) = answer else {
+            if !users.is_empty() && self.standing.get_untracked() != Standing::Outside {
+                self.ask_soon(if ready { AGAIN } else { GATHER * 5 });
+            }
+            return;
+        };
+        self.wanted
+            .update_value(|wanted| wanted.retain(|user| !users.contains(user)));
+        let missing: Vec<Id> = users
+            .into_iter()
+            .filter(|user| found.iter().all(|person| person.user != *user))
+            .collect();
+        self.meet(found);
+        self.members.update(|members| {
+            for user in &missing {
+                members.entry(user.clone()).or_insert(None);
+            }
+        });
+        self.people.update(|people| {
+            for user in missing {
+                people.insert(user, None);
+            }
+        });
+        if self.wanted.with_value(|wanted| !wanted.is_empty()) {
+            self.ask_soon(GATHER);
+        }
+    }
+
+    /// Whether the page can send now.
+    pub fn online(&self) -> bool {
+        self.shell.link().get() == Link::Online
+    }
+}
