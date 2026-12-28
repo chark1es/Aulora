@@ -45,7 +45,7 @@ deleted, and of each reaction. An error refuses the change. Keep it short, and e
 | Webhooks | `post` with `Post::Text`. Check the secret and the limit first. The author needs a row in `users`, and isn't a member. It never names anyone |
 | Bots | `send` checks the rights of the bot and does everything that `chat.send` does |
 | Calls, meetings | `post` with `Post::Line`, a kind of your own and the ID that it speaks of. Clients draw it. People can't edit or pin it |
-| GitHub cards | On `Posted` and `Edited`, look for links in `body` and enqueue a job. Store the card by message ID. Emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
+| GitHub cards | Done, in [`github/cards.rs`](../github/cards.rs). The server never looks a link up by itself, because the title may be private. Another feature with cards can work the same way: store them by message ID, and emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
 | Licence | Count the author on `Posted` |
 | Whoever deletes channels | Call `channel_deleted` in the same transaction. Nothing deletes channels yet |
 

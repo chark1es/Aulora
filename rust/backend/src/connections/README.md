@@ -99,12 +99,30 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 
 | Package | Call or fill in |
 | --- | --- |
-| Board, chat | `github::link(url)` recognizes the links of 1.x. The client gets a preview from `/v2/github/preview`, shows it, and sends its ID. In the command, `github::shared(ctx, &id)` gives the title and state to seal with the card or message. For everyone else, `/v2/github/resolve` shows what their own account sees |
+| Chat | Done. A message with a GitHub link shows its address, and `/v2/github/resolve` what each reader's own account sees. With `github.shareLink` its author can show everyone the title and state from a preview. [`cards.rs`](../github/cards.rs) removes them when the link or the message goes |
+| Board, notes | `github::link(url)` recognizes the links of 1.x. The client gets a preview from `/v2/github/preview`, shows it, and sends its ID. In the command, `github::shared(ctx, &id)` gives the title and state to seal with the card or message. For everyone else, `/v2/github/resolve` shows what their own account sees |
 | Operations | `connections::setup(state, db)` says for each service whether it is `Ready`, `Incomplete` or `Off`, with a sentence. Add them to `operations::examine`, and both `auloractl check` and the owner's overview show them |
 | Notifications | Fill in `seams::review_requested` and `seams::connection_lost`. Read the entry with `github::waiting` |
 | Meetings | `calendar::put_meeting(ctx, user, &meeting)` for each person who wants a copy, and `calendar::drop_meeting`. Show `COPY_NOTICE` to whoever puts a meeting into their calendar. An event has `meeting` if it is such a copy, so show it once |
 | Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Fill in `drive_picked`, `drive_disconnecting` and `drive_ended`. The picked files are in `connection_picks` |
-| Import | A row of `kanbanGithub` becomes a connection with its ID and time, `service = 'github'`, `lost = 'retired'` and no tokens. The person connects again |
+| Import | Done. A row of `kanbanGithub` becomes a connection with its ID and time, `lost = 'retired'` and no tokens. The person sees that they have to connect again, and the report names them |
+
+## Rotating keys
+
+These columns are sealed and have to be sealed again, under their table's record:
+
+| Table | Columns | Context |
+| --- | --- | --- |
+| `connections` | `tokens`, `account_name` | `connection.grant` and `connection.account` with `id` |
+| `connection_apps` | `sealed` | `connection.app` with `github` |
+| `github_cards` | `shared` | `github.card` with `message_id` |
+| `calendars` | `details` | `calendar.calendar` with `id` |
+| `calendar_events` | `details` | `calendar.event` with `<calendar_id>/<external_id>` |
+| `calendar_meetings` | `draft` | `calendar.meeting` with `<meeting_id>/<user_id>` |
+
+Everything else that is sealed here lives for days at most, or is read again: the queue at the next look,
+the cache at the next request. Fingerprints change with the key, and the queue then keeps its entries
+without announcing them again.
 
 ## Decisions
 

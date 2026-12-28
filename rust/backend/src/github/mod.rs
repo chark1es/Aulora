@@ -1,4 +1,5 @@
 //! GitHub through people's own accounts. See the README of `connections`.
+mod cards;
 mod comment;
 mod import;
 mod links;
@@ -9,7 +10,7 @@ mod webhook;
 
 #[allow(unused_imports)] // The board, chat and notifications packages use them.
 pub(crate) use {
-    links::{Link, link},
+    links::{Link, link, links},
     queue::waiting,
     share::shared,
 };
@@ -18,8 +19,9 @@ use crate::{Ctx, Job, Module, Result, Run, State};
 use aulora_api::{
     Id,
     github::{
-        Comments, Fetch, Files, GetItem, GetPreview, GetQueue, GetSent, Installations, Items,
-        RefreshQueue, Repositories, Resolve, ReviewComments, Reviews, SendComment,
+        Comments, Fetch, Files, GetCards, GetItem, GetPreview, GetQueue, GetSent, Installations,
+        Items, RefreshQueue, Repositories, Resolve, ReviewComments, Reviews, SendComment,
+        ShareLink, UnshareLink,
     },
 };
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
@@ -131,7 +133,16 @@ pub fn module() -> Module {
             "github",
             include_str!("../../migrations/1120_github.sql"),
         )
+        .migration(
+            1121,
+            "github cards",
+            include_str!("../../migrations/1121_github_cards.sql"),
+        )
         .import::<import::Tokens>()
+        .message_hook::<cards::Follow>()
+        .query::<GetCards>()
+        .command::<ShareLink>()
+        .command::<UnshareLink>()
         .query::<GetQueue>()
         .query::<GetSent>()
         .command::<RefreshQueue>()
