@@ -42,7 +42,7 @@ fn policy(extra: &str) -> String {
 type Headers = BTreeMap<&'static str, BTreeMap<&'static str, String>>;
 
 fn headers() -> Headers {
-    let page = |policy: String| {
+    let page = |policy: String, screen: &str| {
         BTreeMap::from([
             ("content-security-policy", policy),
             ("cross-origin-opener-policy", "same-origin".into()),
@@ -52,13 +52,15 @@ fn headers() -> Headers {
             ("cache-control", "no-cache".into()),
             (
                 "permissions-policy",
-                "camera=(self), microphone=(self), display-capture=(self), geolocation=(), \
-                 payment=(), usb=()"
-                    .into(),
+                format!(
+                    "camera=(self), microphone=(self), display-capture=({screen}), \
+                     geolocation=(), payment=(), usb=()"
+                ),
             ),
         ])
     };
-    let mut guest = page(policy(""));
+    // Guests can't share their screen.
+    let mut guest = page(policy(""), "");
     // A shared computer must not keep the guest's page.
     guest.insert("cache-control", "no-store".into());
     let plain = |cache: &str| {
@@ -71,7 +73,7 @@ fn headers() -> Headers {
     BTreeMap::from([
         (
             "index.html",
-            page(policy("worker-src 'self'; manifest-src 'self'")),
+            page(policy("worker-src 'self'; manifest-src 'self'"), "self"),
         ),
         ("guest.html", guest),
         // A stale worker would keep an old client alive.
@@ -217,6 +219,8 @@ fn replaced(text: &str, from: &str, to: &str) -> io::Result<String> {
     }
 }
 
+/// The style sheet shows `late` after a while, so that it also works if no
+/// script could be loaded. An empty link leads to the page itself.
 fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
     format!(
         r#"<!doctype html>
@@ -234,6 +238,10 @@ fn page(title: &str, style: &str, boot: &str, head: &str) -> String {
   <body>
     <main class="starting" id="starting">
       <p role="status">Starting Aulora…</p>
+      <div class="late">
+        <p>This is taking long. Reload the page if nothing happens.</p>
+        <a class="button" href="">Reload</a>
+      </div>
       <noscript><p>Aulora needs JavaScript.</p></noscript>
     </main>
   </body>
@@ -378,6 +386,15 @@ mod tests {
     }
 
     #[test]
+    fn only_people_with_an_account_can_share_the_screen() {
+        let headers = headers();
+        let allowed = |page: &str| headers[page]["permissions-policy"].clone();
+        assert!(allowed("index.html").contains("display-capture=(self)"));
+        assert!(allowed("guest.html").contains("display-capture=()"));
+        assert!(allowed("guest.html").contains("camera=(self), microphone=(self)"));
+    }
+
+    #[test]
     fn a_build_names_files_by_content_and_leaves_the_guest_out_of_the_worker() {
         let root = std::env::temp_dir().join(format!("aulora-bundle-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -405,6 +422,7 @@ mod tests {
         assert!(!read("guest.html").contains("manifest"));
         for page in ["index.html", "guest.html"] {
             assert!(!read(page).contains("<script>") && !read(page).contains("style="));
+            assert!(read(page).contains("<a class=\"button\" href=\"\">Reload</a>"));
         }
         fs::create_dir(app.join("snippets")).unwrap();
         assert!(build(&app, &guest, &fonts, &out).is_err());
