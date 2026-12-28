@@ -1014,6 +1014,18 @@
    "note": "This package names its licence and brings no text, so this is the licence’s own."
   },
   {
+   "name": "objc2-user-notifications",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     20
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
    "name": "once_cell",
    "version": "1.21.4",
    "license": "MIT OR Apache-2.0",
