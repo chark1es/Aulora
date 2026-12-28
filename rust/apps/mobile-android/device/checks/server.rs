@@ -15,10 +15,10 @@ use crate::{
     phone::{APP, MAIN, Node, Outcome, Phone},
 };
 
-const SERVER: &str = "localhost:38443";
-const PASSWORD: &str = "a-long-Fixture-passphrase-1";
+pub(super) const SERVER: &str = "localhost:38443";
+pub(super) const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 /// Someone in the workspace, and someone who isn't yet.
-const THEO: &str = "theo@example.test";
+pub(super) const THEO: &str = "theo@example.test";
 const NORA: &str = "nora@example.test";
 
 // What the fields are called.
@@ -26,9 +26,11 @@ const ADDRESS: &str = "Server address";
 const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
-pub const MESSAGE: &str = "Message";
+pub(super) const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
-const CHANNEL: &str = "north-ridge";
+pub(super) const CHANNEL: &str = "north-ridge";
+/// Whether she is there stands after her name.
+pub(super) const HER_ROW: &str = "Mira Solen, ";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
 const PHOTO: &str = "aulora-photo.jpg";
 /// Where `start.sh` puts it.
@@ -36,14 +38,14 @@ const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
 /// Where the app saves it, and where it can be picked too.
 const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
 
-pub fn open(phone: &Phone) -> Outcome {
+pub(super) fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
         "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {MAIN}"
     ))?;
     Ok(())
 }
 
-pub fn field(phone: &Phone, hint: &str) -> Outcome<String> {
+pub(super) fn field(phone: &Phone, hint: &str) -> Outcome<String> {
     let found = phone.until(&format!("field “{hint}”"), 20, || {
         Ok(phone.app()?.into_iter().find(|node| node.hint == hint))
     })?;
@@ -51,7 +53,7 @@ pub fn field(phone: &Phone, hint: &str) -> Outcome<String> {
 }
 
 /// As after a new install.
-fn begin(phone: &Phone) -> Outcome {
+pub(super) fn begin(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.shell(&format!("pm clear {APP}"))?;
     open(phone)?;
@@ -59,32 +61,39 @@ fn begin(phone: &Phone) -> Outcome {
 }
 
 /// A title can have the same words as the button.
-pub fn press_button(phone: &Phone, label: &str) -> Outcome {
+pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
 }
 
-fn choose(phone: &Phone, address: &str) -> Outcome {
+/// Presses the row that begins like this. What comes after it can change any moment.
+pub(super) fn press_row(phone: &Phone, start: &str) -> Outcome {
+    phone.press_system(&format!("row “{start}…”"), |node| {
+        node.package == APP && node.clickable && node.label().starts_with(start)
+    })
+}
+
+pub(super) fn choose(phone: &Phone, address: &str) -> Outcome {
     phone.set_text(ADDRESS, address)?;
     press_button(phone, "Continue")
 }
 
-fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
+pub(super) fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
     field(phone, EMAIL)?;
     phone.set_text(EMAIL, email)?;
     phone.set_text(SECRET, password)?;
     press_button(phone, "Sign in")
 }
 
-fn authority(phone: &Phone, what: &str) -> Outcome {
+pub(super) fn authority(phone: &Phone, what: &str) -> Outcome {
     let answer = phone.shell(&format!("su 0 sh /data/local/tmp/authority.sh {what}"))?;
     ensure!(answer.trim() == "done", "authority.sh {what}: {answer}");
     Ok(())
 }
 
 /// The row of the channel, whatever waits in it.
-fn channel(phone: &Phone) -> Outcome<Node> {
+pub(super) fn channel(phone: &Phone) -> Outcome<Node> {
     phone.until("the channel", 20, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
@@ -413,11 +422,11 @@ fn pick(phone: &Phone) -> Outcome {
 }
 
 /// Everything that Theo sees, in the order of the list.
-fn lists(phone: &Phone) -> Outcome {
+pub(super) fn lists(phone: &Phone) -> Outcome {
     phone.find("Trips")?;
     channel(phone)?;
-    // A name comes in a request of its own.
-    phone.find("Mira Solen")?;
+    // A name comes in a request of its own, and then whether she is there.
+    phone.find_start(HER_ROW)?;
     let rows = phone.settled()?;
     // How much is unread stands behind the name.
     let place = |label: &str| rows.iter().position(|row| row.label().starts_with(label));
@@ -482,32 +491,62 @@ pub fn signs_in(phone: &Phone) -> Outcome {
     ))
 }
 
+/// Without Wi-Fi and mobile data Android says that there is no network. The server would still be
+/// in reach, and the app would find it again within a second, so the phone refuses that too.
+fn network(phone: &Phone, is_there: bool) -> Outcome {
+    let (word, what) = if is_there {
+        ("enable", "back")
+    } else {
+        ("disable", "away")
+    };
+    let commands = [
+        format!("su 0 sh /data/local/tmp/reach.sh {what}"),
+        format!("svc wifi {word}"),
+        format!("svc data {word}"),
+    ];
+    // All of them, whatever becomes of the others, so that as much as possible comes back.
+    let [reach, wifi, data] = commands.map(|command| phone.shell(&command));
+    let answer = reach?;
+    ensure!(answer.trim() == "done", "reach.sh {what}: {answer}");
+    wifi.and(data).map(drop)
+}
+
+/// The app says so for as long as it lasts, and not only for a moment.
+fn stays_offline(phone: &Phone) -> Outcome {
+    phone.find_start("Offline. ")?;
+    for _ in 0..10 {
+        sleep(Duration::from_millis(500));
+        // It tries again meanwhile, and says that too.
+        let nodes = phone.app()?;
+        ensure!(
+            nodes.iter().any(is_away),
+            "it says nothing of the network any more, which isn’t there"
+        );
+    }
+    phone.find_start("Offline. ").map(drop)
+}
+
+fn is_away(node: &Node) -> bool {
+    let label = node.label();
+    label.starts_with("Offline") || label.starts_with("Connecting")
+}
+
 /// The person sees that nothing is current, and that it goes on by itself.
 pub fn reconnects(phone: &Phone) -> Outcome {
-    let network = |on: bool| -> Outcome {
-        let word = if on { "enable" } else { "disable" };
-        phone.shell(&format!("svc wifi {word}"))?;
-        phone.shell(&format!("svc data {word}"))?;
-        Ok(())
-    };
     signed_in(phone)?;
-    network(false)?;
-    let offline = phone.find_start("Offline. ").map(drop);
+    let offline = network(phone, false).and_then(|()| stays_offline(phone));
     // Also after a failure, because the next checks need it.
-    network(true)?;
+    let back = network(phone, true);
     offline?;
+    back?;
     phone.until("end of the word Offline", 60, || {
-        let nodes = phone.app()?;
-        let still = nodes.iter().any(|node| {
-            let label = node.label();
-            label.starts_with("Offline") || label.starts_with("Connecting")
-        });
+        let still = phone.app()?.iter().any(is_away);
         Ok((!still).then_some(()))
     })?;
     lists(phone)
 }
 
-pub fn signed_in(phone: &Phone) -> Outcome {
+pub(super) fn signed_in(phone: &Phone) -> Outcome {
     authority(phone, "install")?;
     begin(phone)?;
     choose(phone, SERVER)?;
@@ -520,9 +559,15 @@ pub fn signed_in(phone: &Phone) -> Outcome {
 /// they go below it.
 pub fn keeps_the_title(phone: &Phone) -> Outcome {
     signed_in(phone)?;
+    let before = phone.find("Mira Solen")?.bounds.height();
     phone.shell("settings put system font_scale 2.0")?;
-    let row = phone.find_start("Mira Solen")?;
-    phone.press(row.label())?;
+    // Android builds the screen anew for it, and a press on the old one would be lost.
+    phone.until("her name in larger letters", 15, || {
+        let mut nodes = phone.app()?.into_iter();
+        let name = nodes.find(|node| node.label() == "Mira Solen");
+        Ok(name.filter(|name| name.bounds.height() > before))
+    })?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     // Only then the buttons are there.
     phone.find("Call")?;
@@ -547,8 +592,7 @@ pub fn keeps_the_title(phone: &Phone) -> Outcome {
 pub fn explains_calls(phone: &Phone) -> Outcome {
     const WORDS: &str = "On my way";
     signed_in(phone)?;
-    let row = phone.find_start("Mira Solen")?;
-    phone.press(row.label())?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     phone.set_text(MESSAGE, WORDS)?;
     press_button(phone, "Call")?;

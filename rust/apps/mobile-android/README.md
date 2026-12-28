@@ -370,8 +370,10 @@ the checks refuse a package that has it.
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
-**Firebase Cloud Messaging** is in the app, for notices that arrive while it is closed. It does nothing yet:
-it needs a Firebase project, and until then it doesn't contact Google.
+**Firebase Cloud Messaging** brings notices while the app is closed, in [`notices.rs`](src/notices.rs) and
+[`push.rs`](src/callbacks/push.rs). A push has only IDs: the app asks its own server what it is about. Google hears of a phone
+only once someone wants notices from a server that has a relay. Without a Firebase project in the package it never does,
+and [google.py](google.py) brings the project's values into a release.
 [check-apk.sh](check-apk.sh) uses it to show that packaging works: its services are in the manifest, a class
 that only its own shrinker rules keep is there, and so is native code from a library. No class may name another
 that isn't there, because the shrinker doesn't say so. A real message needs the owner's project.
@@ -394,6 +396,9 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
+- [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
+  there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
+  owner makes a private channel, which nobody else sees.
 
 Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
 outside the network thread. LiveKit's are counted apart, because the call engine has threads of its own.

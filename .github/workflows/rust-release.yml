@@ -260,6 +260,7 @@ jobs:
       IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
       IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
       IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
+      IOS_NOTICES_PROFILE_BASE64: ${{ secrets.IOS_NOTICES_PROFILE_BASE64 }}
     with:
       version: ${{ needs.plan.outputs.version }}
       signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}

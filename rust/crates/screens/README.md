@@ -18,9 +18,11 @@ desktop has its own screens.
 | [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
-| [`calling`](src/calling.rs) | The call that someone is in |
+| [`calling`](src/calling.rs), [`before`](src/before.rs) | The call that someone is in, and the page before one in a voice channel |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
+| [`alerts`](src/alerts.rs), [`reach`](src/reach.rs) | Notices of the system, and whether a server can wake this phone |
+| [`foryou`](src/foryou.rs) | The list of everything that waits for someone |
 | [`finding`](src/finding.rs) | The search for conversations, people and messages |
 | [`searches`](src/searches.rs) | What someone searched for last |
 | [`pins`](src/pins.rs) | The pinned messages of a conversation |
@@ -216,6 +218,12 @@ Besides its words, a `Row` can have:
 What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
 another screen, and takes the keyboard away. Only the buttons may change.
 
+## A server that never stops sending
+
+An app hands everything of the network to `hear_some`, and never all of `Net::events` at once. If that says that there is
+more, the app comes back after `TURN` milliseconds, and its main thread does everything else before that. Otherwise one
+broken or hostile server would freeze the app for all, and nobody could sign out of it.
+
 ## Search
 
 `Kind::Search` among a list's fields asks for a field above its rows. An app reports every change of it with
@@ -245,3 +253,33 @@ know, because that names the system's settings.
 - `Hint::Share` hands a text to the system, for another app.
 
 [`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
+
+## Notices
+
+[`aulora-client-notices`](../notices/README.md) decides what is said. An app switches it on with `use_notices`, before
+anything else, and hands in what `Alert::Keep` had last. After every call it does what `alerts()` returns, in that order.
+
+| Tell it | When |
+| --- | --- |
+| `allowed` | At every start, whenever the app comes to the front, and after the system's question |
+| `reachable_at` | Apple or Google said where they find this phone, or another place |
+| `woken` | A push came, with its `serverId` and `messageId`. `Alert::Done` is its end |
+| `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
+| `tapped_push` | They touched a text that the system showed for a push by itself |
+| `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
+| `zone` | The local time is another one |
+
+**Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
+system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
+or Apple hear nothing of this phone.
+
+**A call rings once.** While `ringing()` returns a call and the app is in front, its card makes the sound, and the notice
+for it has no `cue`. Nothing rings into another call, wherever the app is. If that changes while the call rings, the same
+notice is shown again, with its sound or without.
+
+**Where this phone is registered** follows by itself: with every server that has a relay, at each start and after each
+sign-in. It ends there when someone switches notices off here or in the system. Signing out ends the session, and with
+it the registration. When nobody is left, `Alert::DropAddress` says so to Apple or Google.
+
+**On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
+`Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.

@@ -1,0 +1,1286 @@
+//! The notices of one account. It hears what its connection says, asks for what is new, and
+//! decides about each thing once.
+
+mod news;
+mod offer;
+mod woken;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
+    mem,
+};
+
+use aulora_account::{Account, Accounts, Do, Now, Standing, read};
+use aulora_api::{
+    Code, Failure, Id,
+    access::{Section, SectionState},
+    board,
+    calls::{Call, CallChange, CallKind, CallStatus, Calls, GetCall, RING_MS},
+    chat::{
+        Anchor, Followed, GetThread, History, Message, MessagesById, ThreadPage, ThreadView,
+        Threads, Window,
+    },
+    connections::{Connection, Connections, Service, State},
+    files, github,
+    meetings::{
+        GetMeeting, Meeting, MeetingChange, MeetingStatus, Meetings, Waiting, WaitingChange,
+        WaitingKind, WaitingState,
+    },
+    notifications::{GetPreferences, GetWake, NoticeKind, Reason, Woken},
+    people::{Choice, GetStatus},
+};
+use aulora_api_client::{News, Reader};
+use aulora_client_chat::unread::Total;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    Choices, Cue, Job, Kind, Notice, Outcome, Place, Settings, Step, View,
+    book::{Book, Deed, Item, OWN, Shown, Work},
+    words::{self, Said},
+};
+
+/// What is older isn't announced. It still waits in the list and counts.
+const FRESH: i64 = 10 * 60_000;
+/// More than this at once are one notice.
+const GROUP: usize = 3;
+/// Several threads often change together.
+const SOON: u64 = 300;
+/// Something changed in a channel, perhaps a reply in a thread.
+const PERHAPS: u64 = 2_000;
+/// How long to wait before a question that the server couldn't answer is asked again.
+const AGAIN: u64 = 5_000;
+/// How long a notice waits for the name of its person.
+const NAMELESS: u64 = 4_000;
+/// How many questions are on their way at once.
+const AT_ONCE: usize = 6;
+/// Two sounds have at least this between them.
+const HUSH: u64 = 1_000;
+/// How often the last event is written down if nothing else is.
+const NOTE: u64 = 60_000;
+/// How many conversations and threads the list shows the words of.
+const WORDS: usize = 30;
+
+/// What all accounts share.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    pub settings: Settings,
+    pub front: Vec<View>,
+    /// How many minutes the local time is ahead of UTC.
+    pub zone: i32,
+    pub last_cue: Option<u64>,
+    /// There is more than one account, so a notice says whose it is.
+    pub many: bool,
+}
+
+/// What one call works with.
+pub(crate) struct Cx<'a> {
+    pub accounts: &'a mut Accounts,
+    pub shared: &'a mut Shared,
+    pub step: &'a mut Step,
+    pub now: Now,
+}
+
+impl Cx<'_> {
+    /// The server's time, or this device's until the server said it.
+    fn server(&self, number: u64) -> i64 {
+        let account = self.accounts.account(number);
+        let time = account.and_then(|account| account.server_time(self.now.ticks));
+        time.unwrap_or(self.now.unix)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Question {
+    /// Answers of an older round don't count any more.
+    Preferences(u32, Option<Id>),
+    Status,
+    /// What is new in a channel, to announce it.
+    News(Id),
+    /// What waits in a channel, for the list.
+    Waiting(Id),
+    /// Whether these messages are still there.
+    Still(Vec<Id>),
+    Threads,
+    /// What was replied after this time. The flag says whether someone named this person
+    /// and they haven't seen it.
+    Thread(Id, i64, bool),
+    Card(Id),
+    Queue,
+    Connections,
+    Files,
+}
+
+enum Asked {
+    Own(Question),
+    /// What a push was about.
+    Wake(Option<Id>),
+    About(Option<Id>, Box<Woken>),
+}
+
+/// What is known of a channel's counts.
+#[derive(Debug)]
+struct Watched {
+    /// Everything up to this time was looked at.
+    looked: i64,
+    /// The question for everything up to this time is on its way.
+    asking: Option<i64>,
+    read: i64,
+    unread: u32,
+    threads: u32,
+}
+
+/// Something that may be announced.
+#[derive(Clone, Debug)]
+struct Saying {
+    id: String,
+    kind: Kind,
+    /// Nothing if the server decided already, and sent a push.
+    reason: Option<Reason>,
+    place: Place,
+    who: Option<Id>,
+    what: What,
+    /// By the server's clock.
+    at: i64,
+    seq: i64,
+    /// By this device's clock.
+    until: Option<i64>,
+    /// The push that it is for.
+    wake: Option<Option<Id>>,
+    /// When to go on without the person's name.
+    give_up: u64,
+}
+
+#[derive(Clone, Debug)]
+enum What {
+    Message(Box<Message>),
+    /// So many at once.
+    Many(usize),
+    Ring(CallKind),
+    Missed,
+    Planned(Box<Meeting>),
+    Moved(Box<Meeting>),
+    Opened(Box<Meeting>),
+    Cancelled(Box<Meeting>),
+    /// Something about this meeting, and it isn't known what.
+    Meeting(Box<Meeting>),
+    Knocks(String),
+    /// What someone did, and the card's title.
+    Card(Deed, Option<String>),
+    /// Only the card is known.
+    SomeCard(String),
+    Review(Box<github::Waiting>),
+    Lost(Service),
+    /// The app's own title and words.
+    Own(String, String),
+}
+
+pub(crate) struct One {
+    pub number: u64,
+    pub me: Id,
+    /// Comes before every ID of a notice.
+    prefix: String,
+    pub(crate) book: Option<Book>,
+    dirty: bool,
+    /// The cursor moved since the last save, at that time.
+    noted: Option<u64>,
+    /// When to try to read the book again, and how often that failed.
+    reopen: Option<u64>,
+    tries: u8,
+    /// Events of the person's own stream from before the book was here.
+    early: Vec<(i64, String, Option<Value>)>,
+    /// The same for what another process of the app left.
+    left: Option<Book>,
+    head: Option<i64>,
+    /// Events up to this one happened while the app was away.
+    away: i64,
+    /// Older events were asked for from here, once.
+    back: Option<i64>,
+    own: Option<Reader>,
+    calls_reader: Option<Reader>,
+    meetings_reader: Option<Reader>,
+    begun: bool,
+    asked_queue: bool,
+    asked_files: bool,
+    pub(crate) choices: Choices,
+    round: u32,
+    watched: BTreeMap<Id, Watched>,
+    pub(crate) threads: Vec<Followed>,
+    pub(crate) more_threads: bool,
+    threads_due: Option<u64>,
+    /// Replies up to this time were looked at.
+    threads_looked: Option<i64>,
+    /// The last thing that was said to this person in a thread.
+    pub(crate) said: BTreeMap<Id, Message>,
+    /// For the list: what waits in a channel, and the counts that it belongs to.
+    pub(crate) words: BTreeMap<Id, (Seen, Vec<Message>)>,
+    pub(crate) calls: BTreeMap<Id, Call>,
+    /// Since when a call rings, or rang, for this person.
+    rung: BTreeMap<Id, i64>,
+    declined: BTreeSet<Id>,
+    pub(crate) meetings: BTreeMap<Id, Meeting>,
+    pub(crate) knocks: BTreeMap<Id, Vec<Waiting>>,
+    pub(crate) queue: Option<Vec<github::Waiting>>,
+    pub(crate) connections: Option<Vec<Connection>>,
+    pub(crate) files: Vec<files::Notice>,
+    /// The titles of the cards in the book. Nothing is shown of a card without one.
+    pub(crate) cards: BTreeMap<Id, String>,
+    asks: BTreeMap<u64, Asked>,
+    todo: VecDeque<Question>,
+    /// No question before this.
+    pause: u64,
+    /// Waiting for a name, for the choices or for the book.
+    sayings: Vec<Saying>,
+    /// Marks on their way to the server.
+    marks: BTreeSet<Id>,
+    pub(crate) listed: bool,
+    /// The numbers that the app has drawn.
+    drawn: Total,
+    /// What the account knew at the last look.
+    known: u64,
+    /// When the server was last heard.
+    pub(crate) heard: Option<i64>,
+}
+
+/// The counts that an answer belongs to: read, unread, mentions and the last message.
+pub(crate) type Seen = (i64, u32, u32, Option<i64>);
+
+pub(crate) fn has(account: &Account, section: Section) -> bool {
+    let me = account.lists.me();
+    me.is_some_and(|me| {
+        let mut all = me.sections.iter();
+        all.any(|(own, state)| *own == section && *state == SectionState::Available)
+    })
+}
+
+fn channel_of(stream: &str) -> Option<Id> {
+    let id = stream
+        .strip_prefix("chat:")
+        .or_else(|| stream.strip_prefix("activity:"));
+    Id::new(id?)
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(data: Option<&Value>) -> Option<T> {
+    T::deserialize(data?).ok()
+}
+
+pub(crate) fn review(item: &github::Item) -> String {
+    format!("review:{}#{}", item.repository, item.number)
+}
+
+pub(crate) fn lost(connection: &Connection) -> Option<String> {
+    let id = connection.id.as_ref().map_or("", Id::as_str);
+    (connection.state == State::Lost).then(|| {
+        // Another connection of the same service is another thing.
+        format!("connection:{}:{id}", words::service(connection.service))
+    })
+}
+
+impl One {
+    pub fn new(account: &Account, step: &mut Step) -> Self {
+        let me = account.kept.user.clone();
+        let this = Self {
+            number: account.number,
+            prefix: format!("{}/{me}/", account.host()),
+            me,
+            book: None,
+            dirty: false,
+            noted: None,
+            reopen: None,
+            tries: 0,
+            early: vec![],
+            left: None,
+            head: None,
+            away: 0,
+            back: None,
+            own: None,
+            calls_reader: None,
+            meetings_reader: None,
+            begun: false,
+            asked_queue: false,
+            asked_files: false,
+            choices: Choices::default(),
+            round: 0,
+            watched: BTreeMap::new(),
+            threads: vec![],
+            more_threads: false,
+            threads_due: None,
+            threads_looked: None,
+            said: BTreeMap::new(),
+            words: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            rung: BTreeMap::new(),
+            declined: BTreeSet::new(),
+            meetings: BTreeMap::new(),
+            knocks: BTreeMap::new(),
+            queue: None,
+            connections: None,
+            files: vec![],
+            cards: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            todo: VecDeque::new(),
+            pause: 0,
+            sayings: vec![],
+            marks: BTreeSet::new(),
+            listed: false,
+            drawn: Total::default(),
+            known: 0,
+            heard: None,
+        };
+        this.open(step);
+        this
+    }
+
+    fn job(&self, work: Work) -> Job {
+        Job {
+            account: self.number,
+            me: self.me.clone(),
+            work,
+        }
+    }
+
+    /// Something is on screen, in the list, or waits to be shown.
+    fn has_any(&self) -> bool {
+        let book = self.book.as_ref();
+        !self.sayings.is_empty()
+            || book.is_some_and(|book| !book.shown.is_empty() || !book.items.is_empty())
+    }
+
+    /// Reads the book.
+    fn open(&self, step: &mut Step) {
+        step.jobs.push(self.job(Work::Open));
+    }
+
+    fn stream(&self) -> String {
+        format!("user:{}", self.me)
+    }
+
+    /// The part of a notice's ID that belongs to this account.
+    pub fn own_id<'a>(&self, id: &'a str) -> Option<&'a str> {
+        id.strip_prefix(&self.prefix)
+    }
+
+    /// Still something to decide, or to show in the list.
+    pub fn is_loading(&self) -> bool {
+        let own = |asked: &Asked| matches!(asked, Asked::Own(_));
+        !self.begun || self.asks.values().any(own) || !self.todo.is_empty()
+    }
+
+    // What happened.
+
+    pub fn opened(&mut self, book: Option<Box<Book>>, cx: &mut Cx<'_>) {
+        if self.book.is_some() {
+            return;
+        }
+        let book = match book {
+            Some(book) => *book,
+            None if self.tries < 2 => {
+                self.tries += 1;
+                self.reopen = Some(cx.now.ticks + AGAIN);
+                return;
+            }
+            // Without a store it lasts until the app ends.
+            None => Book::default(),
+        };
+        self.reopen = None;
+        for item in &book.items {
+            if let Place::Card { card, .. } = &item.place {
+                self.todo.push_back(Question::Card(card.clone()));
+            }
+        }
+        self.book = Some(book);
+        // The app knows only in memory what it said, so after a crash nobody could take these
+        // back. It says again what still holds.
+        self.hide(cx, |one| one.id.starts_with(OWN));
+        if let (Some(book), Some(left)) = (&mut self.book, self.left.take()) {
+            book.join(left);
+            self.dirty = true;
+        }
+        if let Some(head) = self.head.take() {
+            self.starts_at(head, cx);
+        }
+        for (seq, kind, data) in mem::take(&mut self.early) {
+            self.own_event(seq, &kind, data.as_ref(), cx);
+        }
+        cx.step.changed = true;
+    }
+
+    /// What another process of the app left. Before the book is here, it waits.
+    pub fn take_over(&mut self, ledger: &str) {
+        let left = Book::of_ledger(ledger);
+        match &mut self.book {
+            Some(book) => {
+                book.join(left);
+                self.dirty = true;
+            }
+            None => self.left = Some(left),
+        }
+    }
+
+    /// The person's own stream begins anew after this event.
+    fn starts_at(&mut self, head: i64, cx: &mut Cx<'_>) {
+        let Some(book) = &mut self.book else {
+            self.head = Some(head);
+            return;
+        };
+        match book.cursor {
+            Some(cursor) if cursor < head && self.back != Some(cursor) => {
+                // What was said about cards while the app was away.
+                self.back = Some(cursor);
+                self.away = head;
+                let stream = self.stream();
+                let follows = cx
+                    .accounts
+                    .follow(self.number, &stream, Some(cursor), cx.now);
+                if let Some((reader, dos)) = follows {
+                    cx.step.dos.extend(dos);
+                    let old = self.own.replace(reader);
+                    self.unfollow(old, cx);
+                }
+            }
+            Some(cursor) if cursor >= head => {}
+            // The first time, or the server doesn't have the older ones any more.
+            _ => {
+                book.cursor = Some(head);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn unfollow(&self, reader: Option<Reader>, cx: &mut Cx<'_>) {
+        if let Some(reader) = reader {
+            let dos = cx.accounts.unfollow(self.number, reader, cx.now);
+            cx.step.dos.extend(dos);
+        }
+    }
+
+    pub fn hear(&mut self, news: &News, cx: &mut Cx<'_>) {
+        if matches!(news, News::Event { .. } | News::Ready { .. }) {
+            self.heard = Some(cx.server(self.number));
+        }
+        match news {
+            News::Welcome { .. } => self.pause = 0,
+            News::Snapshot { stream, head, data } => {
+                if *stream == self.stream() {
+                    // Whatever was said in between is unknown.
+                    if self.begun {
+                        self.refresh(cx);
+                    }
+                    self.starts_at(*head, cx);
+                } else if stream == "calls" {
+                    self.all_calls(parse(Some(data)), cx);
+                } else if stream == "meetings" {
+                    self.all_meetings(parse(Some(data)), cx);
+                }
+            }
+            News::Event {
+                stream,
+                seq,
+                kind,
+                data,
+            } => {
+                let data = data.as_ref();
+                if *stream == self.stream() {
+                    if self.book.is_some() {
+                        self.own_event(*seq, kind, data, cx);
+                    } else {
+                        self.early.push((*seq, kind.clone(), data.cloned()));
+                    }
+                } else if stream == "calls" {
+                    match kind.as_str() {
+                        "call" => {
+                            if let Some(change) = parse::<CallChange>(data) {
+                                self.call(&change.id, change.call, cx);
+                            }
+                        }
+                        "calls" => self.all_calls(parse(data), cx),
+                        _ => {}
+                    }
+                } else if stream == "meetings" {
+                    match kind.as_str() {
+                        "meeting" => {
+                            if let Some(change) = parse::<MeetingChange>(data) {
+                                self.meeting(&change.id, change.meeting, true, cx);
+                            }
+                        }
+                        "waiting" => {
+                            if let Some(change) = parse::<WaitingChange>(data) {
+                                self.knocks(&change.meeting, change.waiting, cx);
+                            }
+                        }
+                        "meetings" => self.all_meetings(parse(data), cx),
+                        _ => {}
+                    }
+                } else if stream.starts_with("activity:") {
+                    self.perhaps_replied(stream, cx);
+                }
+            }
+            News::Closed { stream, .. } => {
+                if stream == "workspace" || *stream == self.stream() {
+                    self.lose(cx);
+                } else if stream == "calls" {
+                    self.calls.clear();
+                    self.rung.clear();
+                    self.hide(cx, |one| one.id.starts_with("ring:"));
+                } else if stream == "meetings" {
+                    self.meetings.clear();
+                    self.knocks.clear();
+                    self.hide(cx, |one| matches!(one.place, Place::Meeting { .. }));
+                } else if let Some(channel) = channel_of(stream) {
+                    self.lose_channel(&channel, cx);
+                }
+            }
+            News::Done { op, .. } => self.settled(op, None, cx),
+            News::Failed { op, error } => self.settled(op, Some(error), cx),
+            _ => {}
+        }
+    }
+
+    fn own_event(&mut self, seq: i64, kind: &str, data: Option<&Value>, cx: &mut Cx<'_>) {
+        let Some(book) = &mut self.book else { return };
+        // Others who follow this stream can have asked for older ones.
+        if book.cursor.is_some_and(|cursor| seq <= cursor) {
+            return;
+        }
+        book.cursor = Some(seq);
+        self.noted.get_or_insert(cx.now.ticks);
+        let late = seq <= self.away;
+        match kind {
+            "board.assigned" => self.card(Deed::Assigned, parse(data), late, cx),
+            "board.mentioned" => self.card(Deed::Mentioned, parse(data), late, cx),
+            "board.commented" => self.card(Deed::Commented, parse(data), late, cx),
+            "notifications" => self.load_choices(),
+            "status" => self.want(Question::Status),
+            "threads" => self.look_at_threads(SOON, cx),
+            "connection" => self.want(Question::Connections),
+            "github.queue" => self.want(Question::Queue),
+            "file_notice" => self.want(Question::Files),
+            _ => {}
+        }
+    }
+
+    fn want(&mut self, question: Question) {
+        if !self.todo.contains(&question) {
+            self.todo.push_back(question);
+        }
+    }
+
+    fn load_choices(&mut self) {
+        self.round += 1;
+        self.todo
+            .retain(|one| !matches!(one, Question::Preferences(..)));
+        self.want(Question::Preferences(self.round, None));
+    }
+
+    fn refresh(&mut self, cx: &mut Cx<'_>) {
+        self.load_choices();
+        self.want(Question::Status);
+        self.want(Question::Connections);
+        // These are asked for again if the person has the section.
+        self.asked_queue = false;
+        self.asked_files = false;
+        self.look_at_threads(SOON, cx);
+    }
+
+    fn look_at_threads(&mut self, after: u64, cx: &Cx<'_>) {
+        let due = cx.now.ticks + after;
+        self.threads_due = Some(self.threads_due.map_or(due, |own| own.min(due)));
+    }
+
+    /// The counts of a channel were sent again. If there is no newer message in the channel
+    /// itself, it can be a reply in a thread.
+    fn perhaps_replied(&mut self, stream: &str, cx: &mut Cx<'_>) {
+        let account = cx.accounts.account(self.number);
+        let (Some(channel), Some(account)) = (channel_of(stream), account) else {
+            return;
+        };
+        let last = account.unread(&channel).and_then(|unread| unread.last_at);
+        let watched = self.watched.get(&channel);
+        if watched.is_some_and(|own| last.unwrap_or(0) <= own.looked) {
+            self.look_at_threads(PERHAPS, cx);
+        }
+    }
+
+    fn settled(&mut self, op: &Id, failed: Option<&Failure>, cx: &mut Cx<'_>) {
+        if self.choices.settled(op, failed.is_none()).is_some() {
+            cx.step.changed = true;
+            // An answer that is on its way may be from before this.
+            let asks = self.asks.values();
+            let on_the_way = asks.filter_map(|asked| match asked {
+                Asked::Own(question) => Some(question.clone()),
+                _ => None,
+            });
+            for question in on_the_way.collect::<Vec<_>>() {
+                match question {
+                    Question::Preferences(..) => self.load_choices(),
+                    Question::Status => self.want(Question::Status),
+                    _ => {}
+                }
+            }
+        } else if !self.marks.remove(op) {
+            return;
+        }
+        if let Some(failure) = failed {
+            let text = format!("This couldn’t be saved. {}", failure.message);
+            if !cx.step.says.contains(&text) {
+                cx.step.says.push(text);
+            }
+        }
+    }
+
+    // What to know.
+
+    /// Looks at everything that the account knows by now, and does what is due. The last part
+    /// of every call.
+    pub fn look(&mut self, cx: &mut Cx<'_>) {
+        if self.reopen.is_some_and(|at| at <= cx.now.ticks) {
+            self.reopen = None;
+            self.open(cx.step);
+        }
+        let Some(account) = cx.accounts.account(self.number) else {
+            return;
+        };
+        match account.lists.standing() {
+            // Also what an earlier run showed, if the person was removed while the app was away.
+            Standing::Outside if self.begun || self.has_any() => self.lose(cx),
+            Standing::Member if account.is_online() => {
+                let sections = [Section::Meetings, Section::Github, Section::Drive];
+                let sections = sections.map(|section| has(account, section));
+                self.begin(sections, cx);
+            }
+            _ => {}
+        }
+        self.start_at(cx);
+        self.look_at_channels(cx);
+        self.look_at_list(cx);
+        for saying in mem::take(&mut self.sayings) {
+            self.offer(saying, cx);
+        }
+        self.look_at_shown(cx);
+        let ready = self.book.is_some() && self.choices.is_known();
+        if ready && self.threads_due.is_some_and(|at| at <= cx.now.ticks) {
+            self.threads_due = None;
+            self.want(Question::Threads);
+        }
+        self.pump(cx);
+        self.save(cx);
+        self.count(cx);
+    }
+
+    /// Whether something has to be drawn again. A mute that ends changes the numbers too.
+    fn count(&mut self, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let account = cx.accounts.account(self.number);
+        let waiting = account.map(|account| self.waiting(account, server));
+        let waiting = waiting.unwrap_or_default();
+        cx.step.changed |= self.listed || waiting != self.drawn;
+        self.drawn = waiting;
+        self.known = account.map_or(0, known);
+    }
+
+    /// Whether the account knows something that it didn't at the last look.
+    pub fn is_behind(&self, account: &Account) -> bool {
+        self.known != known(account)
+    }
+
+    /// A new device begins now, by the server's clock: this device's can be wrong.
+    fn start_at(&mut self, cx: &Cx<'_>) {
+        let account = cx.accounts.account(self.number);
+        let server = account.and_then(|account| account.server_time(cx.now.ticks));
+        if let (Some(book), Some(server)) = (&mut self.book, server)
+            && book.since == 0
+        {
+            book.since = server;
+            self.dirty = true;
+        }
+    }
+
+    /// Follows and asks for what this person has.
+    fn begin(&mut self, [meetings, queue, files]: [bool; 3], cx: &mut Cx<'_>) {
+        if !self.begun {
+            self.begun = true;
+            self.refresh(cx);
+            self.calls_reader = self.follow("calls", cx);
+        }
+        if meetings && self.meetings_reader.is_none() {
+            self.meetings_reader = self.follow("meetings", cx);
+        } else if !meetings && self.meetings_reader.is_some() {
+            let reader = self.meetings_reader.take();
+            self.unfollow(reader, cx);
+            self.meetings.clear();
+            self.knocks.clear();
+        }
+        if queue && !self.asked_queue {
+            self.asked_queue = true;
+            self.want(Question::Queue);
+        }
+        if files && !self.asked_files {
+            self.asked_files = true;
+            self.want(Question::Files);
+        }
+    }
+
+    fn follow(&self, stream: &str, cx: &mut Cx<'_>) -> Option<Reader> {
+        let (reader, dos) = cx.accounts.follow(self.number, stream, None, cx.now)?;
+        cx.step.dos.extend(dos);
+        Some(reader)
+    }
+
+    fn is_front(&self, place: &Place, cx: &Cx<'_>) -> bool {
+        let front = cx.shared.front.iter();
+        let mut own = front.filter(|view| view.account == self.number);
+        own.any(|view| view.place.shows(place))
+    }
+
+    /// Finds the channels with something new, and those that nobody may read any more.
+    fn look_at_channels(&mut self, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let Some(account) = cx.accounts.account(self.number) else {
+            return;
+        };
+        let lists = &account.lists;
+        let gone = |channel: &&Id| lists.channel(channel).is_none();
+        let gone: Vec<Id> = self.watched.keys().filter(gone).cloned().collect();
+        let mut asks = vec![];
+        let mut check = vec![];
+        let mut threads = false;
+        let since = self.book.as_ref().map(|book| book.since);
+        let since = since.filter(|since| *since > 0);
+        if let Some(since) = since.filter(|_| self.choices.is_known()) {
+            for channel in lists.channels() {
+                let Some(counts) = account.unread(&channel.id) else {
+                    continue;
+                };
+                let watched = self
+                    .watched
+                    .entry(channel.id.clone())
+                    .or_insert_with(|| Watched {
+                        looked: since.max(server - FRESH),
+                        asking: None,
+                        read: counts.read,
+                        unread: counts.unread,
+                        threads: counts.threads,
+                    });
+                threads |= watched.threads != counts.threads;
+                // Fewer without reading: something was deleted.
+                if counts.unread < watched.unread && counts.read == watched.read {
+                    check.push(channel.id.clone());
+                }
+                watched.threads = counts.threads;
+                watched.unread = counts.unread;
+                watched.read = counts.read;
+                let last = counts.last_at.unwrap_or(0);
+                if last <= watched.looked || watched.asking.is_some() {
+                    continue;
+                }
+                let place = Place::Channel {
+                    channel: channel.id.clone(),
+                    message: None,
+                };
+                let joined = channel.joined || channel.kind.is_direct();
+                let wants = self.choices.effective(Some(&channel.id), server);
+                let wanted = joined && wants.wants(Reason::Message)
+                    || counts.mentions > 0
+                        && (wants.wants(Reason::Mention) || wants.wants(Reason::Broadcast));
+                let front = cx.shared.front.iter();
+                let mut front = front.filter(|view| view.account == self.number);
+                let visible = front.any(|view| view.place.shows(&place));
+                let own = counts.last_author.as_ref() == Some(&self.me);
+                if counts.unread == 0 || own || visible || !wanted {
+                    watched.looked = last;
+                } else {
+                    watched.asking = Some(last);
+                    asks.push(Question::News(channel.id.clone()));
+                }
+            }
+        }
+        for channel in gone {
+            self.lose_channel(&channel, cx);
+        }
+        for question in asks {
+            self.want(question);
+        }
+        if threads {
+            self.look_at_threads(SOON, cx);
+        }
+        for channel in check {
+            self.look_for_deleted(&channel);
+        }
+    }
+
+    fn look_for_deleted(&mut self, channel: &Id) {
+        let shown = self.book.iter().flat_map(|book| &book.shown);
+        let messages = shown.filter_map(|one| match &one.place {
+            Place::Channel {
+                channel: own,
+                message: Some(message),
+            } if own == channel => Some(message.clone()),
+            _ => None,
+        });
+        let messages: Vec<Id> = messages.collect();
+        if !messages.is_empty() {
+            self.want(Question::Still(messages));
+        }
+    }
+
+    /// Asks for the words that the list shows, while someone has it open.
+    fn look_at_list(&mut self, cx: &mut Cx<'_>) {
+        if !self.listed {
+            self.words.clear();
+            return;
+        }
+        let Some(account) = cx.accounts.account(self.number) else {
+            return;
+        };
+        let mut waits: Vec<(Id, Seen)> = account
+            .lists
+            .channels()
+            .filter_map(|channel| {
+                let counts = account.unread(&channel.id)?;
+                let direct = channel.kind.is_direct() && counts.unread > 0;
+                let seen = (counts.read, counts.unread, counts.mentions, counts.last_at);
+                (counts.mentions > 0 || direct).then(|| (channel.id.clone(), seen))
+            })
+            .collect();
+        waits.sort_by_key(|(_, (.., last))| std::cmp::Reverse(*last));
+        waits.truncate(WORDS);
+        self.words
+            .retain(|channel, _| waits.iter().any(|(own, _)| own == channel));
+        for (channel, seen) in waits {
+            let known = self.words.get(&channel).map(|(own, _)| *own);
+            if known != Some(seen) {
+                // Marked at once, so that nobody asks twice for the same.
+                let old = self.words.remove(&channel);
+                let messages = old.map(|(_, messages)| messages).unwrap_or_default();
+                self.words.insert(channel.clone(), (seen, messages));
+                self.want(Question::Waiting(channel));
+            }
+        }
+        let who = self.people();
+        let dos = cx.accounts.ask_names(self.number, who);
+        cx.step.dos.extend(dos);
+    }
+
+    /// Takes away what someone has seen, or what is over.
+    fn look_at_shown(&mut self, cx: &mut Cx<'_>) {
+        let unix = cx.now.unix;
+        let mut gone = vec![];
+        if let (Some(book), Some(account)) = (&self.book, cx.accounts.account(self.number)) {
+            for one in &book.shown {
+                let read = match &one.place {
+                    Place::Channel { channel, .. } if one.seq > 0 => {
+                        let counts = account.unread(channel);
+                        counts.is_some_and(|counts| counts.read >= one.seq)
+                    }
+                    _ => false,
+                };
+                let over = one.until.is_some_and(|until| until <= unix);
+                if read || over || self.is_front(&one.place, cx) {
+                    gone.push(one.id.clone());
+                }
+            }
+        }
+        if !gone.is_empty() {
+            self.hide(cx, |one| gone.contains(&one.id));
+        }
+    }
+
+    fn hide(&mut self, cx: &mut Cx<'_>, gone: impl Fn(&Shown) -> bool) {
+        let Some(book) = &mut self.book else { return };
+        let gone = book.hide(gone);
+        if !gone.is_empty() {
+            self.dirty = true;
+            let gone = gone.into_iter();
+            let gone = gone.map(|id| format!("{}{id}", self.prefix));
+            cx.step.hides.extend(gone);
+        }
+    }
+
+    fn pump(&mut self, cx: &mut Cx<'_>) {
+        let online = cx
+            .accounts
+            .account(self.number)
+            .is_some_and(Account::is_online);
+        if !online || cx.now.ticks < self.pause {
+            return;
+        }
+        while self.asks.len() < AT_ONCE {
+            let Some(question) = self.todo.pop_front() else {
+                break;
+            };
+            if let Some((ticket, dos)) = self.put(&question, cx.accounts) {
+                cx.step.dos.extend(dos);
+                self.asks.insert(ticket, Asked::Own(question));
+            }
+        }
+    }
+
+    fn put(&self, question: &Question, accounts: &mut Accounts) -> Option<(u64, Vec<Do>)> {
+        let number = self.number;
+        match question {
+            Question::Preferences(_, after) => {
+                let after = after.clone();
+                accounts.ask(number, &GetPreferences { after })
+            }
+            Question::Status => accounts.ask(number, &GetStatus {}),
+            Question::News(channel) => {
+                let history = History {
+                    channel: channel.clone(),
+                    from: Anchor::Newest,
+                    limit: Some(20),
+                };
+                accounts.ask(number, &history)
+            }
+            Question::Waiting(channel) => {
+                let read = accounts.account(number)?.unread(channel)?.read;
+                let history = History {
+                    channel: channel.clone(),
+                    from: Anchor::After(read),
+                    limit: None,
+                };
+                accounts.ask(number, &history)
+            }
+            Question::Still(messages) => {
+                let messages = messages.clone();
+                accounts.ask(number, &MessagesById { messages })
+            }
+            Question::Threads => accounts.ask(number, &Threads { before: None }),
+            Question::Thread(thread, ..) => {
+                let thread = GetThread {
+                    thread: thread.clone(),
+                    from: Anchor::Newest,
+                    limit: Some(20),
+                };
+                accounts.ask(number, &thread)
+            }
+            Question::Card(card) => {
+                let card = card.clone();
+                accounts.ask(number, &board::GetCard { card })
+            }
+            Question::Queue => accounts.ask(number, &github::GetQueue {}),
+            Question::Connections => accounts.ask(number, &Connections {}),
+            Question::Files => accounts.ask(number, &files::GetNotices {}),
+        }
+    }
+
+    pub fn answered(&mut self, ticket: u64, answer: &Result<String, Failure>, cx: &mut Cx<'_>) {
+        match self.asks.remove(&ticket) {
+            Some(Asked::Own(question)) => match answer {
+                Ok(text) => {
+                    if self.learn(&question, text, cx).is_none() {
+                        self.unanswered(&question, cx);
+                    }
+                    cx.step.changed = true;
+                }
+                Err(failure) if matches!(failure.code, Code::Unavailable | Code::RateLimited) => {
+                    let after = failure.retry_after_ms.unwrap_or(0).max(AGAIN);
+                    self.pause = cx.now.ticks + after;
+                    self.want(question);
+                }
+                Err(_) => self.unanswered(&question, cx),
+            },
+            Some(Asked::Wake(wake)) => self.woken_by(wake, answer, cx),
+            Some(Asked::About(wake, woken)) => self.woken_about(wake, &woken, answer, cx),
+            None => {}
+        }
+    }
+
+    /// Nobody will answer this, such as after access was lost, or from a server that is so
+    /// new that this app can't read it.
+    fn unanswered(&mut self, question: &Question, cx: &mut Cx<'_>) {
+        match question {
+            Question::Status => self.choices.set_status(Choice::Automatic),
+            Question::News(channel) => {
+                if let Some(watched) = self.watched.get_mut(channel)
+                    && let Some(asked) = watched.asking.take()
+                {
+                    watched.looked = asked;
+                }
+            }
+            // The card is gone, or not for this person any more.
+            Question::Card(card) => self.forget_card(card, cx),
+            Question::Queue => self.queue = Some(vec![]),
+            _ => {}
+        }
+    }
+
+    /// Nothing if the answer can't be read.
+    fn learn(&mut self, question: &Question, text: &str, cx: &mut Cx<'_>) -> Option<()> {
+        match question {
+            Question::Preferences(round, after) => {
+                let page = read::<GetPreferences>(text)?;
+                if *round == self.round
+                    && let Some(next) = self.choices.page(after.is_none(), page)
+                {
+                    self.want(Question::Preferences(*round, Some(next)));
+                }
+            }
+            Question::Status => {
+                let status = read::<GetStatus>(text)?;
+                self.choices.set_status(status.choice);
+            }
+            Question::News(channel) => self.news(channel, read::<History>(text)?, cx),
+            Question::Waiting(channel) => {
+                let window = read::<History>(text)?;
+                let me = &self.me;
+                if let Some((_, messages)) = self.words.get_mut(channel) {
+                    let all = window.messages.into_iter();
+                    *messages = all.filter(|message| is_news(message, me)).collect();
+                }
+            }
+            Question::Still(messages) => {
+                let there = read::<MessagesById>(text)?;
+                let there = there.iter().filter(|own| own.deleted_at.is_none());
+                let there: BTreeSet<&Id> = there.map(|own| &own.id).collect();
+                let mut gone = messages.clone();
+                gone.retain(|id| !there.contains(id));
+                self.hide(cx, |one| match &one.place {
+                    Place::Channel {
+                        message: Some(message),
+                        ..
+                    } => gone.contains(message),
+                    _ => false,
+                });
+            }
+            Question::Threads => self.all_threads(read::<Threads>(text)?, cx),
+            Question::Thread(_, from, mentioned) => {
+                self.thread(read::<GetThread>(text)?, *from, *mentioned, cx);
+            }
+            Question::Card(card) => {
+                let found = read::<board::GetCard>(text)?;
+                self.cards.insert(card.clone(), found.summary.title);
+            }
+            Question::Queue => self.all_reviews(read::<github::GetQueue>(text)?.items, cx),
+            Question::Connections => self.all_connections(read::<Connections>(text)?, cx),
+            Question::Files => self.files = read::<files::GetNotices>(text)?,
+        }
+        Some(())
+    }
+
+    // What someone does.
+
+    /// The list was opened or closed. Threads are asked for again, with their words.
+    pub fn listed(&mut self, cx: &mut Cx<'_>) {
+        if self.listed {
+            self.look_at_threads(0, cx);
+        }
+        cx.step.changed = true;
+    }
+
+    pub fn sent(&mut self, op: Id) {
+        self.marks.insert(op);
+    }
+
+    /// Something of this account is in front of someone.
+    pub fn saw(&mut self, place: &Place, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let Some(book) = &mut self.book else { return };
+        let mut seen = vec![];
+        for item in &book.items {
+            if place.shows(&item.place) && !book.is_seen(&item.id, item.at) {
+                seen.push(item.id.clone());
+            }
+        }
+        for id in &seen {
+            book.see(id, server);
+            self.dirty = true;
+            cx.step.changed = true;
+        }
+    }
+
+    /// Marks entries that aren't in the chat, by their own ID.
+    pub fn see(&mut self, ids: &[String], cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let Some(book) = &mut self.book else { return };
+        for id in ids {
+            book.see(id, server);
+        }
+        self.dirty = true;
+        cx.step.changed = true;
+        self.hide(cx, |one| ids.contains(&one.id));
+    }
+
+    /// Someone clicked on a notice, or put it away. Returns where it leads.
+    pub fn touched(&mut self, id: &str, cx: &mut Cx<'_>) -> Option<Place> {
+        let shown = &self.book.as_ref()?.shown;
+        let place = match (shown.iter().find(|one| one.id == id), id.strip_prefix(OWN)) {
+            (Some(one), _) => one.place.clone(),
+            // From an earlier run, which this one has forgotten.
+            (None, Some(route)) => Place::Own {
+                route: route.to_owned(),
+            },
+            (None, None) => return None,
+        };
+        self.hide(cx, |one| one.id == id);
+        Some(place)
+    }
+
+    // What ends.
+
+    fn lose_channel(&mut self, channel: &Id, cx: &mut Cx<'_>) {
+        self.watched.remove(channel);
+        self.words.remove(channel);
+        self.threads.retain(|one| one.root.channel != *channel);
+        self.said.retain(|_, message| message.channel != *channel);
+        let own = |place: &Place| place.channel() == Some(channel);
+        for saying in self.sayings.extract_if(.., |one| own(&one.place)) {
+            done(&saying, Outcome::Nothing, cx.step);
+        }
+        self.calls.retain(|id, call| {
+            let gone = call.channel.as_ref() == Some(channel);
+            if gone {
+                self.rung.remove(id);
+            }
+            !gone
+        });
+        if let Some(book) = &mut self.book {
+            book.items.retain(|item| !own(&item.place));
+        }
+        self.hide(cx, |one| own(&one.place));
+        self.dirty = true;
+        cx.step.changed = true;
+    }
+
+    /// The workspace is gone. Nothing of it stays, and answers that are on their way are for
+    /// nobody.
+    fn lose(&mut self, cx: &mut Cx<'_>) {
+        for reader in [self.calls_reader.take(), self.meetings_reader.take()] {
+            self.unfollow(reader, cx);
+        }
+        for saying in mem::take(&mut self.sayings) {
+            done(&saying, Outcome::Nothing, cx.step);
+        }
+        self.begun = false;
+        self.asked_queue = false;
+        self.asked_files = false;
+        self.watched.clear();
+        self.threads.clear();
+        self.more_threads = false;
+        self.threads_due = None;
+        self.said.clear();
+        self.words.clear();
+        self.calls.clear();
+        self.rung.clear();
+        self.declined.clear();
+        self.meetings.clear();
+        self.knocks.clear();
+        self.queue = None;
+        self.connections = None;
+        self.files.clear();
+        self.cards.clear();
+        self.asks.retain(|_, asked| !matches!(asked, Asked::Own(_)));
+        self.todo.clear();
+        self.choices = Choices::default();
+        self.round += 1;
+        if let Some(book) = &mut self.book {
+            book.items.clear();
+        }
+        self.dirty = true;
+        self.hide(cx, |_| true);
+        cx.step.changed = true;
+    }
+
+    /// The account is gone from this device, and its store with it.
+    pub fn leave(mut self, step: &mut Step) {
+        for saying in mem::take(&mut self.sayings) {
+            done(&saying, Outcome::Nothing, step);
+        }
+        for asked in self.asks.into_values() {
+            if let Asked::Wake(wake) | Asked::About(wake, _) = asked {
+                step.woken.push((wake, Outcome::Nothing));
+            }
+        }
+        let shown = self.book.into_iter().flat_map(|book| book.shown);
+        let hides = shown.map(|one| format!("{}{}", self.prefix, one.id));
+        step.hides.extend(hides);
+        step.changed = true;
+    }
+
+    fn save(&mut self, cx: &mut Cx<'_>) {
+        let ticks = cx.now.ticks;
+        let note = self.noted.is_some_and(|at| ticks >= at + NOTE);
+        if let Some(book) = self.book.as_ref().filter(|_| self.dirty || note) {
+            let work = Work::Keep(Box::new(book.clone()));
+            cx.step.jobs.push(self.job(work));
+            self.dirty = false;
+            self.noted = None;
+        }
+    }
+
+    /// When something is due, by the clock that nobody can set.
+    pub fn due(&self, now: Now, server: i64) -> Option<u64> {
+        let after = |at: i64, clock: i64| {
+            let after = u64::try_from(at.saturating_sub(clock)).unwrap_or(0);
+            now.ticks.saturating_add(after)
+        };
+        let shown = self.book.iter().flat_map(|book| &book.shown);
+        let over = shown.filter_map(|one| one.until).min();
+        let known = self.book.is_some() && self.choices.is_known();
+        let sayings = self.sayings.iter().filter(|_| self.book.is_some());
+        let name = sayings.map(|one| one.give_up).min();
+        [
+            self.reopen,
+            self.threads_due.filter(|_| known),
+            (!self.todo.is_empty() && self.pause > now.ticks).then_some(self.pause),
+            name.filter(|at| *at > now.ticks),
+            over.map(|at| after(at, now.unix)),
+            self.choices.next_change(server).map(|at| after(at, server)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
+/// Stands for everything that a look depends on and that nobody tells: an answer to the
+/// account itself is told to nobody.
+fn known(account: &Account) -> u64 {
+    let mut mark = DefaultHasher::new();
+    let lists = &account.lists;
+    (account.is_online(), lists.renamed(), lists.me().is_some()).hash(&mut mark);
+    (lists.standing() == Standing::Member).hash(&mut mark);
+    for channel in lists.channels() {
+        channel.id.hash(&mut mark);
+        if let Some(one) = account.unread(&channel.id) {
+            (one.read, one.unread, one.mentions, one.threads, one.last_at).hash(&mut mark);
+        }
+    }
+    mark.finish()
+}
+
+pub(crate) fn is_nameless(account: &Account, who: &Id) -> bool {
+    // `called` has a word for everyone else, also for whoever has left.
+    account.lists.called(who) == "…"
+}
+
+pub(crate) fn name<'a>(account: &'a Account, who: &Id) -> &'a str {
+    if is_nameless(account, who) {
+        "Someone"
+    } else {
+        account.lists.called(who)
+    }
+}
+
+pub(crate) fn knock(one: &Waiting) -> String {
+    format!("knock:{}:{}:{}", one.meeting, one.user, one.requested_at)
+}
+
+/// Whether a message is news for this person. A line such as "pinned a message" is quiet.
+pub(crate) fn is_news(message: &Message, me: &Id) -> bool {
+    message.author != *me && message.deleted_at.is_none() && message.system.is_none()
+}
+
+fn unreached(failure: &Failure) -> Outcome {
+    match failure.code {
+        Code::Denied | Code::NotFound | Code::SignInRequired => Outcome::Nothing,
+        _ => Outcome::Unreachable,
+    }
+}
+
+/// The push that this was for has its answer.
+fn done(saying: &Saying, outcome: Outcome, step: &mut Step) {
+    if let Some(wake) = &saying.wake {
+        step.woken.push((wake.clone(), outcome));
+    }
+}

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub use self::beside::Ink;
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
-    Client, Numbers, channels,
+    Client, Numbers, calling, channels,
     paper::Paper,
     rows::List,
     threads,
@@ -567,6 +567,12 @@ impl Client {
             let channel = channel.clone();
             row.more = Some(channels::menu_of(number, &channel));
             dress(account, &desk.people, &channel, now, row);
+            // A voice channel is there for its call, and its page leads to the messages too.
+            if let Some(Button { action, .. }) = self.call_button(number, &channel)
+                && matches!(action, Action::Call(_, calling::Act::Look(_)))
+            {
+                row.tap = Some((action, "Open"));
+            }
         }
         let mut own = threads::rows(account, &mut self.numbers);
         own.extend(rows(account, &mut self.numbers));
@@ -702,14 +708,15 @@ impl Client {
             let Some(own) = self.accounts.account(account) else {
                 continue;
             };
-            if own.lists.standing() == Standing::Outside {
+            let is_outside = own.lists.standing() == Standing::Outside;
+            if is_outside {
                 // Nothing about anybody there may stay in sight.
                 self.panes.cut_in(&account, |pane| {
                     matches!(pane, crate::Pane::People(_) | crate::Pane::Channels(_))
                 });
             }
             let me = &own.kept.user;
-            if self.panes.here() == Some(&account) {
+            if self.panes.here() == Some(&account) && !is_outside {
                 // Those beside the conversations on the first screen.
                 let groups = own.lists.groups().into_iter();
                 let groups = groups.filter(|group| group.kind == GroupKind::Conversations);
@@ -719,7 +726,10 @@ impl Client {
                 let people = directs.flat_map(|channel| channel.people.iter());
                 wanted.people = people.filter(|user| *user != me).cloned().collect();
             }
-            for pane in self.panes.open(&account) {
+            // A conversation can stay open meanwhile. Whoever comes back to it needs its people
+            // again, because they are forgotten outside: so nobody is wanted until then.
+            let open = self.panes.open(&account).iter();
+            for pane in open.filter(|_| !is_outside) {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
@@ -733,6 +743,12 @@ impl Client {
                         let found = self.rooms.talks(account).into_iter();
                         let found = found.flat_map(|talks| &talks.search().messages);
                         wanted.people.extend(found.map(|one| one.author.clone()));
+                    }
+                    crate::Pane::Before(channel) => {
+                        let call = self.call_in(account, channel).into_iter();
+                        let seats = call.flat_map(|call| &call.participants);
+                        let known = seats.filter(|row| row.guest.is_none());
+                        wanted.people.extend(known.map(|row| row.user.clone()));
                     }
                     crate::Pane::Threads => {
                         let authors = self.sections.threads.authors(account);

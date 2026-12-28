@@ -65,24 +65,39 @@ def check_info(info):
 
 def check_program(app, info):
     program = app / info["CFBundleExecutable"]
-    need(run("lipo", "-archs", str(program)).split() == ["arm64"], "the program isn't only for arm64")
+    name = program.name
+    need(run("lipo", "-archs", str(program)).split() == ["arm64"], f"{name} isn't only for arm64")
     # An app that says another version is told to update for ever.
     need(RELEASE and RELEASE.encode() in program.read_bytes(),
          f"it doesn't tell servers that it is {RELEASE}")
     load = run("otool", "-l", str(program))
     need(re.search(r"platform 2\n\s+minos " + re.escape(info["MinimumOSVersion"]) + r"\n", load),
-         "the program is for another system than its Info.plist says")
+         f"{name} is for another system than its Info.plist says")
     wanted = {name.removeprefix("_") for name in run("nm", "-u", str(program)).split()}
     need("objc_msgSend" in wanted, "nm lists nothing, so it has another output now")
     own = run("nm", "-U", "-a", str(program)).splitlines()
-    need(len(own) < 200, f"it still has {len(own)} symbols of its own")
+    need(len(own) < 200, f"{name} still has {len(own)} symbols of its own")
     manifest = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
     said = {one["NSPrivacyAccessedAPIType"] for one in manifest["NSPrivacyAccessedAPITypes"]}
     for category, names in REASONS.items():
         used = {name.split("$INODE64")[0] for name in wanted} & names
         need(bool(used) == (category in said),
-             f"the privacy manifest {'lacks' if used else 'names'} {category}, and the program "
+             f"the privacy manifest {'lacks' if used else 'names'} {category}, and {name} "
              f"calls {', '.join(sorted(used)) or 'nothing of it'}")
+
+
+def check_push(app, info):
+    """The process for pushes. Only a release may lack it, while there is no profile for it."""
+    push = app / "PlugIns/AuloraPush.appex"
+    if not push.is_dir():
+        need(os.environ.get("AULORA_RELEASE_BUILD") == "true", "the process for pushes is missing")
+        print("WITHOUT the process for pushes. iOS shows a text without content for each push.")
+        return
+    own = plistlib.loads((push / "Info.plist").read_bytes())
+    need(own["CFBundleIdentifier"] == "dev.spwnd.aulora.notices", "the process for pushes has another ID")
+    for key in ("CFBundleVersion", "CFBundleShortVersionString", "MinimumOSVersion"):
+        need(own[key] == info[key], f"the process for pushes has another {key} than the app")
+    check_program(push, own)
 
 
 def check_signature(app):
@@ -111,6 +126,7 @@ def main():
         info = plistlib.loads((app / "Info.plist").read_bytes())
         check_info(info)
         check_program(app, info)
+        check_push(app, info)
         for file in ("Assets.car", "Legal/LICENSE", "Legal/NOTICE", "dmsans-OFL.txt",
                      "spacegrotesk-OFL.txt", *info["UIAppFonts"]):
             need((app / file).is_file(), f"{file} is missing")

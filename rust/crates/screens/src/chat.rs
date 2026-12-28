@@ -83,6 +83,8 @@ pub enum Does {
     Copy,
     /// A link in it.
     Open(String),
+    /// Goes to a channel that it names.
+    Visit(Id),
     /// A file in it.
     OpenFile(Id),
     /// Sends a message that waits, but not this file of it.
@@ -1202,6 +1204,15 @@ impl Client {
                 self.hints.push(Hint::Open(address.clone()));
                 vec![]
             }
+            Does::Visit(channel) => {
+                let other = Room {
+                    account: room.account,
+                    channel: channel.clone(),
+                    thread: None,
+                };
+                self.panes.push(room.account, Pane::Room(other));
+                vec![]
+            }
             Does::OpenFile(file) => {
                 let pane = Pane::File(room.account, file.clone());
                 self.panes.push(room.account, pane);
@@ -1313,6 +1324,17 @@ impl Client {
         } else if let Some(found) = found {
             for link in found.body.iter().flat_map(|body| text::links(body)) {
                 add(format!("Open {link}"), Does::Open(link), "Open");
+            }
+            // Only those that this person can see have a name here.
+            let named = found.mentions.channels.iter();
+            let named = named.filter(|id| found.deleted_at.is_none() && **id != room.channel);
+            let lists = self.lists(room);
+            for channel in named.filter_map(|id| lists?.channel(id)) {
+                let title = format!(
+                    "Open #{}",
+                    lists.map_or_else(String::new, |own| own.title(channel))
+                );
+                add(title, Does::Visit(channel.id.clone()), "Open");
             }
             let talks = self.rooms.talks(room.account);
             for id in found

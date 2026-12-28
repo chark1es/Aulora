@@ -11,14 +11,15 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::mpsc::Sender,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
-use aulora_api::{Id, attachments::Variant, identity::Device};
+use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
 use aulora_calls::MakeHosts;
 use aulora_screens::{
-    Client,
+    Client, TURN,
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
     paper::{Page, Typing},
@@ -44,6 +45,7 @@ use crate::{
     call,
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
+    notices::{self, Heard, Touch},
     sounds, ui,
 };
 
@@ -124,6 +126,10 @@ pub struct App {
     field: RefCell<Option<(ui::At, usize, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
+    context: Global<Context<'static>>,
+    notices: notices::Files,
+    /// The threads of Google's that wait until everything about their push is done.
+    pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
@@ -136,18 +142,31 @@ struct Timer {
     handler: Global<Handler<'static>>,
     notice: Global<NetNotice<'static>>,
     at: Cell<Option<u64>>,
+    /// Comes for the rest of what a server has sent. It isn't `notice`, because another time for
+    /// that one takes it back, and nobody else wakes the app for the rest.
+    rest: Global<NetNotice<'static>>,
 }
 
 impl Timer {
     fn new(env: &mut Env) -> Result<Self> {
         let looper = Looper::get_main_looper(env)?;
         let handler = Handler::new(env, &looper)?;
-        let notice = NetNotice::new(env, 0, 0)?;
+        let notice = NetNotice::new(env, 0, net::NEWS)?;
+        let rest = NetNotice::new(env, 0, net::NEWS)?;
         Ok(Self {
             handler: env.new_global_ref(&handler)?,
             notice: env.new_global_ref(&notice)?,
             at: Cell::new(None),
+            rest: env.new_global_ref(&rest)?,
         })
+    }
+
+    /// Comes back for the rest after a moment for everything else, such as a tap. Only once,
+    /// however often this is called before.
+    fn come_back(&self, env: &mut Env) -> Result<()> {
+        self.handler.remove_callbacks(env, &self.rest)?;
+        let after = TURN.cast_signed();
+        self.handler.post_delayed(env, &self.rest, after).map(drop)
     }
 
     fn set(&self, env: &mut Env, at: Option<u64>) -> Result<()> {
@@ -188,10 +207,9 @@ const CHANCE: Chance = Chance {
 };
 
 fn now(env: &mut Env) -> Result<Now> {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
     Ok(Now {
         ticks: SystemClock::elapsed_realtime(env)?.cast_unsigned(),
-        unix: unix.map_or(0, |since| since.as_millis() as i64),
+        unix: unix(),
     })
 }
 
@@ -200,12 +218,17 @@ pub fn running() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
 }
 
-/// The app, which starts with its first activity.
-pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
+/// By the phone's clock, in Unix milliseconds.
+pub fn unix() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The app, which starts with its first activity, or with a push.
+pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     if let Some(app) = running() {
         return Ok(app);
     }
-    let context: &Context = activity.as_ref();
     let folder = private_folder(env, context);
     let net = net::start(env, folder.as_deref())?;
     let stores = net::stores(env, folder.as_deref())?;
@@ -231,6 +254,9 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
             wake();
         });
     }
+    let own = notices::Files::new(folder.as_deref());
+    client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
+    let context = context.get_application_context(env)?;
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -240,7 +266,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         picking: RefCell::new(None),
         portrait: Cell::new(None),
         shared: RefCell::default(),
-        photos: photo_folder(env, context),
+        photos: photo_folder(env, &context),
         tuning,
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
@@ -250,7 +276,10 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         view: RefCell::new(None),
         asked: Cell::new(None),
         cursor: Cell::new(None),
-        _network: listen(env, context),
+        _network: listen(env, &context),
+        context: env.new_global_ref(&context)?,
+        notices: own,
+        pushes: RefCell::default(),
     });
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
@@ -468,15 +497,22 @@ impl App {
                 order => self.net.order(order),
             }
         }
-        let (errands, chores, wake) = {
+        let (errands, chores, alerts, wake) = {
             let mut client = self.client.borrow_mut();
-            (client.errands(), client.chores(), client.wake())
+            let alerts = client.alerts();
+            (client.errands(), client.chores(), alerts, client.wake())
         };
         for chore in chores {
             self.files.carry_out(chore);
         }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
+        }
+        for alert in alerts {
+            // One notice that Android refuses must not take the rest with it.
+            if notices::carry_out(env, self, alert).is_err() {
+                env.exception_clear();
+            }
         }
         self.timer.set(env, wake)
     }
@@ -1137,15 +1173,33 @@ impl App {
 
     /// The network or a store has something to say, or the timer is over.
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
-        let (events, stored) = (self.net.events(), self.stores.borrow().events());
+        let stored = self.stores.borrow().events();
         let files = self.files.events();
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
+        let heard = notices::take();
+        let mut has_more = false;
         self.run(env, |client, now| {
             let mut todo = Vec::new();
-            for event in events {
-                todo.extend(client.handle(event, now));
+            for heard in heard {
+                match heard {
+                    Heard::Address(token) => {
+                        let address = token.map(|token| PushTarget::Android { token });
+                        todo.extend(client.reachable_at(address, now));
+                    }
+                    Heard::Declined(id, place) => {
+                        todo.extend(client.declined(&id, place, now));
+                    }
+                    Heard::Push { server, wake, done } => {
+                        let wake = wake.and_then(Id::new);
+                        self.pushes.borrow_mut().push((wake.clone(), done));
+                        todo.extend(client.woken(&server, wake, now));
+                    }
+                }
             }
+            let (own, more) = client.hear_some(|most| self.net.some_events(most), now);
+            todo.extend(own);
+            has_more = more;
             for event in stored {
                 todo.extend(client.stored(event, now));
             }
@@ -1158,7 +1212,11 @@ impl App {
             }
             todo.extend(client.tick(now));
             todo
-        })
+        })?;
+        if has_more {
+            self.timer.come_back(env)?;
+        }
+        Ok(())
     }
 
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {
@@ -1173,12 +1231,66 @@ impl App {
     pub fn shown(self: &Rc<Self>, env: &mut Env, shown: bool) -> Result<()> {
         self.asked.set(None);
         self.run(env, |client, now| client.shown(shown, now))?;
+        if !shown {
+            return Ok(());
+        }
+        // Both can be others since someone last looked.
+        let zone = notices::zone(env, unix())?;
+        self.run(env, |client, now| client.zone(zone, now))?;
+        notices::hide_unknown(env, &self.context)?;
+        self.look_at_permission(env)?;
         // Android can only ask while the app is in front, so the question may have waited.
-        let waits = shown && self.call().is_some_and(|call| call.wants_microphone);
+        let waits = self.call().is_some_and(|call| call.wants_microphone);
         match self.newest() {
             Some(window) if waits => call::ask_for_microphone(env, self, &window.host.activity),
             _ => Ok(()),
         }
+    }
+
+    /// Whether Android lets the app show notices.
+    pub fn look_at_permission(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        let allowed = notices::allowed(env, &self.context, &self.notices)?;
+        self.run(env, |client, now| client.allowed(allowed, now))
+    }
+
+    /// Where Google finds this phone, or nothing if it couldn't say.
+    pub fn found(self: &Rc<Self>, env: &mut Env, token: Option<String>) -> Result<()> {
+        let address = token.map(|token| PushTarget::Android { token });
+        self.run(env, |client, now| client.reachable_at(address, now))
+    }
+
+    /// Someone touched a notice.
+    pub fn touched(self: &Rc<Self>, env: &mut Env, touch: Touch) -> Result<()> {
+        self.run(env, |client, now| match touch {
+            Touch::Notice(id, place) => client.tapped(&id, place, now),
+            Touch::Answer(id, place) => client.answered(&id, place, now),
+            Touch::Push(server, wake) => client.tapped_push(&server, wake, now),
+        })
+    }
+
+    /// Everything about this push is done.
+    pub fn woke(&self, wake: Option<&Id>) {
+        self.pushes.borrow_mut().retain(|(own, done)| {
+            let waits = own.as_ref() != wake;
+            if !waits {
+                // Google's thread may have given up.
+                let _ = done.send(());
+            }
+            waits
+        });
+    }
+
+    pub fn context(&self) -> &Context<'static> {
+        &self.context
+    }
+
+    pub fn notice_files(&self) -> &notices::Files {
+        &self.notices
+    }
+
+    /// The activity that someone looks at, if there is one.
+    pub fn activity(&self) -> Option<Rc<Host>> {
+        self.newest().map(|window| window.host.clone())
     }
 
     /// The system opened an activity with this address.

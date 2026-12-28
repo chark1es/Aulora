@@ -523,6 +523,17 @@ fn again(table: &UITableView, which: impl Fn(&UITableViewCell) -> bool) {
     }
 }
 
+/// Draws the rows again that differ, of two lists with the same ones.
+fn change(table: &UITableView, old: &[Row], new: &[Row]) {
+    let each = old.iter().zip(new).enumerate();
+    let changed = each.filter(|(_, (old, new))| old != new);
+    let paths = changed.map(|(at, _)| NSIndexPath::indexPathForRow_inSection(at as NSInteger, 1));
+    let paths: Vec<_> = paths.collect();
+    if !paths.is_empty() {
+        table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&paths));
+    }
+}
+
 /// The row that says what is happening.
 fn say(cell: &UITableViewCell, status: &str, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::cellConfiguration(mtm);
@@ -650,9 +661,17 @@ impl List {
         let Some(table) = self.tableView() else {
             return true;
         };
-        if old.rows != view.rows || old.status != view.status {
+        let places = |view: &View| {
+            let each = view.rows.iter().map(|row| (row.id, row.prose.is_some()));
+            each.collect::<Vec<_>>()
+        };
+        if old.status != view.status || places(&old) != places(view) {
             // It keeps its place.
             table.reloadData();
+        } else {
+            // The cells stay, and with them a finger that is just pressing one. Loading them all
+            // again could lose that whenever somebody comes or goes.
+            change(&table, &old.rows, &view.rows);
         }
         let is_new = old.status != view.status && table.window().is_some();
         if let Some(status) = view.status.as_ref().filter(|_| is_new) {

@@ -1,8 +1,10 @@
 //! Conversations, with a store in memory that answers at once.
 
+mod alerts;
 mod calling;
 mod channels;
 mod files;
+mod flood;
 mod lists;
 mod own;
 mod people;
@@ -71,8 +73,9 @@ struct Phone {
     account: u64,
     socket: u64,
     ticks: u64,
-    /// Of the last event that a test made up.
-    seq: i64,
+    /// The last event that a test made up, of each stream. The connection takes a gap for a
+    /// loss.
+    seqs: BTreeMap<String, i64>,
     /// Everything that left, since someone looked.
     out: Vec<Do>,
     errands: Vec<String>,
@@ -87,7 +90,7 @@ impl Phone {
             stores,
             socket: socket(out),
             ticks: 0,
-            seq: 1,
+            seqs: BTreeMap::new(),
             out: vec![],
             errands: vec![],
         }
@@ -165,6 +168,14 @@ impl Phone {
                         let stored = Stored::Back { account, backs };
                         let out = self.client.stored(stored, later(self.ticks));
                         self.out.extend(out);
+                    }
+                    Errand::Remember { account, job } => {
+                        let (store, _) = self.stores.get_mut(&account).unwrap();
+                        if let Some(back) = job.run(store) {
+                            let stored = Stored::Remembered(back);
+                            let out = self.client.stored(stored, later(self.ticks));
+                            self.out.extend(out);
+                        }
                     }
                     Errand::Close(account) => self.errands.push(format!("close {account}")),
                     Errand::Clear(account) => self.errands.push(format!("clear {account}")),
@@ -539,6 +550,47 @@ fn a_link_can_be_opened_from_the_list_too() {
     phone.act(&first.tap.unwrap().0);
     let open = Hint::Open("https://a.example/huts".into());
     assert_eq!(phone.client.hints(), [open]);
+}
+
+#[test]
+fn a_channel_that_a_message_names_can_be_opened() {
+    let mut phone = Phone::new();
+    let channels = ["general", "plans"].map(|name| {
+        let mut channel = channel(name, "text", 0);
+        channel["permissions"] = json!(Permissions::ALL);
+        channel
+    });
+    phone.may(&[], &channels);
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    let naming = Message {
+        body: Some("See #plans and #general".into()),
+        mentions: Mentions {
+            // Nobody here knows the last one.
+            channels: vec![id("plans"), id("general"), id("secret")],
+            ..Mentions::default()
+        },
+        ..message(1, "theo")
+    };
+    let window = Window {
+        messages: vec![naming],
+        older: false,
+        newer: false,
+    };
+    let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+    phone.hear(snapshot("chat:general", data));
+    phone.does("m1", Does::Choose);
+    let rows = view(&mut phone.client).rows;
+    let opens = rows.iter().filter(|row| row.title.starts_with("Open #"));
+    let opens: Vec<_> = opens.collect();
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].title, "Open #plans");
+    phone.act(&opens[0].tap.as_ref().unwrap().0);
+    let room = view(&mut phone.client).shape.room.unwrap();
+    assert_eq!(room.channel, id("plans"));
+    // The way back leads to the message, and not to its menu.
+    phone.act(&Action::Back);
+    let room = view(&mut phone.client).shape.room;
+    assert_eq!(room, Some(phone.room()));
 }
 
 #[test]

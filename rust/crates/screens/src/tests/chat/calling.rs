@@ -1,4 +1,4 @@
-//! Calls, as far as they can be seen without an engine. `aulora-calls` tests the rest.
+//! Calls as the phones show them. `aulora-calls` tests the way to the server.
 
 use super::*;
 use crate::calling::{Act, Call, Person};
@@ -326,4 +326,55 @@ fn choices_of_1x_count_once_and_replace_nothing_new() {
     let settings = phone.client.call_settings();
     assert!(!settings.join_muted);
     assert_eq!(settings.background_effect, BackgroundEffect::Blur);
+}
+
+#[test]
+fn someone_sees_who_is_in_a_call_before_they_join() {
+    let mut phone = phone(true, &["theo", "ana"]);
+    // From the list it takes one tap to see them, and another one to join.
+    phone.press("general");
+    let page = view(&mut phone.client);
+    assert_eq!(page.shape.title, "general");
+    assert_eq!(labels(&page), ["Join"]);
+    let titles: Vec<_> = page.rows.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles[1], "In the call, 2 people");
+    assert_eq!(titles[4..], ["Conversation", "Joining", "Join muted"]);
+    // The messages are there too, and nobody comes back to this page over that.
+    phone.press("Conversation");
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    phone.press("Join call");
+    phone.press("Conversation");
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "Ridgeline");
+    phone.press("general");
+    // It counts for this call too, and nobody has joined over that.
+    phone.press("Join muted");
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(phone.client.call(), None);
+    // Whoever loses the right to it while they look has no way in any more.
+    let mut general = channel("general", "voice", 0);
+    general["permissions"] = json!(Permissions::NONE);
+    phone.may(&[], &[general]);
+    let page = view(&mut phone.client);
+    assert!(labels(&page).is_empty());
+    assert_eq!(
+        page.status.unwrap(),
+        "You’re not allowed to join calls here."
+    );
+}
+
+#[test]
+fn nobody_in_a_call_is_said_too_and_a_person_is_called_at_once() {
+    let mut phone = phone(true, &[]);
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    phone.press("Call");
+    assert_eq!(
+        phone.row("Nobody is in the call yet").detail,
+        "Join to start one"
+    );
+    let theo = direct("theo-dm", &["mira", "theo"]);
+    phone.may(&[], &[theo]);
+    let call = phone.client.call_button(phone.account, &id("theo-dm"));
+    let act = Act::Join(id("theo-dm"));
+    assert_eq!(call.unwrap().action, Action::Call(phone.account, act));
 }
