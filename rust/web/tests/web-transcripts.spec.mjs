@@ -319,7 +319,7 @@ test("the newest of a call stands beside it, and follows until somebody scrolls 
     line(`m${at}`, `guest:${at % 2}`, at % 2 ? "Ada" : "Ben", at * 2_000, `Part ${at}.`),
   );
   await hall.has(transcript(), many);
-  await start(page, "/call/c1");
+  await start(page, "/calls/c1");
   await button(view(page), "Join").click();
   await button(view(page), "Text of the call").click();
   const text = view(page).getByRole("region", { name: "Text of the call" });
