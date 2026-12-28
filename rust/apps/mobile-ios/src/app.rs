@@ -12,6 +12,7 @@ use aulora_account::{Chance, Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_screens::{
     Client, Place,
+    calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
     pictures::Key,
@@ -43,6 +44,7 @@ use crate::{
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
     pick::{self, Sheet},
+    sound::{self, Interruptions},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
@@ -87,6 +89,8 @@ pub struct App {
     written: RefCell<Option<Place>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
+    /// The same when something else needs the sound.
+    _interruptions: Interruptions,
     /// The same for Low Power Mode.
     _power: Power,
     /// Whether the network costs something. It does until iOS has said otherwise.
@@ -274,6 +278,10 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(place) = file.read() {
         client.resume(place);
     }
+    if let Some(own) = installation(&folder) {
+        client.with_calls(own, engine(), || turn::wake(calls_work));
+    }
+    sound::prepare();
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -295,6 +303,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         file,
         written: RefCell::new(None),
         _network: Network::watch(network),
+        _interruptions: Interruptions::watch(),
         _power: Power::watch(power),
         metered: Cell::new(true),
     });
@@ -672,6 +681,66 @@ fn probe() {
     if let Some(app) = running() {
         let support = Support::probe(theme::draws_emoji);
         app.client.borrow_mut().draws_emojis(support);
+    }
+}
+
+// Calls.
+
+/// Gives the engine its way to LiveKit and to the phone's sound. A build without it says that it
+/// can't make calls.
+#[cfg(feature = "calls")]
+fn engine() -> Option<aulora_calls::MakeHosts> {
+    Some(Box::new(aulora_media::phone::hosts))
+}
+#[cfg(not(feature = "calls"))]
+fn engine() -> Option<aulora_calls::MakeHosts> {
+    None
+}
+
+/// Names this installation, by which a server knows which seat in a call is this phone's. It goes
+/// with the app.
+fn installation(folder: &Path) -> Option<Id> {
+    let file = folder.join("installation");
+    let known = fs::read_to_string(&file).ok().and_then(Id::new);
+    known.or_else(|| {
+        let new: [u8; 16] = random()?;
+        let new: String = new.iter().map(|byte| format!("{byte:02x}")).collect();
+        // Without a place for it, it lasts as long as the app runs.
+        let _ = fs::write(&file, &new);
+        Id::new(new)
+    })
+}
+
+/// The engine has something to do or to show.
+fn calls_work() {
+    if let Some(app) = running() {
+        app.run(|client, now| client.calls_work(now));
+    }
+}
+
+/// The call that someone is in.
+pub fn call() -> Option<Call> {
+    running()?.client.borrow().call()
+}
+
+/// Something else has the phone's sound, or doesn't any more.
+pub fn sound(sound: Sound) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.call_sound(sound, now));
+    }
+}
+
+/// Whether the sentences about a transcript can be read now. Nothing is drawn, because that is
+/// going on.
+pub fn notice_shown(shown: bool) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().notice_shown(shown);
+    }
+}
+
+fn microphone(allowed: bool) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.microphone(allowed, now));
     }
 }
 
@@ -1060,12 +1129,16 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
+                Hint::Microphone => after.push(hint),
                 to => self.moves.borrow_mut().push(to),
             }
         }
         // Nobody goes anywhere in a room that has closed meanwhile.
         self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
         window.draw(open, |account| self.client.borrow().has(account));
+        let call = self.client.borrow().call();
+        let line = call.map(|call| (call.account, call.line()));
+        window.show_line(line.filter(|_| !window.shows_call()));
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1074,6 +1147,10 @@ impl App {
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());
+                    continue;
+                }
+                Hint::Microphone => {
+                    sound::ask(microphone);
                     continue;
                 }
                 Hint::Save {

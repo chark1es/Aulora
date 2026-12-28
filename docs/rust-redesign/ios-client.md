@@ -125,7 +125,7 @@ phone would have ended the call. The decision has two parts.
 
 **The background mode for sound: yes.** `UIBackgroundModes` in Info.plist has `audio`, under these conditions:
 
-- The app's audio session is active only while a call or a recording runs, so iOS keeps the app running only then.
+- The app's audio session is active only while a call runs, so iOS keeps the app running only then.
 - iOS shows its own sign for the microphone. The app never hides that something is being sent.
 - Whoever comes back to the app finds its line about the call, with a way into it.
 - The own camera pauses in the background, and the others see that it does.
@@ -144,12 +144,11 @@ Chinese App Store.
 For the review notes of the first build with calls. Cameras, picture-in-picture and sharing need words of their own when
 they come:
 
-> Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a
-> call and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The
-> mode is not used for anything else: the audio session starts when someone joins a call or records a voice message,
-> and ends with it. iOS shows its microphone indicator for as long as the microphone is on. The app asks for the
-> microphone when someone first joins a call, and people who decline can still listen. Aulora does not use CallKit or
-> PushKit.
+> Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a call
+> and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The mode
+> is not used for anything else: the audio session starts when someone joins a call, and ends with it. iOS shows its
+> microphone indicator for as long as the microphone is on. The app asks for the microphone when someone first joins a
+> call, and people who decline can still listen. Aulora does not use CallKit or PushKit.
 >
 > To try it: join a call in a voice channel on two devices, lock one of them, and speak on the other.
 

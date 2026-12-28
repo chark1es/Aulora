@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use super::BgraFrame;
+use super::{BgraFrame, PlaneSink, Planes};
 
 /// One on screen, one waiting, one being written.
 const BUFFERS: usize = 3;
@@ -23,6 +23,10 @@ pub trait DecodedPicture {
     fn size(&self) -> (u32, u32);
     /// `out` holds exactly `width * height * 4` bytes.
     fn write_bgra(&self, out: &mut [u8]);
+    /// Shows `read` its planes, if it has any. Returns false otherwise.
+    fn planes(&self, _read: &mut dyn FnMut(Planes<'_>)) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,6 +44,8 @@ struct Tile {
     pool: Vec<Arc<BgraFrame>>,
     latest: Option<(u64, Arc<BgraFrame>)>,
     taken: u64,
+    /// The app draws it itself.
+    sink: Option<PlaneSink>,
 }
 
 pub struct Tiles<K> {
@@ -81,6 +87,16 @@ impl<K: Clone + Eq + Hash> Tiles<K> {
         }
     }
 
+    /// From now on `sink` gets the pictures of this tile while it is visible, and nothing is
+    /// converted. Without one, they are kept for [`Self::latest`] again.
+    pub fn set_sink(&self, key: &K, sink: Option<PlaneSink>) {
+        let tile = self.tile(key);
+        let mut tile = lock(&tile);
+        tile.sink = sink;
+        tile.pool.clear();
+        tile.latest = None;
+    }
+
     pub fn is_visible(&self, key: &K) -> bool {
         lock(&self.tiles)
             .get(key)
@@ -94,6 +110,11 @@ impl<K: Clone + Eq + Hash> Tiles<K> {
         let mut tile = lock(&tile);
         if !tile.visible {
             self.hidden.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if let Some(sink) = &mut tile.sink
+            && picture.planes(sink.as_mut())
+        {
             return;
         }
         // A picture that was never drawn gives its buffer back first.
@@ -172,6 +193,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video::Rotation;
 
     struct Solid(u32, u32, u8);
     impl DecodedPicture for Solid {
@@ -188,6 +210,55 @@ mod tests {
         let tiles = Tiles::new(|_| {});
         tiles.set_visible(&1, true);
         tiles
+    }
+
+    /// Two by two, all of it in these three values.
+    struct Flat([u8; 6]);
+    impl DecodedPicture for Flat {
+        fn size(&self) -> (u32, u32) {
+            (2, 2)
+        }
+        fn write_bgra(&self, out: &mut [u8]) {
+            out.fill(9);
+        }
+        fn planes(&self, read: &mut dyn FnMut(Planes<'_>)) -> bool {
+            read(Planes {
+                width: 2,
+                height: 2,
+                y: &self.0[..4],
+                u: &self.0[4..5],
+                v: &self.0[5..],
+                strides: [2, 1, 1],
+                rotation: Rotation::Quarter,
+                mirror: false,
+            });
+            true
+        }
+    }
+
+    #[test]
+    fn an_app_that_draws_itself_gets_the_planes_and_only_while_the_tile_is_visible() {
+        let tiles = tiles();
+        let seen = Arc::<Mutex<Vec<Vec<u8>>>>::default();
+        let own = Arc::clone(&seen);
+        let sink = move |planes: Planes<'_>| {
+            assert_eq!(planes.rotation, Rotation::Quarter);
+            lock(&own).push([planes.y, planes.u, planes.v].concat());
+        };
+        tiles.set_sink(&1, Some(Box::new(sink)));
+        tiles.push(&1, &Flat([1, 2, 3, 4, 5, 6]));
+        assert_eq!(*lock(&seen), [[1, 2, 3, 4, 5, 6]]);
+        assert!(tiles.latest(&1).is_none());
+        // One without planes still has a picture.
+        tiles.push(&1, &Solid(4, 4, 1));
+        assert!(tiles.latest(&1).is_some());
+        tiles.set_visible(&1, false);
+        tiles.push(&1, &Flat([0; 6]));
+        assert_eq!(lock(&seen).len(), 1);
+        tiles.set_visible(&1, true);
+        tiles.set_sink(&1, None);
+        tiles.push(&1, &Flat([0; 6]));
+        assert_eq!(tiles.latest(&1).unwrap().data, [9; 16]);
     }
 
     #[test]

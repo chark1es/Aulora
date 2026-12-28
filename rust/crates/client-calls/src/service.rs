@@ -15,6 +15,18 @@ pub enum Service {
 }
 
 impl Service {
+    /// `available` is what the calls of the server say, and `switched_on` is
+    /// `voice_enabled` of the workspace. Both are `None` until they are known.
+    #[must_use]
+    pub fn of(available: Option<bool>, switched_on: Option<bool>) -> Self {
+        match (available, switched_on) {
+            (Some(true), _) => Self::On,
+            (Some(false), Some(true)) => Self::Off(Off::NotSetUp),
+            (Some(false), Some(false)) => Self::Off(Off::SwitchedOff),
+            _ => Self::Unknown,
+        }
+    }
+
     #[must_use]
     pub fn off(self) -> Option<Off> {
         match self {

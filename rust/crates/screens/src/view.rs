@@ -5,6 +5,7 @@ use aulora_api::Id;
 use aulora_api_client::Secret;
 
 use crate::{
+    calling::Act,
     chat::{Does, Room},
     paper::Paper,
     prose::Prose,
@@ -80,6 +81,10 @@ pub enum Action {
     Message(Room, Id, Does),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// Something in a call, or to come into one, by its account.
+    Call(u64, Act),
+    /// The screen of the call that someone is in.
+    OpenCall(u64),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
@@ -160,6 +165,8 @@ pub struct Shape {
     pub paper: Option<(u64, Paper)>,
     /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
     pub emojis: bool,
+    /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
+    pub call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

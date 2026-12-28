@@ -116,6 +116,11 @@ pub enum Hint {
     /// Go to the question about this file above the field. Someone has to answer it first, and
     /// then the message goes by itself.
     Ask(Room, u64),
+    /// Someone wants to be heard in a call. Ask the system for the microphone, or look whether it
+    /// is allowed by now, and call [`Client::microphone`]. A system can only ask while the app is
+    /// in front: until then, [`Call::wants_microphone`](crate::calling::Call::wants_microphone)
+    /// stays true.
+    Microphone,
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }
@@ -1220,7 +1225,12 @@ impl Client {
                 },
                 text: None,
                 fields: vec![],
-                buttons: vec![],
+                buttons: if room.thread.is_none() {
+                    let call = self.call_button(room.account, &room.channel);
+                    call.into_iter().collect()
+                } else {
+                    vec![]
+                },
                 goes_back: true,
                 is_list: true,
                 spot: None,
