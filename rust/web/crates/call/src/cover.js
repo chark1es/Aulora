@@ -50,7 +50,44 @@ void main() {
   color = vec4(mix(texture(behind, at).rgb, texture(picture, at).rgb, person), 1.0);
 }`;
 
-const even = (side) => Math.max(2, Math.round(side / 2) * 2);
+// The finished picture as every app of ours reads one: a plane of light from 16 to 235, and
+// then blue and red in half the size, by BT.601. Chromium writes a canvas in BT.709 from 0 to
+// 255 instead, and nobody tells the apps, so dark parts would turn black there and light ones
+// white. Four bytes lie in each pixel here, in the order in which `VideoFrame` takes I420.
+const PLANES = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform sampler2D picture;
+out vec4 bytes;
+vec3 of(int x, int y) { return texelFetch(picture, ivec2(x, y), 0).rgb; }
+float light(int x, int y) { return (16.0 + dot(of(x, y), vec3(65.481, 128.553, 24.966))) / 255.0; }
+void main() {
+  ivec2 size = textureSize(picture, 0);
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  int x = at.x * 4;
+  if (at.y < size.y) {
+    bytes = vec4(light(x, at.y), light(x + 1, at.y), light(x + 2, at.y), light(x + 3, at.y));
+    return;
+  }
+  // Two rows of a small plane lie beside each other.
+  int row = at.y - size.y;
+  int quarter = size.y / 4;
+  bool red = row >= quarter;
+  int half_wide = size.x / 2;
+  int y = ((red ? row - quarter : row) * 2 + (x >= half_wide ? 1 : 0)) * 2;
+  x = (x >= half_wide ? x - half_wide : x) * 2;
+  vec3 weights = red ? vec3(112.0, -93.786, -18.214) : vec3(-37.797, -74.203, 112.0);
+  for (int i = 0; i < 4; i++) {
+    int left = x + i * 2;
+    vec3 mean = (of(left, y) + of(left + 1, y) + of(left, y + 1) + of(left + 1, y + 1)) / 4.0;
+    bytes[i] = (128.0 + dot(mean, weights)) / 255.0;
+  }
+}`;
+/** How `VideoFrame` calls that. */
+const APPS = { primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false };
+
+const whole = (side, by) => Math.max(by, Math.round(side / by) * by);
 
 /** The largest part of a picture that has the form of the camera's, from its middle. */
 function cut(picture, width, height) {
@@ -60,9 +97,11 @@ function cut(picture, width, height) {
 }
 
 class Cover {
-  constructor(program, behind) {
+  /** `asPlanes`: whether each picture leaves as a frame for a stream, or stays on the canvas. */
+  constructor(program, behind, asPlanes) {
     this.program = program;
     this.behind = behind;
+    this.asPlanes = asPlanes;
     this.canvas = new OffscreenCanvas(2, 2);
     const gl = this.canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
     if (!gl) throw new Error("no WebGL 2");
@@ -71,7 +110,8 @@ class Cover {
     this.small = new OffscreenCanvas(WIDTH, HEIGHT).getContext("2d", { willReadFrequently: true });
     this.blur = this.link(BLUR, false);
     // What is drawn on a canvas begins at the bottom, and a picture at the top.
-    this.together = this.link(TOGETHER, true);
+    this.together = this.link(TOGETHER, !asPlanes);
+    if (asPlanes) this.planes = this.link(PLANES, false);
     [this.picture, this.mask, this.image] = [0, 0, 0].map(() => this.texture());
     this.nobody = new Uint8Array(WIDTH * HEIGHT);
     this.targets = [];
@@ -112,24 +152,39 @@ class Cover {
   /** A camera can change its size, as a phone does that is turned. */
   fit(width, height) {
     const scale = Math.min(1, MOST / Math.max(width, height));
-    const [wide, high] = [even(width * scale), even(height * scale)];
-    if (this.canvas.width === wide && this.canvas.height === high) return;
-    [this.canvas.width, this.canvas.height] = [wide, high];
+    // So that the planes come out without gaps.
+    const [wide, high] = [whole(width * scale, 8), whole(height * scale, 4)];
+    if (this.size?.[0] === wide && this.size[1] === high) return;
+    this.size = [wide, high];
     const { gl } = this;
     for (const { texture, frame } of this.targets) {
       gl.deleteTexture(texture);
       gl.deleteFramebuffer(frame);
     }
-    this.part = [even(wide / PART), even(high / PART)];
-    this.targets = [0, 0].map(() => {
-      const texture = this.texture();
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ...this.part, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      const frame = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-      return { texture, frame };
-    });
+    this.part = [whole(wide / PART, 2), whole(high / PART, 2)];
+    this.targets = [this.target(this.part), this.target(this.part)];
+    if (this.asPlanes) {
+      // Four bytes to a pixel, and half as much again for the colours.
+      this.packed = [wide / 4, (high * 3) / 2];
+      this.done = this.target(this.size);
+      this.written = this.target(this.packed);
+      this.targets.push(this.done, this.written);
+      this.bytes = new Uint8Array((wide * high * 3) / 2);
+    } else {
+      [this.canvas.width, this.canvas.height] = [wide, high];
+    }
     if (!this.behind.blur) this.paint(wide, high);
+  }
+
+  /** A picture to draw into. */
+  target(size) {
+    const { gl } = this;
+    const texture = this.texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ...size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const frame = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    return { texture, frame };
   }
 
   /** What stands behind the person instead: a picture, or soft colours. */
@@ -203,8 +258,11 @@ class Cover {
     return from;
   }
 
-  /** Draws one picture on the canvas. False if this computer can't keep up. */
-  draw(frame, width, height) {
+  /**
+   * Draws one picture. It is in `sent` then, as the frame of a stream with that time, or on
+   * the canvas. False if this computer can't keep up.
+   */
+  draw(frame, width, height, timestamp) {
     const began = performance.now();
     const { gl } = this;
     this.fit(width, height);
@@ -215,9 +273,24 @@ class Cover {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, WIDTH, HEIGHT, 0, gl.RED, gl.UNSIGNED_BYTE, mask);
     const { blur } = this.behind;
     const behind = blur ? this.blurred(STRENGTH[blur]) : this.image;
-    const whole = [this.canvas.width, this.canvas.height];
-    this.run(this.together, null, whole, { picture: this.picture, mask: this.mask, behind });
+    const into = this.asPlanes ? this.done.frame : null;
+    this.run(this.together, into, this.size, { picture: this.picture, mask: this.mask, behind });
+    if (this.asPlanes) this.write(timestamp);
     return !this.program.cover_took(performance.now() - began);
+  }
+
+  write(timestamp) {
+    const { gl } = this;
+    this.run(this.planes, this.written.frame, this.packed, { picture: this.done.texture });
+    gl.readPixels(0, 0, ...this.packed, gl.RGBA, gl.UNSIGNED_BYTE, this.bytes);
+    const [codedWidth, codedHeight] = this.size;
+    this.sent = new VideoFrame(this.bytes, {
+      format: "I420",
+      codedWidth,
+      codedHeight,
+      timestamp,
+      colorSpace: APPS,
+    });
   }
 }
 
@@ -239,8 +312,13 @@ async function carry({ readable, writable }) {
     const { done, value: frame } = await reader.read();
     if (done) return;
     try {
-      if (!cover.draw(frame, frame.displayWidth, frame.displayHeight)) return end({ slow: true });
-      await writer.write(new VideoFrame(cover.canvas, { timestamp: frame.timestamp }));
+      const { displayWidth, displayHeight, timestamp } = frame;
+      const goesOn = cover.draw(frame, displayWidth, displayHeight, timestamp);
+      if (!goesOn) {
+        cover.sent.close();
+        return end({ slow: true });
+      }
+      await writer.write(cover.sent);
     } finally {
       frame.close();
     }
@@ -251,7 +329,7 @@ async function begin({ program, behind, stream }) {
   const reply = await fetch(program);
   if (!reply.ok) throw new Error("the program isn't there");
   const { instance } = await WebAssembly.instantiate(await reply.arrayBuffer());
-  cover = new Cover(instance.exports, behind);
+  cover = new Cover(instance.exports, behind, Boolean(stream));
   // The first look is slow, and nobody should wait for it with the camera on.
   instance.exports.cover_picture();
   postMessage({ ready: true });

@@ -213,6 +213,9 @@ const equal = (what, one, two) => {
   }
 };
 
+/** How far a colour may be off in an app, in steps of 255. A shared screen may be as much. */
+const CLOSE = 8;
+
 /** What is on in a tab, once the engine has done what it was told. */
 const devices = (tab, wanted) =>
   until(
@@ -659,13 +662,13 @@ const scenarios = {
     const seen = () => room.do("b", "room_of", room.id("a"));
     // What isn't there covers nothing, and then the camera is off too.
     await tab.run("breaks_cover", true);
-    equal("a camera without the program", await room.do("a", "covers", false), "Uncovered");
+    equal("a camera without the program", await room.do("a", "covers", "colors"), "Uncovered");
     await devices(tab, []);
     equal("what b sees then", await seen(), null);
     await tab.run("breaks_cover", false);
     // Safari on a CI machine may have no graphics to draw with.
     const { agent } = tab.about;
-    const done = await room.do("a", "covers", false);
+    const done = await room.do("a", "covers", "colors");
     if (done !== true && agent.includes("Safari/") && !agent.includes("Chrome/")) {
       equal("a camera that can't be covered", done, "Uncovered");
       await devices(tab, []);
@@ -690,13 +693,47 @@ const scenarios = {
     await room.call("a", "stop", "camera");
     await devices(tab, []);
     // Blurred, the wall is still green, and the face is still there.
-    equal("a camera that is blurred", await room.do("a", "covers", true), true);
+    equal("a camera that is blurred", await room.do("a", "covers", "blur"), true);
     await room.sees("b", "a", { color: null });
     await devices(tab, ["video"]);
     await room.call("a", "leave");
     await room.state("a", "left");
     await devices(tab, []);
     return `seen after ${took} ms`;
+  },
+
+  /** Our apps read each picture in one way, and nobody tells them of another. */
+  async "the colours of a covered camera are right in every app"(room) {
+    await room.enter(["a", "b"]);
+    const about = (name) => room.seats.get(name).about;
+    const notes = [];
+    for (const tab of new Set(room.seats.values())) {
+      if (!tab.about.streams) continue;
+      const { written, seen, off, each } = await tab.run("cover_writes");
+      const note = `the thread writes ${written}: ${seen}. ${each.toFixed(1)} ms for a picture of 1280 by 720`;
+      if (off === null || off > CLOSE) throw new Error(note);
+      notes.push(note);
+    }
+    // Whoever watches has to read bytes, so in a pair of browsers it is Chromium.
+    const [viewer, sender] = about("a").reads ? ["a", "b"] : ["b", "a"];
+    if (!about(viewer).reads) return "no browser here lets a page read what arrives";
+    await room.show(viewer, sender, "camera", 640, 360);
+    const done = await room.do(sender, "covers", "known");
+    if (done !== true && about(sender).agent.includes("Safari/") && !about(sender).agent.includes("Chrome/")) {
+      return "this browser can't cover a room here";
+    }
+    equal("a camera with known colours behind the person", done, true);
+    let last = null;
+    await until(
+      `${sender}'s colours are at most ${CLOSE} steps off`,
+      async () => {
+        last = await room.do(viewer, "colors_from", room.id(sender));
+        return (last !== null && last.off !== null && last.off <= CLOSE) || last;
+      },
+      20_000,
+    );
+    notes.push(`what arrives is ${last.written}: ${last.seen}`);
+    return notes.join(". ");
   },
 
   async "a device that is pulled out"(room) {
@@ -1050,7 +1087,7 @@ let failed = false;
 /** How long each browser takes to find a person, which decides nothing. */
 const looks = [];
 
-const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 300);
+const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 900);
 
 /** A browser with the page open, whose every answer has a limit. */
 async function start(name) {

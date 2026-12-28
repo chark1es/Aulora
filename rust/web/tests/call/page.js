@@ -333,6 +333,56 @@ async function film(width, height) {
   return { track, end: () => track.stop() };
 }
 
+/** The colours of the Android app's check, with a dark and a light one near both ends. */
+const KNOWN = ["000000", "ffffff", "00c800", "808080", "101010", "f0f0f0"];
+
+/** They stand beside each other, each over the whole height. */
+function known() {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });
+  const pen = canvas.getContext("2d");
+  KNOWN.forEach((color, at) => {
+    pen.fillStyle = `#${color}`;
+    pen.fillRect((at * 1280) / KNOWN.length, 0, 1280 / KNOWN.length + 1, 720);
+  });
+  return canvas;
+}
+
+/**
+ * What our apps for desktop and phones see in such a picture. They read each one as BT.601
+ * with light from 16 to 235, whatever it says of itself.
+ */
+async function as_apps_see(frame) {
+  const { format, codedWidth, codedHeight } = frame;
+  const written = `${format} ${JSON.stringify(frame.colorSpace)}`;
+  if (!["I420", "NV12"].includes(format)) return { written, off: null, seen: "it isn't in planes" };
+  const bytes = new Uint8Array(frame.allocationSize());
+  const planes = await frame.copyTo(bytes);
+  const at = (plane, x, y) => bytes[planes[plane].offset + y * planes[plane].stride + x];
+  let off = 0;
+  const seen = KNOWN.map((color, column) => {
+    const x = Math.floor(((column + 0.5) * codedWidth) / KNOWN.length);
+    // Above the head of whoever sits there.
+    const y = Math.floor(codedHeight * 0.06);
+    const [across, down] = [x >> 1, y >> 1];
+    const light = 1.164383 * (at(0, x, y) - 16);
+    const [blue, red] = (
+      format === "I420"
+        ? [at(1, across, down), at(2, across, down)]
+        : [at(1, across * 2, down), at(1, across * 2 + 1, down)]
+    ).map((value) => value - 128);
+    const got = [
+      light + 1.596027 * red,
+      light - 0.391762 * blue - 0.812968 * red,
+      light + 2.017232 * blue,
+    ].map((value) => Math.max(0, Math.min(255, Math.round(value))));
+    const wanted = color.match(/../g).map((part) => Number.parseInt(part, 16));
+    const far = Math.max(...got.map((value, at) => Math.abs(value - wanted[at])));
+    off = Math.max(off, far);
+    return `${color} is ${got.map((value) => value.toString(16).padStart(2, "0")).join("")}, ${far} off`;
+  });
+  return { written, off, seen: seen.join("; ") };
+}
+
 /** A drawn head with shoulders before a wall in green, which nobody may ever see. */
 function somebody(width, height) {
   const canvas = Object.assign(document.createElement("canvas"), { width, height });
@@ -490,6 +540,9 @@ const trial = {
       paints,
       agent: navigator.userAgent,
       calls: typeof RTCPeerConnection === "function",
+      // Only Chromium lets a page read a picture byte by byte.
+      reads: "MediaStreamTrackProcessor" in window,
+      streams: "MediaStreamTrackGenerator" in window,
       devices: Boolean(media?.getUserMedia),
       picker: Boolean(media?.getDisplayMedia),
       sound: audio.state,
@@ -870,16 +923,87 @@ const trial = {
   },
 
   /** A camera whose room is covered: with `true`, or why not. What stops later is noted. */
-  async covers(name, blur) {
+  async covers(name, what) {
     const person = find(name);
     sits = true;
     try {
       const told = (why) => person.note("uncovered", why);
-      return await person.call.covered(true, blur, told);
+      return await person.call.covered(true, what === "known" ? known().toDataURL("image/png") : what, told);
     } catch (error) {
       return error?.name ?? String(error);
     } finally {
       sits = false;
+    }
+  },
+
+  /**
+   * Known colours behind nobody, through the thread itself: how each picture is written, what
+   * an app sees in it, and how long one takes with everything around it.
+   */
+  async cover_writes() {
+    const named = (name) => document.querySelector(`meta[name=${name}]`).content;
+    const worker = new Worker(named("cover"));
+    const picture = await createImageBitmap(known());
+    const wall = new OffscreenCanvas(1280, 720);
+    const pen = wall.getContext("2d");
+    pen.fillStyle = "rgb(190, 190, 190)";
+    pen.fillRect(0, 0, 1280, 720);
+    const COUNT = 60;
+    let made = 0;
+    const readable = new ReadableStream(
+      {
+        pull(controller) {
+          if (made === COUNT) return controller.close();
+          controller.enqueue(new VideoFrame(wall, { timestamp: made * 33_333 }));
+          made += 1;
+        },
+      },
+      { highWaterMark: 1 },
+    );
+    const times = [];
+    let last = null;
+    const all = Promise.withResolvers();
+    const writable = new WritableStream({
+      write(frame) {
+        last?.close();
+        last = frame;
+        times.push(performance.now());
+        if (times.length === COUNT) all.resolve();
+      },
+    });
+    worker.onmessage = ({ data }) => data.failed && all.reject(new Error(data.failed));
+    worker.onerror = () => all.reject(new Error("the thread stopped"));
+    const stream = { readable, writable };
+    const message = { program: named("cover-program"), behind: { picture }, stream };
+    worker.postMessage(message, [picture, readable, writable]);
+    try {
+      await Promise.race([
+        all.promise,
+        later(30_000).then(() => Promise.reject(new Error(`${times.length} of ${COUNT} pictures came`))),
+      ]);
+      const seen = await as_apps_see(last);
+      const each = (times.at(-1) - times[20]) / (COUNT - 21);
+      return { ...seen, each };
+    } finally {
+      last?.close();
+      worker.terminate();
+    }
+  },
+
+  /** The same colours as they arrive from somebody over LiveKit. */
+  async colors_from(name, who) {
+    const track = find(name).pictures.get(`${who} camera`)?.srcObject.getVideoTracks()[0];
+    if (!track) return null;
+    const own = track.clone();
+    try {
+      const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
+      const next = await Promise.race([reader.read(), later(3_000)]);
+      if (!next?.value) return null;
+      const seen = await as_apps_see(next.value);
+      next.value.close();
+      return seen;
+    } finally {
+      own.stop();
     }
   },
 

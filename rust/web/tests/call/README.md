@@ -25,5 +25,8 @@ out grants and breaks things on demand. It runs only in CI, in
 - **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
   packets. `livekit.yaml` says more.
 - **A covered room** is a drawn person before a green wall. From the first picture on, nobody may see green.
+- **The colours of a covered camera** are read byte by byte where they arrive, as our apps read them: BT.601 with
+  light from 16 to 235. Only Chromium lets a page do that, so it is the one that watches in a pair of browsers. The
+  thread's own frames are read before they leave as well.
 - **Finding a person in a picture** is timed at the start of the jobs with one browser, with SIMD and without. It
   decides nothing. The masks themselves are held to MediaPipe's in `rust/crates/person`.

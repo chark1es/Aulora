@@ -4,9 +4,7 @@
 //! here, because wasm-bindgen writes that into the script.
 #![cfg(target_family = "wasm")]
 use aulora_api::calls::VideoCodec;
-use aulora_web_call::{
-    Behind, Filter, Mine, Over, Sound, Source, State, Status, Told, Track, codec_name, cover,
-};
+use aulora_web_call::{Filter, Mine, Over, Sound, Source, State, Status, Track, codec_name};
 use js_sys::Array;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -172,25 +170,6 @@ impl Call {
     ) -> Result<bool, JsValue> {
         self.0.camera(&constraints, width, height, rate, None).await
     }
-    pub async fn covered(
-        &self,
-        constraints: JsValue,
-        blur: bool,
-        told: js_sys::Function,
-    ) -> Result<bool, JsValue> {
-        let behind = if blur {
-            Behind::Blur { strong: true }
-        } else {
-            Behind::Colors(["#1e1b4b", "#7c3aed", "#f472b6"])
-        };
-        let told: Told = Rc::new(move |why| {
-            let _ = told.call1(&JsValue::NULL, &format!("{why:?}").into());
-        });
-        let covering = cover()(behind, told);
-        self.0
-            .camera(&constraints, 640, 360, 15, Some(covering))
-            .await
-    }
     pub fn lower(&self, lowered: bool) {
         self.0.lower(lowered);
     }
@@ -231,5 +210,38 @@ impl Call {
     #[must_use]
     pub fn connections(&self) -> Array {
         self.0.connections()
+    }
+}
+
+// In the client this is a part of its own, so it isn't weighed with the engine.
+#[cfg(feature = "cover")]
+mod covers {
+    use super::Call;
+    use aulora_web_call::{Behind, Told, cover};
+    use js_sys::Function;
+    use std::rc::Rc;
+    use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+
+    #[wasm_bindgen]
+    impl Call {
+        pub async fn covered(
+            &self,
+            constraints: JsValue,
+            what: String,
+            told: Function,
+        ) -> Result<bool, JsValue> {
+            let behind = match what.as_str() {
+                "blur" => Behind::Blur { strong: true },
+                "colors" => Behind::Colors(["#1e1b4b", "#7c3aed", "#f472b6"]),
+                _ => Behind::Picture(what),
+            };
+            let told: Told = Rc::new(move |why| {
+                let _ = told.call1(&JsValue::NULL, &format!("{why:?}").into());
+            });
+            let covering = cover()(behind, told);
+            self.0
+                .camera(&constraints, 640, 360, 15, Some(covering))
+                .await
+        }
     }
 }
