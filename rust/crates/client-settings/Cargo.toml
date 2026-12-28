@@ -1,0 +1,11 @@
+[package]
+name = "aulora-client-settings"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-api = { path = "../api" }
+
+[dev-dependencies]
+serde_json = "1"
