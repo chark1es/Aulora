@@ -453,6 +453,8 @@ pub fn signs_out(phone: &Phone) -> Outcome {
         phone.settled()?;
     }
     press_button(phone, "Sign out")?;
+    phone.find("Sign out of Ridgeline?")?;
+    press_button(phone, "Sign out")?;
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;
     open(phone)?;

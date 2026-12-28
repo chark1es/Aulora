@@ -15,6 +15,7 @@ desktop has its own screens.
 | [`paper`](src/paper.rs) | A screen on which someone writes a text that stays: its fields and its buttons |
 | [`input`](src/input.rs) | A field for a text that others may change at the same time |
 | [`rows`](src/rows.rs), [`prose`](src/prose.rs) | Puts the rows of a list together, also those of a longer text with Markdown |
+| [`asking`](src/asking.rs) | A question before something happens, and one out of several |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`reacting`](src/reacting.rs) | All emojis, to react with one |
 | [`calling`](src/calling.rs) | The call that someone is in |
@@ -159,6 +160,28 @@ then waits, and both become one text afterwards. After a fill, the app calls `wr
 
 The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
 shape is another screen, which would take the field away.
+
+## Rows, questions and choices
+
+Most screens are a list or a form, and need nothing drawn for them. Put a list together with [`rows`](src/rows.rs).
+Besides its words, a `Row` can have:
+
+| Field | What it is |
+| --- | --- |
+| `check` and `sign` | A tick, a switch, or one out of several. A tap changes it, and the row comes back with the new value |
+| `face` | A person or a workspace: an uploaded picture, or letters on a color, and whether they are there |
+| `color`, `depth` | A dot, and how far it is indented |
+| `more` | What a long press does, and a button at its end |
+| `is_danger` | It takes something away. Say that in its words too |
+| `prose` | It is a piece of a longer text |
+
+- **Before something happens** that can't be undone: `Action::Ask`, with the words and with what happens then.
+- **One out of several:** `Action::Pick`. It opens a list, and a tap there closes it and does what was chosen. For three
+  or fewer, rows with `Sign::One` under a heading are quicker.
+- **Something to write:** `Shape::paper`.
+
+What changes while a screen is open belongs into its rows or its `Page`, and never into its `Shape`: another shape is
+another screen, and takes the keyboard away. Only the buttons may change.
 
 ## Search
 

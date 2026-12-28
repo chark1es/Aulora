@@ -5,6 +5,7 @@
 //! someone is, and describes the screens: `enter` those of adding a workspace, `view` what a
 //! screen is made of, and `panes` what is open.
 
+pub mod asking;
 pub mod calling;
 pub mod chat;
 pub mod chores;
@@ -45,6 +46,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::rooms::Errand;
 use self::{
+    asking::{Ask, Pick},
     calling::Calling,
     chat::{Hint, Room},
     files::Coming,
@@ -98,6 +100,12 @@ enum Pane {
     Licences,
     /// One of those.
     Licence(usize),
+    /// Whether something should happen. Neither this nor the next one is ever in a file.
+    #[serde(skip)]
+    Ask(Box<Ask>),
+    /// One out of several.
+    #[serde(skip)]
+    Pick(Box<Pick>),
 }
 
 impl Pane {
@@ -115,7 +123,9 @@ impl Pane {
             | Self::Rescued
             | Self::Search
             | Self::Licences
-            | Self::Licence(_) => false,
+            | Self::Licence(_)
+            | Self::Ask(_)
+            | Self::Pick(_) => false,
         }
     }
 
@@ -626,6 +636,26 @@ impl Client {
             Action::SignOut(number) => {
                 return self.run(now, |accounts| accounts.sign_out(*number, now));
             }
+            Action::Ask(number, ask) => {
+                self.notice = None;
+                self.panes.push(*number, Pane::Ask(ask.clone()));
+                return vec![];
+            }
+            Action::Pick(number, pick) => {
+                self.notice = None;
+                self.panes.push(*number, Pane::Pick(pick.clone()));
+                return vec![];
+            }
+            Action::Chosen(at) => {
+                let Some(Pane::Pick(pick)) = self.panes.top().cloned() else {
+                    return vec![];
+                };
+                let Some(choice) = pick.options.get(*at) else {
+                    return vec![];
+                };
+                self.panes.back();
+                return self.decide(&choice.then, typed, now);
+            }
             Action::EndSession(number, session) => {
                 self.panes.push(*number, Pane::End(session.clone()));
                 return vec![];
@@ -714,6 +744,10 @@ impl Client {
                     return vec![];
                 };
                 self.run(now, |accounts| accounts.end_session(number, session, now))
+            }
+            (Action::Continue, Some(Pane::Ask(ask))) => {
+                self.panes.back();
+                self.decide(&ask.then, typed, now)
             }
             (Action::Continue, Some(Pane::Delete(room, message))) => {
                 self.panes.back();
@@ -872,6 +906,8 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::Ask(ask) => asking::question(ask),
+            Pane::Pick(pick) => asking::choices(pick),
             Pane::Emoji(..) => reacting::view(notice),
             Pane::Call(_) => self.call_view(notice),
             Pane::Rescued => {
@@ -1181,7 +1217,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             title: "Signed-in devices".into(),
             text: None,
             fields: vec![],
-            buttons: with_switch(several, Action::SignOut(account.number), "Sign out"),
+            buttons: with_switch(several, signing_out(account), "Sign out"),
             goes_back: true,
             is_list: true,
             spot: Some(Spot::Devices(account.number)),
@@ -1191,6 +1227,20 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         busy: false,
         rows,
     }
+}
+
+/// Asks first, because what isn't sent goes with the account.
+fn signing_out(account: &Account) -> Action {
+    let ask = Ask {
+        title: format!("Sign out of {}?", account.name()),
+        text: "Messages and drafts that aren’t sent yet go from this phone. You can sign in \
+               again at any time."
+            .into(),
+        word: "Sign out".into(),
+        is_danger: true,
+        then: Action::SignOut(account.number),
+    };
+    Action::Ask(account.number, Box::new(ask))
 }
 
 fn ending(account: &Account, session: &str) -> View {
@@ -1203,7 +1253,7 @@ fn ending(account: &Account, session: &str) -> View {
             text: Some("It has to sign in again to see anything.".into()),
             fields: vec![],
             buttons: vec![
-                Button::main(Action::Continue, "Sign out"),
+                Button::danger(Action::Continue, "Sign out"),
                 Button::other(Action::Back, "Cancel"),
             ],
             goes_back: true,

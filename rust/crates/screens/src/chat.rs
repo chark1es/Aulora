@@ -1250,7 +1250,7 @@ pub(crate) fn deleting() -> View {
         "Delete this message?",
         "Its text, files and reactions are gone for everyone.".into(),
         vec![
-            Button::main(Action::Continue, "Delete"),
+            Button::danger(Action::Continue, "Delete"),
             Button::other(Action::Back, "Cancel"),
         ],
     )
