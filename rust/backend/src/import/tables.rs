@@ -117,7 +117,10 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("scheduledCalls", Parts(&["meetings"])),
     ("scheduledCallWaiting", Behind("every call has ended")),
     ("callGuestLinks", Parts(&["meetings"])),
-    ("callGuestSessions", Parts(&["meetings"])),
+    (
+        "callGuestSessions",
+        Behind("every call has ended, and 1.x forgets a visit after an hour"),
+    ),
     ("transcriptionSessions", Parts(&["meetings"])),
     ("transcriptSegments", Parts(&["meetings"])),
     ("transcriptSpeakerState", Behind("every call has ended")),

@@ -147,14 +147,14 @@ impl Import for Reactions {
 
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log and the key registry.
+permissions, bans, invites, the audit log, the key registry, scheduled calls, guest links, transcripts
+and their settings.
 
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
 | files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
 | people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
-| meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
 | notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |

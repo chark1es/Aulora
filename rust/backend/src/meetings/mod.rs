@@ -4,6 +4,7 @@
 mod door;
 mod gate;
 mod guests;
+mod import;
 mod plan;
 mod store;
 mod stream;
@@ -54,7 +55,7 @@ pub fn module() -> Module {
         .query::<api::GetMeeting>()
         .routes(guests::routes())
         .routes(transcripts::routes());
-    transcripts::add(guests::add(module))
+    import::importers(transcripts::add(guests::add(module)))
 }
 
 /// Text from outside on one line, without characters that change how the text

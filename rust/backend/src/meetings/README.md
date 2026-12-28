@@ -1,0 +1,120 @@
+# Meetings, guests and transcripts
+
+What is planned about a call, who may come without an account, and what is written down. The call itself,
+with its seats, rooms and LiveKit, stays in [`calls`](../calls/README.md).
+
+## Meetings
+
+- **A meeting is in a channel or has a room of its own.** The room is a call without a channel. Only
+  [`gate`](gate.rs) can admit someone to it, and it does so for people on the list, administrators, and
+  those whom a host has let in.
+- **The first one who joins starts the call,** or claims the one that the channel already has. An
+  invite-only meeting then puts out whoever isn't invited. A call never belongs to two meetings.
+- **Time.** A meeting opens some minutes before its start and ends after its duration, or after four hours.
+  A job does both, and a sweep each minute finds what a lost job left. Until the end, a host can wait
+  alone in the call.
+- **The door.** Before a meeting opens, invited people can wait. Whoever isn't invited knocks. Hosts answer
+  both. An admission lasts for the whole meeting, so that people can come back. `meetings.lock` closes the
+  door for newcomers.
+- **Hosts** planned the meeting and may still plan some, or hold `ManageScheduledCalls`. They can end its
+  call, and silence and remove people in it who aren't administrators.
+
+Clients follow the stream `meetings`. Each account gets what it may see, and hosts also get who waits.
+
+## Guests
+
+A member makes a link. The guest gives a name, waits in the lobby, and is let in by someone who answers for
+the call: whoever made one of its links and is in it, or holds `ManageGuestAccess`.
+
+- **The client makes the code and the token,** and the server stores only hashes. A lost answer can
+  therefore be asked for again, and no answer that the server keeps has a secret in it.
+- **Guests have routes of their own** in [`page.rs`](guests/page.rs), and no commands, queries or streams.
+  Each request reads their token again. `watch` waits up to 25 seconds for news.
+- **They see one call.** No account ID, channel name or ID of the call is in what they get. Everyone's
+  LiveKit identity is random.
+- **One answer for every link that can't be used,** whatever the reason.
+
+| Limit | |
+| --- | --- |
+| Links that work | 20 for a call, 5 of them by one member |
+| A link | 1 hour by default, 7 days at most, 5 uses by default, 25 at most |
+| Knocks | 10 a minute for a link, 60 a minute from one address |
+| In the lobby | 10 for a link, for 10 minutes each |
+| In a call | 8 guests, for 4 hours each |
+
+## Transcripts
+
+- **The server never gets the sound.** Each client sends its own microphone to the transcriber, with a
+  ticket for that one voice. The transcriber sends text back.
+- **Everyone in the call is told.** `Call.transcript` is set for as long as it runs. Clients show the notice
+  for [`NOTICE_MS`](../../../crates/api/src/transcripts.rs) before they send anything.
+- **Keeping your voice out** holds on the server too: no more tickets, and later lines are dropped.
+- **Last words** count for 30 seconds after a stop, or after someone has left, if they were said before.
+  Someone whom a moderator put out has no such time.
+- **Whoever may read transcripts reads all of them,** as in 1.x, whatever channel the call was in.
+- **What is said is sealed.** A search therefore opens the lines and reads them, up to 2,000 for each
+  answer. The client goes on with the cursor.
+- **Summaries** go to the service that an operator set up. Before each request the server checks again
+  that the addon is on, the transcript is there and the key is still set.
+
+### The program that listens
+
+[`runtime.rs`](transcripts/runtime.rs) is the only file that talks to it. It has to:
+
+1. take the ticket on `/transcribe/ws` and check it with the shared secret,
+2. post lines to `/transcription/ingest`, with a number that goes up for each voice,
+3. say every minute on `/transcription/hello` whether a model is loaded, and
+4. download a model when it is asked on `/admin/model`, and report on `/transcription/model`.
+
+The requests are those of 1.x, so its container works with only its three addresses changed. Which
+program 2.0 ships is question Q1 for the owner:
+
+| Answer | What changes here | What else it means |
+| --- | --- | --- |
+| Keep the Python service with Parakeet | Nothing | A Python image stays in the product |
+| A Rust service with ONNX Runtime | Nothing | The same model and size. Port the pauses and frames. ONNX Runtime is C++ |
+| A Rust service without C++ | `MODELS`, if another model is needed | Slower on a CPU. Has to be measured first |
+| `whisper.cpp` | `MODELS` | More languages. Words of silence have to be filtered |
+| A service outside | `runtime.rs`, and a setting for its key | Sound leaves the server, so people have to be told |
+| None | The addon can't be switched on | Old transcripts stay readable |
+
+### What an operator sets
+
+| Variable | |
+| --- | --- |
+| `TRANSCRIBER_TOKEN` | The shared secret. Without it there are no transcripts |
+| `TRANSCRIBER_URL` | `http://transcriber:8787` by default |
+
+The transcriber needs `CONVEX_INGEST_URL`, `CONVEX_MODEL_STATUS_URL` and `CONVEX_HELLO_URL`, which point to
+the three `/transcription/` paths of this server. The proxy passes `/transcribe/` to the transcriber, and
+must not pass `/transcription/` to this server from outside.
+
+## Use it from another feature
+
+Implement [`MeetingWatch`](watch.rs) and add it to your module with `.watch_meetings::<YourWatch>()`. No
+file here changes.
+
+| For | Use |
+| --- | --- |
+| Notifications: a reminder | `moment` with `Opened { people }`, once for each meeting |
+| Notifications: invitations and changes | `Planned`, `Changed` and `Cancelled`. `Knocked { hosts, .. }` asks for an answer |
+| Calendar | `copy` puts a meeting into someone's own calendar or changes it, and `drop_copy` takes it out |
+
+Everything runs in the transaction of the change. An error undoes it, so queue a job for anything slow.
+`MeetingInfo` has no title, because titles are content.
+
+With the calendar package, `copy` calls `calendar::put_meeting` and `drop_copy` calls
+`calendar::drop_meeting`. Both take the same values. The meeting goes from the calendar when its owner can't
+see it any more.
+
+## Locks
+
+Policy, then a meeting, then a guest link, then a call, then guests, transcripts and speakers. What a call
+tells the others arrives with the call locked, so [`gate`](gate.rs) only reads meetings, and nothing behind it
+locks a call.
+
+## Tests
+
+[`tests/meetings`](../../tests/meetings/main.rs) plays LiveKit, the transcriber, the summary service and a
+calendar. [`tests/import/meetings.rs`](../../tests/import/meetings.rs) moves meetings, links and transcripts
+over from 1.x.

@@ -349,6 +349,97 @@ fn conversation(export: &mut Export, root: &Root) {
     );
 }
 
+/// Planned calls, a link to one, and what was said in an old one.
+fn meetings(export: &mut Export, root: &Root) {
+    let at = |offset: i64| json!((FROZEN + offset) as f64);
+    let plan = |id: &str, title: &str| {
+        json!({
+            "titleCiphertext": root.seal("1", "scheduledCall", id, title),
+            "startsAt": at(3_600_000), "openLeadMinutes": 5.0, "inviteeUserIds": [],
+            "inviteeRoleIds": [], "createdBy": "mira", "status": "scheduled",
+            "createdAt": at(-9_000), "updatedAt": at(-8_000),
+        })
+    };
+    let mut next = plan("sc1", "Budget");
+    next["descriptionCiphertext"] = root.seal("2", "scheduledCall", "sc1", "Bring notes").into();
+    next["durationMinutes"] = 45.0.into();
+    next["inviteeUserIds"] = json!(["sam", "deleted"]);
+    next["inviteeRoleIds"] = json!(["r1", "@everyone", "long-gone"]);
+    export.row("scheduledCalls", "sc1", next);
+    let mut past = plan("sc2", "Review");
+    past["channelId"] = "c3".into();
+    past["startsAt"] = at(-9_000_000);
+    past["status"] = "ended".into();
+    past["endedAt"] = at(-7_000_000);
+    past["callId"] = "call1".into();
+    export.row("scheduledCalls", "sc2", past);
+    let mut lost = plan("sc3", "Lost");
+    lost["channelId"] = "deleted-channel".into();
+    export.row("scheduledCalls", "sc3", lost);
+    export.row(
+        "scheduledCallWaiting",
+        "sw1",
+        json!({"scheduledCallId": "sc1", "userId": "sam", "status": "waiting"}),
+    );
+
+    let hash = |text: &str| crate::export::sha256(text.as_bytes());
+    let link = json!({
+        "tokenHash": hash(&guest_code()), "scheduledCallId": "sc1", "createdBy": "mira",
+        "createdAt": at(-5_000), "expiresAt": at(7_000_000), "maxUses": 5.0, "uses": 1.0,
+        "label": "Customer", "blockedClientHashes": [hash("browser-1")],
+    });
+    export.row("callGuestLinks", "gl1", link);
+    let session = json!({"linkId": "gl1", "tokenHash": hash("ags_"), "status": "left"});
+    export.row("callGuestSessions", "gs1", session);
+
+    export.row(
+        "transcriptionConfig",
+        "tc1",
+        json!({
+            "modelId": "parakeet-tdt-0.6b-v3", "modelStatus": "ready", "provider": "openrouter",
+            "baseUrl": "https://openrouter.ai/api/v1", "model": "", "summaryLanguage": "German",
+            "apiKeyCiphertext": root.seal("2", "transcription.config", "tc1", "synthetic"),
+            "retentionDays": 10.0, "allowPrivateEndpoint": false, "updatedAt": 4.0,
+            "updatedBy": "owner",
+        }),
+    );
+    let summary = r#"{"overview":"We met.","keyPoints":["a"],"decisions":[],"actionItems":[],
+        "speakerHighlights":[],"language":"en"}"#;
+    let transcript = json!({
+        "callId": "call1", "channelId": "c3", "startedBy": "deleted", "startedAt": at(-8_900_000),
+        "endedAt": at(-7_000_000), "status": "ended", "summaryStatus": "ready",
+        "summaryCiphertext": root.seal("1", "transcription.summary", "ts1", summary),
+        "titleCiphertext": root.seal("1", "transcription.title", "ts1", "Old review"),
+        "titleSource": "user", "summaryModel": "m", "summaryAt": at(-6_900_000),
+        "retentionExpiresAt": at(90_000_000), "segmentCount": 1.0, "lastSeq": 2.0,
+    });
+    export.row("transcriptionSessions", "ts1", transcript);
+    // Still running when the old server was frozen.
+    let running = json!({
+        "callId": "call2", "startedBy": "mira", "startedAt": at(-60_000), "status": "active",
+        "summaryStatus": "none", "segmentCount": 0.0, "lastSeq": 0.0,
+    });
+    export.row("transcriptionSessions", "ts2", running);
+    for (id, session, start, text) in [
+        ("seg1", "ts1", 2_000, "Goodbye."),
+        ("seg2", "ts1", 1_000, "Hello."),
+        ("seg3", "deleted-session", 0, "Nobody."),
+    ] {
+        let seal = |text: &str| root.seal("2", "transcription.segment", id, text);
+        let row = json!({
+            "sessionId": session, "seq": 1.0, "speakerKey": "user:mira",
+            "speakerNameCiphertext": seal("Mira"), "textCiphertext": seal(text),
+            "startMs": f64::from(start), "endMs": f64::from(start + 900), "confidence": 0.5,
+        });
+        export.row("transcriptSegments", id, row);
+    }
+}
+
+/// The code of the link that someone has already sent to a guest.
+pub fn guest_code() -> String {
+    format!("agu_{}", "0123456789abcdef".repeat(4))
+}
+
 pub fn keys(export: &mut Export) {
     for (version, status) in export.versions.clone() {
         let mut row = json!({
@@ -376,6 +467,7 @@ pub fn workspace() -> Export {
     invitations(&mut export);
     settings(&mut export, &root);
     conversation(&mut export, &root);
+    meetings(&mut export, &root);
     keys(&mut export);
     export
 }

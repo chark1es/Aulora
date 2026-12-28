@@ -108,15 +108,15 @@ async fn a_line_is_written_once_whatever_the_transcriber_repeats() {
         ),
         (
             "the same time with a new number",
-            &[(4, 11_000, 13_000, "c")],
+            &[(4, 11_000, 13_000, "c")][..],
         ),
         (
             "numbers that go back",
-            &[(8, 30_000, 31_000, "c"), (7, 31_000, 32_000, "d")],
+            &[(8, 30_000, 31_000, "c"), (7, 31_000, 32_000, "d")][..],
         ),
-        ("an end before the start", &[(9, 30_000, 29_000, "c")]),
-        ("too long", &[(9, 30_000, 151_000, "c")]),
-        ("before the start", &[(9, -5, 10, "c")]),
+        ("an end before the start", &[(9, 30_000, 29_000, "c")][..]),
+        ("too long", &[(9, 30_000, 151_000, "c")][..]),
+        ("before the start", &[(9, -5, 10, "c")][..]),
     ] {
         // The first is new if time has gone on, as after a restart.
         let taken = why.starts_with("the same number");
