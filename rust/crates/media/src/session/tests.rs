@@ -361,9 +361,9 @@ fn it_reports_only_while_the_server_asks_and_the_connection_works() {
     let mut asking = call(2, vec![row("me", 3, Some("here"))]);
     asking.report = true;
     session.server(ServerEvent::Call(asking.clone()), 0);
-    assert_eq!(session.tick(100), [report.clone()], "now");
+    assert_eq!(session.tick(100), std::slice::from_ref(&report), "now");
     assert!(session.tick(REPORT_MS).is_empty());
-    assert_eq!(session.tick(REPORT_MS + 100), [report.clone()]);
+    assert_eq!(session.tick(REPORT_MS + 100), std::slice::from_ref(&report));
 
     session.link_event(at, LinkEvent::Resuming, REPORT_MS + 200);
     assert_eq!(session.link(), Some(Link::Resuming));
