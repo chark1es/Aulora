@@ -23,13 +23,12 @@ mod roles;
 mod text;
 mod why;
 pub use admin::{Admin, administration, comings, pages, places_with};
-pub use dialogs::{LateDialog, dialog, late};
+pub use dialogs::{LateDialog, choose_people, dialog, late};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
 pub use order::LOOSE;
 pub use people::{OwnStatus, People, Presence};
-pub use picker::PeoplePicker;
 pub use text::{body, document, named};
 
 use aulora_web_shell::{Part, Shell};

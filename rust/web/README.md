@@ -254,7 +254,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: dialogs of channels | 40 kB (not measured yet) |
+| Later: dialogs of channels | 25 kB (was 18 kB without the search for people) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |

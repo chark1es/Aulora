@@ -1,5 +1,5 @@
 //! Making and changing channels, and who is in them.
-use crate::{PeoplePicker, blocked::Blocked, permissions::OverrideEditor, workspace};
+use crate::{blocked::Blocked, permissions::OverrideEditor, picker::PeoplePicker, workspace};
 use aulora_api::{
     Id,
     access::{

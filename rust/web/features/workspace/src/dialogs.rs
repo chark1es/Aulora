@@ -1,17 +1,20 @@
-//! The dialogs that the list of channels and the header of a channel open. Most
-//! visits need none of them, so they are a part of the client of their own, and
-//! come when the first one is opened.
+//! The dialogs that the list of channels and the header of a channel open, and the
+//! search for people that others have in theirs. Most visits need none of them, so
+//! they are a part of the client of their own, and come when the first is opened.
 use crate::{
     categories::CategorySettings,
     channels::{ChannelPeople, ChannelSettings, NewChannel},
-    picker::NewConversation,
+    picker::{NewConversation, PeoplePicker},
     workspace,
 };
 use aulora_api::Id;
 use aulora_web_identity::StatusForm;
-use aulora_web_shell::on_first_use;
-use aulora_web_ui::Dialog;
-use leptos::prelude::*;
+use aulora_web_shell::{on_first_use, piece};
+use aulora_web_ui::{Dialog, once_drawn};
+use leptos::{html, prelude::*};
+use std::collections::BTreeSet;
+use wasm_bindgen::JsCast;
+use web_sys::HtmlElement;
 
 /// Which dialog, and what opens it.
 #[derive(Clone)]
@@ -43,6 +46,48 @@ pub enum LateDialog {
     },
 }
 
+/// What the search for people gets, through the context.
+#[derive(Clone, Copy)]
+struct Choosing {
+    chosen: RwSignal<BTreeSet<Id>>,
+    first: bool,
+}
+
+/// The members of the workspace, to choose from in a dialog that is there already.
+/// If it is the `first` thing in it, its field gets the focus.
+pub fn choose_people(chosen: RwSignal<BTreeSet<Id>>, first: bool) -> AnyView {
+    let workspace = workspace();
+    // The context is only for what is in here.
+    (move || {
+        provide_context(Choosing { chosen, first });
+        piece(workspace.shell(), workspace.dialogs, "stack")
+    })
+    .into_any()
+}
+
+fn people(Choosing { chosen, first }: Choosing) -> AnyView {
+    let node = NodeRef::<html::Div>::new();
+    if first {
+        once_drawn(move || {
+            let field = node.try_get_untracked().flatten();
+            let field = field.and_then(|node| node.query_selector("input").ok().flatten());
+            // Unless someone has gone somewhere while it was loading.
+            let focused = document().active_element();
+            let free = focused.is_none_or(|own| own.matches("body, dialog, button") == Ok(true));
+            let field = field.filter(|_| free);
+            if let Some(field) = field.and_then(|field| field.dyn_into::<HtmlElement>().ok()) {
+                let _ = field.focus();
+            }
+        });
+    }
+    view! {
+        <div class="stack" node_ref=node>
+            <PeoplePicker chosen />
+        </div>
+    }
+    .into_any()
+}
+
 /// Draws nothing until the dialog is opened for the first time.
 pub fn late(dialog: LateDialog) -> AnyView {
     let opens = match &dialog {
@@ -58,8 +103,11 @@ pub fn late(dialog: LateDialog) -> AnyView {
     on_first_use(workspace.shell(), workspace.dialogs, opens, Box::new(needs))
 }
 
-/// What the part draws: the dialog that is in the context.
+/// What the part draws: the dialog that is in the context, or the search.
 pub fn dialog() -> AnyView {
+    if let Some(choosing) = use_context::<Choosing>() {
+        return people(choosing);
+    }
     let Some(dialog) = use_context::<LateDialog>() else {
         return ().into_any();
     };
