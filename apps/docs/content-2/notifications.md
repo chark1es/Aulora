@@ -12,14 +12,14 @@ These choices count on all your devices. In the menu of a channel or a conversat
 
 | Choice | What you hear |
 | --- | --- |
-| **All messages** | Everything |
+| **All messages** | Everything. If you aren't in the channel yet, you join it with that |
 | **What is meant for you** | Messages in conversations, messages that name you or a role of yours, and calls |
 | **Nothing** | Nothing from there |
 | **As the workspace** | What you have chosen for the whole workspace, in the settings under **Notifications** |
 
 - **Mute** silences a channel for an hour, for 8 hours, or until you change it.
 - **@everyone and @here** can be left out, for one channel or everywhere.
-- **Threads** tell only those who follow them. You do once you write in one or are named in it.
+- **Threads** tell only those who follow them. You do once you write in one or are named in it, and you don't have to be in the channel for that.
 - **Reviews on GitHub** and **services that have to be connected again** have switches of their own.
 
 ## On this device
@@ -52,7 +52,7 @@ While you're using Aulora on one device, phones and closed browsers aren't woken
 | What happens | What to do |
 | --- | --- |
 | Nothing comes at all | Look whether notifications are switched on here, and allowed in the settings of the phone, computer or browser |
-| Nothing comes from one channel | Look into its menu: it may be muted or set to **Nothing** |
+| Nothing comes from one channel | Look into its menu: it may be muted or set to **Nothing**. If the menu offers **Join**, you aren't in the channel, and only messages that name you reach you |
 | Nothing comes at certain times | Look for quiet hours, a pause, or **Do not disturb** |
 | "The operator of this server has not set this up" | Only whoever runs the server can change that. Until then, notifications come only while Aulora is open |
 | "This browser blocks notifications of this site" | Allow them in the browser's settings for this page, then load it again |
