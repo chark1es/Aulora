@@ -4,12 +4,12 @@
 use super::{Token, Trouble, Whose, provider::from_env, token};
 use crate::{
     Ctx, Error, Result, State, files,
-    notifications::{Audience, Notice, notify},
+    notifications::{Audience, Entry, Notice, notify, wait_for},
 };
 use aulora_api::{
     Id,
     connections::{Access, Service},
-    notifications::NoticeKind,
+    notifications::{Deed, NoticeKind},
 };
 use std::sync::Arc;
 
@@ -39,7 +39,18 @@ async fn tell(ctx: &mut Ctx, kind: NoticeKind, user: &Id, subject: &Id) -> Resul
             ..Audience::default()
         },
     };
-    notify(ctx, &notice).await
+    notify(ctx, &notice).await?;
+    let entry = Entry {
+        kind,
+        subject,
+        channel: None,
+        deed: match kind {
+            NoticeKind::Connection => Deed::Lost,
+            _ => Deed::Requested,
+        },
+        by: None,
+    };
+    wait_for(ctx, &entry, std::slice::from_ref(user)).await
 }
 
 /// **Drive.** The person picked these files. `connection` is the reference that

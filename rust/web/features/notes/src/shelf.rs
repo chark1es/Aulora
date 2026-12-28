@@ -8,6 +8,7 @@ use aulora_api::{
 use aulora_client_notes::{Rights, Shelves};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_shell::Shell;
+use aulora_web_ui::set_back;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -168,11 +169,13 @@ impl Shelf {
                 match found.filter(|found| found.summary.revision != now.revision) {
                     Some(found) => now = found.summary,
                     None => {
+                        set_back();
                         shell.tell(failure.message);
                         return;
                     }
                 }
             }
+            set_back();
             shell.tell(TOO_BUSY);
         });
     }

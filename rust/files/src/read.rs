@@ -1,7 +1,13 @@
 //! Authorized reads. A missing file and a refused one answer alike.
 
-use crate::{Actor, Error, Files, Holder, ObjectStore, restore::why_gone, tx};
+use crate::{
+    Actor, Error, Files, Holder, ObjectStore, StoreError,
+    crypto::{self, SEGMENT},
+    restore::why_gone,
+    tx,
+};
 use sqlx::PgConnection;
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Revision {
@@ -170,13 +176,13 @@ impl<S: ObjectStore> Files<S> {
         Ok(alerts)
     }
 
-    /// A revision's bytes, verified against its digest before the first chunk.
-    pub async fn bytes(
+    /// What a revision is and where its object is, for someone who may read it.
+    async fn find(
         &self,
         actor: &Actor,
         file: &str,
         revision: i64,
-    ) -> Result<ByteStream<S>, Error> {
+    ) -> Result<(Revision, String), Error> {
         let mut db = tx::snapshot(&self.pool).await?;
         self.reader(&mut db, actor, file, false).await?;
         let meta = one(&mut db, file, revision).await?;
@@ -186,10 +192,21 @@ impl<S: ObjectStore> Files<S> {
         .bind(revision)
         .fetch_optional(&mut *db)
         .await?;
-        let Some(key) = key else {
-            return Err(why_gone(&mut db, revision).await?);
-        };
-        drop(db);
+        match key {
+            Some(key) => Ok((meta, key)),
+            None => Err(why_gone(&mut db, revision).await?),
+        }
+    }
+
+    /// A revision's bytes, verified against its digest before the first chunk. All of them are
+    /// in memory until this is dropped, so use [`parts`](Self::parts) for whoever may be slow.
+    pub async fn bytes(
+        &self,
+        actor: &Actor,
+        file: &str,
+        revision: i64,
+    ) -> Result<ByteStream<S>, Error> {
+        let (meta, key) = self.find(actor, file, revision).await?;
         Ok(ByteStream {
             data: self
                 .load(&key, file, &meta.digest, meta.length)
@@ -201,6 +218,144 @@ impl<S: ObjectStore> Files<S> {
             actor: actor.clone(),
             file: file.to_owned(),
         })
+    }
+}
+
+impl<S: ObjectStore> Files<S> {
+    /// The same one part after another, with only one of them in memory. Each is authenticated
+    /// before it is given out, and the first one here already. All are bound to the revision's
+    /// digest, which was compared with the bytes when they were stored.
+    pub async fn parts(
+        &self,
+        actor: &Actor,
+        file: &str,
+        revision: i64,
+    ) -> Result<PartStream<S>, Error> {
+        let (meta, key) = self.find(actor, file, revision).await?;
+        let length = usize::try_from(meta.length).map_err(|_| Error::Altered)?;
+        let binding = crypto::Binding {
+            key: &key,
+            file,
+            digest: &meta.digest,
+        };
+        let mut start = self.part_of(&key, 0..crypto::largest(SEGMENT)).await?;
+        let body = match crypto::Segments::of(&*self.keys, &binding, &start, length)? {
+            Some(object) => {
+                let first = object.stored(0);
+                if start.len() < first.end {
+                    return Err(Error::Altered);
+                }
+                start.truncate(first.end);
+                start.drain(..first.start);
+                let first = Some(object.open(0, start)?);
+                Body::Segments { object, first }
+            }
+            None => {
+                let all = self.load(&key, file, &meta.digest, meta.length).await?;
+                Body::Whole(all.bytes)
+            }
+        };
+        Ok(PartStream {
+            files: self.clone(),
+            actor: actor.clone(),
+            file: file.to_owned(),
+            key,
+            body,
+            left: 0..length,
+        })
+    }
+
+    async fn part_of(&self, key: &str, place: Range<usize>) -> Result<Vec<u8>, Error> {
+        let mut found = self.store.get_part(key, place.start, place.len()).await;
+        if matches!(found, Err(StoreError::Failed(_))) {
+            // One more time: a connection that was kept open may just have ended.
+            found = self.store.get_part(key, place.start, place.len()).await;
+        }
+        match found {
+            Err(StoreError::TooLarge) => Err(Error::Altered),
+            found => found?.ok_or(Error::Missing),
+        }
+    }
+}
+
+enum Body {
+    Segments {
+        object: crypto::Segments,
+        /// Opened already.
+        first: Option<Vec<u8>>,
+    },
+    /// An object from before there were segments. All of it had to be opened.
+    Whole(Vec<u8>),
+}
+
+/// See [`Files::parts`].
+pub struct PartStream<S> {
+    files: Files<S>,
+    actor: Actor,
+    file: String,
+    key: String,
+    body: Body,
+    /// What is still to come, as places in the revision.
+    left: Range<usize>,
+}
+
+// Never the bytes.
+impl<S> std::fmt::Debug for PartStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartStream")
+            .field("left", &self.left)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: ObjectStore> PartStream<S> {
+    /// The length of the whole revision, or of what is still to come.
+    pub fn len(&self) -> usize {
+        self.left.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    /// Only the bytes from `start` up to `end`, before any was taken.
+    pub fn range(mut self, start: usize, end: usize) -> Self {
+        let end = end.min(self.left.end);
+        self.left = start.min(end)..end;
+        self
+    }
+
+    /// The next part, after checking that access still holds. After an error there is none.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        if self.left.is_empty() {
+            return Ok(None);
+        }
+        let mut db = tx::snapshot(&self.files.pool).await?;
+        self.files
+            .reader(&mut db, &self.actor, &self.file, false)
+            .await?;
+        // Nobody else waits for this connection while the store answers.
+        drop(db);
+        let index = self.left.start / SEGMENT;
+        let from = index * SEGMENT;
+        let end = self.left.end.min(from + SEGMENT);
+        let part = match &mut self.body {
+            Body::Whole(bytes) => bytes[self.left.start..end].to_vec(),
+            Body::Segments { object, first } => {
+                let mut part = match first.take().filter(|_| index == 0) {
+                    Some(first) => first,
+                    None => {
+                        let sealed = self.files.part_of(&self.key, object.stored(index));
+                        object.open(index, sealed.await?)?
+                    }
+                };
+                part.truncate(end - from);
+                part.drain(..self.left.start - from);
+                part
+            }
+        };
+        self.left.start = end;
+        Ok(Some(part))
     }
 }
 

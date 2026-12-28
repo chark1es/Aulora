@@ -37,7 +37,7 @@ mod preview;
 pub mod profile;
 mod replay;
 mod restore;
-pub use restore::{MAX_LAYOUT, MoveToWindow};
+pub use restore::{MAX_LAYOUT, MoveToWindow, without_servers};
 pub mod rows;
 use rows::{ListState, list};
 mod scale;
@@ -278,6 +278,8 @@ pub struct Shell {
     arrived: bool,
     /// Covers everything that this window shows.
     cover: Option<cover::Cover>,
+    /// Lies over the corner, also over a cover. See [`Shell::set_float`].
+    float: Option<AnyView>,
     /// The server that was on screen when the app ended, until someone is signed
     /// in to it again.
     wanted: Option<SharedString>,
@@ -295,6 +297,8 @@ pub struct Shell {
     directory_overlay: Option<Tab>,
     /// Shared by every window, like the profile. There is one call at a time.
     call: Entity<menus::CallNow>,
+    /// Space is held down for push-to-talk.
+    talking: bool,
     feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
@@ -380,6 +384,7 @@ impl Shell {
         cx.observe_window_activation(window, |this, w, cx| {
             if !w.is_window_active() {
                 this.lookup.left();
+                this.stop_talking(cx);
                 if this.menu().is_some() {
                     this.dismiss(w, cx);
                 }
@@ -428,6 +433,7 @@ impl Shell {
             refocus: false,
             arrived: false,
             cover: None,
+            float: None,
             wanted: None,
             held: false,
             system_buttons: false,
@@ -445,6 +451,7 @@ impl Shell {
                 },
                 real: None,
             }),
+            talking: false,
             feedback: Feedback::default(),
             input,
             divider: cx.focus_handle().tab_stop(true),
@@ -476,6 +483,7 @@ impl Shell {
         };
         shell.fit_servers(SERVERS.len(), cx);
         shell.observe_work(cx);
+        cx.on_focus_lost(window, Self::focus_lost).detach();
         for i in 0..=10 {
             shell.allocate(Tab(i), cx);
         }

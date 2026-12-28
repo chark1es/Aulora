@@ -26,11 +26,11 @@ use crate::{
     callbacks::keyboard::{ABSURD, KEYBOARD},
 };
 
-pub const APP: &str = "dev.spwnd.aulora.rustspike";
-pub const ACTIVITY: &str = "dev.spwnd.aulora.rustspike/.SpikeActivity";
+pub const APP: &str = "dev.spwnd.aulora.preview";
+pub const ACTIVITY: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.SpikeActivity";
 /// The app itself. The other one is the trial of M7.
-pub const MAIN: &str = "dev.spwnd.aulora.rustspike/.MainActivity";
-const KEYBOARD_ID: &str = "dev.spwnd.aulora.rustspike.device/.ScriptedKeyboard";
+pub const MAIN: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.MainActivity";
+const KEYBOARD_ID: &str = "dev.spwnd.aulora.device/.ScriptedKeyboard";
 
 // Values of public constants in the Android SDK.
 pub const ACTION_FOCUS: jint = 0x1;
@@ -431,16 +431,28 @@ impl Phone {
 
     /// As a finger does.
     pub fn touch(&self, label: &str) -> Outcome {
-        let (x, y) = self.find(label)?.bounds.center();
-        self.shell(&format!("input tap {x} {y}"))?;
-        Ok(())
+        self.until(&format!("“{label}” that stands still"), 15, || {
+            let node = self.find(label)?;
+            Ok(self.tap(&node)?.then_some(()))
+        })
     }
 
-    /// The same in any app, for what does nothing for a screen reader.
-    pub fn tap(&self, node: &Node) -> Outcome {
-        let (x, y) = node.bounds.center();
-        self.shell(&format!("input tap {x} {y}"))?;
-        Ok(())
+    /// The same in any app, for what does nothing for a screen reader. Whatever slides in is
+    /// somewhere else by the time that a finger arrives, and beside a sheet the tap closes it. So
+    /// this waits a moment, and does nothing and says false if it moved or went meanwhile.
+    pub fn tap(&self, node: &Node) -> Outcome<bool> {
+        sleep(Duration::from_millis(500));
+        let is_still_there = self.nodes(None)?.iter().any(|now| {
+            now.package == node.package
+                && now.id == node.id
+                && now.label() == node.label()
+                && now.bounds == node.bounds
+        });
+        if is_still_there {
+            let (x, y) = node.bounds.center();
+            self.shell(&format!("input tap {x} {y}"))?;
+        }
+        Ok(is_still_there)
     }
 
     pub fn open_conversation(&self, title: &str) -> Outcome {
@@ -749,25 +761,15 @@ impl Phone {
         }
     }
 
-    /// The keyboard's current connection to the app.
+    /// The keyboard's current connection to the text field that has the focus, once it answers.
     pub fn connect(&self) -> Outcome<Typist> {
-        self.until("connection from the keyboard to the app", 15, || {
-            android(|env| {
-                let keyboard = KEYBOARD.lock().unwrap();
-                let Some(service) = keyboard.as_ref().map(|keyboard| &keyboard.service) else {
-                    return Ok(None);
-                };
-                let editor = service.get_current_input_editor_info(env)?;
-                let connection = service.get_current_input_connection(env)?;
-                if editor.is_null() || connection.is_null() {
-                    return Ok(None);
-                }
-                let package = editor.package_name(env)?;
-                if package.is_null() || package.try_to_string(env)? != APP {
-                    return Ok(None);
-                }
-                Ok(Some(Typist(env.new_global_ref(&connection)?)))
-            })
+        self.until("connection from the keyboard to a field", 15, || {
+            let Some(typist) = connection()? else {
+                return Ok(None);
+            };
+            // One that Android has just closed says nothing any more.
+            let answers = typist.asks_before()?.is_some();
+            Ok(answers.then_some(typist))
         })
     }
 
@@ -792,6 +794,32 @@ impl Phone {
             _ => Err(format!("Android refused the test audio focus: {answer}")),
         })
     }
+}
+
+/// What Android gives the keyboard now. As long as no text field has the focus, that is a
+/// connection to the app as a whole: it has no text and no cursor, and sends what is typed as
+/// keys. Those can still reach a field that gets the focus meanwhile, but nothing that selects
+/// or corrects does. So a check waits for the field's own.
+fn connection() -> Outcome<Option<Typist>> {
+    /// A value of `InputType`.
+    const TYPE_NULL: jint = 0;
+    android(|env| {
+        let keyboard = KEYBOARD.lock().unwrap();
+        let Some(service) = keyboard.as_ref().map(|keyboard| &keyboard.service) else {
+            return Ok(None);
+        };
+        // In this order: Android sets the connection first.
+        let editor = service.get_current_input_editor_info(env)?;
+        let connection = service.get_current_input_connection(env)?;
+        if editor.is_null() || connection.is_null() || editor.input_type(env)? == TYPE_NULL {
+            return Ok(None);
+        }
+        let package = editor.package_name(env)?;
+        if package.is_null() || package.try_to_string(env)? != APP {
+            return Ok(None);
+        }
+        Ok(Some(Typist(env.new_global_ref(&connection)?)))
+    })
 }
 
 pub struct OtherAudio {
@@ -844,9 +872,18 @@ impl Typist {
     }
 
     pub fn before_cursor(&self) -> Outcome<String> {
+        let before = self.asks_before()?;
+        before.ok_or_else(|| "nobody answers the keyboard".into())
+    }
+
+    /// Nothing if nobody answered, which isn't the same as a cursor at the start.
+    fn asks_before(&self) -> Outcome<Option<String>> {
         android(|env| {
             let before = self.0.get_text_before_cursor(env, 5000, 0)?;
-            text(env, &before)
+            if before.is_null() {
+                return Ok(None);
+            }
+            text(env, &before).map(Some)
         })
     }
 }

@@ -29,10 +29,7 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **Sound is held back for three seconds** for someone who enters a call that is being transcribed. When a transcript
   begins in the middle of a call, the call goes on: the server's rule is about the sound for the transcriber, which
   always has to wait until its notice was on screen for that long.
-- **Asked before anything is taken:** the seat from another device, the way out of the present call, or the seats of
-  people who aren't invited to a meeting.
-- **A planned meeting** is joined with `join(Target::Meeting { .. })`. Its answers go to `entered_meeting`. What one can
-  do at its door, and the words for that, are in `client-connections`.
+- **Asked before anything is taken:** the seat from another device, or the way out of the present call.
 
-The web client uses it in its feature `aulora-web-calls`. The desktop's engine has its own copy from before the server
-was written, and is to move here.
+The web client uses it in [`features/calls`](../../web/features/calls/src/lib.rs). The desktop's engine has its own
+copy from before the server was written, and is to move here.

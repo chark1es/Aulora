@@ -6,12 +6,14 @@ use crate::{
     audio::device::{Broken, Device, DeviceError},
     settings::{BackgroundEffect as Wanted, Settings},
     video::{
-        BgraFrame, DecodedPicture, I420Frame, Layer, Picture, VideoSink,
+        BgraFrame, DecodedPicture, I420Frame, Layer, Picture, Planes, Rotation, VideoSink,
         blur::{Backdrop, BackgroundEffect, Segmenter},
+        turn,
     },
 };
 
-/// Called from the capture thread. The picture may be changed in place.
+/// Called from the capture thread. The picture may be changed in place. A camera that can be
+/// held sideways says so in [`I420Frame::rotation`] and doesn't turn the picture itself.
 pub type CameraSink = Box<dyn FnMut(&mut I420Frame) + Send>;
 
 /// A running camera. Dropping `keep` stops it.
@@ -60,12 +62,39 @@ pub(crate) struct SelfView<'a> {
 
 impl DecodedPicture for SelfView<'_> {
     fn size(&self) -> (u32, u32) {
-        (self.frame.width, self.frame.height)
+        let size = (self.frame.width, self.frame.height);
+        self.frame.rotation.upright(size)
     }
     fn write_bgra(&self, out: &mut [u8]) {
         let mut frame = BgraFrame::default();
-        self.frame.write_bgra(&mut frame, self.mirror);
-        out.copy_from_slice(&frame.data);
+        let rotation = self.frame.rotation;
+        if rotation == Rotation::None {
+            self.frame.write_bgra(&mut frame, self.mirror);
+            out.copy_from_slice(&frame.data);
+            return;
+        }
+        self.frame.write_bgra(&mut frame, false);
+        turn(&frame.data, (frame.width, frame.height), rotation, out);
+        if self.mirror {
+            let row = self.size().0 as usize * 4;
+            for line in out.chunks_exact_mut(row.max(1)) {
+                line.as_chunks_mut::<4>().0.reverse();
+            }
+        }
+    }
+    fn planes(&self, read: &mut dyn FnMut(Planes<'_>)) -> bool {
+        let half = self.frame.chroma_width();
+        read(Planes {
+            width: self.frame.width,
+            height: self.frame.height,
+            y: &self.frame.y,
+            u: &self.frame.u,
+            v: &self.frame.v,
+            strides: [self.frame.width as usize, half, half],
+            rotation: self.frame.rotation,
+            mirror: self.mirror,
+        });
+        true
     }
 }
 
@@ -90,7 +119,8 @@ impl CameraPath {
         self.path().sink = sink;
     }
 
-    /// Returns false if an effect was asked for and can't run.
+    /// Returns false if an effect was asked for and can't run, unless the person has said
+    /// that their background may be seen.
     pub fn apply(&self, settings: &Settings, effects: &dyn EffectProvider) -> bool {
         let backdrop = match settings.background_effect {
             Wanted::None => None,
@@ -116,7 +146,7 @@ impl CameraPath {
                 *effect = effects
                     .segmenter()
                     .map(|segmenter| BackgroundEffect::new(segmenter, backdrop));
-                effect.is_some()
+                effect.is_some() || settings.background_shown
             }
         }
     }

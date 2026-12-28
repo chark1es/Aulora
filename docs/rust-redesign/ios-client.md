@@ -92,8 +92,23 @@ for the simulator too. `simulator.sh` adds them.
 
 **What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
 the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
-directions. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+directions, each once the screen has come to rest. What the audit finds fails the check, with the element, its place and a
+picture. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
+
+**With a server** there is a job of its own, [Rust iPhone app with a server](../../.github/workflows/rust-ios-server.yml),
+because it takes long. [`server.sh`](../../rust/apps/mobile-ios/device/server.sh) starts the real server on the Mac, with
+the workspace of Android's checks. The job signs in, starts the app again, and answers a message. Before that it runs
+each check once where it has to fail: before the simulator knows the server's authority, or before anyone is signed in.
+A new check goes into [`server.rs`](../../rust/apps/mobile-ios/device/server.rs) and into `check_server` in `prove.sh`.
+It begins with `lists`, because the app opens where it was in the check before. When a check fails, a picture of the
+screen and a description of every element on it are kept as `<iOS>-run-<number>-<check>-failed`.
+**A start of the runner takes longer than most checks.** So all checks that have to pass share one, in `together`, and
+only one with a step left out has its own. XCTest runs them by the alphabet, and none may need what another one has left.
+[`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
+[`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
+taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
+`does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. Files have no storage there yet, so those checks are only on Android.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
@@ -117,6 +132,16 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 `aulora-screens` describes the stage and its pictures from the first part on, for both phones, so that nothing is built
 twice.
 
+**Whoever hid their background in 1.x never shows their room without being asked.** This is a condition for the third
+part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choices.json`, and 2.0 has no such effects yet.
+
+- The choices are taken over and kept on the phone from the first part on, also before there is a camera, so that this
+  one isn't lost.
+- With such a choice the camera never goes on by itself. If someone turns it on, the engine leaves it off and says why,
+  and the app asks: "Leave it off", or "Turn on the camera anyway".
+- A yes is kept beside the choice, which stays as it was for the day when effects arrive.
+- A test shows that nothing goes on by itself, and that nothing is sent before the yes.
+
 ### When the app isn't in front
 
 A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,
@@ -125,7 +150,7 @@ phone would have ended the call. The decision has two parts.
 
 **The background mode for sound: yes.** `UIBackgroundModes` in Info.plist has `audio`, under these conditions:
 
-- The app's audio session is active only while a call or a recording runs, so iOS keeps the app running only then.
+- The app's audio session is active only while a call runs, so iOS keeps the app running only then.
 - iOS shows its own sign for the microphone. The app never hides that something is being sent.
 - Whoever comes back to the app finds its line about the call, with a way into it.
 - The own camera pauses in the background, and the others see that it does.
@@ -144,12 +169,11 @@ Chinese App Store.
 For the review notes of the first build with calls. Cameras, picture-in-picture and sharing need words of their own when
 they come:
 
-> Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a
-> call and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The
-> mode is not used for anything else: the audio session starts when someone joins a call or records a voice message,
-> and ends with it. iOS shows its microphone indicator for as long as the microphone is on. The app asks for the
-> microphone when someone first joins a call, and people who decline can still listen. Aulora does not use CallKit or
-> PushKit.
+> Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a call
+> and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The mode
+> is not used for anything else: the audio session starts when someone joins a call, and ends with it. iOS shows its
+> microphone indicator for as long as the microphone is on. The app asks for the microphone when someone first joins a
+> call, and people who decline can still listen. Aulora does not use CallKit or PushKit.
 >
 > To try it: join a call in a voice channel on two devices, lock one of them, and speak on the other.
 
@@ -173,4 +197,5 @@ Before it is sent, compare it with what the build really does, above all the las
   18, so it is no way in between. 16.4 would mean downloading that system for a check before each release.
 - **VoiceOver in a list.** It loads all its rows again when one changes, which may move the focus. To be looked
   at on a phone.
-- **iPad.** 1.x runs there, stretched. The proposal is the same for 2.0, and a layout with two columns later.
+- **iPad.** 1.x runs there, stretched, and Apple refuses an update that no longer does. So 2.0 does the same, and a
+  layout with two columns comes later. No check opens the app on one yet.

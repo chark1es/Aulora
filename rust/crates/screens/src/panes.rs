@@ -98,6 +98,13 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         true
     }
 
+    /// Closes what is on top in this workspace, whichever is shown.
+    pub fn back_in(&mut self, workspace: &W) {
+        if let Some((_, panes)) = self.open.iter_mut().find(|(own, _)| own == workspace) {
+            panes.pop();
+        }
+    }
+
     /// Forgets the other workspaces, such as after someone signed out.
     pub fn retain(&mut self, is_there: impl Fn(&W) -> bool) {
         self.open.retain(|(own, _)| is_there(own));
@@ -123,6 +130,18 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
             let left = panes.iter().position(&goes).unwrap_or(panes.len());
             panes.truncate(left);
         }
+    }
+
+    /// The same in one workspace. True if there was one.
+    pub fn cut_in(&mut self, workspace: &W, goes: impl Fn(&P) -> bool) -> bool {
+        let own = self.open.iter_mut().find(|(own, _)| own == workspace);
+        let panes = own.map(|(_, panes)| panes);
+        let found = panes.and_then(|panes| Some((panes.iter().position(goes)?, panes)));
+        if let Some((left, panes)) = found {
+            panes.truncate(left);
+            return true;
+        }
+        false
     }
 
     /// The same with other names for the workspaces, and without those that have none, such
@@ -206,6 +225,17 @@ mod tests {
         assert!(panes.settle(&1, 9).is_empty());
         assert_eq!(panes.settle(&2, 0), ["account"]);
         assert!(panes.settle(&7, 1).is_empty());
+    }
+
+    #[test]
+    fn a_part_of_one_workspace_goes_with_all_that_lies_on_it() {
+        let mut panes = panes();
+        panes.push(2, "design");
+        assert!(panes.cut_in(&1, |pane| *pane == "design"));
+        assert!(panes.open(&1).is_empty());
+        assert_eq!(panes.open(&2), ["account", "design"]);
+        assert!(!panes.cut_in(&2, |pane| *pane == "thread"));
+        assert!(!panes.cut_in(&7, |_| true));
     }
 
     #[test]

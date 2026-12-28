@@ -355,6 +355,14 @@ fn what_the_engine_gave_up_is_not_tried_again() {
         session.over(1, true, 90_000),
         [Effect::Disconnect(1), leave()]
     );
+    // The list still has the old seat. It was this client's own, so there is no question.
+    let enter = Effect::Enter {
+        ask: 2,
+        target: channel(),
+        takeover: false,
+    };
+    assert_eq!(session.join(channel()), [enter]);
+    assert_eq!(session.question(), None);
 }
 
 #[test]
@@ -554,23 +562,6 @@ fn a_new_call_begins_muted_as_the_last_one_ended_and_without_a_camera() {
         ..Media::default()
     };
     assert_eq!(effects.last(), Some(&media(muted)));
-}
-
-#[test]
-fn whoever_mutes_while_joining_is_muted_in_the_call() {
-    let mut session = Session::new(id("me"), id("tab"));
-    session.join(channel());
-    let quiet = Media {
-        muted: true,
-        deafened: true,
-        ..Media::default()
-    };
-    // There is no seat to say it for yet.
-    assert_eq!(session.set_media(quiet), []);
-    let effects = session.entered(1, joined(call(1)), 0);
-    assert_eq!(effects.first(), Some(&Effect::Connect(1)));
-    assert_eq!(effects.last(), Some(&media(quiet)));
-    assert!(session.is_quiet());
 }
 
 #[test]
@@ -871,113 +862,4 @@ fn what_somebody_put_in_front_stays_there_until_it_is_gone() {
     // And it doesn't jump in front when it comes back.
     stage.look(&with(&["ana", "me", "ben"], Some("ana")), &me);
     assert!(!stage.is_pinned(&ben));
-}
-
-fn meeting() -> Target {
-    Target::Meeting {
-        meeting: id("m"),
-        call: None,
-    }
-}
-
-fn enter_meeting(ask: u32, takeover: bool, claim: Option<Claim>) -> Effect {
-    Effect::EnterMeeting {
-        ask,
-        meeting: id("m"),
-        takeover,
-        claim,
-    }
-}
-
-#[test]
-fn a_meeting_is_joined_like_any_call() {
-    let mut session = Session::new(id("me"), id("tab"));
-    assert_eq!(session.join(meeting()), [enter_meeting(1, false, None)]);
-    assert!(session.is_joining());
-    let entry = joined(call(1)).unwrap();
-    let effects = session.entered_meeting(1, Some(MeetingEntry::Entered { entry }), 0);
-    assert_eq!(effects[0], Effect::Connect(1));
-    // Its call is known by now, so another click changes nothing.
-    let again = Target::Meeting {
-        meeting: id("m"),
-        call: Some(id("call")),
-    };
-    assert_eq!(session.join(again), []);
-    assert_eq!(session.question(), None);
-}
-
-#[test]
-fn others_are_put_out_of_a_channel_only_after_a_question() {
-    let claim = Claim {
-        call: id("call"),
-        seen: 4,
-    };
-    let in_use = |claim: &Claim| {
-        Some(MeetingEntry::InUse {
-            claim: claim.clone(),
-            count: 2,
-            people: vec![id("ana")],
-        })
-    };
-    let mut session = Session::new(id("me"), id("tab"));
-    session.join(meeting());
-    assert_eq!(session.entered_meeting(1, in_use(&claim), 0), []);
-    let Some(Question::InUse { count: 2, .. }) = session.question() else {
-        panic!("nobody was asked");
-    };
-    let sure = session.agree();
-    assert_eq!(sure, [enter_meeting(2, false, Some(claim.clone()))]);
-    // Somebody else has come since then.
-    let more = Claim { seen: 5, ..claim };
-    session.entered_meeting(2, in_use(&more), 0);
-    session.dismiss();
-    assert_eq!(session.question(), None);
-    assert_eq!(session.agree(), []);
-    // On another device too. What was agreed to stays agreed.
-    session.join(meeting());
-    let elsewhere = Entry::Elsewhere {
-        call: id("other"),
-        channel: None,
-    };
-    session.entered_meeting(3, Some(MeetingEntry::Entered { entry: elsewhere }), 0);
-    assert_eq!(session.agree(), [enter_meeting(4, true, None)]);
-    session.entered_meeting(4, in_use(&more), 0);
-    assert_eq!(session.agree(), [enter_meeting(5, true, Some(more))]);
-}
-
-#[test]
-fn a_meeting_that_cannot_be_joined_says_why() {
-    for (answer, notice) in [
-        (
-            MeetingEntry::NotOpen { opens_at: 9 },
-            Notice::NotOpen { opens_at: 9 },
-        ),
-        (MeetingEntry::MustAsk, Notice::MustAsk),
-        (MeetingEntry::Occupied, Notice::Occupied),
-        (MeetingEntry::Ended, Notice::Ended),
-    ] {
-        let written = serde_json::to_value(&answer).unwrap();
-        assert_eq!(meeting_entry(&written), Some(answer.clone()));
-        let mut session = Session::new(id("me"), id("tab"));
-        session.join(meeting());
-        assert_eq!(session.entered_meeting(9, Some(answer.clone()), 0), []);
-        assert_eq!(session.notice(), None, "an answer to something else");
-        session.entered_meeting(1, Some(answer), 0);
-        assert_eq!(session.notice(), Some(&notice));
-        assert!(!session.is_joining());
-    }
-    for answer in [
-        MeetingEntry::Entered { entry: Entry::Full },
-        MeetingEntry::InUse {
-            claim: Claim {
-                call: id("call"),
-                seen: 4,
-            },
-            count: 1,
-            people: vec![],
-        },
-    ] {
-        let written = serde_json::to_value(&answer).unwrap();
-        assert_eq!(meeting_entry(&written), Some(answer));
-    }
 }

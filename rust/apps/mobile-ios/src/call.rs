@@ -1,0 +1,329 @@
+//! The screen of the call that someone is in: what is happening, who is there, and the buttons.
+use std::cell::{OnceCell, RefCell};
+
+use aulora_screens::calling::{Act, Call, Person};
+use aulora_screens::view::{Action, Typed, View};
+use aulora_tokens as tokens;
+use aulora_ui_uikit::callback::action;
+use aulora_ui_uikit::speech;
+use aulora_ui_uikit::theme::{Role, color, label, letter, string};
+use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_foundation::{NSArray, ns_string};
+use objc2_ui_kit::{
+    NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIFontTextStyle,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
+    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UIView,
+    UIViewController,
+};
+
+use crate::screen::{self, Place};
+use crate::{app, sound};
+
+/// The least that a finger hits, in points.
+const TARGET: f64 = 44.;
+
+struct Parts {
+    state: Retained<UILabel>,
+    /// The sentences about a transcript.
+    notice: Retained<UILabel>,
+    people: Retained<UIStackView>,
+    buttons: Retained<UIStackView>,
+    output: Option<Retained<UIView>>,
+}
+
+pub struct CallIvars {
+    /// Never borrowed across a call to UIKit, like the next one.
+    view: RefCell<View>,
+    shown: RefCell<Option<Call>>,
+    place: Place,
+    parts: OnceCell<Parts>,
+}
+
+define_class!(
+    // SAFETY: overrides call super where UIKit requires it, and no Drop here.
+    #[unsafe(super(UIViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AuloraCall"]
+    #[ivars = CallIvars]
+    pub struct CallScreen;
+
+    impl CallScreen {
+        #[unsafe(method(viewDidLoad))]
+        fn view_did_load(&self) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidLoad] };
+            self.build();
+            self.refresh();
+        }
+
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
+            self.say_notice();
+        }
+
+        #[unsafe(method(viewDidDisappear:))]
+        fn view_did_disappear(&self, animated: bool) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
+            app::notice_shown(false);
+        }
+    }
+
+    unsafe impl NSObjectProtocol for CallScreen {}
+);
+
+/// One person: their name, which stands out while they speak, and what they do.
+fn row(person: &Person, mtm: MainThreadMarker) -> Retained<UIStackView> {
+    // SAFETY: constants on every iOS.
+    let (name_style, small): (&UIFontTextStyle, _) = unsafe {
+        let name = if person.is_speaking {
+            UIFontTextStyleHeadline
+        } else {
+            UIFontTextStyleBody
+        };
+        (name, UIFontTextStyleFootnote)
+    };
+    let ink: Role = if person.is_speaking {
+        |p| p.accent_text
+    } else {
+        |p| p.text
+    };
+    let guest = if person.is_guest { " (guest)" } else { "" };
+    let name = string(&format!("{}{guest}", person.name));
+    let row = UIStackView::new(mtm);
+    row.setAxis(UILayoutConstraintAxis::Vertical);
+    row.addArrangedSubview(&label(&name, name_style, 0, ink, mtm));
+    if !person.detail.is_empty() {
+        let detail = string(&person.detail);
+        row.addArrangedSubview(&label(&detail, small, 0, |p| p.text_muted, mtm));
+    }
+    row.setIsAccessibilityElement(true, mtm);
+    row.setAccessibilityLabel(Some(&string(&person.spoken())), mtm);
+    row
+}
+
+impl CallScreen {
+    pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(CallIvars {
+            view: RefCell::new(view.clone()),
+            shown: RefCell::new(None),
+            place,
+            parts: OnceCell::new(),
+        });
+        // SAFETY: UIViewController's plain initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.dress();
+        this
+    }
+
+    fn dress(&self) {
+        let shape = self.ivars().view.borrow().shape.clone();
+        self.setTitle(Some(&string(&shape.title)));
+        let place = self.ivars().place;
+        screen::dress(&self.navigationItem(), &shape, place, self.mtm());
+    }
+
+    /// False if `view` is another screen. A call keeps its screen when its name comes later.
+    pub fn show(&self, view: &View) -> bool {
+        if !view.shape.call {
+            return false;
+        }
+        let old = self.ivars().view.replace(view.clone());
+        if old.shape != view.shape {
+            self.dress();
+        }
+        self.refresh();
+        true
+    }
+
+    fn is_seen(&self) -> bool {
+        self.isViewLoaded() && self.view().is_some_and(|own| own.window().is_some())
+    }
+
+    fn build(&self) {
+        let mtm = self.mtm();
+        let root = self.view().expect("viewDidLoad has a view");
+        root.setBackgroundColor(Some(&color(|p| p.bg)));
+        // SAFETY: a constant on every iOS.
+        let body = unsafe { UIFontTextStyleBody };
+        let gap = f64::from(tokens::space(3));
+        let column = |spacing: f64| {
+            let column = UIStackView::new(mtm);
+            column.setAxis(UILayoutConstraintAxis::Vertical);
+            column.setSpacing(spacing);
+            column
+        };
+        let state = label(ns_string!(""), body, 0, |p| p.accent_text, mtm);
+        let notice = label(ns_string!(""), body, 0, |p| p.text, mtm);
+        notice.setBackgroundColor(Some(&color(|p| p.accent_soft)));
+        let (people, buttons) = (column(gap), column(f64::from(tokens::space(2))));
+        let all = column(f64::from(tokens::space(4)));
+        // The buttons stay where a thumb is, and everything else scrolls.
+        let above: [&UIView; 3] = [&notice, &state, &people];
+        for part in above {
+            all.addArrangedSubview(part);
+        }
+        let scroll = UIScrollView::new(mtm);
+        scroll.addSubview(&all);
+        let output = sound::output_button(mtm);
+        let below = UIStackView::new(mtm);
+        below.setAxis(UILayoutConstraintAxis::Vertical);
+        below.setAlignment(UIStackViewAlignment::Fill);
+        below.setSpacing(f64::from(tokens::space(2)));
+        if let Some(output) = &output {
+            output.setAccessibilityLabel(Some(ns_string!("Where the sound goes")), mtm);
+            let height = output.heightAnchor().constraintEqualToConstant(TARGET);
+            height.setActive(true);
+            below.addArrangedSubview(output);
+        }
+        below.addArrangedSubview(&buttons);
+        let parts: [&UIView; 3] = [&scroll, &all, &below];
+        for part in parts {
+            part.setTranslatesAutoresizingMaskIntoConstraints(false);
+        }
+        root.addSubview(&scroll);
+        root.addSubview(&below);
+        let safe = root.safeAreaLayoutGuide();
+        let (content, frame) = (scroll.contentLayoutGuide(), scroll.frameLayoutGuide());
+        let edge = f64::from(tokens::space(4));
+        let limits = [
+            scroll
+                .topAnchor()
+                .constraintEqualToAnchor(&safe.topAnchor()),
+            scroll
+                .leadingAnchor()
+                .constraintEqualToAnchor(&safe.leadingAnchor()),
+            scroll
+                .trailingAnchor()
+                .constraintEqualToAnchor(&safe.trailingAnchor()),
+            scroll
+                .bottomAnchor()
+                .constraintEqualToAnchor_constant(&below.topAnchor(), -gap),
+            all.topAnchor()
+                .constraintEqualToAnchor_constant(&content.topAnchor(), edge),
+            all.bottomAnchor()
+                .constraintEqualToAnchor_constant(&content.bottomAnchor(), -edge),
+            all.leadingAnchor()
+                .constraintEqualToAnchor_constant(&frame.leadingAnchor(), edge),
+            all.trailingAnchor()
+                .constraintEqualToAnchor_constant(&frame.trailingAnchor(), -edge),
+            below
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&safe.leadingAnchor(), edge),
+            below
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&safe.trailingAnchor(), -edge),
+            below
+                .bottomAnchor()
+                .constraintEqualToAnchor_constant(&safe.bottomAnchor(), -gap),
+        ];
+        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+        let parts = Parts {
+            state,
+            notice,
+            people,
+            buttons,
+            output,
+        };
+        let is_first = self.ivars().parts.set(parts).is_ok();
+        assert!(is_first, "viewDidLoad runs once");
+    }
+
+    fn refresh(&self) {
+        let Some(parts) = self.ivars().parts.get() else {
+            return;
+        };
+        let new = app::call();
+        let old = self.ivars().shown.replace(new.clone());
+        let status = self.ivars().view.borrow().status.clone();
+        let Some(call) = new else {
+            return;
+        };
+        let state = call.question.map(str::to_owned).or(call.ended.clone());
+        let state = state.or_else(|| {
+            let interrupted = call
+                .is_interrupted
+                .then_some("Something else has the sound now.");
+            interrupted.or(call.state).map(str::to_owned)
+        });
+        let state = state.or(status);
+        let was = parts.state.text().map(|text| text.to_string());
+        parts.state.setText(state.as_deref().map(string).as_deref());
+        parts.state.setHidden(state.is_none());
+        if let Some(state) = state.filter(|state| was.as_ref() != Some(state) && self.is_seen()) {
+            speech::say(&state, self.mtm());
+        }
+        let notice = call.transcript.map(|about| {
+            let lines = [Some(about.sentence), about.own_voice, about.unheard];
+            lines.into_iter().flatten().collect::<Vec<_>>().join(" ")
+        });
+        let was = parts.notice.text().map(|text| text.to_string());
+        parts
+            .notice
+            .setText(notice.as_deref().map(string).as_deref());
+        parts.notice.setHidden(notice.is_none());
+        if let Some(notice) = notice.filter(|notice| was.as_ref() != Some(notice)) {
+            speech::say(&notice, self.mtm());
+        }
+        if old.as_ref().map(|old| &old.people) != Some(&call.people) {
+            for row in parts.people.arrangedSubviews().to_vec() {
+                row.removeFromSuperview();
+            }
+            for person in &call.people {
+                parts.people.addArrangedSubview(&row(person, self.mtm()));
+            }
+        }
+        if let Some(output) = &parts.output {
+            output.setHidden(!call.is_on());
+        }
+        if old.as_ref().map(Call::buttons) != Some(call.buttons()) {
+            self.show_buttons(parts, &call);
+        }
+        self.say_notice();
+    }
+
+    /// Nobody hears this person before the sentences have stood on the screen for a while.
+    fn say_notice(&self) {
+        let shown = self.ivars().shown.borrow().clone();
+        let has_notice = shown.is_some_and(|call| call.transcript.is_some());
+        app::notice_shown(has_notice && self.is_seen());
+    }
+
+    fn show_buttons(&self, parts: &Parts, call: &Call) {
+        let mtm = self.mtm();
+        for button in parts.buttons.arrangedSubviews().to_vec() {
+            button.removeFromSuperview();
+        }
+        for (at, (act, name)) in call.buttons().into_iter().enumerate() {
+            // The first one is what someone needs in a hurry.
+            let look = if at == 0 {
+                let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
+                look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
+                look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
+                look
+            } else {
+                let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+                let ink: Role = if act == Act::Leave {
+                    |p| p.danger
+                } else {
+                    |p| p.accent_text
+                };
+                look.setBaseForegroundColor(Some(&color(ink)));
+                look
+            };
+            letter(&look);
+            let does = Action::Call(call.account, act);
+            let tap = move || app::act(&does, &Typed::default());
+            let tap = action(name, None, tap, mtm);
+            let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
+            let height = button.heightAnchor();
+            let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
+            height.setActive(true);
+            parts.buttons.addArrangedSubview(&button);
+        }
+    }
+}

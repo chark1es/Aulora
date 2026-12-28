@@ -370,7 +370,7 @@ fn concerns(wake: &Wake) -> bool {
         Wake::Stream(name) => name == STREAM || name == "calls",
         // Guests may have been turned off.
         Wake::Resync | Wake::Access(None) => true,
-        Wake::Access(Some(_)) | Wake::Signal { .. } => false,
+        Wake::Access(Some(_)) | Wake::Released(_) | Wake::Signal { .. } => false,
     }
 }
 

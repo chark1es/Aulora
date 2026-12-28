@@ -5,6 +5,7 @@
 pub mod conflict;
 pub mod history;
 pub mod link;
+pub mod making;
 pub mod pages;
 pub mod rights;
 pub mod save;

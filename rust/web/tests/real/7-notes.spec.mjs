@@ -88,6 +88,37 @@ withNotes("a note is made, written and filed", async ({ owner, member, write }) 
   await expect(heading(page)).toHaveText("Not available");
 });
 
+withNotes("writing goes on while the library changes, and after each save", async ({
+  owner,
+  write,
+}) => {
+  const { id, title } = await write("Unbroken");
+  const heard = [];
+  owner.context.on("page", (page) =>
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => heard.push(String(payload))),
+    ),
+  );
+  const page = await owner.open(`/notes/${id}`);
+  await expect(heading(page)).toHaveText(title);
+  // This line is from the list, which can come after the note.
+  await expect(view(page).getByText(/^Without a folder/)).toBeVisible();
+  await press(view(page), "Edit");
+  await expect(words(page)).toBeFocused();
+  const field = await words(page).elementHandle();
+  const elsewhere = await write("Elsewhere");
+  await expect.poll(() => heard.some((one) => one.includes(elsewhere.title))).toBe(true);
+  await page.keyboard.type("Bring maps");
+  await expect(words(page)).toHaveValue("Bring maps");
+  await expect.poll(() => text(owner, id)).toBe("Bring maps");
+  // One's own save is a change in the library too.
+  await page.keyboard.type(" and rope");
+  await expect(words(page)).toHaveValue("Bring maps and rope");
+  await expect.poll(() => text(owner, id)).toBe("Bring maps and rope");
+  // It is still the same field, so the browser's undo and a phone's keyboard stay too.
+  expect(await field.evaluate((one) => one === document.activeElement)).toBe(true);
+});
+
 withNotes("two people write in one note, and nothing is lost", async ({ owner, member, write }) => {
   const theo = await writer(owner, member);
   const { id, title } = await write("Plan", "one\ntwo\nthree");
@@ -119,6 +150,27 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect.poll(() => text(owner, id)).toBe("one\n2\nthree\nfour");
   await press(view(theirs), "Done");
   await expect(words(theirs)).toHaveCount(0);
+});
+
+withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
+  const { id, title } = await write("Ledger", "ten\ntwenty");
+  await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });
+  const page = await owner.open(`/notes/${id}/history`);
+  await expect(heading(page)).toHaveText(`History of ${title}`);
+  const entries = list(page, "Changes of this note").locator("> li");
+  await expect(entries).toHaveCount(2);
+  const button = await entries.first().getByRole("button").first().elementHandle();
+  await button.click();
+  const changes = view(page).getByRole("list", { name: "Changes", exact: true });
+  await expect(changes).toContainText("Removed: twenty");
+  // The list of notes changes first, and the note itself after that.
+  await write("Another");
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "ten\nforty" });
+  await expect(entries).toHaveCount(3);
+  await expect(changes).toHaveCount(1);
+  await expect(changes).toContainText("Removed: twenty");
+  expect(await button.evaluate((one) => one.isConnected && one.getAttribute("aria-expanded"))).toBe("true");
 });
 
 withNotes("an earlier version is compared and brought back", async ({ owner, write }) => {

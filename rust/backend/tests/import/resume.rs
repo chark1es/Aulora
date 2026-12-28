@@ -159,3 +159,34 @@ async fn a_rehearsal_never_becomes_the_real_server() {
     assert!(!aulora_backend::import::open(&server.state).await.unwrap());
     world.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_rehearsal_writes_to_nobody() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let digest = workspace().write(&world.directory);
+    // Whoever has said it already hears so before anything is written.
+    world.set("AULORA_OPEN_REHEARSAL", "1");
+    let error = world.import(&real(&digest)).await.unwrap_err().to_string();
+    assert!(error.contains("--rehearsal is missing"), "{error}");
+    assert!(world.untouched().await);
+
+    // Whoever says it after the import has a real server, which must not start by mistake.
+    world.set("AULORA_OPEN_REHEARSAL", "0");
+    world.import(&real(&digest)).await.unwrap();
+    assert!(world.verify(0).await.unwrap().verified);
+    world.set("AULORA_OPEN_REHEARSAL", "1");
+    let error = world.serve().await.err().unwrap().to_string();
+    assert!(error.contains("isn't a rehearsal"), "{error}");
+    assert_eq!(world.count("imports WHERE opened_at IS NOT NULL").await, 0);
+
+    // The real one starts without it, and never stops because somebody sets it later.
+    world.set("AULORA_OPEN_REHEARSAL", "0");
+    let server = world.serve().await.unwrap();
+    assert!(server.state.held().is_none());
+    assert!(aulora_backend::import::open(&server.state).await.unwrap());
+    world.set("AULORA_OPEN_REHEARSAL", "1");
+    world.serve().await.unwrap();
+    world.close().await;
+}

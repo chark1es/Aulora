@@ -3,7 +3,7 @@ use super::{
     STREAM, door, guests,
     store::{self, Viewer},
 };
-use crate::{Answer, Error, Event, Result, Stream, View, access, stored_id};
+use crate::{Answer, Error, Event, Result, State, Stream, View, access, stored_id};
 use aulora_api::{
     Code, Id,
     access::Addon,
@@ -14,7 +14,8 @@ use aulora_api::{
     },
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use sqlx::PgConnection;
+use std::collections::{HashMap, HashSet};
 
 const WINDOW_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const MAX_LIST: i64 = 100;
@@ -185,6 +186,21 @@ impl Answer for ListMeetings {
         found.truncate(limit);
         Ok(found)
     }
+}
+
+/// Those of these meetings that this person may see now.
+pub(crate) async fn seen(
+    state: &State,
+    db: &mut PgConnection,
+    user: &Id,
+    meetings: &[Id],
+    now: i64,
+) -> Result<HashSet<Id>> {
+    access::require_addon(db, Addon::ScheduledCalls).await?;
+    let viewer = store::viewer(db, user, now).await?;
+    let rows = store::named(db, meetings).await?;
+    let shown = store::show(state, db, &viewer, rows, now).await?;
+    Ok(shown.into_iter().map(|meeting| meeting.id).collect())
 }
 
 impl Answer for GetMeeting {
