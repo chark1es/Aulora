@@ -16,13 +16,16 @@ pub struct EmojiParts {
     pub list: Part,
 }
 
+/// Emojis for an unfinished code, at most so many, each with its whole code.
+type Suggest = fn(&str, usize, Option<Tone>) -> Vec<(String, String)>;
+/// The text after a colon that ends a code, and the caret.
+type Closed = fn(&str, usize, Option<Tone>) -> Option<(String, usize)>;
+
 /// What the list can do once it is here.
 #[derive(Clone, Copy)]
 pub(crate) struct List {
-    /// Emojis for an unfinished code, each with its whole code.
-    pub suggest: fn(&str, usize, Option<Tone>) -> Vec<(String, String)>,
-    /// The text after a colon that ends a code, and the caret.
-    pub closed: fn(&str, usize, Option<Tone>) -> Option<(String, usize)>,
+    pub suggest: Suggest,
+    pub closed: Closed,
     pub spoken: fn(&str) -> String,
 }
 

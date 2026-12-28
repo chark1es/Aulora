@@ -49,7 +49,8 @@ fn support() -> Support {
 /// and empty boxes take the color.
 fn is_picture(black: &[u8], red: &[u8]) -> bool {
     let mut drawn = false;
-    for (black, red) in black.chunks_exact(4).zip(red.chunks_exact(4)) {
+    let (black, red) = (black.as_chunks::<4>().0, red.as_chunks::<4>().0);
+    for (black, red) in black.iter().zip(red) {
         if black[3] < 128 {
             continue;
         }
