@@ -58,18 +58,20 @@ reactions, read marks and threads in steps. **A deleted channel** can't be read 
 **Rotating keys** has to re-seal `messages.body`, under `Context::message(channel_id)`, and
 `reaction_emojis.emoji`, under `reaction` with the message ID. Both tables have a stable `id` for the sweep.
 
-## Tables for the import
+## The import from 1.x
 
-Every row of 1.x has a place here. IDs and times of messages and reactions stay.
+[`import.rs`](import.rs) moves every row with its ID and time.
 
 | 1.x | 2.0 |
 | --- | --- |
-| `messages` | `messages`. Give each a provisional negative `seq`, and number them in `finish` by time and ID, for each channel. Connect `thread_id` and `reply_to` there too, count the replies again without deleted ones, and fill `chat_channels`. A deleted message comes without its text, pin, files and mentions |
-| `mentionUserIds`, `broadcastDirectUserIds` | The second if it is there, else the first: as `mention_users` to show, and one row each in `message_mentions` to count, without the author |
-| `reactions` | One `reaction_emojis` for each different emoji on a message, found by opening it, and one `reactions` for each person. Leave duplicates and the reactions of deleted messages |
-| `readStates` | `read_states`, with the `seq` of `lastReadMessageId`. `mentionCount` is counted again |
-| `threadParticipants` | Rebuild from the replies and mentions. If `mentioned` is false, set `seen_seq` to `mentioned_seq`, or the badge would light up for old mentions |
+| `messages` | `messages`, numbered in each channel by the exact time of 1.x. A deleted one comes as a marker without its text, pin, files, mentions and quote. If the message that one quotes is gone, only the quote goes. A reply without the first message of its thread stands in the channel |
+| `mentionUserIds`, `broadcastDirectUserIds` | The second if it is there, else the first: as `mention_users` to show, and in `message_mentions` to count, without the author and without closed accounts |
+| `reactions` | One `reaction_emojis` for each different emoji on a message, and one `reactions` for each person. Duplicates and those on deleted messages stay behind |
+| `readStates` | `read_states`, at the same message. Counts are never stored, so `mentionCount` isn't needed |
+| `threadParticipants` | Worked out from the replies and mentions, because 1.x hadn't kept the list from the beginning. The rows of 1.x say who hasn't seen a mention yet |
 | `broadcastMentionJobs` | Nothing. `mention_everyone` and `mention_here` already say it |
+
+Hooks don't run for imported messages. Features that attach something to a message bring their own part.
 
 ## Decisions
 

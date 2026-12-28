@@ -5,6 +5,7 @@ mod change;
 mod cleanup;
 mod history;
 mod hook;
+mod import;
 mod mentions;
 mod react;
 mod send;
@@ -60,6 +61,11 @@ pub fn module() -> Module {
         .query::<api::Reactors>()
         .query::<api::UnreadCounts>()
         .query::<api::Threads>()
+        .import::<import::Messages>()
+        .import::<import::Participants>()
+        .import::<import::Reactions>()
+        .import::<import::ReadStates>()
+        .import_check::<import::Places>()
 }
 
 /// The feed with the content of a channel.
