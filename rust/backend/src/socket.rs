@@ -223,6 +223,7 @@ impl Peer {
 
     async fn refresh(&mut self, dirty: Dirty) -> anyhow::Result<()> {
         if dirty.all {
+            self.connection.look_again();
             self.check_all().await?;
         } else {
             for stream in dirty.streams {
@@ -360,9 +361,8 @@ impl Peer {
             }
             Client::Signal { stream, kind, data } => self.signal(stream, kind, data).await,
             Client::Activity { active } => {
-                if self.may_signal() {
-                    self.connection.active(active).await;
-                }
+                // Without a limit, or the last one of many could be lost.
+                self.connection.active(active);
                 Ok(())
             }
             Client::Ping => self.send(&Server::Pong).await,

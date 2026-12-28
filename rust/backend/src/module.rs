@@ -116,6 +116,8 @@ pub enum Lane {
     Calls,
     /// Mail. People wait for their codes.
     Letters,
+    /// Making devices ring. A call waits for nobody, so nothing else goes before it.
+    Rings,
     /// Waking devices, at addresses that members have named.
     Push,
     /// Other services and the storage.
@@ -125,10 +127,11 @@ pub enum Lane {
 }
 
 impl Lane {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Usual,
         Self::Calls,
         Self::Letters,
+        Self::Rings,
         Self::Push,
         Self::Outside,
         Self::Models,
@@ -140,6 +143,7 @@ impl Lane {
             Self::Usual => "Background work",
             Self::Calls => "Ending calls and putting people out of them",
             Self::Letters => "Mail",
+            Self::Rings => "Making devices ring",
             Self::Push => "Waking phones and browsers",
             Self::Outside => "Work with other services and the storage",
             Self::Models => "Work with the language and speech models",
@@ -152,7 +156,7 @@ impl Lane {
             Self::Usual => "Restart the server if this doesn't pass.",
             Self::Calls => "See whether LiveKit answers.",
             Self::Letters => "See whether the mail relay answers.",
-            Self::Push => "The push relay or a push service may answer slowly.",
+            Self::Rings | Self::Push => "The push relay or a push service may answer slowly.",
             Self::Outside => "One of them may answer slowly.",
             Self::Models => "The model may be slow, or there is a lot to do.",
         }
@@ -160,14 +164,17 @@ impl Lane {
 
     /// Whether people suffer at once if its jobs are late.
     pub(crate) fn is_urgent(self) -> bool {
-        matches!(self, Self::Usual | Self::Calls | Self::Letters)
+        matches!(
+            self,
+            Self::Usual | Self::Calls | Self::Letters | Self::Rings
+        )
     }
 
     /// How many of its jobs run at once in each server.
     pub(crate) fn workers(self) -> usize {
         match self {
             Self::Usual | Self::Push | Self::Outside => 4,
-            Self::Calls => 3,
+            Self::Calls | Self::Rings => 3,
             Self::Letters | Self::Models => 2,
         }
     }

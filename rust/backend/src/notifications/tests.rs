@@ -46,6 +46,8 @@ enum Answer {
     /// The connection breaks after the request has left.
     Broken,
     Silent,
+    /// Accepts it, but only after this time.
+    After(Duration),
     /// Agrees to whatever isn't a wake.
     Other,
 }
@@ -137,6 +139,10 @@ impl HttpClient for Services {
                 Answer::NotSent => return Err(Undelivered::NotSent),
                 Answer::Broken => return Err(Undelivered::Unknown),
                 Answer::Silent => std::future::pending::<(u16, String)>().await,
+                Answer::After(time) => {
+                    tokio::time::sleep(time).await;
+                    (201, String::new())
+                }
             };
             Ok(Reply {
                 status,
@@ -681,8 +687,13 @@ async fn whoever_is_at_a_device_is_left_alone() {
     assert_eq!(world.wakes(ring(&["mira"])).await, ["mira"]);
     // She walks away, and the browser stays open.
     socket.send(&Client::Activity { active: false }).await;
-    socket.send(&Client::Ping).await;
-    assert_eq!(socket.next().await, Some(Server::Pong));
+    let away = "SELECT count(*) FROM presence_connections WHERE user_id = 'mira' AND NOT active";
+    for _ in 0..400 {
+        if world.count(away).await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert_eq!(
         world.wakes(message("m2", members())).await,
         ["mira", "theo"]
@@ -2233,5 +2244,88 @@ async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
         assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
     }
     assert!(world.wakes(message("m9", members())).await.is_empty());
+    world.server.close().await;
+}
+
+fn only(subject: &str, name: &str) -> Notice {
+    let to = Audience {
+        people: vec![id(name)],
+        ..Audience::default()
+    };
+    message(subject, to)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_takes_its_time_is_left_alone_too() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["zoe"]).await;
+    let late = "SELECT unanswered::bigint FROM devices WHERE user_id = 'zoe'";
+    // The answer comes after the job has ended.
+    let slow = async |subject: &str, times: i64| {
+        world
+            .services
+            .set("zoe", Answer::After(Duration::from_millis(3_200)));
+        assert_eq!(world.wakes(only(subject, "zoe")).await, ["zoe"]);
+        for _ in 0..400 {
+            if world.count(late).await == times {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the late answer to {subject} was never written down");
+    };
+    // One bad moment harms nobody.
+    slow("m1", 1).await;
+    world.services.set("zoe", Answer::Status(201));
+    assert_eq!(world.wakes(only("m2", "zoe")).await, ["zoe"]);
+    assert_eq!(world.count(late).await, 0);
+    for (subject, times) in [("m3", 1), ("m4", 2), ("m5", 3)] {
+        slow(subject, times).await;
+    }
+    assert!(world.wakes(only("m6", "zoe")).await.is_empty());
+    assert!(world.wakes(ring(&["zoe"])).await.is_empty());
+    world.server.advance(15 * MINUTE);
+    world.services.set("zoe", Answer::Status(201));
+    assert_eq!(world.wakes(only("m7", "zoe")).await, ["zoe"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_address_holds_up_nobody_else() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira", "theo", "zoe"]).await;
+    let nine = Duration::from_secs(9);
+    world.services.set("zoe", Answer::After(nine));
+    let started = std::time::Instant::now();
+    // With one worker for each until it is answered, these would take a minute and a half.
+    for n in 0..40 {
+        world.send(only(&format!("m{n}"), "zoe")).await;
+    }
+    world.send(ring(&["mira"])).await;
+    world.send(only("last", "theo")).await;
+    crate::spawn_workers(&world.server.state);
+    let woken = loop {
+        let woken: Vec<String> = {
+            let seen = world.services.seen.lock().unwrap();
+            seen.iter().map(|one| one.to.clone()).collect()
+        };
+        if ["mira", "theo"]
+            .iter()
+            .all(|name| woken.iter().any(|to| to == name))
+        {
+            break woken;
+        }
+        assert!(started.elapsed() < nine, "only these were woken: {woken:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let zoe = woken.iter().filter(|to| *to == "zoe").count();
+    assert!(
+        zoe <= super::room::EACH,
+        "{zoe} are under way for one person"
+    );
     world.server.close().await;
 }

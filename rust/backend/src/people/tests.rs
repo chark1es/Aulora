@@ -1,6 +1,6 @@
 //! Profiles, notes and presence, over real sockets where they matter.
 use super::{
-    presence::{GRACE_MS, LEASE_MS, renew, shown},
+    presence::{APART, GRACE_MS, LEASE_MS, renew, shown},
     standings,
 };
 use crate::{
@@ -83,7 +83,8 @@ async fn status(server: &Fixture, asks: &str, about: &str) -> Status {
 
 /// Waits for something that happens beside the test, such as a closing socket.
 async fn until(server: &Fixture, condition: &str) {
-    for _ in 0..200 {
+    // Longer than two writes of the same account are apart.
+    for _ in 0..600 {
         let done: bool = sqlx::query_scalar(condition)
             .fetch_one(server.state.pool())
             .await
@@ -450,6 +451,144 @@ async fn a_person_is_there_while_one_device_is() {
     let user = id("mira");
     let profile = ask(&server, "theo", GetProfile { user }).await.unwrap();
     assert_eq!(profile.last_online_at, Some(left_at + GRACE_MS));
+    server.close().await;
+}
+
+/// Every socket of one account wants to change the same row.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_devices_of_one_person_hold_up_nobody_else() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let mut theo = follow(&server, "theo").await;
+    let (_, token) = server.sign_in("mira").await;
+    let mut sockets = Vec::new();
+    for _ in 0..64 {
+        sockets.push(server.connect(&token).await);
+    }
+    until(&server, "SELECT count(*) = 65 FROM presence_connections").await;
+    assert_eq!(change(&mut theo).await, [("mira".into(), Status::Online)]);
+    let events = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM stream_events WHERE stream = 'people'")
+            .fetch_one(server.state.pool())
+            .await
+            .unwrap()
+    };
+    let before = events().await;
+
+    // As if the database were very slow with this one row.
+    let mut held = server.state.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM presence WHERE user_id = 'mira' FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for turn in 0..30 {
+        for socket in &mut sockets {
+            let active = turn % 2 == 1;
+            socket.send(&Client::Activity { active }).await;
+        }
+    }
+    // Their frames have all been read, and none of them waits for the database.
+    for socket in &mut sockets {
+        socket.send(&Client::Ping).await;
+        assert_eq!(socket.next().await, Some(Server::Pong));
+    }
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    )
+    .fetch_one(server.state.pool())
+    .await
+    .unwrap();
+    assert!(waiting <= 1, "{waiting} connections wait for one person");
+    for _ in 0..20 {
+        let asked = tokio::time::timeout(Duration::from_secs(3), status(&server, "theo", "zoe"));
+        assert_eq!(asked.await.expect("it took too long"), Status::Offline);
+    }
+    let started = std::time::Instant::now();
+    held.rollback().await.unwrap();
+
+    // The last thing they say counts, however much came before it.
+    for turn in 0..31 {
+        for socket in &mut sockets {
+            let active = turn % 2 == 1;
+            socket.send(&Client::Activity { active }).await;
+        }
+    }
+    for socket in &mut sockets {
+        socket.send(&Client::Ping).await;
+        assert_eq!(socket.next().await, Some(Server::Pong));
+    }
+    // A write that began before that can still say something older.
+    tokio::time::sleep(APART + Duration::from_secs(1)).await;
+    let idle = "SELECT count(*) = 64 FROM presence_connections
+        WHERE user_id = 'mira' AND NOT active";
+    until(&server, idle).await;
+    assert_eq!(status(&server, "theo", "mira").await, Status::Idle);
+    let most = started.elapsed().as_secs() / APART.as_secs() + 2;
+    let told = events().await - before;
+    assert!(told as u64 <= most, "{told} events, and {most} are enough");
+    sockets[0].send(&Client::Activity { active: true }).await;
+    let one = "SELECT count(*) = 1 FROM presence_connections WHERE user_id = 'mira' AND active";
+    until(&server, one).await;
+    assert_eq!(status(&server, "theo", "mira").await, Status::Online);
+
+    // Whoever has used up their changes goes offline all the same.
+    while server.state.usage().change(&id("mira")).is_ok() {}
+    drop(sockets);
+    let gone = "SELECT count(*) = 64 FROM presence_connections WHERE gone_at IS NOT NULL";
+    until(&server, gone).await;
+    server.advance(GRACE_MS);
+    drain(&server.state).await;
+    assert_eq!(status(&server, "theo", "mira").await, Status::Offline);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_members_have_a_presence() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let mut theo = follow(&server, "theo").await;
+    let mut sam = connect(&server, "stranger").await;
+    for active in [false, true, false] {
+        sam.send(&Client::Activity { active }).await;
+    }
+    sam.send(&Client::Ping).await;
+    assert_eq!(sam.next().await, Some(Server::Pong));
+    let choice = Choice::Dnd;
+    let refused = run(&server, "stranger", SetStatus { choice }).await;
+    assert_eq!(code(refused), Code::Denied);
+    assert!(theo.quiet(Duration::from_millis(500)).await);
+    let count = async |text: &'static str| -> i64 {
+        sqlx::query_scalar(text)
+            .fetch_one(server.state.pool())
+            .await
+            .unwrap()
+    };
+    let rows = "SELECT count(*) FROM presence WHERE user_id = 'stranger'";
+    assert_eq!(count(rows).await, 0);
+
+    // Whoever joins is there at once, with the socket that is open already.
+    let member = "INSERT INTO members (user_id, owner, joined_at) VALUES ('stranger', false, 5)";
+    sqlx::query(member)
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    let joined = crate::hub::Wake::Access(Some(id("stranger")));
+    let mut db = server.state.pool().acquire().await.unwrap();
+    crate::hub::notify(&mut db, &joined).await.unwrap();
+    drop(db);
+    assert_eq!(change(&mut theo).await, [("stranger".into(), Status::Idle)]);
+
+    // And whoever was put out changes nothing for the others any more.
+    let user = id("stranger");
+    run(&server, "owner", Kick { user }).await.unwrap();
+    let events = "SELECT count(*) FROM stream_events WHERE stream = 'people'";
+    let before = count(events).await;
+    sam.send(&Client::Activity { active: true }).await;
+    tokio::time::sleep(APART + Duration::from_secs(1)).await;
+    assert_eq!(count(events).await, before);
     server.close().await;
 }
 
