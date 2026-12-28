@@ -297,6 +297,37 @@ test.describe("without a service worker", () => {
     }
   });
 
+  test("nothing comes of a file whose folder is stopped while it is sent", async ({ owner }) => {
+    const page = await owner.open("/drive");
+    const mark = randomUUID().slice(0, 8);
+    let ids = [];
+    let open;
+    const gate = new Promise((done) => (open = done));
+    await page.route(parts, async (route) => {
+      ids.push(route.request().url().split("/").at(-3));
+      await gate;
+      await route.continue();
+    });
+    const file = `Only ${mark}.txt`;
+    const { line, forget } = await pickFolder(page, `Half ${mark}`, { [file]: "Not yet" });
+    try {
+      await expect.poll(() => ids.length).toBe(1);
+      await line.getByRole("button", { name: `Stop adding Half ${mark}` }).click();
+      await expect(page.getByText(`Nothing of Half ${mark} was added.`)).toBeVisible();
+      open();
+      const there = () =>
+        owner.ask("attachments.progress", { id: ids[0] }).then(
+          () => "there",
+          (error) => (String(error).includes(" 404 ") ? "gone" : String(error)),
+        );
+      await expect.poll(there).toBe("gone");
+      await expect(link(page, file)).toHaveCount(0);
+    } finally {
+      open();
+      forget();
+    }
+  });
+
   test("a file that grows while it waits is recorded", async ({ owner }) => {
     const page = await owner.open("/drive");
     const { name, path, pick, forget } = await picked(page);
@@ -553,24 +584,32 @@ test("single files wait too while the server takes no more", async ({ owner }) =
   await expect(link(page, files[2].name)).toHaveCount(0);
 });
 
-test("a folder can be stopped, and what is there stays", async ({ owner }) => {
+test("a folder can be stopped, and what the server is making comes all the same", async ({
+  owner,
+}) => {
   const page = await owner.open("/drive");
   const mark = randomUUID().slice(0, 8);
   const name = (word) => `${word} ${mark}.txt`;
   const files = { [name("First")]: "1", [name("Second")]: "2", [name("Third")]: "3" };
-  await stage(owner.context, "hold", { path: "/v2/files/new" });
+  const make = "/v2/files/create";
+  let making = 0;
+  page.on("request", (request) => (making += Number(request.url().endsWith(make))));
+  await stage(owner.context, "hold", { path: make });
   const { line, forget } = await pickFolder(page, `Letters ${mark}`, files);
   try {
-    await expect(line).toContainText("0 of 3 files");
+    // Both have arrived as a whole, and the server makes files of them.
+    await expect.poll(() => making).toBe(2);
     await line.getByRole("button", { name: `Stop adding Letters ${mark}` }).click();
     await expect(line).toHaveCount(0);
+    await expect(page.getByText(`Letters ${mark}: 2 of 3 files were added`)).toBeVisible();
   } finally {
     await stage(owner.context, "hold");
     forget();
   }
-  // Two were on their way already, and the third one never began.
   for (const word of ["First", "Second"]) await expect(link(page, name(word))).toBeVisible();
+  // The third one never began.
   await expect(link(page, name("Third"))).toHaveCount(0);
+  expect(making).toBe(2);
 });
 
 test("a folder that somebody drops leads to the button for it", async ({ owner }) => {
