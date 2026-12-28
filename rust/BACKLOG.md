@@ -42,12 +42,10 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - A highlight is not added to a tagged file's structure tree.
 - Acrobat has not opened any output.
 
-## Drive sync (M0d slices 3a and 3b)
+## Drive sync (M0d slices 3a, 3b and 4)
 
 The [sync engine](files/sync/README.md) has run only against its fake.
 
-- Slice 4 still owes what it records as `delivery`. Until then a divergence stops
-  its link.
 - **Pins on busy files, for the owner.** A busy synthetic file costs
   [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
   p95, so its 180 slots last 16 to 30 such days. Only 2% of them went to a version
@@ -59,8 +57,10 @@ The [sync engine](files/sync/README.md) has run only against its fake.
 - A head that every read hides can be pinned and captured, then imported again.
   Its bytes are then in the log twice, on a branch nobody needs.
 - No `Drive` adapter for Google exists.
-- Review and acknowledgement of a G8, linking an existing Aulora file, private
-  and workspace link approval, and disconnect are not built.
+- Linking an existing Aulora file, approval of a workspace link by a manager, and
+  unlinking are not built.
+- The simulations drive no copy, resolution, review or disconnect. Those have only
+  their named cases and the crash tests.
 - Each proof reads a link's whole observation ledger. An observation also makes a
   log commit that began before it start again, which has not been measured on a
   busy file.

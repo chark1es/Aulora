@@ -1,17 +1,16 @@
-# Drive sync engine · M0d slices 3a and 3b
+# Drive sync engine · M0d slices 3a, 3b and 4
 
 The server side of two-way Google Drive sync for linked Office files and PDFs:
 links, the observation ledger, discovery through Changes, pull, classification,
 in-place push with proven commit, session states, late completion, the later
-head, and the recovery of what a push displaced. The rules are [the gate document][gate] and
+head, the recovery of what a push displaced, and what follows when both sides
+changed: the conflicted copy, notices, reviews and delivery. The rules are [the gate document][gate] and
 [Two-way Drive sync][plan]; names such as R6 or K13 in the code are theirs.
 
 **This is not an M0d pass, and nothing here has run against Google.** The only
 implementation of the `Drive` trait is the [deterministic fake](tests/common/fake/mod.rs)
 in the tests, built from the behaviour the gate document records and leaves open.
-There is no HTTP adapter, no OAuth and no UI. The conflicted copy, resolution
-delivery, notices and access (4) are not built: where the engine reaches them it
-records what is owed and stops.
+There is no HTTP adapter in this crate, no OAuth and no UI.
 
 [gate]: ../../../docs/rust-redesign/drive-sync-gate.md
 [plan]: ../../../docs/rust-redesign/architecture.md#two-way-drive-sync
@@ -23,7 +22,7 @@ records what is owed and stops.
 | [`rules`](src/rules/mod.rs) | Every decision as a pure function: session states and the fence (R0), completion and identity (R1–R3), what accounts for a revision (R12), where a capture hangs (R14, R15), pin counting and attribution (D17), classification and head order (R21, R23), digest matching and retirement (R7), budgets |
 | [`store`](src/store/mod.rs) | The rows next to the log |
 | [`engine`](src/engine/mod.rs) | The I/O: jobs, claims, provider calls, budgets |
-| [`drive`](src/drive.rs) | The calls the plan allows. No `drives.list`, delete, permission or create call exists, and a pin can only be set. Revision calls have no `supportsAllDrives` parameter to send |
+| [`drive`](src/drive.rs) | The calls the plan allows. No `drives.list` and no delete of a file or a revision exists, and a pin can only be set. Permissions are changed only on a copy that Aulora made. Revision calls have no `supportsAllDrives` parameter to send |
 
 Time comes from an injected `Time`, IDs and jitter from an injected `Ids`. No
 database lock is held across a provider call
@@ -149,7 +148,88 @@ head read saw it. Drive's replies do not tell the two apart. A listing has no
 `version`, and the council ruled out times as proof. Refusing to guess is what the
 gate asks for, and it uses up a busy file's slots in weeks. After that every loss is
 a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
-[the backlog](../../BACKLOG.md#drive-sync-m0d-slices-3a-and-3b).
+[the backlog](../../BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4).
+
+## When both sides changed
+
+```text
+ a pull finds an edit on both sides
+      │
+      ▼
+ Drive's edit beside Aulora's head, on one branch in the log; the pair is frozen
+      │                                            │
+      ▼                                            ▼
+ Drive goes on ─▶ the branch grows        one copy in Drive has Aulora's branch
+ Aulora goes on ─▶ the head moves  ─────▶ brought up to date by ordinary pushes
+      │
+      ▼
+ a person resolves the branch in the log
+      ▼
+ deliver: Drive's head is still the one they saw? ── no ─▶ a new decision
+      ▼
+ D16 push over that head, or nothing if Drive has the bytes already ── receipt
+      ▼
+ the copy is renamed ─▶ pair, divergence and halts move together
+```
+
+- **The pair is frozen**, and pulls go on along Drive's branch. A link's *frontier*
+  ([`Link::against`](src/store/links.rs)) is the pair, or the tip of that branch
+  while the sides differ. Everything that compares with Drive uses it.
+- **The copy is a link of its own**, with its own pair, ledger, sessions and
+  captures, so D16 holds for it without a rule of its own. Its ID comes from Drive
+  and is journalled before the file is made, so there is never a second one. A later
+  conflict takes the same file up again.
+- **An edit of the copy** goes beside the head and stops the copy until a person has
+  resolved it. The original's delivery waits for that too.
+- **A delivery** checks under the link's lock, before each send, that the resolved
+  branch still ends at the Drive revision the person saw. Its receipt is stored
+  first. The pair moves only after the copy has been dealt with.
+
+### Who may see the copy
+
+It is made private, in the holder's own Drive, never beside the original: under
+`drive.file` nobody can tell who sees a folder. Then it is shared with exactly those
+who may see the original, direct, inherited and group grants alike, with the same end
+and with at most writing ([`rules::sharing`](src/rules/sharing.rs)).
+
+- Access is compared before any byte goes to the copy, when either file changes, when
+  a grant ends, and every hour, also after the conflict is over. Removals come first.
+- Equal means that a fresh listing shows it. Anything else withholds the copy, stops
+  pushes to it and tells the holder. A permission that Aulora did not make is
+  reported and left to a person.
+- If the original's permissions cannot be read, or it is gone or in the trash, every
+  permission Aulora made on the copy ends.
+
+### Who is told
+
+One inbox entry for each push and member, with every recovered version and each gap
+as a line, once the push's inspection is over. The editor and the Drive author are
+told, the author through a Drive account they have connected themselves. Whoever is
+unknown, has lost access or cannot be reached is replaced by the grant holder, then
+by whoever linked the file. The audit keeps whom each notice was meant for, whom it
+reached and why. With nobody left, `status` says so. A conflict nobody resolves is
+brought up daily.
+
+The [`Inbox`](src/engine/notice.rs) is the server's. Putting an entry again under its
+ID replaces it, which makes a replay after a crash harmless.
+
+### What a person decides about a gap
+
+- `review` ends the halt of a G8. It claims nothing about the write: the pair stays,
+  and the next pull compares both sides as always. It is refused while what the write
+  replaced is still being recovered.
+- `supply` puts bytes that a person has where the capture would have hung, if their
+  MD5 and size are the lost revision's.
+- `acknowledge` accepts a loss. The gap itself never changes.
+
+### Disconnecting
+
+`disconnect_preview` lists every link of the grant, with unsent saves, uncertain
+uploads and shared copies. `disconnect` is refused if that list has changed since.
+From then on the credential is not used, whatever was queued. `reconnect` takes the
+same Drive account only, and brings back no file by itself: `repick` takes each one
+that waits, checks it, takes a new Changes token and compares both sides. `resume`
+does the same for a file that was in the trash, unshared, read-only or moved.
 
 ## Two workers and the ledger
 
@@ -250,8 +330,8 @@ state is the worst of the open ones.
 | State | Meaning | What closes it |
 | --- | --- | --- |
 | `active` | Pushes and pulls go on | |
-| `blocked` | No pushes; pulls go on. A revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when that revision is captured or gone, when it or a later one is imported, or, if it was once head, when a later head is another. An interval closes once an inspection has listed the file and each candidate is captured, imported or named by a gap. A contradiction closes with the next listing |
-| `stopped` | Nothing moves: G8, divergence, lost access, the file gone or moved, content the log refuses, a changed audience | Only the audience: `approve_audience` with the audience `status` showed an editor, refused if it has changed since. It closes that reason and no other. G8 review and delivery are later slices |
+| `blocked` | No pushes; pulls go on. Both sides changed, a copy's access that is not equal, a revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when that revision is captured or gone, when it or a later one is imported, or, if it was once head, when a later head is another. An interval closes once an inspection has listed the file and each candidate is captured, imported or named by a gap. A contradiction closes with the next listing |
+| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a changed audience | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other |
 
 A notice is the reason of a paused job. It stays until a later job of the same
 kind has ended or an editor asks for a `retry`, so a pull never silences a push.
@@ -282,6 +362,10 @@ failed captures again. Their gaps stay.
 | `drive_pushes`, `drive_windows`, `drive_traversals` | The journal of a push, its pre-checks and timings, its complete listings |
 | `drive_sessions` | R0 and R7 facts. Never deleted; the URI is encrypted |
 | `drive_gaps`, `drive_owed` | G1 to G8 with evidence, for good; what is still to be looked at, and each revision nothing accounts for |
+| `drive_divergences` | Drive's side while both differ, and the receipt of the resolution |
+| `drive_copies`, `drive_copy_grants` | The one copy of a link, and each permission Aulora made on it |
+| `drive_notices`, `_items`, `_entries`, `_audit` | What was told, each capture and gap once, whose inbox has it, and why somebody else's does |
+| `drive_reviews`, `drive_accounts` | What people decided about gaps; whose a Drive account is here |
 | `drive_captures` | Each recovered revision, its branch, where it hangs and the evidence for that |
 | `drive_pins`, `drive_pin_audit` | The journal of each pin, by Drive file, so that a new link finds it. A trigger refuses a better attribution. Why each pin stays |
 
@@ -339,8 +423,11 @@ Each test below runs as `<name>::my_drive` and `<name>::shared_drive`.
 | Fixtures (a), (b), (e), (f) | `head::a_ten_races_…`; F1–F8 above; `head::e_consecutive_pushes_have_a_branch_each`; RT1–RT7 and `pins::f_the_hundredth_unpinned_revision_…` |
 | Fixtures (h), (i), (j), (k), (l), (n) | `head::ex2_…`; `head::i9_…` to `i18_…`; the commit cases; `changes::*`; `head::l_identical_content_…`; `late::*` |
 
-**Left to 4:** the copy and resolution (fixture 3), notices (g), access (4),
-disconnect and reconnect, and review of a G8.
+| Fixture 3, pre-push divergence | `diverged::*` in `tests/cases_diverged.rs`, and `crash::death_at_every_point_of_a_delivery` |
+| Fixture 4, access | `tests/cases_sharing.rs`, rule tests in `rules/sharing/tests.rs` |
+| Fixture (g), delivery of notices | `tests/cases_notices.rs` |
+| Review of G8, supplied bytes, accepted loss | `tests/cases_review.rs` |
+| Disconnect, reconnect and re-pick | `tests/cases_connect.rs` |
 
 ## Invariants
 
@@ -358,6 +445,7 @@ from the fake's true history, which the engine cannot read.
 | No pin goes to a revision shown as the head, to one of Aulora's own, or without an intent | `pins_were_needed` | `pins::*`, planted bugs |
 | Every gap is true of what the fake did | `gaps_are_true` | the F tests |
 | In the end every revision that Drive showed is in the log or named by a gap | `recovered` | both simulations |
+| Nobody ever sees a copy who may not see its original | the fake, at every change of a permission | `sharing::*` |
 | Sync goes on or stops visibly | `went_on_or_said_why`; `history::settled` | the deadline and budget tests |
 | No call outside the plan; budgets hold across restarts | the fake's violations, `went_on_or_said_why` | the crash tests |
 
@@ -426,6 +514,12 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 - **A minute's grace** before a pin is spent on a revision that was only listed.
 - **G3** also covers a pin state that cannot be read, **G4** a file too large for
   the log, and **G6** bytes that the log refuses.
+- **The pair moves once U is proven,** also if Drive has moved on from it. The gate
+  proved U to have been the head with those bytes. What came after it is an ordinary
+  pull, as in D16 step 6.
+- **A copy beside the original** is never made, even where the holder could.
+- **An owner or organizer of the original** gets writing on the copy.
+- **A copy that is gone** is not made again, and holds up no resolution.
 - **One G8 for a push under review.** A second match starts the inspection and is
   noted on its revision.
 - **A push that may have written** has a window with no upper end until a reply
@@ -460,7 +554,11 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
   fake counts it as a stale write that the engine has to notice.
 - Linking only imports a picked file as a new Aulora file. Files the app creates,
   and linking an existing Aulora file, need `files.create` or a later decision.
-- Private and workspace links, manager approval and disconnect are not modelled.
+- Private and workspace links and a manager's approval are not modelled. There is no
+  unlink. A disconnect does not revoke the token at Google: the connection service
+  does that.
+- An author who cannot be matched to a member is only ever replaced by the holder.
+  The two never learn of each other.
 - Whole files are held in memory, several copies at a time.
 - Many links, many workers and Drive quotas per project are not load-tested.
   One worker takes one job at a time.

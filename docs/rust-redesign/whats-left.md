@@ -77,7 +77,7 @@ goes, and waits with the rest of `rust/files`.
 
 **Don't connect sync to anyone's real files before slice 4 and a live test.** Known
 gaps are in
-[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-and-3b) and in
+[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4) and in
 [the sync README](../../rust/files/sync/README.md).
 
 ## What to do next
