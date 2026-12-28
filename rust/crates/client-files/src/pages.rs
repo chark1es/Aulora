@@ -11,7 +11,9 @@ const WIDTHS: [u32; 7] = [160, 320, 640, 960, 1280, 1600, MOST_WIDE];
 /// What stands for a page that can't be read, in points: a sheet of A4.
 const BLANK: (f32, f32) = (595.0, 842.0);
 
-/// Say this beside a page if [`PageText::missing`](aulora_api::files::PageText::missing).
+/// Say this beside a page if [`PageText::missing`](aulora_api::files::PageText::missing). Only
+/// the text says so and not the picture, so ask for the [`text`](Column::text) of every page
+/// that is shown.
 pub const MISSING: &str = "Some characters on this page can't be shown.";
 
 /// One PDF: a version of a file, or what a message or a card carries.
@@ -22,6 +24,10 @@ pub struct Column {
     since: i64,
     asked: bool,
 }
+
+/// Ask for this many bytes of a picture at most, as the range `0..MOST_BYTES`. Hardly one is
+/// larger. If exactly so many come, treat it as one that didn't load, since its end is missing.
+pub const MOST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
@@ -101,6 +107,9 @@ impl Column {
 
     /// The pictures for these pages, and one more at either end. `width` is in pixels of the
     /// screen. Those in view come first. Empty while there is no address that works.
+    ///
+    /// They can be larger than the previews of attachments. `Accounts::fetch` of
+    /// `aulora-account` takes only 1 MiB without a range, so give it `Some(0..MOST_BYTES)`.
     pub fn pictures(&self, view: Range<usize>, width: u32, now: i64) -> Vec<Picture> {
         if self.stale(now) {
             return Vec::new();
