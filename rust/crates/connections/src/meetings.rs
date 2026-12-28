@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Failure, Id,
-    meetings::{AskToJoin, Asked, GetMeeting, Meeting, StopAsking},
+    meetings::{AskToJoin, Asked, GetMeeting, Meeting, MeetingChange, StopAsking},
 };
 use aulora_api_client::{News, Reader};
 use aulora_client_connections::{
-    meeting::{Door, Past, Planned, STREAM},
+    meeting::{Door, Past, Planned, STREAM, is_over},
     words::ahead,
 };
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,14 @@ impl Meetings {
                     let gone = data["id"].as_str().unwrap_or_default();
                     self.past.retain(|one| one.id.as_str() != gone);
                     self.ones.retain(|id, _| id.as_str() != gone);
+                }
+                // One that is over stays with the past ones, for example when it gets a note.
+                let change = serde_json::from_value::<MeetingChange>(data.clone());
+                let changed = change.ok().and_then(|change| change.meeting);
+                let past = changed.filter(|one| kind == "meeting" && is_over(one, ctx.server));
+                if past.is_some_and(|one| self.past.replace(&one)) {
+                    ctx.changed(Part::Meetings);
+                    return;
                 }
                 if self.planned.hear(kind, data) {
                     self.news(ctx);

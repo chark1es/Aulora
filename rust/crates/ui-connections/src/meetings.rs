@@ -9,19 +9,19 @@ use aulora_client_connections::{
     calendar::Span,
     day::{Date, Offset, clock as show_clock, local, read_clock},
     event::soon,
-    meeting::{Door, Form},
+    meeting::{Door, Form, NOTE_FOR_ALL, Note},
     words::length,
 };
 use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
 use aulora_ui_gpui::{
     Field,
-    features::Host,
+    features::{Host, Place},
     kit::{self, Kind},
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString,
-    Stateful, Subscription, Window, div, prelude::*,
+    AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,8 @@ pub struct MeetingsView {
     plan: Option<Box<Plan>>,
     /// Someone wants to cancel it, until they have confirmed it.
     cancels: bool,
+    /// Its note is being made, and is shown in this window then.
+    noting: Option<(Id, AnyWindowHandle)>,
     /// Beside a meeting that isn't over.
     guests: Option<Entity<GuestsView>>,
     focus: FocusHandle,
@@ -83,6 +85,10 @@ impl gpui::Global for Join {}
 
 pub fn route_of(meeting: &Id) -> Option<Route> {
     Route::object("meetings", "meeting", meeting.as_str()).ok()
+}
+
+fn note_route(note: &Id) -> Option<Route> {
+    Route::object("notes", "note", note.as_str()).ok()
 }
 
 fn typed(form: &Form) -> [String; 4] {
@@ -172,6 +178,7 @@ impl MeetingsView {
             past: false,
             plan: None,
             cancels: false,
+            noting: None,
             guests: None,
             focus: cx.focus_handle().tab_stop(true),
             _follows: None,
@@ -358,6 +365,46 @@ impl MeetingsView {
             Err(problem) => plan.problem = Some(problem.into()),
         }
         cx.notify();
+    }
+
+    fn make_note(&mut self, meeting: Id, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.clone().filter(|_| self.noting.is_none()) else {
+            return;
+        };
+        let mut sent = None;
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                let (op, step) = services.note_of_meeting(accounts, meeting, now);
+                sent = op;
+                step
+            });
+        });
+        self.noting = sent.map(|op| (op, w.window_handle()));
+        cx.notify();
+    }
+
+    /// Shows the note once the server has made it.
+    fn show_note(&mut self, cx: &mut Context<Self>) {
+        let (Some((op, window)), Some(model)) = (self.noting.clone(), &self.model) else {
+            return;
+        };
+        let Some(ended) = model.update(cx, |model, _| model.ended(&op)) else {
+            return;
+        };
+        self.noting = None;
+        let model = model.downgrade();
+        let host = self.host.clone();
+        cx.defer(move |cx| match ended {
+            Ok(id) => {
+                let id = id.as_str().and_then(Id::new);
+                if let Some(route) = id.as_ref().and_then(note_route) {
+                    let _ = window.update(cx, |_, w, cx| host.open(&route, Place::Here, w, cx));
+                }
+            }
+            Err(failure) => {
+                let _ = model.update(cx, |model, cx| model.tell(failure.message, cx));
+            }
+        });
     }
 
     /// Whether the server has answered the form.
@@ -602,12 +649,50 @@ impl MeetingsView {
                     x.child(kit::section(look.id("waits"), "At the door"))
                         .children(waits)
                 })
+                .children(self.note(look, model, one, cx))
                 .when(live, |x| x.children(copy(look, model, services, one)))
                 .children(self.guests.clone().filter(|_| live))
                 .when(live && one.hosts, |x| {
                     x.child(self.hosting(look, model, one, cx))
                 }),
         )
+    }
+
+    /// What people write about it together. It is a note like any other.
+    fn note(
+        &self,
+        look: &Look,
+        model: &Entity<Model>,
+        one: &Meeting,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let lists = &model.read(cx).access().workspace(cx)?.lists;
+        let on = lists.workspace()?.addons.contains(&Addon::Notes);
+        let me = lists.me()?;
+        let may = |what| me.owner || me.permissions.has(what);
+        let sees = on && may(Permission::ViewNotes);
+        let note = Note::of(one, sees, may(Permission::CreateNotes))?;
+        let words = note.words();
+        Some(match note {
+            Note::Open(id) => {
+                let (host, route) = (self.host.clone(), note_route(&id)?);
+                line().child(
+                    look.button("note", words, Kind::Other, move |event, w, cx| {
+                        host.open(&route, place_of(event, cx), w, cx);
+                    }),
+                )
+            }
+            Note::Make if self.noting.is_some() => line().child(look.waiting("note", words)),
+            Note::Make => {
+                let id = one.id.clone();
+                let make = cx.listener(move |this: &mut Self, _, w, cx| {
+                    this.make_note(id.clone(), w, cx);
+                });
+                stack()
+                    .child(line().child(look.button("note", words, Kind::Other, make)))
+                    .child(look.note("note.about", NOTE_FOR_ALL))
+            }
+        })
     }
 
     /// What the reader can do about getting in.
@@ -1014,6 +1099,7 @@ impl OfAccount for MeetingsView {
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self._follows = Some(cx.observe(&model, |this, _, cx| {
             this.settle(cx);
+            this.show_note(cx);
             this.find_meeting(false, cx);
             this.find_guests(cx);
             cx.notify();

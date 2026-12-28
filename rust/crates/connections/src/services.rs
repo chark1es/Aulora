@@ -9,7 +9,7 @@ use aulora_api::{
     identity::Return,
     meetings::{
         AdmitEarly, AdmitWaiting, CancelMeeting, CopyMeeting, CreateMeeting, DeclineWaiting,
-        LockMeeting, UpdateMeeting,
+        LockMeeting, NoteOfMeeting, UpdateMeeting,
     },
 };
 use aulora_api_client::{Link, News};
@@ -747,6 +747,19 @@ impl Services {
         now: Now,
     ) -> (Option<Id>, Step) {
         self.fill_in(accounts, now, meeting, Part::Meetings, draft)
+    }
+
+    /// Makes the note of a meeting, or finds the one that somebody has made meanwhile. What
+    /// [`Services::ended`] says is its ID. Show
+    /// [`NOTE_FOR_ALL`](aulora_client_connections::meeting::NOTE_FOR_ALL) before.
+    pub fn note_of_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: Id,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        let command = NoteOfMeeting { meeting };
+        self.fill_in(accounts, now, &command, Part::Meetings, "")
     }
 
     pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {

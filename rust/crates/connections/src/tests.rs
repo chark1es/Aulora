@@ -1266,6 +1266,29 @@ fn older_meetings_come_after_a_page_of_which_none_is_over() {
     assert!(!app.services.meetings().has_older());
 }
 
+#[test]
+fn an_old_meeting_gets_a_note_and_stays_in_its_list() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    app.call(|services, accounts, now| services.open_past(accounts, false, now));
+    let mut old = meeting("old", START - DAY, true);
+    app.answer("meetings.list", json!([old]));
+    let mut sent = None;
+    app.call(|services, accounts, now| {
+        let (op, step) = services.note_of_meeting(accounts, id("old"), now);
+        sent = op;
+        step
+    });
+    app.done("meetings.note", json!("n1"));
+    let made = app.services.ended(&sent.unwrap());
+    assert_eq!(made, Some(Ok(json!("n1"))));
+    old["note"] = json!("n1");
+    app.event("meetings", "meeting", json!({"id": "old", "meeting": old}));
+    let past = app.services.meetings().past();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].note, Some(id("n1")));
+}
+
 fn lobby(call: &str, names: &[&str]) -> Value {
     let guest = |name: &&str| {
         json!({
