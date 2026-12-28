@@ -101,3 +101,47 @@ if (args[0] === "convex" && args[1] === "export") {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("storage keys never reach mc as arguments, where they could be options", {
+  skip: process.platform === "win32",
+}, () => {
+  const read = (file) => readFileSync(join(root, "infra/docker", file), "utf8");
+  for (const file of ["docker-compose.yml", "docker-compose.coolify.yml"]) {
+    const given = read(file).match(/mc alias set .*/g);
+    assert.deepEqual(given, ["mc alias set aulora http://minio:9000 >/dev/null 2>&1; do"], file);
+  }
+  const directory = mkdtempSync(join(tmpdir(), "aulora-backup-script-"));
+  try {
+    const bin = join(directory, "bin");
+    mkdirSync(bin);
+    const log = join(directory, "calls");
+    const keys = join(directory, "keys");
+    const stand = (command, script) =>
+      writeFileSync(join(bin, command), `#!/usr/bin/env bash\n${script}\n`, { mode: 0o755 });
+    stand("pg_dump", "exit 0");
+    stand("bunx", "exit 0");
+    stand("mc", 'echo "$*" >> "$MC_LOG"\nif [ "$1" = alias ]; then cat > "$MC_KEYS"; fi');
+    const result = spawnSync("bash", [join(root, "infra/docker/backup/backup.sh"), "manual"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        MC_LOG: log,
+        MC_KEYS: keys,
+        BACKUP_DIR: join(directory, "backup"),
+        CONVEX_PROJECT_DIR: directory,
+        BACKUP_PLAN: join(root, "infra/docker/backup/backup-plan.mjs"),
+        S3_ENDPOINT_URL: "http://storage.example.test",
+        AWS_ACCESS_KEY_ID: "-synthetic-user",
+        AWS_SECRET_ACCESS_KEY: "--synthetic-words",
+      },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readFileSync(keys, "utf8"), "-synthetic-user\n--synthetic-words\n");
+    const calls = readFileSync(log, "utf8");
+    assert.match(calls, /^alias set aulora http:\/\/storage\.example\.test$/m);
+    assert.doesNotMatch(calls, /synthetic/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
