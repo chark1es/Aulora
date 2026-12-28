@@ -124,7 +124,7 @@ test("a linked file says how its link stands", async ({ owner }) => {
   const name = `Tides ${file.slice(0, 8)}.txt`;
   await owner.post("/v2/files/new", { file, once, name, format: "text", place });
   const link = {
-    state: "blocked", reasons: ["the file's audience changed: review it"], notices: [],
+    state: "stopped", reasons: ["the file's audience changed: review it"], notices: [],
     audience: "a1", revision: 1, pinned: 3, headroom: 100, earlyPurge: true, copy: null,
     gaps: [{ id: 1, reason: "G8", detail: "Version 4 may be missing.", reviewed: false }],
   };
@@ -133,12 +133,16 @@ test("a linked file says how its link stands", async ({ owner }) => {
       const opened = await (await route.fetch()).json();
       return { ...opened, links: ["l1"] };
     },
-    "/v2/files/drive/status": link,
+    "/v2/files/drive/status": () => link,
   });
   const page = await owner.open(`/drive/${file}`);
   const stands = view(page).getByRole("region", { name: "Google Drive" });
-  await expect(stands).toContainText("waits for a decision");
+  await expect(stands).toContainText("has stopped until somebody looks at it");
   await expect(stands).toContainText("Version 4 may be missing.");
   await expect(stands).toContainText("delete old versions of this file earlier");
   await expect(stands).toContainText("You can settle this in the desktop app.");
+  // The server names no audience to anybody but the person whose account it is.
+  link.audience = null;
+  await page.reload();
+  await expect(stands).toContainText("Only the person whose Google account the link uses");
 });

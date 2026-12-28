@@ -16,7 +16,7 @@ use aulora_api::{
     },
 };
 use aulora_client_files::{
-    link::{Standing, standing},
+    link::{Standing, standing, waits_for_holder},
     save::Work,
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
@@ -150,10 +150,16 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
     });
     let one = |link: DriveLink| {
         let stands = standing(&link);
+        let settles = if waits_for_holder(&link) {
+            "Other people can use this file now. Only the person whose Google account the link uses \
+             can agree to that, in the desktop app."
+        } else {
+            "You can settle this in the desktop app."
+        };
         let words = match stands {
             Standing::Synced => "Linked to Google Drive. Both are kept the same.",
             Standing::Gaps => "Linked to Google Drive. Some versions are missing or in doubt.",
-            Standing::Waiting => "The link to Google Drive waits for a decision.",
+            Standing::Waiting => "The link to Google Drive has stopped until somebody looks at it.",
             Standing::Stopped => "The link to Google Drive has ended.",
         };
         let purge = link.early_purge.then(|| {
@@ -176,7 +182,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
         let more = more.filter(|line| !line.is_empty());
         let more = more.map(|line| view! { <li>{line}</li> }).collect_view();
         let decides = matches!(stands, Standing::Gaps | Standing::Waiting)
-            .then(|| view! { <p class="hint">"You can settle this in the desktop app."</p> });
+            .then(|| view! { <p class="hint">{settles}</p> });
         view! {
             <p>{words}</p>
             <ul>{more}</ul>
