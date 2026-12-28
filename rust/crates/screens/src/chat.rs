@@ -429,7 +429,7 @@ fn said(
         }
         (None, None) => Text::Message("This message can’t be opened.".into()),
     };
-    let is_there = Some(message).filter(|_| !deleted);
+    let is_there = (!deleted).then_some(message);
     let mentions = &message.mentions;
     Some(Said {
         message: message.id.clone(),
