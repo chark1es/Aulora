@@ -317,7 +317,11 @@ pub(crate) async fn waiting(
         return Ok(None);
     };
     let item = open(state, ITEM, &id, &item)?;
-    Ok(parse(&reason).map(|reason| Waiting { reason, item }))
+    Ok(parse(&reason).map(|reason| Waiting {
+        entry: Some(entry.clone()),
+        reason,
+        item,
+    }))
 }
 
 impl Answer for GetWaiting {
@@ -347,16 +351,20 @@ impl Answer for GetQueue {
                 synced_at: None,
             });
         };
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT reason, item FROM github_queue WHERE connection_id = $1")
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT id, reason, item FROM github_queue WHERE connection_id = $1")
                 .bind(&id)
                 .fetch_all(view.db())
                 .await?;
         let mut items = Vec::with_capacity(rows.len());
-        for (reason, item) in rows {
+        for (entry, reason, item) in rows {
             if let Some(reason) = parse(&reason) {
                 let item = open(&state, ITEM, &id, &item)?;
-                items.push(Waiting { reason, item });
+                items.push(Waiting {
+                    entry: Some(stored_id(entry)?),
+                    reason,
+                    item,
+                });
             }
         }
         // What was changed last comes first, within each reason.

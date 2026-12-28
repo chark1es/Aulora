@@ -162,8 +162,14 @@ impl One {
 
     pub(super) fn all_threads(&mut self, page: ThreadPage, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
-        self.more_threads = page.next.is_some();
-        self.threads = page.items;
+        self.second.clone_from(&page.next);
+        let before = mem::replace(&mut self.threads, page.items);
+        match &mut self.older {
+            // Newer ones may have pushed some off the first page.
+            Some(older) => older.extend(before),
+            None => self.next = page.next,
+        }
+        self.sort_older();
         let since = self.book.as_ref().map_or(server, |book| book.since);
         let from = self.threads_looked.unwrap_or(since.max(server - FRESH));
         let mut newest = from;
@@ -186,7 +192,8 @@ impl One {
             }
         }
         self.threads_looked = Some(newest);
-        let there: BTreeSet<&Id> = self.threads.iter().map(|one| &one.root.id).collect();
+        let all = self.threads.iter().chain(self.older.iter().flatten());
+        let there: BTreeSet<&Id> = all.map(|one| &one.root.id).collect();
         self.said.retain(|thread, _| there.contains(thread));
         for question in asks {
             self.want(question);
@@ -198,6 +205,26 @@ impl One {
             }
             _ => false,
         });
+    }
+
+    /// Each thread is there once, and as it was said last.
+    fn sort_older(&mut self) {
+        let first = self.threads.iter().map(|one| one.root.id.clone());
+        let mut known: BTreeSet<Id> = first.collect();
+        if let Some(older) = &mut self.older {
+            older.reverse();
+            older.retain(|one| known.insert(one.root.id.clone()));
+            older.reverse();
+        }
+    }
+
+    pub(super) fn older_threads(&mut self, page: ThreadPage) {
+        // Nothing if the list was closed meanwhile.
+        if let Some(older) = &mut self.older {
+            older.extend(page.items);
+            self.next = page.next;
+            self.sort_older();
+        }
     }
 
     pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
@@ -330,27 +357,11 @@ impl One {
             },
         };
         let id = format!("missed:{}", call.id);
-        self.remember(Item {
-            id: id.clone(),
-            kind: Kind::MissedCall,
-            place: place.clone(),
-            who: Some(call.initiator.clone()),
-            deed: Deed::Called,
-            at: cx.server(self.number),
-            late: false,
-        });
         let saying = Saying {
             who: Some(call.initiator.clone()),
             ..self.say(id, Kind::MissedCall, Reason::Mention, place, What::Missed)
         };
         self.offer(saying, cx);
-    }
-
-    fn remember(&mut self, item: Item) {
-        if let Some(book) = &mut self.book {
-            book.add(item);
-            self.dirty = true;
-        }
     }
 
     pub fn decline(&mut self, call: &Id, cx: &mut Cx<'_>) {
@@ -484,13 +495,7 @@ impl One {
         }
     }
 
-    pub(super) fn card(
-        &mut self,
-        deed: Deed,
-        notice: Option<board::Notice>,
-        late: bool,
-        cx: &mut Cx<'_>,
-    ) {
+    pub(super) fn card(&mut self, deed: Deed, notice: Option<board::Notice>, cx: &mut Cx<'_>) {
         let Some(notice) = notice else { return };
         cx.step.changed = true;
         let id = format!("card:{}", notice.card);
@@ -498,19 +503,8 @@ impl One {
             board: Some(notice.board),
             card: notice.card.clone(),
         };
-        self.remember(Item {
-            id: id.clone(),
-            kind: Kind::Card,
-            place: place.clone(),
-            who: Some(notice.actor.clone()),
-            deed,
-            at: cx.server(self.number),
-            late,
-        });
-        self.want(Question::Card(notice.card));
-        if late {
-            return;
-        }
+        // It may have another title by now.
+        self.want(Question::Cards(vec![notice.card]));
         let reason = match deed {
             Deed::Commented => Reason::Follow,
             _ => Reason::Mention,
@@ -526,10 +520,7 @@ impl One {
         self.cards.remove(card);
         let id = format!("card:{card}");
         self.sayings.retain(|one| one.id != id);
-        if let Some(book) = &mut self.book {
-            book.items.retain(|item| item.id != id);
-            self.dirty = true;
-        }
+        self.forget_subject(card);
         self.hide(cx, |one| one.id == id);
     }
 

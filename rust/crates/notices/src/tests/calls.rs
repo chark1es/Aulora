@@ -27,6 +27,7 @@ fn a_call_that_nobody_answers_was_missed() {
     let mut app = App::start();
     app.ring(call("k", "dm", 1, &["mira"], &["theo"]));
     app.pass(10_000);
+    app.waits("missedCall", "k", "missed", Some("theo"));
     app.hang_up("k");
     assert_eq!(app.sees(), [("Missed call from Theo Park", "")]);
     assert_eq!(app.badge().0, 1);

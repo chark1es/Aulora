@@ -74,6 +74,7 @@ pub fn module() -> Module {
         .command::<api::EditComment>()
         .command::<api::DeleteComment>()
         .query::<api::GetCard>()
+        .query::<api::CardTitles>()
         .query::<api::Comments>()
         .query::<api::SearchCards>()
 }

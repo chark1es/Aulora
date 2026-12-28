@@ -352,8 +352,7 @@ fn cards_from_while_the_app_was_away_wait_in_the_list() {
     let inbox = app.inbox();
     assert_eq!(inbox.entries.len(), 1);
     assert_eq!(inbox.entries[0].text.as_deref(), Some("Paint the signs"));
-    // Nobody knows when it was.
-    assert_eq!(inbox.entries[0].at, None);
+    assert_eq!(inbox.entries[0].at, Some(app.server_now() - 2_000));
     assert_eq!(app.badge().0, 1);
     // The next start doesn't bring it back once it was seen.
     let number = app.number();
@@ -361,6 +360,9 @@ fn cards_from_while_the_app_was_away_wait_in_the_list() {
     app.quit();
     app.launch();
     assert_eq!(app.badge().0, 0);
+    // The app ended before the server had heard of it, so it says that again.
+    let (name, _) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
 }
 
 #[test]

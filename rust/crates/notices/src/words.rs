@@ -1,9 +1,9 @@
 //! What a notice says.
 
-use aulora_api::{Id, chat::Message, connections::Service, github};
+use aulora_api::{Id, chat::Message, connections::Service, github, notifications::Deed};
 use aulora_client_chat::{Names, markup};
 
-use crate::{Content, Kind, Known, book::Deed};
+use crate::{Content, Kind, Known};
 
 /// Longer texts are cut. Systems show less than this.
 const LONGEST: usize = 240;
@@ -57,7 +57,14 @@ pub(crate) fn deed(who: &str, deed: Deed) -> String {
         Deed::Assigned => format!("{who} assigned a card to you"),
         Deed::Mentioned => format!("{who} mentioned you on a card"),
         Deed::Commented => format!("{who} commented on a card"),
-        Deed::Called => format!("Missed call from {who}"),
+        Deed::Missed => format!("Missed call from {who}"),
+        // These name what they are about, and not a person.
+        Deed::Planned
+        | Deed::Moved
+        | Deed::Cancelled
+        | Deed::Opened
+        | Deed::Requested
+        | Deed::Lost => "Something waits for you".into(),
     }
 }
 

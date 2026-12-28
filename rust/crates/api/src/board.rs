@@ -282,6 +282,17 @@ pub struct CardHit {
 
 /// `next` is set while there are cards that weren't looked at yet, also if
 /// this page found nothing.
+/// Cards in one [`CardTitles`].
+pub const MAX_TITLES: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardTitle {
+    pub card: Id,
+    pub board: Id,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardPage {
@@ -494,6 +505,11 @@ impl UpdateCard {
 requests! { Query:
     GetCard("board.card") -> Card {
         card: Id,
+    }
+    /// What these cards are called, for a list that has only their IDs. Those that the caller
+    /// can't see are left out. At most [`MAX_TITLES`].
+    CardTitles("board.titles") -> Vec<CardTitle> {
+        cards: Vec<Id>,
     }
     Comments("board.comments") -> CommentPage {
         card: Id,

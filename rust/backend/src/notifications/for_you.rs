@@ -11,7 +11,8 @@ use crate::{
 use aulora_api::{
     Id,
     notifications::{
-        Deed, ForYou, GetForYou, MAX_FOR_YOU, NoticeKind, SeeForYou, SeenForYou, Waits, WaitsChange,
+        Deed, FOR_YOU_MS, ForYou, GetForYou, MAX_FOR_YOU, NoticeKind, SeeForYou, SeenForYou, Waits,
+        WaitsChange,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -21,9 +22,6 @@ use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
-
-/// How long an entry stays, seen or not.
-const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 /// Something that waits for someone.
 pub(crate) struct Entry<'a> {
@@ -152,7 +150,7 @@ async fn load(view: &mut View, wanted: Option<&[String]>) -> Result<Vec<Waits>> 
     )
     .bind(user.as_str())
     .bind(wanted)
-    .bind(view.now - KEEP_MS)
+    .bind(view.now - FOR_YOU_MS)
     .bind(MAX_FOR_YOU as i64)
     .fetch_all(view.db())
     .await?;
@@ -362,7 +360,7 @@ impl Job for Trim {
 
     async fn run(self, run: &Run) -> Result<()> {
         const BATCH: i64 = 500;
-        let old = run.state.now() - KEEP_MS;
+        let old = run.state.now() - FOR_YOU_MS;
         loop {
             let done = sqlx::query(
                 "DELETE FROM for_you WHERE id = ANY(ARRAY(

@@ -243,8 +243,10 @@ pub struct Woken {
     pub at: i64,
 }
 
-/// How many entries "For you" has at most. They stay for 90 days.
+/// How many entries "For you" has at most, and how long they stay. Nobody is told when one goes
+/// for that, so a client leaves them out by itself.
 pub const MAX_FOR_YOU: usize = 200;
+pub const FOR_YOU_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 /// What happened last to something that waits for someone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

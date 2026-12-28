@@ -233,7 +233,8 @@ impl One {
                     Place::Card { card, .. } => self.cards.get(card),
                     _ => None,
                 };
-                let title = title.as_ref().or(known).map(|title| words::cut(title));
+                let title = title.as_ref().or(known.map(|card| &card.title));
+                let title = title.map(|title| words::cut(title));
                 let title = title.unwrap_or_default();
                 hidden(words::deed(who, *deed), title, String::new())
             }

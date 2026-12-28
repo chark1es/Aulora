@@ -360,6 +360,16 @@ async fn a_private_board_is_missing_for_everyone_else() {
     }
     let get = || GetCard { card: card.clone() };
     assert_eq!(code(ask(&server, "theo", get()).await), Code::NotFound);
+    let titles = || CardTitles {
+        cards: vec![card.clone(), id("missing")],
+    };
+    assert!(ask(&server, "theo", titles()).await.unwrap().is_empty());
+    let known = CardTitle {
+        card: card.clone(),
+        board: board.clone(),
+        title: read(&server, &card).await.summary.title,
+    };
+    assert_eq!(ask(&server, "mira", titles()).await.unwrap(), [known]);
     let find = || SearchCards {
         text: "secret".into(),
         ..everything()
