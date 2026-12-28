@@ -576,6 +576,7 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-bot",
+ "aulora-client-emoji",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",
@@ -654,6 +655,10 @@ dependencies = [
  "serde_json",
  "zeroize",
 ]
+
+[[package]]
+name = "aulora-client-emoji"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-client-files"

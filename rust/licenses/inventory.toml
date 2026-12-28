@@ -1188,3 +1188,21 @@ notices = "AndroidX and Kotlin license texts. Artifacts and checksums are in app
 obligations = "Android app only. Includes its dependencies core and core-ktx 1.13.0, customview 1.0.0, customview-poolingcontainer 1.0.0, collection 1.4.2, annotation 1.8.1, annotation-experimental 1.4.0, Kotlin stdlib 1.8.22 and JetBrains annotations 13.0, all Apache-2.0. Retain license and attribution."
 review = "reviewed"
 included = true
+
+[[component]]
+name = "Unicode emoji data"
+source = "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt and https://github.com/unicode-org/cldr (common/annotations and annotationsDerived, en.xml)"
+version = "Emoji 18.0 and CLDR release-49-1, pinned by digest in crates/client-emoji/data/generate.py"
+license = "Unicode-3.0"
+notices = "crates/client-emoji/licenses/UNICODE.txt"
+obligations = "Ship the copyright and permission notice with crates/client-emoji/src/emoji.txt and every client that contains it."
+review = "reviewed"
+
+[[component]]
+name = "gemoji"
+source = "https://github.com/github/gemoji (db/emoji.json, the :codes: only)"
+version = "ee6e06c648e85d601756b573d356327d4e51031d"
+license = "MIT"
+notices = "crates/client-emoji/licenses/GEMOJI.txt"
+obligations = "Ship the copyright and permission notice with every client that contains the codes."
+review = "reviewed"
