@@ -196,6 +196,8 @@ fn composer(shell: Shell, rows: Rows) -> impl IntoView {
     });
     Effect::new(move |_| {
         let text = draft.get();
+        // Again once the store can be written to, for what came before.
+        storage.track();
         if let (Some(local), Some(base)) = (shell.local(), revision.get_value()) {
             match local.with(|s| s.save_draft(STREAM, "", base, &text)) {
                 Ok(DraftSave::Saved(next)) => revision.set_value(Some(next)),

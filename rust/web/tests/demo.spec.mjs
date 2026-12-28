@@ -158,18 +158,39 @@ test("older messages load above without moving what is read", async ({ page, ser
   await expect(page.getByText(/^(Mira|Theo|Eli) \w+: /)).toHaveCount(0);
 });
 
-test("a draft and the last place survive a restart", async ({ page, server }) => {
+test("a draft and the last place survive leaving at once", async ({ page, server }) => {
   await enter(page, server, "/chat");
   await composer(page).fill("half a thought");
-  // Stored a moment after typing. Nothing on screen says when.
-  await expect
-    .poll(async () => {
-      await page.goto("/");
-      await expect(heading(page)).toHaveText("#field-guide", { timeout: 5_000 });
-      return composer(page).inputValue();
-    })
-    .toBe("half a thought");
+  await page.goto("/");
+  await expect(heading(page)).toHaveText("#field-guide");
+  await expect(composer(page)).toHaveValue("half a thought");
   await expect(page).toHaveURL(/\/chat$/);
+});
+
+test("a draft and the last place survive closing the tab at once", async ({
+  page,
+  server,
+  context,
+}) => {
+  await enter(page, server, "/chat");
+  await composer(page).fill("half a thought");
+  const closed = page.waitForEvent("close");
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  const next = await context.newPage();
+  await start(next, "/");
+  await expect(heading(next)).toHaveText("#field-guide");
+  await expect(composer(next)).toHaveValue("half a thought");
+});
+
+test("opening the start page doesn't forget the place", async ({ page, server }) => {
+  await enter(page, server, "/notes/n3");
+  await expect(heading(page)).toHaveText("Pad n3");
+  // Twice, because the first visit could have replaced it.
+  for (let i = 0; i < 2; i++) {
+    await page.goto("/");
+    await expect(heading(page)).toHaveText("Pad n3");
+  }
 });
 
 test("a lost connection is said, and mended by itself", async ({ page, server }) => {

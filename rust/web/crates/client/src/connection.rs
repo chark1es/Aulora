@@ -751,16 +751,17 @@ mod tests {
             error: failure(Code::Denied, "no"),
         };
         assert_eq!(told(&c.received(denied, 1)).len(), 1);
+        // A living server, for as long as twenty quiet periods.
         let mut pings = 0;
-        for i in 1..=20 {
-            let now = i * QUIET;
+        for now in (0..=20 * QUIET).step_by(1000) {
             for frame in sent(&c.tick(now)) {
                 assert_eq!(frame, Client::Ping, "at {now}");
                 pings += 1;
+                c.received(Server::Pong, now);
             }
-            c.received(Server::Pong, now + 1);
         }
-        assert!(pings > 0, "the quiet connection was checked");
+        assert!((18..=20).contains(&pings), "{pings} pings");
+        assert_eq!(c.link(), Link::Online);
         // Nor does a new connection bring it back.
         c.closed(21 * QUIET);
         c.nudge(21 * QUIET);

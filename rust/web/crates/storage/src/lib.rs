@@ -4,6 +4,7 @@
 mod cells;
 #[cfg(target_family = "wasm")]
 mod database;
+mod journal;
 #[cfg(target_family = "wasm")]
 mod local;
 #[cfg(target_family = "wasm")]

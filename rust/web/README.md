@@ -92,7 +92,7 @@ Each feature is a crate of its own in `features/<name>`, so packages can work si
 | --- | --- |
 | `live()` | Streams, commands and signals over the page's one socket. Views of the same stream share it |
 | `http()` | Queries |
-| `local()`, `storage()` | The account's encrypted store: drafts, cached records, the outbox |
+| `local()`, `storage()` | The account's encrypted store: drafts, cached records, the outbox. It is open, or known not to work, before the first view is drawn |
 | `go`, `replace`, `route()` | Addresses. Plain links to a `Route` work by themselves |
 | `protect(unsaved)` | Keeps the view and asks before the page closes |
 | `say(text)` | Speaks through the shell's live region |
@@ -121,6 +121,10 @@ channels of 500, on CI machines (runs 52207788757 and 52209709123):
 | 100,000 | WebKit | 922 ms | 48.9 MB | not reported | 2 ms |
 
 Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
+
+Views wait for the store to open. When a page is hidden or goes away, the writes that IndexedDB
+hasn't confirmed go to `localStorage`, still encrypted, and the next start applies them unless
+something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 
 ## Layout
 

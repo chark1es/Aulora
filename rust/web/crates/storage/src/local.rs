@@ -1,18 +1,19 @@
 use crate::{
-    database::{Database, Loaded},
+    database::{Database, Loaded, call, sleep},
+    journal::{self, Journal},
     vault::{self, Vault},
 };
 use aulora_storage::{
     Account, Clock, DeferredBackend, Error, MemoryBackend, Options, Result, Store, VaultKeys,
 };
-use js_sys::{Date, Function, Promise, Reflect};
+use js_sys::{Array, Date, Reflect};
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen_futures::spawn_local;
 
 const LONGEST_WAIT: u32 = 30_000;
 
@@ -51,6 +52,55 @@ struct Inner {
     writing: Cell<bool>,
     saving: RefCell<Saving>,
     listener: RefCell<Option<Listener>>,
+    /// Names this page's writes: see [`journal`].
+    session: String,
+    start: String,
+    /// The number of the batch that is in the journal.
+    left: Cell<Option<u64>>,
+    leaving: RefCell<Option<Leaving>>,
+}
+
+/// Keeps the listeners for a page that goes away, or that a phone may end
+/// without another word once it is hidden.
+struct Leaving(Closure<dyn FnMut()>);
+
+impl Leaving {
+    fn listen(inner: Weak<Inner>) -> Self {
+        let leaving = Self(Closure::new(move || {
+            if let Some(inner) = inner.upgrade() {
+                Local(inner).leave();
+            }
+        }));
+        let callback = leaving.0.as_ref().unchecked_ref();
+        if let Some(window) = web_sys::window() {
+            let _ = window.add_event_listener_with_callback("pagehide", callback);
+            if let Some(document) = window.document() {
+                let _ = document.add_event_listener_with_callback("visibilitychange", callback);
+            }
+        }
+        leaving
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        let callback = self.0.as_ref().unchecked_ref();
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback("pagehide", callback);
+            if let Some(document) = window.document() {
+                let _ = document.remove_event_listener_with_callback("visibilitychange", callback);
+            }
+        }
+    }
+}
+
+fn new_session() -> String {
+    Reflect::get(&js_sys::global(), &"crypto".into())
+        .and_then(|crypto| call(&crypto, "randomUUID", &Array::new()))
+        .ok()
+        .and_then(|id| id.as_string())
+        // Without it there is no WebCrypto either, and so no durable store.
+        .unwrap_or_default()
 }
 
 /// One account's store in this tab. A clone is the same store.
@@ -63,13 +113,16 @@ impl Local {
     /// [`Local::memory_only`]. An error means that stored data exists and
     /// can't be read. Offer [`Local::discard`].
     pub async fn open(account: Account) -> Result<Self> {
+        let mut start = String::new();
         let (backend, vault, database, reason) = match Database::open(account.storage_name()).await
         {
             Ok(Loaded {
                 database,
                 cells,
                 secret,
+                mark,
             }) => {
+                start = mark;
                 let secret = match secret {
                     Some(sealed) => Some(vault::open(&sealed, database.account()).await?),
                     None => None,
@@ -98,7 +151,13 @@ impl Local {
             writing: Cell::new(false),
             saving: RefCell::new(Saving::Saved),
             listener: RefCell::new(None),
+            session: new_session(),
+            start,
+            left: Cell::new(None),
+            leaving: RefCell::new(None),
         }));
+        let leaving = Leaving::listen(Rc::downgrade(&local.0));
+        *local.0.leaving.borrow_mut() = Some(leaving);
         local.save();
         Ok(local)
     }
@@ -173,6 +232,33 @@ impl Local {
         });
     }
 
+    /// Leaves what isn't confirmed for the next start, without waiting.
+    fn leave(&self) {
+        let Some(database) = &self.0.database else {
+            return;
+        };
+        let forget = match self.0.vault.unsaved() {
+            None => false,
+            Some((_, None)) => true,
+            // A new secret can't be encrypted without waiting. That is so for
+            // an instant after the account's first start on this device.
+            Some((_, Some(_))) => return,
+        };
+        let Some(batch) = self.0.store.borrow().pending_writes() else {
+            return;
+        };
+        let number = batch.number;
+        let journal = Journal {
+            start: self.0.start.clone(),
+            session: self.0.session.clone(),
+            forget,
+            batch,
+        };
+        if journal::leave(database.account(), &journal) {
+            self.0.left.set(Some(number));
+        }
+    }
+
     async fn write(&self) -> Result<()> {
         let Some(database) = &self.0.database else {
             return Ok(());
@@ -182,12 +268,18 @@ impl Local {
         let changed = secret
             .as_ref()
             .map(|(_, secret)| secret.as_ref().map(|s| &s[..]));
-        database.apply(batch.as_ref(), changed).await?;
+        let number = batch.as_ref().map_or(0, |b| b.number);
+        let mark = journal::mark(&self.0.session, number);
+        database.apply(batch.as_ref(), changed, &mark).await?;
         if let Some((change, _)) = secret {
             self.0.vault.saved(change);
         }
         if let Some(batch) = batch {
             self.0.store.borrow_mut().written(batch.number);
+            if self.0.left.get().is_some_and(|left| left <= batch.number) {
+                journal::remove(database.account());
+                self.0.left.set(None);
+            }
         }
         Ok(())
     }
@@ -215,15 +307,4 @@ impl Local {
         let cleared = self.0.store.borrow().cleared();
         stored && cleared.is_some_and(|c| c.confirmed())
     }
-}
-
-async fn sleep(milliseconds: u32) {
-    let promise = Promise::new(&mut |resolve, _| {
-        let timer = Reflect::get(&js_sys::global(), &"setTimeout".into())
-            .and_then(JsCast::dyn_into::<Function>);
-        if let Ok(timer) = timer {
-            let _ = timer.call2(&JsValue::UNDEFINED, &resolve, &milliseconds.into());
-        }
-    });
-    let _ = JsFuture::from(promise).await;
 }

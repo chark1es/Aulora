@@ -137,7 +137,8 @@ test.describe("local data", () => {
             request.onerror = fail;
           });
           for (const value of values) {
-            if (value instanceof Uint8Array) text.push(new TextDecoder().decode(value));
+            if (typeof value === "string") text.push(value);
+            else if (value instanceof Uint8Array) text.push(new TextDecoder().decode(value));
             else {
               text.push(new TextDecoder().decode(value.sealed));
               text.push(`extractable:${value.key.extractable}`);
@@ -151,6 +152,46 @@ test.describe("local data", () => {
     expect(stored).toContain("extractable:false");
     expect(stored).not.toContain("private draft");
     expect(stored).not.toContain("secret-name");
+  });
+
+  test("what IndexedDB didn't take in time is kept, and never undoes newer work", async ({
+    page,
+    rust,
+  }) => {
+    const left = () =>
+      page.evaluate(() =>
+        Object.entries(localStorage).filter(([key]) => key.startsWith("aulora-journal-")),
+      );
+    await start(page);
+    await rust("open_account", "leaving");
+    await rust("save_draft", "stored in time");
+    expect(await rust("settle", 10_000)).toBe(true);
+    expect(await left()).toEqual([]);
+    // From here on the database takes nothing, as when a page is torn down.
+    await page.evaluate(() => {
+      IDBObjectStore.prototype.put = () => {
+        throw new DOMException("The page is going away", "AbortError");
+      };
+    });
+    await rust("save_draft", "typed at the last moment");
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    const [journal] = await left();
+    expect(journal[1]).not.toContain("last moment");
+    await page.reload();
+    await start(page);
+    await rust("open_account", "leaving");
+    expect(await rust("draft")).toBe("typed at the last moment");
+    expect(await left()).toEqual([]);
+
+    await rust("save_draft", "newer");
+    expect(await rust("settle", 10_000)).toBe(true);
+    // As if the browser had stopped before it could remove the old journal.
+    await page.evaluate(([key, value]) => localStorage.setItem(key, value), journal);
+    await page.reload();
+    await start(page);
+    await rust("open_account", "leaving");
+    expect(await rust("draft")).toBe("newer");
+    expect(await left()).toEqual([]);
   });
 
   test("a second tab doesn't touch the first one's data", async ({ page, context, rust }) => {

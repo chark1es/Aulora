@@ -16,6 +16,7 @@ zeroize = "1"
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
 features = [
+    "Document",
     "Event",
     "EventTarget",
     "IdbDatabase",
@@ -27,5 +28,6 @@ features = [
     "IdbTransaction",
     "Navigator",
     "Performance",
+    "Storage",
     "Window",
 ]

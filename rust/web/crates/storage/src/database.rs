@@ -1,5 +1,5 @@
 //! One IndexedDB database for one account.
-use crate::{cells, vault};
+use crate::{cells, journal, vault};
 use aulora_storage::{
     Error, Result,
     backend::{Address, Batch, Cell, Write},
@@ -16,6 +16,12 @@ use web_sys::{
 const CELLS: &str = "cells";
 const KEYS: &str = "keys";
 const PLATFORM: &str = "platform";
+/// Which write is the last one here: see [`journal`].
+const MARK: &str = "mark";
+/// How often to ask for a lock that another page still has. A page that is
+/// going away gives it up a moment after the next one starts.
+const LOCK_TRIES: u32 = 20;
+const LOCK_WAIT: u32 = 50;
 const FORMAT: u32 = 1;
 /// Cells read at once, so that a large account isn't copied in one piece.
 const PAGE: u32 = 2000;
@@ -97,6 +103,27 @@ async fn lock(name: &str) -> Result<Option<Function>> {
     run.await.map_err(|e: JsValue| failed(&e))
 }
 
+async fn patiently_lock(name: &str) -> Result<Function> {
+    for _ in 0..LOCK_TRIES {
+        if let Some(unlock) = lock(name).await? {
+            return Ok(unlock);
+        }
+        sleep(LOCK_WAIT).await;
+    }
+    Err(Error::InUse)
+}
+
+pub async fn sleep(milliseconds: u32) {
+    let promise = Promise::new(&mut |resolve, _| {
+        let timer = Reflect::get(&js_sys::global(), &"setTimeout".into())
+            .and_then(JsCast::dyn_into::<Function>);
+        if let Ok(timer) = timer {
+            let _ = timer.call2(&JsValue::UNDEFINED, &resolve, &milliseconds.into());
+        }
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
 fn factory() -> Result<IdbFactory> {
     // Some private windows have none, and reading it can throw.
     Reflect::get(&js_sys::global(), &"indexedDB".into())
@@ -116,6 +143,7 @@ pub struct Loaded {
     pub cells: Vec<(Address, Cell)>,
     /// The sealed secret for [`vault::open`].
     pub secret: Option<JsValue>,
+    pub mark: String,
 }
 
 impl Database {
@@ -123,7 +151,7 @@ impl Database {
     /// tab holds the account.
     pub async fn open(account: String) -> Result<Loaded> {
         let name = format!("aulora-{account}");
-        let unlock = lock(&name).await?.ok_or(Error::InUse)?;
+        let unlock = patiently_lock(&name).await?;
         let request = factory()?
             .open_with_u32(&name, FORMAT)
             .map_err(|e| failed(&e))?;
@@ -149,11 +177,23 @@ impl Database {
             account,
             unlock,
         };
+        let mut mark = database.mark().await?;
+        // What the last page couldn't store in time. The lock proves that it
+        // is gone, so this can't change any more.
+        if let Some(left) = journal::find(&database.account)
+            && left.applies(&mark)
+        {
+            mark = left.mark();
+            let secret = left.forget.then_some(None);
+            database.apply(Some(&left.batch), secret, &mark).await?;
+        }
+        journal::remove(&database.account);
         let (cells, secret) = database.load().await?;
         Ok(Loaded {
             database,
             cells,
             secret,
+            mark,
         })
     }
 
@@ -173,6 +213,15 @@ impl Database {
         )
         .map(JsCast::unchecked_into)
         .map_err(|e| failed(&e))
+    }
+
+    async fn mark(&self) -> Result<String> {
+        let mark = self
+            .transaction("readonly")?
+            .object_store(KEYS)
+            .and_then(|keys| keys.get(&MARK.into()))
+            .map_err(|e| failed(&e))?;
+        Ok(answer(&mark).await?.as_string().unwrap_or_default())
     }
 
     async fn load(&self) -> Result<(Vec<(Address, Cell)>, Option<JsValue>)> {
@@ -209,8 +258,13 @@ impl Database {
     }
 
     /// Stores everything or nothing. `secret` is a change to the wrapping
-    /// secret, which its cells can't be read without.
-    pub async fn apply(&self, batch: Option<&Batch>, secret: Option<Option<&[u8]>>) -> Result<()> {
+    /// secret, which its cells can't be read without. `mark` names the batch.
+    pub async fn apply(
+        &self,
+        batch: Option<&Batch>,
+        secret: Option<Option<&[u8]>>,
+        mark: &str,
+    ) -> Result<()> {
         // Encrypting waits, and a transaction doesn't survive that.
         let secret = match secret {
             None => None,
@@ -218,6 +272,7 @@ impl Database {
             Some(Some(secret)) => Some(Some(vault::seal(secret, &self.account).await?)),
         };
         let transaction = self.transaction("readwrite")?;
+        let batch = batch.map(|batch| (batch, mark));
         let written = write(&transaction, batch, secret.as_ref().map(Option::as_ref));
         if let Err(error) = written {
             let _ = transaction.abort();
@@ -230,6 +285,7 @@ impl Database {
     pub async fn delete(account: &str) -> Result<()> {
         let name = format!("aulora-{account}");
         let unlock = lock(&name).await?.ok_or(Error::InUse)?;
+        journal::remove(account);
         let request = factory()?.delete_database(&name).map_err(|e| failed(&e))?;
         let done = answer(&request).await;
         let _ = unlock.call0(&JsValue::NULL);
@@ -254,7 +310,7 @@ fn create(request: &IdbOpenDbRequest) -> Result<(), JsValue> {
 /// Asks for every change. The transaction's own event says whether they hold.
 fn write(
     transaction: &IdbTransaction,
-    batch: Option<&Batch>,
+    batch: Option<(&Batch, &str)>,
     secret: Option<Option<&JsValue>>,
 ) -> Result<(), JsValue> {
     let keys = transaction.object_store(KEYS)?;
@@ -267,9 +323,10 @@ fn write(
             keys.put_with_key(sealed, &PLATFORM.into())?;
         }
     }
-    let Some(batch) = batch else {
+    let Some((batch, mark)) = batch else {
         return Ok(());
     };
+    keys.put_with_key(&mark.into(), &MARK.into())?;
     let cells = transaction.object_store(CELLS)?;
     if batch.clear {
         cells.clear()?;

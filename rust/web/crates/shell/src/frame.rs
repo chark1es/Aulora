@@ -27,7 +27,11 @@ pub fn run(options: Options) {
 fn frame(shell: Shell, sign_in: fn(Shell) -> AnyView) -> impl IntoView {
     // A memo, so that a page isn't built again for the same phase.
     let phase = shell.phase();
-    let phase = Memo::new(move |_| phase.get());
+    let storage = shell.storage();
+    let phase = Memo::new(move |_| match phase.get() {
+        Phase::Open if storage.get() == Storage::Opening => Phase::Starting,
+        phase => phase,
+    });
     let announcement = shell.announcement();
     view! {
         {move || match phase.get() {

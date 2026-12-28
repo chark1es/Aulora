@@ -12,6 +12,8 @@ use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often a page that can't start looks again by itself.
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// Then the client works without stored data.
+const OPENING_LIMIT: Duration = Duration::from_secs(15);
 /// This client's one saved window, and the format of its text.
 const WINDOW: &str = "web";
 const FORMAT: &str = "web:1 ";
@@ -29,6 +31,8 @@ pub enum Phase {
 /// Whether this account's data survives a reload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Storage {
+    /// No view is drawn yet, so that nothing can be typed that has nowhere
+    /// to go.
     Opening,
     Ready,
     /// It works, and closing the tab loses what is unsent.
@@ -318,11 +322,26 @@ impl Shell {
 
     fn open_storage(&self, user: Id) {
         let shell = *self;
+        let waiting = user.clone();
+        set_timeout(
+            move || {
+                let same = shell.user.with_untracked(|u| u.as_ref() == Some(&waiting));
+                if same && shell.storage.get_untracked() == Storage::Opening {
+                    shell.storage.set(Storage::MemoryOnly);
+                }
+            },
+            OPENING_LIMIT,
+        );
         spawn_local(async move {
             let Some(account) = Self::account(&user) else {
+                shell.storage.set(Storage::MemoryOnly);
                 return;
             };
             let opened = Local::open(account).await;
+            if shell.storage.get_untracked() == Storage::MemoryOnly {
+                // Too late. The views are in use without it.
+                return;
+            }
             if shell.user.with_untracked(|u| u.as_ref() != Some(&user)) {
                 // Signed out meanwhile. Dropping it frees the account.
                 return;
@@ -338,8 +357,11 @@ impl Shell {
                 Storage::Ready
             };
             shell.local.set_value(Some(local));
-            shell.storage.set(state);
+            // Reads the saved place before anything can replace it, and
+            // before the first view is drawn.
             shell.reopen();
+            shell.storage.set(state);
+            request_animation_frame(entitle);
         });
     }
 
@@ -353,7 +375,7 @@ impl Shell {
             if let Some(account) = Self::account(&user)
                 && Local::discard(&account).await.is_ok()
             {
-                shell.storage.set(Storage::Opening);
+                // The views stay, with what was typed in them meanwhile.
                 shell.open_storage(user);
             }
         });
