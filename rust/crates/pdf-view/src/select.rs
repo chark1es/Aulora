@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn words_are_found_over_lines_and_in_any_case() {
         let page = page("The ROOF\ntiles, a ro\u{ad}\nof");
-        assert_eq!(find(&page, "roof  Tiles"), [4..14]);
+        assert_eq!(find(&page, "roof  Tiles"), std::slice::from_ref(&(4..14)));
         assert_eq!(words(&page, &(4..14)), "ROOF\ntiles");
         assert_eq!(find(&page, "e"), [2..3, 12..13]);
         assert!(find(&page, "  ").is_empty() && find(&page, "roofs").is_empty());
