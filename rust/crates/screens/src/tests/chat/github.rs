@@ -174,7 +174,7 @@ fn what_waits_leads_to_the_pull_request() {
         repository: "ridgeline/maps".into(),
         number: 7,
     };
-    phone.act(&Action::GoTo(phone.account, place));
+    phone.act(&Action::GoTo(phone.account, place, String::new()));
     assert_eq!(phone.title(), "maps#7");
     // The plain file for the next start names no repository.
     let text = serde_json::to_string(&phone.client.place()).unwrap();

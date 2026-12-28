@@ -327,7 +327,7 @@ fn a_notice_leads_to_its_meeting() {
         meeting: id("roadmap"),
     };
     phone.client.use_notices(None, 0);
-    phone.act(&Action::GoTo(phone.account, place));
+    phone.act(&Action::GoTo(phone.account, place, String::new()));
     assert_eq!(phone.title(), "roadmap");
     // It is there again after the system has ended the app.
     let text = serde_json::to_string(&phone.client.place()).unwrap();
