@@ -957,19 +957,22 @@ impl People {
         });
     }
 
-    /// Sends what is written in a slot. `names` are whom and what it can name.
+    /// Sends what is written in a slot, and a reply `also` to the channel if someone wants
+    /// that. `names` are whom and what it can name.
     pub fn send(
         &mut self,
         number: u64,
         channel: &Id,
         slot: &Slot,
+        also: bool,
         names: &Names,
         cx: &mut Context<Self>,
     ) -> Result<(), Unsendable> {
         let id = self.accounts().new_id().ok_or(Unsendable::Empty)?;
+        let copy = also.then(|| self.accounts().new_id()).flatten();
         let mut sent = Ok(());
         self.with(number, channel, cx, |conversation, now| match conversation
-            .send(slot, id, None, names, now)
+            .send(slot, id, copy, names, now)
         {
             Ok(out) => out,
             Err(why) => {

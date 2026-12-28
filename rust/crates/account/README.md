@@ -70,7 +70,9 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   An app that has stores of its own clears them if `Gone::clears` says so.
 - **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
 
-The feature `fixtures` has made-up answers of a server for the tests of apps.
+The feature `fixtures` has made-up answers of a server for the tests of apps. `device` is on by default and
+has everything that needs a network, a thread or a key store: `net`, `thread`, `desk`, `hands`, `vault` and
+`shelf`. Without it the crate builds for a browser, whose client has its own of each and uses only the types.
 
 The rules that every part keeps are in
 [the plan](../../../docs/rust-redesign/desktop-client.md#rules-that-every-slice-keeps).

@@ -14,7 +14,10 @@ use aulora_feature::{
 use gpui::{Context, Entity, TestAppContext};
 use serde_json::{Value, json};
 
+use aulora_ui_gpui::features::Feature as _;
+
 use crate::{
+    DriveFeature,
     adding::Adding,
     model::{Files, Heard, files},
 };
@@ -125,6 +128,9 @@ fn a_refusal_reaches_the_view(cx: &mut TestAppContext) {
         files.with(cx, |drive, now| drive.change(&id("a"), Change::Delete, now))
     });
     cx.run_until_parked();
+    // Whoever ends the app now is asked first, and only until there is an answer.
+    let busy = |cx: &mut TestAppContext| cx.update(|cx| DriveFeature.busy(SERVER, cx));
+    assert!(busy(cx).is_some());
     let why = aulora_feature::fixtures::refusal(aulora_api::Code::Denied, "Not yours.");
     stage.play(cx, |server, cx| server.failed("files.delete", why, cx));
     let said = Say::Acted {
@@ -133,6 +139,7 @@ fn a_refusal_reaches_the_view(cx: &mut TestAppContext) {
     };
     assert!(heard.borrow().contains(&said));
     assert_eq!(stage.names(cx), ["a"]);
+    assert!(busy(cx).is_none());
 }
 
 /// A folder of its own on this computer, which goes with the test.

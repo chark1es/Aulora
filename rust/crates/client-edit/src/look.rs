@@ -3,9 +3,11 @@
 
 use std::ops::Range;
 
+use crate::format::{Marks, of_cell, of_paragraph, of_text};
+
 use aulora_api::documents::{
     Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
-    SlideEdit, TextEdit, WordEdit,
+    SlideEdit, TextEdit, Word, WordEdit,
 };
 
 /// More rows and columns of a sheet than these aren't drawn.
@@ -48,6 +50,7 @@ pub struct Line {
     pub look: Look,
     /// Why it can't be changed here.
     pub locked: Option<String>,
+    pub marks: Marks,
 }
 
 fn plain(text: &str, look: Look) -> Line {
@@ -56,10 +59,11 @@ fn plain(text: &str, look: Look) -> Line {
         text: text.to_owned(),
         look,
         locked: None,
+        marks: Marks::default(),
     }
 }
 
-fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool) -> Line {
+fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool, marks: Marks) -> Line {
     let look = match (heading, &of.list) {
         (Some(level), _) => Look::Heading(level),
         (None, Some(item)) => Look::Item(item.level),
@@ -71,6 +75,7 @@ fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool) -> Line {
         text: of.text.clone(),
         look,
         locked: of.locked.first().map(|locked| locked.reason.clone()),
+        marks,
     }
 }
 
@@ -84,7 +89,7 @@ pub fn lines(content: &Content) -> Vec<Line> {
             };
             let mut all = vec![];
             for block in &word.blocks {
-                block_lines(block, false, &heading, &mut all);
+                block_lines(word, block, false, &heading, &mut all);
             }
             all
         }
@@ -117,6 +122,7 @@ pub fn lines(content: &Content) -> Vec<Line> {
                             text: own.text.clone(),
                             look,
                             locked: own.locked.first().map(|locked| locked.reason.clone()),
+                            marks: of_text(&own.runs),
                         });
                     }
                 }
@@ -128,17 +134,21 @@ pub fn lines(content: &Content) -> Vec<Line> {
 }
 
 fn block_lines(
+    word: &Word,
     block: &Block,
     cell: bool,
     heading: &impl Fn(Option<&String>) -> Option<u8>,
     all: &mut Vec<Line>,
 ) {
     match block {
-        Block::Paragraph(own) => all.push(paragraph(own, heading(own.style.as_ref()), cell)),
+        Block::Paragraph(own) => {
+            let marks = of_paragraph(word, own.style.as_ref(), &own.runs);
+            all.push(paragraph(own, heading(own.style.as_ref()), cell, marks));
+        }
         Block::Table(table) => {
             let cells = table.rows.iter().flat_map(|row| &row.cells);
             for block in cells.flat_map(|cell| &cell.blocks) {
-                block_lines(block, true, heading, all);
+                block_lines(word, block, true, heading, all);
             }
         }
         Block::Other => all.push(plain("Something that isn’t shown here", Look::Missing)),
@@ -166,6 +176,7 @@ pub struct TableCell {
     /// What to say about its result.
     pub note: Option<String>,
     pub locked: bool,
+    pub marks: Marks,
 }
 
 /// `B7` as the row and column, from zero.
@@ -228,6 +239,7 @@ fn cell(holds: &CellContent, result: Option<&CellResult>) -> TableCell {
         holds: Some(holds.clone()),
         note,
         locked: *holds == CellContent::Unreadable,
+        marks: Marks::default(),
     }
 }
 
@@ -253,7 +265,12 @@ pub fn tables(content: &Content) -> Vec<Table> {
                         table.cut = true;
                         continue;
                     }
-                    table.put(row, column, cell(&own.holds, own.result.as_ref()));
+                    let format = book.formats.get(own.format as usize);
+                    let cell = TableCell {
+                        marks: of_cell(format),
+                        ..cell(&own.holds, own.result.as_ref())
+                    };
+                    table.put(row, column, cell);
                 }
                 table
             };
@@ -444,7 +461,7 @@ pub fn line_change(spot: Spot, old: &str, new: &str) -> Option<Edits> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::documents::{Cell, Cells, Grid, Locked, Sheet, Style, Word, Workbook};
+    use aulora_api::documents::{Cell, Cells, Grid, Locked, Sheet, Style, Workbook};
 
     fn own(index: usize, text: &str, style: Option<&str>) -> Paragraph {
         Paragraph {
