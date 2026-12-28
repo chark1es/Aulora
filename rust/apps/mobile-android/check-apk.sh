@@ -35,6 +35,27 @@ fingerprints=$(sed -nE 's/^(V[0-9.]+ Signer|Signer #1):? certificate SHA-256 dig
     "$work/signature" | sort -u)
 name_signer check-apk "$fingerprints" || fail "see above"
 
+# Beside the signature, the Android plugin likes to put a list of the libraries that only
+# Google can read.
+python3 - "$apk" <<'PYTHON' || fail "see above"
+import pathlib, struct, sys
+
+apk = pathlib.Path(sys.argv[1]).read_bytes()
+end = struct.unpack_from("<I", apk, apk.rindex(b"PK\5\6") + 16)[0]
+if apk[end - 16:end] != b"APK Sig Block 42":
+    sys.exit("check-apk: there is no signing block where it belongs")
+at = end - struct.unpack_from("<Q", apk, end - 24)[0]
+parts = set()
+while at < end - 24:
+    size, part = struct.unpack_from("<QI", apk, at)
+    parts.add(part)
+    at += 8 + size
+if 0xF05368C0 not in parts:
+    sys.exit("check-apk: the signing block lacks the signature, so it is read wrongly")
+if 0x504B4453 in parts:
+    sys.exit("check-apk: it has the list of libraries that only Google can read")
+PYTHON
+
 "$tools/zipalign" -c -P 16 4 "$apk" ||
     fail "the native library isn't aligned to 16 KB pages"
 "$tools/aapt2" dump badging "$apk" >"$work/badging"
