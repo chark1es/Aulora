@@ -4,7 +4,11 @@ use crate::{
     Answer, Ctx, Error, Handle, Result, State, View,
     access::{self, Permission, Scope},
     calls::{self, Seating},
-    meetings::{STREAM, door, store as meetings, transcripts, turn},
+    meetings::{
+        STREAM, door,
+        store::{self as meetings, Row},
+        transcripts, turn,
+    },
 };
 use aulora_api::{
     Id,
@@ -151,6 +155,27 @@ fn no_longer() -> Error {
     Error::conflict("This guest isn't waiting any more.")
 }
 
+/// Whether this member may let a guest with this link into the call of a meeting. Answering for
+/// the guests of its channel isn't enough for that.
+async fn may_let_in(ctx: &mut Ctx, meeting: &Row, link: &links::Link) -> Result<()> {
+    if !meeting.is_live() {
+        return Ok(());
+    }
+    if meeting.invite_only && link.meeting.as_ref() != Some(&meeting.id) {
+        return Err(Error::conflict(
+            "Only invited people can join this meeting. Give this guest a link to the meeting.",
+        ));
+    }
+    let (user, now) = (ctx.user()?, ctx.now);
+    let viewer = meetings::viewer(ctx.db(), &user, now).await?;
+    if meeting.locked && !viewer.is_administrator() && !viewer.hosts(meeting) {
+        return Err(Error::conflict(
+            "The door of this meeting is closed. Ask one of its hosts to let this guest in.",
+        ));
+    }
+    Ok(())
+}
+
 impl Handle for AdmitGuest {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
@@ -187,6 +212,11 @@ impl Handle for AdmitGuest {
                 // The room that they asked for now belongs to another meeting.
                 _ => return Err(no_longer()),
             }
+        }
+        // Held first: a meeting can take the call over at this very moment.
+        calls::hold_call(ctx, &call, &found.id).await?;
+        if let Some(meeting) = meetings::of_call(ctx.db(), &call).await? {
+            may_let_in(ctx, &meeting, &link).await?;
         }
         let guests = calls::people_in(ctx.db(), &call).await?;
         if guests.iter().filter(|(_, guest)| *guest).count() >= MAX_GUESTS {

@@ -307,6 +307,10 @@ requests! { Query:
         from: Option<i64>,
         #[serde(default)]
         until: Option<i64>,
+        /// Goes on after this meeting, which starts at `until`. Many can start at once, so a
+        /// time alone doesn't say which of them came already.
+        #[serde(default)]
+        after: Option<Id>,
         #[serde(default)]
         limit: Option<i64>,
     }

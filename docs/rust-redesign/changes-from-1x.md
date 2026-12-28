@@ -124,6 +124,7 @@ no moderators.
 | A lost answer to the transcriber ended that person's transcript. | The same lines again get the same answer. | People with a bad connection to the transcriber |
 | Someone in a timeout could ask for a summary. | They can only read. | People in a timeout |
 | A new summary that was stopped halfway hid the old one. | The old one stays. | Whoever asks for another summary |
+| Someone in the call could let a guest into an invite-only meeting with a link to the channel. | Such a guest needs a link to the meeting. | Whoever invites guests to meetings |
 | Turning guests off left them in the call. | They are out at once. | Guests in a call |
 | The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
 
