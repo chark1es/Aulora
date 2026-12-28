@@ -38,6 +38,23 @@ case ${AULORA_TLS:-off} in
   *) fail "AULORA_TLS must be on or off" ;;
 esac
 
+# Browsers speak to LiveKit themselves, and it can be at another address. A page may
+# reach only what its policy names.
+calls=
+url=${LIVEKIT_URL:-}
+if [ -n "$url" ]; then
+  scheme=${url%%://*} host=${url#*://}
+  host=${host%%/*}
+  case $scheme:$host in
+    *: | *:*[!]A-Za-z0-9.:[-]*) scheme= ;;
+  esac
+  case $scheme in
+    ws | wss) calls=" $scheme://$host http${scheme#ws}://$host" ;;
+    *) echo "proxy: LIVEKIT_URL isn't an address such as wss://live.example.com, so browsers can't join calls" >&2 ;;
+  esac
+fi
+echo "map '' \$aulora_calls { default '$calls'; }" > /tmp/aulora/calls.conf
+
 cat > /tmp/aulora/site.conf <<CONF
 server {
   $listen default_server;

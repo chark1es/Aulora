@@ -276,6 +276,8 @@ services:
       AULORA_TLS: "off"
       AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
       AULORA_LEGACY_HOSTS: ${AULORA_LEGACY_HOSTS:-}
+      # Only for the policy that lets browsers reach it.
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
     tmpfs: ["/tmp:mode=1777"]
     expose: ["8080"]
     networks:

@@ -106,6 +106,21 @@ proxy_ready
 [ "$(status $api/health/ready)" = 200 ]
 [ "$(sql 'SELECT name FROM workspace')" = Ridgeline ]
 
+step 'a link that a guest got from the old server still leads to its meeting'
+code=agu_$(printf '0123456789abcdef%.0s' 1 2 3 4)
+follow() {
+  get -H 'content-type: application/json' -d "{\"code\":\"$1\"}" $api/v2/guest/preview
+}
+# The page is the same for both, and this is what it asks. The export is older than
+# this day, so the meeting and its link get their time back first.
+follow "$code" | has '"code":"not_found"'
+sql "UPDATE workspace SET settings = settings || '{\"addons\": [\"guestCalls\", \"scheduledCalls\"]}'"
+sql "UPDATE guest_links SET expires_at = 9e15 WHERE meeting_id = 'sc1'"
+sql "UPDATE meetings SET starts_at = (extract(epoch FROM now()) * 1000)::bigint + 3600000 WHERE id = 'sc1'"
+follow "$code" > "$work/guest"
+grep -q '"open":' "$work/guest" || { cat "$work/guest"; fail 'the old link is dead'; }
+follow "agu_$(printf 'f%.0s' {1..64})" | has '"code":"not_found"'
+
 step 'and reaches nobody'
 sql "INSERT INTO jobs (id, kind, payload, run_at, created_at) VALUES ('due', 'core.prune', '{}', 0, 0)"
 sleep 5

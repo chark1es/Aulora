@@ -243,6 +243,11 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   lock `hashtextextended('aulora.backup', 0)` meanwhile. Never write a key twice.
 - **Everything that leaves the server** goes through `state.outbound()` or the mail module, or checks
   `state.held()`.
+- **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
+  Otherwise visitors get the client's page there. A test compares it with every route of the server.
+- **The web client** replaces `index.html` and `guest.html` in `/srv/aulora` of the proxy's image and puts its
+  files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
+  in any cache. If `headers.json` of the bundle changes, change `site.conf` too.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 
