@@ -1255,7 +1255,8 @@ impl Part for Desks {
             | Paper::Note(_)
             | Paper::NoteName(_)
             | Paper::Setting(..)
-            | Paper::People(_) => None,
+            | Paper::People(_)
+            | Paper::Drive(_) => None,
         }
     }
 
