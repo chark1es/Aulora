@@ -174,8 +174,9 @@ pub fn page(shell: Shell) -> AnyView {
             }
         }
         let groups = groups.into_iter().map(|(group, rows)| {
+            let label = group.clone();
             view! {
-                <section aria-label=group.clone()>
+                <section aria-label=label>
                     <h2>{group}</h2>
                     <ul role="list" class="rows">
                         {rows}

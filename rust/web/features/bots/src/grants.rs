@@ -5,7 +5,7 @@ use aulora_api::{
     access::{Permission, Permissions},
     bots::{BLOCKED, SetGrants},
 };
-use aulora_client_settings::{bot::caution, grants::Grants, words::RIGHTS};
+use aulora_client_settings::{Grants, bot::caution, words::RIGHTS};
 use aulora_web_ui::{Show, Toggle};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
