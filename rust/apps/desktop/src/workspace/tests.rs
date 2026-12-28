@@ -4,7 +4,10 @@ use crate::{
     desktop::tests::type_in,
 };
 use aulora_account::fixtures;
-use aulora_api::Server;
+use aulora_api::{
+    Code, Failure, Server,
+    access::{Permission, Permissions},
+};
 use aulora_calls::fixtures::call;
 use aulora_storage::Store;
 use gpui::TestAppContext;
@@ -160,4 +163,42 @@ fn an_invite_says_what_it_is_good_for_before_someone_joins(cx: &mut TestAppConte
     // What it said was about another one.
     type_in(stage.window, "2", cx);
     assert!(!stage.page(cx).contains("This invite is for"));
+}
+
+#[gpui::test]
+fn a_channel_goes_into_a_category_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let category = json!({"id": "trails", "name": "Trails", "position": 0});
+    let general = fixtures::channel("general", "text", 0);
+    let mut workspace = fixtures::workspace(&[category], &[general]);
+    let rights = Permissions::of(&[Permission::ViewChannel, Permission::ManageChannels]);
+    workspace["access"]["me"]["permissions"] = json!(rights);
+    stage.snapshot("workspace", 2, workspace, cx);
+    // Nothing is in it yet, and something can go there.
+    stage.tab_to("Trails", cx);
+    to_row(&stage, "general", cx);
+    stage.press("menu end", cx);
+    assert_eq!(stage.focused(cx), "Move down");
+    stage.press("enter", cx);
+    let name = "access.move_channel";
+    stage.wait(name, cx, |this, _| !this.left(name).is_empty());
+    let left = stage.left(name)[0].clone();
+    let args = json!({"channel": "general", "category": "trails", "before": null});
+    assert_eq!(left["args"], args);
+    // It is there at once. From here it can only go back up.
+    to_row(&stage, "general", cx);
+    stage.press("menu end", cx);
+    assert_eq!(stage.focused(cx), "Move up");
+    stage.press("escape", cx);
+    let error = Failure {
+        code: Code::Denied,
+        message: "Not in this category.".into(),
+        retry_after_ms: None,
+    };
+    let op = id(left["op"].as_str().unwrap());
+    stage.hear(Server::Failed { op, error }, cx);
+    assert!(stage.page(cx).contains("Not in this category."));
+    to_row(&stage, "general", cx);
+    stage.press("menu end", cx);
+    assert_eq!(stage.focused(cx), "Move down", "it is back where it was");
 }

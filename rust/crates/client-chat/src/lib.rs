@@ -6,6 +6,7 @@ pub mod lines;
 pub mod markup;
 pub mod mentions;
 pub mod merge;
+pub mod order;
 pub mod outbox;
 pub mod rights;
 pub mod rows;
