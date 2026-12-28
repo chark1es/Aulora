@@ -121,6 +121,7 @@ impl Shell {
             return;
         };
         find.clear();
+        self.lookup.forget_copies();
         let target = find
             .origin
             .take()
@@ -186,6 +187,13 @@ impl Shell {
             }
             let messages = vec![(route, self.hays(route))];
             let scan = Scan::start(messages, query, w, cx, move |shell, hits, _, _| {
+                if let Some(find) = shell.views.finds.get_mut(&tab)
+                    && find.dirty
+                {
+                    // A message has changed since. The next frame looks again.
+                    find.scan = None;
+                    return;
+                }
                 let found = hits.into_iter().next().and_then(|it| Matches::new(it.1));
                 shell.show_matches(tab, found, keep);
             });

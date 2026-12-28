@@ -4,7 +4,7 @@ use crate::rows::Work;
 use crate::tests::{press, shell, type_text};
 use core::prelude::v1::test;
 
-fn long_shell(count: usize) -> (VisualTestContext, Entity<Shell>) {
+pub(crate) fn long_shell(count: usize) -> (VisualTestContext, Entity<Shell>) {
     let (mut v, s) = shell();
     v.update(|_, cx| {
         s.update(cx, |s, cx| {

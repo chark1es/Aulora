@@ -56,6 +56,51 @@ fn the_frame_shows_whatever_the_profile_says() {
     }
 }
 
+/// Quitting asks about unsent messages, and these are in no conversation any
+/// more.
+#[test]
+fn nothing_written_in_a_sample_outlives_it() {
+    let (mut v, s) = shell();
+    v.update(|_, cx| s.update(cx, |s, cx| s.join_desktop(None, cx)));
+    for (server, text) in [(0, "On the first"), (1, "On the second")] {
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.switch_server(server, w, cx);
+                s.visit(GENERAL, false, false, false, w, cx);
+            })
+        });
+        // A new field reports its changes from the next update on.
+        v.run_until_parked();
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let tab = s.workspace.current().active();
+                s.set_reply(tab, Some("A quote".into()), cx);
+                let field = s.editor(tab).clone();
+                field.update(cx, |f, cx| f.restore(text.into(), cx));
+            })
+        });
+        v.run_until_parked();
+    }
+    let go_live = |v: &mut VisualTestContext, server: usize| {
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let mut profile = s.profile.read(cx).clone();
+                profile.servers[server].live = true;
+                s.set_profile(profile, cx).unwrap();
+            })
+        });
+        v.run_until_parked();
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            assert!(s.views.drafts.keys().all(|(on, _)| *on != server));
+            assert!(s.views.replies.keys().all(|(on, _)| *on != server));
+            s.unsent()
+        })
+    };
+    assert!(go_live(&mut v, 0), "the other server still has one");
+    assert!(!go_live(&mut v, 1));
+}
+
 #[test]
 fn a_live_server_never_shows_sample_screens() {
     let (mut v, s) = shell();

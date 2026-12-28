@@ -35,6 +35,12 @@ impl SharedChat {
         cx.notify()
     }
 
+    /// Every window forgets its own copies, too.
+    pub(super) fn forget(&mut self, gone: impl Fn(&DraftKey) -> bool) {
+        self.drafts.retain(|key, _| !gone(key));
+        self.replies.retain(|key, _| !gone(key));
+    }
+
     /// `initial` is the sender's copy, used when no window has sent here yet.
     pub(super) fn send(
         &mut self,
@@ -188,7 +194,7 @@ impl Shell {
     /// edited rows leave each view's scroll position alone. Without `edited`,
     /// this only looks at the new rows.
     pub(super) fn sync_lists(&mut self, key: DraftKey, edited: bool, cx: &App) {
-        self.lookup.dirty = true;
+        self.lookup.messages_changed();
         if edited {
             for find in self.views.finds.values_mut() {
                 find.dirty = true;

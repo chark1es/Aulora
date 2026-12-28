@@ -6,7 +6,8 @@ mod find;
 mod scan;
 mod work;
 pub(super) use find::{Find, layered};
-use scan::{Hay, Hits, SHORT, Scan};
+use scan::{Hay, Hits, SHORT, Scan, Snapshot};
+use std::sync::Arc;
 use work::Destination;
 #[cfg(test)]
 mod tests;
@@ -41,10 +42,35 @@ pub(super) struct Search {
     /// before.
     scan: Option<Scan>,
     /// Enter was pressed meanwhile, so open the first result once it is there.
+    /// Only for this phrase, and while the field has the keyboard.
     open: bool,
+    /// The long conversations of each server that were searched lately.
+    copies: HashMap<drafts::DraftKey, Snapshot>,
+    /// Counts what changed in messages, also without a new one.
+    edits: u64,
+    /// How many messages were copied.
+    #[cfg(test)]
+    pub(super) copied: usize,
 }
 
 impl Search {
+    /// A message is new or has changed.
+    pub(super) fn messages_changed(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
+    }
+    /// Nobody waits for the results any more. What is on screen by then is out
+    /// of date, so the next look at it searches again.
+    fn stop(&mut self) {
+        if self.scan.take().is_some() {
+            self.dirty = true;
+        }
+        self.open = false;
+    }
+    /// The copies are large, and only typing needs them.
+    fn forget_copies(&mut self) {
+        self.copies.clear();
+    }
     pub(super) fn searching(&self) -> bool {
         self.scan.is_some()
     }
@@ -139,8 +165,31 @@ impl Shell {
     }
 
     /// The same messages for a search on another thread.
-    fn hays(&self, route: Tab) -> Vec<Hay> {
-        (0..self.message_count(route))
+    fn hays(&mut self, route: Tab) -> Arc<Vec<Hay>> {
+        let count = self.message_count(route);
+        let first = (route == DESIGN).then(|| self.messages.first()).flatten();
+        let stamp = (count, first.map(|message| message.id), self.lookup.edits);
+        let key = (self.server, route);
+        if let Some(copy) = self.lookup.copies.get(&key)
+            && copy.stamp == stamp
+        {
+            return copy.hays.clone();
+        }
+        let hays = Arc::new(self.copy_messages(route, count));
+        #[cfg(test)]
+        {
+            self.lookup.copied += count;
+        }
+        let copy = Snapshot {
+            stamp,
+            hays: hays.clone(),
+        };
+        self.lookup.copies.insert(key, copy);
+        hays
+    }
+
+    fn copy_messages(&self, route: Tab, count: usize) -> Vec<Hay> {
+        (0..count)
             .map(|index| {
                 let message = self.search_message(route, index);
                 Hay {
@@ -210,6 +259,8 @@ impl Shell {
             if self.lookup.query != content || self.lookup.dirty {
                 self.search_for(content, w, cx);
             }
+        } else {
+            self.lookup.stop();
         }
         if !self.views.finds.is_empty() && !self.detached {
             let width = self.width(w);
@@ -228,24 +279,23 @@ impl Shell {
         let same = self.lookup.query == content;
         self.lookup.query = content;
         self.lookup.dirty = false;
+        // Enter was meant for the phrase that was there then.
+        self.lookup.open &= same;
         let mut chats = CHATS.to_vec();
         chats.retain(|route| self.has_sample(*route, cx));
         let count: usize = chats.iter().map(|route| self.message_count(*route)).sum();
         if count > SHORT {
             let chats = chats.into_iter().map(|route| (route, self.hays(route)));
+            let chats = chats.collect();
             let phrase = query.clone();
-            let scan = Scan::start(chats.collect(), query, w, cx, move |shell, hits, w, cx| {
-                shell.show_results(&phrase, hits, same, cx);
-                let first = shell.lookup.rows.get(shell.lookup.index);
-                if shell.lookup.open
-                    && let Some(target) = first.map(|row| row.target)
-                {
-                    shell.open_result(target, w, cx);
-                }
+            let scan = Scan::start(chats, query, w, cx, move |shell, hits, w, cx| {
+                shell.found(&phrase, hits, same, w, cx)
             });
             self.lookup.scan = Some(scan);
             return;
         }
+        // The results are there now, and so is the choice.
+        self.lookup.open = false;
         let rows = |route| {
             let found = self.message_matches(route, &query);
             found.map_or_else(Vec::new, |found| found.rows().to_vec())
@@ -255,6 +305,49 @@ impl Shell {
             .map(|route| (route, rows(route)))
             .collect();
         self.show_results(&query, hits, same, cx);
+    }
+
+    /// A search on the other thread is over. Its phrase, the messages or the
+    /// servers can have changed since, and then the next frame searches again.
+    fn found(
+        &mut self,
+        query: &str,
+        hits: Hits,
+        same: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_open(w, cx) {
+            return self.lookup.stop();
+        }
+        if self.is_outdated(cx) {
+            // Enter still counts if the phrase is the same.
+            self.lookup.dirty = true;
+            self.lookup.scan = None;
+            return;
+        }
+        self.show_results(query, hits, same, cx);
+        let first = self.lookup.rows.get(self.lookup.index);
+        let first = first.map(|row| row.target);
+        if std::mem::take(&mut self.lookup.open)
+            && let Some(target) = first
+        {
+            self.open_result(target, w, cx);
+        }
+    }
+
+    /// Whether the results on screen are for something else than what is asked
+    /// now.
+    fn is_outdated(&self, cx: &App) -> bool {
+        self.lookup.dirty || self.lookup.query != self.search.read(cx).content
+    }
+
+    /// A press on a result. During the next search the old ones are still on
+    /// screen, but no answer to it.
+    fn press_result(&mut self, target: Destination, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.lookup.searching() && !self.is_outdated(cx) {
+            self.open_result(target, w, cx);
+        }
     }
 
     /// `same` keeps the chosen row, as only what is behind the results changed.
@@ -393,7 +486,10 @@ impl Shell {
                         .px_3()
                         .py_2()
                         .rounded(s(1))
-                        .cursor_pointer()
+                        .when(!search.searching(), |x| x.cursor_pointer())
+                        .when(search.searching(), |x| {
+                            x.opacity(0.6).a11y_synthetic_children(document::disable)
+                        })
                         .when(selected, |x| {
                             x.bg(c(colors.surface_3)).aria_active_descendant()
                         })
@@ -414,7 +510,7 @@ impl Shell {
                             )
                         })
                         .on_click(
-                            cx.listener(move |this, _, w, cx| this.open_result(target, w, cx)),
+                            cx.listener(move |this, _, w, cx| this.press_result(target, w, cx)),
                         )
                 })),
         )

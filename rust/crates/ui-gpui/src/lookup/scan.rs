@@ -18,6 +18,15 @@ pub(super) struct Hay {
     pub file: Option<&'static str>,
 }
 
+/// One conversation as it was when a search needed it. A field that is typed in
+/// searches it with every key, so all of these share the copy until a message
+/// changes.
+pub(super) struct Snapshot {
+    /// What it was made from. See [`Shell::hays`].
+    pub stamp: (usize, Option<usize>, u64),
+    pub hays: Arc<Vec<Hay>>,
+}
+
 /// The rows that match, for each conversation that was searched.
 pub(super) type Hits = Vec<(Tab, Vec<usize>)>;
 
@@ -35,7 +44,7 @@ impl Drop for Scan {
 
 impl Scan {
     pub(super) fn start(
-        conversations: Vec<(Tab, Vec<Hay>)>,
+        conversations: Vec<(Tab, Arc<Vec<Hay>>)>,
         query: String,
         w: &Window,
         cx: &mut Context<Shell>,

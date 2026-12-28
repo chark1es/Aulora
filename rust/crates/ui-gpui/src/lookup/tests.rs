@@ -249,3 +249,115 @@ fn search_and_jump_offer_no_samples_on_a_live_server() {
         }
     }
 }
+
+/// Types a phrase and draws, without waiting for the results.
+fn ask(v: &mut VisualTestContext, s: &Entity<Shell>, phrase: &'static str) {
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.search.update(cx, |f, cx| f.restore(phrase.into(), cx));
+            s.refresh_lookup(w, cx);
+        })
+    });
+}
+
+/// Enter during a long search is for the phrase and the field it was pressed in.
+#[test]
+fn an_early_enter_never_opens_the_answer_to_something_else() {
+    let (mut v, s) = crate::chat::long::long_shell(chat::LONG);
+    let before = v.update(|_, cx| s.read(cx).open_tabs());
+    for change in ["another phrase", "no phrase", "another place"] {
+        v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
+        ask(&mut v, &s, "elevation comparison");
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                assert!(s.lookup.searching(), "{change}");
+                assert!(s.lookup_key("enter", Modifiers::default(), w, cx));
+            })
+        });
+        match change {
+            "another phrase" => ask(&mut v, &s, "loop"),
+            "no phrase" => ask(&mut v, &s, ""),
+            _ => v.update(|w, cx| w.focus(&s.read(cx).input.focus_handle(cx), cx)),
+        }
+        v.run_until_parked();
+        v.update(|w, cx| {
+            let s = s.read(cx);
+            assert!(!s.lookup.searching() && !s.lookup.open, "{change}");
+            assert_eq!(s.open_tabs(), before, "{change}");
+            assert!(s.find_query(DESIGN).is_none(), "{change}");
+            let searching = s.search.focus_handle(cx).is_focused(w);
+            assert_eq!(searching, change != "another place");
+        });
+    }
+    // Coming back looks again, for the phrase that is still there.
+    v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
+    v.run_until_parked();
+    v.update(|_, cx| {
+        let rows = &s.read(cx).lookup.rows;
+        assert!(rows[0].preview.to_lowercase().contains("elevation"));
+    });
+}
+
+#[test]
+fn results_of_the_last_search_do_not_answer_the_next() {
+    let (mut v, s) = crate::chat::long::long_shell(chat::LONG);
+    v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
+    ask(&mut v, &s, "loop");
+    v.run_until_parked();
+    let old = v.update(|_, cx| s.read(cx).lookup.rows[0].target);
+    let press = |v: &mut VisualTestContext| {
+        v.update(|w, cx| s.update(cx, |s, cx| s.press_result(old, w, cx)));
+        v.update(|_, cx| s.read(cx).lookup.query.is_empty())
+    };
+    // Typed, but not drawn yet, and then while it goes on.
+    v.update(|_, cx| {
+        let field = s.read(cx).search.clone();
+        field.update(cx, |f, cx| f.restore("elevation".into(), cx));
+        assert!(s.read(cx).is_outdated(cx));
+    });
+    assert!(!press(&mut v));
+    ask(&mut v, &s, "elevation comparison");
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            assert!(s.lookup.searching() && !s.lookup.rows.is_empty());
+            s.press_result(old, w, cx);
+            assert!(!s.lookup.query.is_empty(), "it opened");
+        })
+    });
+    // A server that goes live meanwhile has none of this.
+    v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = profile::Profile::default();
+            profile.servers[0].live = true;
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    v.run_until_parked();
+    v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
+    v.run_until_parked();
+    v.update(|_, cx| {
+        let lookup = &s.read(cx).lookup;
+        assert!(!lookup.searching() && lookup.rows.is_empty());
+    });
+}
+
+/// The copy of a long conversation is the part of a search that a frame waits
+/// for.
+#[test]
+fn a_key_press_copies_no_messages_again() {
+    let (mut v, s) = crate::chat::long::long_shell(chat::LONG);
+    v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
+    let copied = |v: &mut VisualTestContext| v.update(|_, cx| s.read(cx).lookup.copied);
+    ask(&mut v, &s, "l");
+    let once = copied(&mut v);
+    assert!(once >= chat::LONG);
+    for phrase in ["lo", "loo", "loop"] {
+        ask(&mut v, &s, phrase);
+        v.run_until_parked();
+    }
+    assert_eq!(copied(&mut v), once);
+    // A new message is found, too.
+    v.update(|_, cx| s.update(cx, |s, cx| s.reader_message(true, cx)));
+    v.run_until_parked();
+    assert_eq!(copied(&mut v), 2 * once + 1);
+}

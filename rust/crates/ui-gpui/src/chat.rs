@@ -253,7 +253,7 @@ impl Shell {
             timeline.insert(tab, index, &msg, cx);
         }
         self.messages.insert(index, msg);
-        self.lookup.dirty = true;
+        self.lookup.messages_changed();
         cx.notify();
     }
     pub(super) fn design_len(&self) -> usize {
@@ -516,7 +516,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod long;
+pub(crate) mod long;
 
 #[cfg(test)]
 #[core::prelude::v1::test]
