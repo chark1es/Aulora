@@ -198,11 +198,12 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 65 kB (now 50 kB) |
-| Later: boards | 80 kB (now 76 kB) |
-| Later: one card | 85 kB (now 76 kB) |
-| Later: the library of notes | 70 kB (not measured yet) |
-| Later: one note | 70 kB (not measured yet) |
+| Later: administration | 73 kB (now 69 kB) |
+| Later: boards | 80 kB (was 80 kB with its settings) |
+| Later: one card | 85 kB (now 75 kB) |
+| Later: settings of a board | 40 kB (not measured yet) |
+| Later: the library of notes | 45 kB (now 37 kB) |
+| Later: one note | 50 kB (now 41 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
