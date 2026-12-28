@@ -1,4 +1,4 @@
-use crate::{Kept, Shared, View, worker::Worker};
+use crate::{Kept, Servers, Shared, View, worker::Worker};
 use aulora_api::{Config, Id};
 use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
@@ -82,6 +82,7 @@ pub struct Shell {
     account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
+    servers: Servers,
 }
 
 fn here() -> Option<Route> {
@@ -120,10 +121,16 @@ impl Shell {
             account,
             start: StoredValue::new(start),
             worker: Worker::new(),
+            servers: Servers::new(),
         }
     }
 
     // What features use.
+
+    /// Links to other servers.
+    pub fn servers(&self) -> Servers {
+        self.servers
+    }
 
     /// The connection: streams, commands and signals.
     pub fn live(&self) -> Live {

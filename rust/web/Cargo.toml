@@ -14,6 +14,7 @@ publish = false
 aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
 aulora-client-board = { path = "../crates/client-board" }
+aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }
 aulora-client-settings = { path = "../crates/client-settings" }
@@ -22,6 +23,7 @@ aulora-chat = { path = "../crates/chat" }
 aulora-storage = { path = "../crates/storage", default-features = false }
 aulora-tokens = { path = "../crates/tokens" }
 aulora-web-board = { path = "features/board" }
+aulora-web-calls = { path = "features/calls" }
 aulora-web-bots = { path = "features/bots" }
 aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }

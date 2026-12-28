@@ -31,7 +31,8 @@ test("boards are switched on, and somebody else has them at once", async ({ owne
   await board.click();
   await expect(view(theirs).getByRole("heading", { level: 1 })).toBeVisible();
 
-  // Another owner's window follows, and switching off takes it away again.
+  // Another owner's window follows, and switching off takes it away again. The window that
+  // switched them on hears nothing for three seconds after that, and never of what it did.
   await switchBoards(false);
   await expect(box(page, "Boards")).not.toBeChecked();
   await expect(board).toHaveCount(0);
@@ -42,7 +43,9 @@ test("boards are switched on, and somebody else has them at once", async ({ owne
 test("what the server isn't set up for can't be switched on, and says why", async ({ owner }) => {
   // The stage has no LiveKit, and nobody has registered an app at GitHub or Google.
   const page = await owner.open("/admin/features");
-  const row = (name) => view(page).getByRole("listitem").filter({ has: box(page, name) });
+  // What `has` gets is looked for inside each item, so it can't start at the view.
+  const own = (name) => page.getByRole("checkbox", { name, exact: true });
+  const row = (name) => view(page).getByRole("listitem").filter({ has: own(name) });
   for (const name of ["Scheduled calls", "Guests in calls", "Transcripts"]) {
     await expect(row(name).getByRole("status")).toContainText("has to add LiveKit first");
     await expect(box(page, name)).toBeDisabled();
