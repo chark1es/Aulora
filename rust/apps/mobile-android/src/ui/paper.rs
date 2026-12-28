@@ -288,7 +288,7 @@ impl PaperScreen {
         let old = self.rows.replace(new.clone());
         for (at, view) in self.views.borrow().iter().enumerate() {
             let row = new.get(at);
-            if row == old.get(at) && row.is_some() {
+            if row == old.get(at) {
                 continue;
             }
             show_if(env, view, row.is_some())?;

@@ -11,7 +11,7 @@ use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
-use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
+use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line};
 use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
@@ -24,7 +24,7 @@ pub struct Form {
     status: Global<TextView<'static>>,
     picture: Option<(Key, Global<ImageView<'static>>)>,
     fields: Vec<(Kind, Global<EditText<'static>>)>,
-    buttons: Vec<(Action, Global<Button<'static>>)>,
+    buttons: Buttons,
 }
 
 /// What Android's keyboard should offer, and what a password manager may fill in. The
@@ -110,11 +110,8 @@ impl Form {
         let status = status_line(env, host)?;
         style.pad(env, status.as_ref(), 0, 2)?;
         add(env, &column, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let mut buttons = Vec::new();
-        let built = add_buttons(env, host, &column, &frame.click, &shape.buttons)?;
-        for (button, view) in shape.buttons.iter().zip(&built) {
-            buttons.push((button.action.clone(), env.new_global_ref(view)?));
-        }
+        let buttons = Buttons::new(env, host, number, &column, (FIRST_BUTTON, true))?;
+        buttons.show(env, host, &shape.buttons)?;
         Ok(Self {
             app,
             status: env.new_global_ref(&status)?,
@@ -169,15 +166,14 @@ impl Screen for Form {
     }
 
     fn click(&self, env: &mut Env, _: &Host, id: jint, _: &View) -> Result<()> {
-        let index = usize::try_from(id - FIRST_BUTTON).ok();
-        let Some((action, _)) = index.and_then(|index| self.buttons.get(index)) else {
+        let Some(action) = self.buttons.action(id) else {
             return Ok(());
         };
         let typed = self.typed(env)?;
-        self.app.act(env, action, &typed)
+        self.app.act(env, &action, &typed)
     }
 
-    fn refresh(&self, env: &mut Env, _: &Host) -> Result<()> {
+    fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
         let Some(view) = self.app.view() else {
             return Ok(());
         };
@@ -192,12 +188,7 @@ impl Screen for Form {
             }
         }
         say_status(env, &self.status, status)?;
-        for (action, button) in &self.buttons {
-            // Nobody should have to wait for a way out.
-            let waits = view.busy && *action != Action::Back;
-            let button: &View = button.as_ref();
-            button.set_enabled(env, !waits)?;
-        }
-        Ok(())
+        self.buttons.show(env, host, &view.shape.buttons)?;
+        self.buttons.wait(env, view.busy)
     }
 }

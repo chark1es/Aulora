@@ -7,6 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -17,6 +18,7 @@ use aulora_api::{Id, attachments::Variant, identity::Device};
 use aulora_screens::{
     Client,
     chat::{Board, Hint, Room, Said},
+    paper::{Page, Typing},
     pictures::{Key, Pictures},
     reacting::{Picker, Support, Tone},
     stores::Stores,
@@ -101,6 +103,8 @@ pub struct App {
     cursor: Cell<Option<Cursor>>,
     /// The same for the field of a conversation.
     writing: RefCell<Option<Writing>>,
+    /// And for a field of a text that stays.
+    field: RefCell<Option<(ui::At, usize, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
     /// Tells about the network for as long as the process lives.
@@ -209,6 +213,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         photos: photo_folder(env, context),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
+        field: RefCell::new(None),
         moves: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
@@ -434,11 +439,10 @@ impl App {
                 to => self.moves.borrow_mut().push(to),
             }
         }
-        let same = window.shape.borrow().as_ref() == Some(&view.shape);
-        if same {
+        let old = window.shape.replace(Some(view.shape.clone()));
+        if old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
             window.host.refresh(env)?;
         } else {
-            window.shape.replace(Some(view.shape.clone()));
             ui::show(env, &window.host, self, &view)?;
         }
         let activity = &window.host.activity;
@@ -726,6 +730,70 @@ impl App {
     pub fn take_writing(&self, room: &Room) -> Option<((jint, jint), bool)> {
         let (own, cursor, keyboard) = self.writing.take()?;
         (own == *room).then_some((cursor, keyboard))
+    }
+
+    /// What someone writes on this screen. Nothing if that is gone.
+    pub fn page(&self, env: &mut Env, at: &ui::At) -> Result<Option<Page>> {
+        let now = now(env)?;
+        let client = self.client.borrow();
+        let page = at.as_ref();
+        Ok(page.and_then(|(account, paper)| client.page(*account, paper, now)))
+    }
+
+    /// Its fields were built, and have nothing in them yet.
+    pub fn page_is_new(&self, at: &ui::At) {
+        if let Some((account, paper)) = at {
+            self.client.borrow_mut().page_is_new(*account, paper);
+        }
+    }
+
+    /// The field has this now.
+    pub fn wrote(
+        self: &Rc<Self>,
+        env: &mut Env,
+        at: &ui::At,
+        field: usize,
+        typing: Typing,
+    ) -> Result<()> {
+        match at {
+            Some((account, paper)) => self.run(env, |client, now| {
+                client.wrote((*account, paper, field), typing, now)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Only the caret or the selection moved.
+    pub fn chose(&self, at: &ui::At, field: usize, chosen: Range<usize>) {
+        if let Some((account, paper)) = at {
+            let mut client = self.client.borrow_mut();
+            client.chose((*account, paper, field), chosen);
+        }
+    }
+
+    pub fn take_offer(
+        self: &Rc<Self>,
+        env: &mut Env,
+        at: &ui::At,
+        field: usize,
+        name: &str,
+    ) -> Result<()> {
+        match at {
+            Some((account, paper)) => self.run(env, |client, now| {
+                client.take_offer((*account, paper, field), name, now)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    pub fn leave_field(&self, at: &ui::At, field: usize, keyboard: bool) {
+        self.field.replace(Some((at.clone(), field, keyboard)));
+    }
+
+    /// Where someone was writing on this screen, for an activity that takes over.
+    pub fn take_field(&self, at: &ui::At) -> Option<(usize, bool)> {
+        let (own, field, keyboard) = self.field.take()?;
+        (own == *at).then_some((field, keyboard))
     }
 
     /// What a screen should show now.

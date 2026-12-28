@@ -206,7 +206,8 @@ impl Faces {
         let parts = env.new_cast_local_ref::<ViewGroup>(view)?;
         let behind = color(&face.color).unwrap_or(palette.surface_3);
         let round = if face.is_square {
-            style.px(space(2))
+            // As in 1.x: 30 % of its width.
+            style.px(FACE_SIDE * 0.3)
         } else {
             style.px(FACE_SIDE) / 2
         };
@@ -235,14 +236,19 @@ impl Faces {
         let status = parts.get_child_at(env, STATUS)?;
         show_if(env, &status, face.status.is_some())?;
         if let Some(how) = face.status {
-            let fill = match how {
-                Status::Online => palette.success,
-                Status::Idle => palette.away,
-                Status::Dnd => palette.danger,
-                Status::Offline => palette.control,
+            // A dot, a square, a bar and a ring, for whoever can't tell the colors apart.
+            let whole = style.px(STATUS_SIDE);
+            let (fill, border, height, round) = match how {
+                Status::Online => (palette.success, palette.bg, whole, whole / 2),
+                Status::Idle => (palette.away, palette.bg, whole, style.px(2.)),
+                Status::Dnd => (palette.danger, palette.bg, whole * 2 / 3, whole / 3),
+                Status::Offline => (palette.bg, palette.control, whole, whole / 2),
             };
-            let dot = style.rounded(env, argb(fill), Some((2., palette.bg)))?;
+            let dot = style.rounded(env, argb(fill), Some((2., border)))?;
+            dot.set_corner_radius(env, round as f32)?;
             status.set_background(env, &dot)?;
+            let layout = FrameLayoutParams::new(env, whole, height, GRAVITY_CORNER)?;
+            status.set_layout_params(env, &layout)?;
         }
         Ok(())
     }
