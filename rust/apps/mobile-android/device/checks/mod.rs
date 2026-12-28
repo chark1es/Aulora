@@ -117,6 +117,11 @@ const CALL: &[(&str, Check)] = &[
         call::shares,
     ),
     ("call: one that comes in is answered", call::answers),
+    // Last, because it takes the longest and only measures.
+    (
+        "call: a screen that a browser shares is on the phone",
+        call::colors,
+    ),
 ];
 
 const TRIAL: &[(&str, Check)] = &[

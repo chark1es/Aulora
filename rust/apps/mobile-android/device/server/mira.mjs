@@ -24,6 +24,11 @@ const PAGE = 38446;
 const TONE = 440;
 const RATE = 48_000;
 
+/** What she shares, in four columns beside each other. checks/call.rs has the same colors. */
+const FOUR_COLORS = `<!doctype html><title>Four colors</title>
+<style>body { margin: 0; height: 100vh; display: flex } i { flex: 1 }</style>
+${["000000", "ffffff", "00c800", "808080"].map((color) => `<i style="background: #${color}"></i>`).join("")}`;
+
 const folder = process.argv[2];
 const read = (name) => readFileSync(join(folder, name), "utf8");
 const { channel } = JSON.parse(read("conversation.json"));
@@ -45,8 +50,9 @@ const client = join(dirname(own.resolve("livekit-client")), "livekit-client.esm.
 http
   .createServer((request, reply) => {
     const isClient = request.url === "/livekit-client.mjs";
+    const page = request.url === "/colors" ? FOUR_COLORS : "<!doctype html><title>Mira</title>";
     reply.writeHead(200, { "content-type": isClient ? "text/javascript" : "text/html" });
-    reply.end(isClient ? readFileSync(client) : "<!doctype html><title>Mira</title>");
+    reply.end(isClient ? readFileSync(client) : page);
   })
   .listen(PAGE, "127.0.0.1");
 
@@ -58,14 +64,38 @@ const run = (name, args) => post("/v2/command", { op: randomUUID(), epoch: Date.
 const me = await post("/v2/auth/sign-in", { email: "owner@example.test", password: PASSWORD });
 token = me.token;
 
-const browser = await own("@playwright/test").chromium.launch({
-  channel: "chromium",
-  args: ["--autoplay-policy=no-user-gesture-required"],
-});
-const page = await browser.newPage({ ignoreHTTPSErrors: true });
-page.on("console", (line) => console.log(`page: ${line.text()}`));
-page.on("pageerror", (error) => console.log(`page: ${error}`));
-await page.goto(`http://localhost:${PAGE}/`);
+/** Chromium takes these without asking anybody. It needs a screen for it, which is xvfb's. */
+const PICKS = {
+  tab: "--auto-select-tab-capture-source-by-title=Four colors",
+  screen: "--auto-select-desktop-capture-source=Entire screen",
+};
+
+/** A browser with her page in it. One that can share something picks only that. */
+async function opens(shares) {
+  const args = ["--autoplay-policy=no-user-gesture-required"];
+  if (shares) args.push(PICKS[shares], "--window-position=0,0", "--window-size=1280,720");
+  const { chromium } = own("@playwright/test");
+  const browser = await chromium.launch({ channel: "chromium", headless: !shares, args });
+  const whole = shares ? { viewport: null } : {};
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, ...whole });
+  const page = await context.newPage();
+  page.on("console", (line) => console.log(`page: ${line.text()}`));
+  page.on("pageerror", (error) => console.log(`page: ${error}`));
+  await page.goto(`http://localhost:${PAGE}/`);
+  return page;
+}
+const usual = await opens();
+let page = usual;
+
+/** Goes on in another browser, outside of any call. */
+async function moves(shares) {
+  await does.leave();
+  const old = page;
+  page = usual;
+  if (old !== usual) await old.context().browser().close();
+  if (shares) page = await opens(shares);
+  return {};
+}
 
 /** In the page. */
 async function comes({ url, token, tone }) {
@@ -188,6 +218,30 @@ async function shows(isPainted) {
   };
 }
 
+/** In the page: shares what the browser picks, and says how it writes that down. */
+async function presents() {
+  const { Track } = await import("/livekit-client.mjs");
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  const [track] = stream.getVideoTracks();
+  const source = Track.Source.ScreenShare;
+  await window.seat.room.localParticipant.publishTrack(track, { source });
+  let { width, height, displaySurface: surface } = track.getSettings();
+  // It only explains the colors, so nothing fails without it.
+  const own = track.clone();
+  const looks = async () => {
+    const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
+    const { value: frame } = await reader.read();
+    const { format, colorSpace } = frame;
+    [width, height] = [frame.displayWidth, frame.displayHeight];
+    frame.close();
+    return `${format} ${JSON.stringify(colorSpace)}`;
+  };
+  const late = new Promise((done) => setTimeout(done, 5000, "nothing within 5 s"));
+  const written = await Promise.race([looks().catch(String), late]);
+  own.stop();
+  return { width, height, surface, written };
+}
+
 /** How much of what the emulator's speaker plays is her tone, in thousandths, over a second. */
 async function speaker() {
   const recorder = spawn("parec", [
@@ -261,6 +315,21 @@ const does = {
     await page.evaluate(() => window.seat.hides());
     return {};
   },
+  /** She takes a browser that can share a tab or the whole screen, or her usual one. */
+  tab: () => moves("tab"),
+  desktop: () => moves("screen"),
+  usual: () => moves(),
+  /** Shares the page with the four colors. */
+  async share() {
+    const colors = await page.context().newPage();
+    await colors.goto(`http://localhost:${PAGE}/colors`);
+    // Whoever asks has to be in front, and then what is shared.
+    await page.bringToFront();
+    const shared = await page.evaluate(presents);
+    await colors.bringToFront();
+    await run("calls.set_media", { ...seat, sharing: true });
+    return shared;
+  },
   async leave() {
     if (!seat) return {};
     const old = seat;
@@ -276,7 +345,7 @@ const does = {
   /** Ends the conversation's call for everyone. Nothing says whether there is one, so she
    * goes in, or starts it, which rings on the phone for a moment. */
   async end() {
-    await does.leave();
+    await does.usual();
     const entry = await start();
     if (entry.type !== "joined") throw new Error(`she can't come in: ${entry.type}`);
     await run("calls.end", { call: entry.call.id });

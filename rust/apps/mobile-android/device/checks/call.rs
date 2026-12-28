@@ -298,6 +298,80 @@ pub fn sees(phone: &Phone) -> Outcome {
     leaves(phone)
 }
 
+/// What is shared, from left to right. `mira.mjs` has the same.
+const COLORS: [u32; 4] = [0x00_0000, 0xff_ffff, HER_GREEN, 0x80_8080];
+const HER_SCREEN: &str = "Mira Solen’s screen";
+
+/// The four colors on the phone, once they stand still. `size` is that of the shared picture,
+/// which is there in full, in the middle of its place.
+fn four_colors(phone: &Phone, size: (f64, f64)) -> Outcome<Vec<u32>> {
+    let mut last = Vec::new();
+    let seen = phone.until("four colors that stand still", 60, || {
+        // An encoder makes a picture better for a while after it has come.
+        sleep(Duration::from_secs(1));
+        let mut nodes = phone.app()?.into_iter();
+        let Some(place) = nodes.find(|node| node.label() == HER_SCREEN) else {
+            return Ok(None);
+        };
+        let (x, y) = place.bounds.center();
+        let (width, height) = (place.bounds.width(), place.bounds.height());
+        let scale = (f64::from(width) / size.0).min(f64::from(height) / size.1);
+        // The middle of each column, and a bit below that of the picture: above it are the
+        // browser's own bars.
+        let down = y + (size.1 * scale * 0.1) as i32;
+        let across = |at: i32| x + (size.0 * scale * f64::from(2 * at - 3) / 8.) as i32;
+        let now: Vec<u32> = (0..4)
+            .map(|at| phone.pixel(across(at), down))
+            .collect::<Outcome<_>>()?;
+        let green = |color: u32| color.to_be_bytes()[2];
+        let is_still = now == last && green(now[0]) < 100 && green(now[1]) > 150;
+        last.clone_from(&now);
+        Ok(is_still.then_some(now))
+    });
+    seen.map_err(|error| format!("the last ones were {last:06x?}: {error}"))
+}
+
+/// What becomes of the colors of a screen that somebody shares from a browser. This only
+/// measures: BACKLOG.md, “Colors of a call that aren't BT.601”, says what depends on it.
+pub fn colors(phone: &Phone) -> Outcome {
+    begins(phone)?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    phone.find("Leave call")?;
+    for (wish, name) in [("tab", "tab"), ("desktop", "whole screen")] {
+        mira(wish)?;
+        mira("enter")?;
+        sees_her(phone, HER)?;
+        let shared = mira("share")?;
+        let side = |name: &str| shared[name].as_f64().filter(|side| *side > 0.);
+        let size = side("width").zip(side("height"));
+        let size = size.ok_or_else(|| format!("nobody knows how large it is: {shared}"))?;
+        let seen = four_colors(phone, size)?;
+        phone.picture(&format!("shared-{wish}"))?;
+        let each = COLORS.iter().zip(&seen).map(|(sent, seen)| {
+            let parts = sent.to_be_bytes().into_iter().zip(seen.to_be_bytes());
+            let off = parts.map(|(sent, seen)| sent.abs_diff(seen)).max();
+            format!("{sent:06x} is {seen:06x}, {} off", off.unwrap_or(0))
+        });
+        phone.note(&format!(
+            "a {name} that a browser shares, as {}: {}. It writes it as {}",
+            shared["surface"],
+            each.collect::<Vec<_>>().join("; "),
+            shared["written"]
+        ))?;
+        mira("leave")?;
+        phone.until("end of her screen", 20, || {
+            Ok((!phone.shows(HER_SCREEN)?).then_some(()))
+        })?;
+    }
+    mira("usual")?;
+    mira("enter")?;
+    sees_her(phone, HER)?;
+    leaves(phone)
+}
+
 /// Pictures of the phone's camera come, and they are higher than wide or the other way round.
 fn films(now: &Value, is_high: bool) -> bool {
     let side = |name: &str| now[name].as_i64().unwrap_or(0);

@@ -444,6 +444,8 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
   itself says that nothing is recorded before or afterwards.
 - A call that comes in is answered on its card.
+- A tab and a whole screen that somebody shares from a browser are on the phone, in full. The report says how far
+  black, white, a green and a gray are from what they were there.
 
 Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
 can really be heard is only noted: the emulator's microphone has never heard anything, so that needs two phones.
