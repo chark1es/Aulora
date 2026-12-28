@@ -1,6 +1,9 @@
 //! Stable view IDs are independent of document IDs. Two views of the same
 //! document have distinct TabIds and can live in different leaves.
+pub mod commands;
+mod route;
 mod snapshot;
+pub use route::{Invalid, Link, Restore, Route, SCHEME, valid_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LeafId(pub u64);

@@ -1,0 +1,8 @@
+[package]
+name = "aulora-web-theme"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-tokens.workspace = true

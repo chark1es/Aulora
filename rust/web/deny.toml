@@ -1,0 +1,13 @@
+# The policy of ../deny.toml, plus one exception.
+[licenses]
+allow = [
+    "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC",
+    "MIT", "MPL-2.0", "NCSA", "Unicode-3.0", "Zlib",
+]
+confidence-threshold = 0.93
+# Boost 1.0 is permissive. Leptos's macros use this crate at build time, so
+# none of it reaches the browser.
+exceptions = [{ crate = "xxhash-rust", allow = ["BSL-1.0"] }]
+
+[licenses.private]
+ignore = true

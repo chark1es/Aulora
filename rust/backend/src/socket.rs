@@ -217,6 +217,7 @@ impl Peer {
                 Ok(())
             }
             Client::Signal { stream, kind, data } => self.signal(stream, kind, data).await,
+            Client::Ping => self.send(&Server::Pong).await,
         }
     }
 

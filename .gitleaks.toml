@@ -114,3 +114,11 @@ condition = "AND"
 paths = ['rust/deploy/test/backup\.sh$']
 regexTarget = "line"
 regexes = ['--user "aulora:\$\(setting S3_SECRET_KEY\)" "\$@"$']
+
+[[allowlists]]
+description = "Made-up key in the first version of a redaction test, not an authentication secret"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['rust/crates/ui-gpui/src/diagnostics/redact\.rs$']
+regexTarget = "line"
+regexes = ['"key sk_live_51H8xYzAbCdEfGh gone"']

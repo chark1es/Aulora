@@ -66,7 +66,7 @@ fn title_bar_search_opens_old_messages_and_preserves_a_draft() {
         let composer = s.editor(DESIGN);
         assert_eq!(composer.read(cx).content.as_ref(), "draft");
         assert!(composer.focus_handle(cx).is_focused(w));
-        assert!(!s.snapshot().unwrap().contains("packing"));
+        assert!(!s.snapshot(cx).unwrap().contains("packing"));
     });
 }
 
