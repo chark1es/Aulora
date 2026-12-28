@@ -230,7 +230,7 @@ pub fn summary(detail: &TranscriptDetail, pending_ms: i64) -> Offer {
     let has_one = detail.summary.is_some();
     let set_up = detail.summaries_go_to.is_some();
     let over = detail.transcript.status == TranscriptStatus::Ended;
-    let button = |name| Some(name).filter(|_| over && set_up);
+    let button = |name| (over && set_up).then_some(name);
     let (text, button) = match detail.transcript.summary {
         SummaryStatus::Pending if pending_ms >= LOST_MS => (
             Some("The summary takes longer than it should."),
