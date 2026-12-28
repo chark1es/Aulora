@@ -24,6 +24,7 @@ pub mod panes;
 pub mod paper;
 pub mod people;
 pub mod pictures;
+mod pins;
 #[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 pub mod reacting;
@@ -35,6 +36,7 @@ pub mod setting;
 mod sharing;
 pub mod stores;
 pub mod text;
+mod threads;
 mod tuning;
 pub mod view;
 
@@ -107,6 +109,10 @@ enum Pane {
     Rescued,
     /// The search for messages.
     Search,
+    /// The pinned messages of a channel.
+    Pins(Room),
+    /// The threads that someone follows.
+    Threads,
     /// The call that someone is in, by its account.
     Call(u64),
     /// What someone chose for calls on this phone.
@@ -128,7 +134,7 @@ impl Pane {
     /// don't remember, and what lies on such a pane goes with it.
     fn lasts(&self) -> bool {
         match self {
-            Self::Account | Self::Room(_) | Self::Tuning => true,
+            Self::Account | Self::Room(_) | Self::Threads | Self::Tuning => true,
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
@@ -139,6 +145,7 @@ impl Pane {
             | Self::File(..)
             | Self::Rescued
             | Self::Search
+            | Self::Pins(_)
             | Self::Licences
             | Self::Licence(_)
             | Self::Ask(_)
@@ -740,8 +747,29 @@ impl Client {
                 return vec![];
             }
             Action::MoreResults(number) => return self.more_results(*number, now),
+            Action::OpenPins(account, channel) => return self.open_pins(*account, channel, now),
+            Action::MorePins(account, channel) => {
+                let room = Room {
+                    account: *account,
+                    channel: channel.clone(),
+                    thread: None,
+                };
+                return self.ask_pins(&room, true, now);
+            }
+            Action::OpenThreads(account) => return self.open_threads(*account),
+            Action::MoreThreads(account) => {
+                let threads = &mut self.sections.threads;
+                return threads.ask(&mut self.accounts, *account, true);
+            }
+            Action::OpenThread(account, channel, root) => {
+                self.open_thread(*account, channel, root);
+                return vec![];
+            }
             Action::OpenMessage(account, channel, message) => {
                 self.notice = None;
+                // Whoever comes from the pinned messages is back in the conversation then.
+                self.panes
+                    .cut_in(account, |pane| matches!(pane, Pane::Pins(_)));
                 let room = Room {
                     account: *account,
                     channel: channel.clone(),
@@ -949,12 +977,20 @@ impl Client {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
+            Pane::Pins(room) => return self.pins_view(room, notice),
+            Pane::Threads => return self.threads_view(account, notice),
             _ => {}
         }
         let account = self.accounts.account(account)?;
         Some(match pane {
             // Their screens are above.
-            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) | Pane::Tuning => {
+            Pane::Account
+            | Pane::Own(_)
+            | Pane::People(_)
+            | Pane::Channels(_)
+            | Pane::Tuning
+            | Pane::Pins(_)
+            | Pane::Threads => {
                 return None;
             }
             Pane::Room(room) => {

@@ -25,6 +25,7 @@ use crate::{
     Client, Numbers, channels,
     paper::Paper,
     rows::List,
+    threads,
     view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, View},
 };
 
@@ -556,7 +557,8 @@ impl Client {
             row.more = Some(channels::menu_of(number, &channel));
             dress(account, &desk.people, &channel, now, row);
         }
-        let mut own = rows(account, &mut self.numbers);
+        let mut own = threads::rows(account, &mut self.numbers);
+        own.extend(rows(account, &mut self.numbers));
         own.extend(channels::rows(account, &mut self.numbers, settings, now));
         // Below the sections, and above the channels.
         let first = view.rows.iter().position(|row| row.is_heading);
@@ -712,6 +714,13 @@ impl Client {
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));
+                    }
+                    crate::Pane::Pins(room) => {
+                        wanted.people.extend(beside::pinners(&self.rooms, room));
+                    }
+                    crate::Pane::Threads => {
+                        let authors = self.sections.threads.authors(account);
+                        wanted.people.extend(authors.cloned());
                     }
                     _ => {}
                 }

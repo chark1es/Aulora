@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Client, Pane,
     calling::Cue,
+    channels,
     files::{self, File, Going},
     naming::Offer,
     people::Ink,
@@ -28,7 +29,7 @@ use crate::{
     view::{Action, Button, Face, Row, Shape, View},
 };
 
-const GONE: &str = "You can’t see this conversation any more.";
+pub(crate) const GONE: &str = "You can’t see this conversation any more.";
 const DELETED: &str = "Message deleted";
 const NO_CHANCE: &str = "This phone can’t make a new message right now. Try again.";
 /// How many emojis the menu of a message offers, so that a thumb can reach the rest.
@@ -331,7 +332,7 @@ impl Said {
     }
 }
 
-fn many(count: u32, one: &str, more: &str) -> String {
+pub(crate) fn many(count: u32, one: &str, more: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -556,7 +557,16 @@ impl Client {
     }
 
     fn wanted(&self) -> Vec<Room> {
-        self.panes.all().filter_map(Pane::room).cloned().collect()
+        let mut all: Vec<Room> = self.panes.all().filter_map(Pane::room).cloned().collect();
+        // The list of pinned messages needs its conversation, and nobody reads that there.
+        for pane in self.panes.all() {
+            if let Pane::Pins(room) = pane
+                && !all.contains(room)
+            {
+                all.push(room.clone());
+            }
+        }
+        all
     }
 
     /// Opens the conversations of whatever is open now, and closes the others. Then passes
@@ -570,6 +580,7 @@ impl Client {
             out.extend(self.follow_panes(now));
         }
         out.extend(self.follow_settings(now));
+        out.extend(self.follow_threads());
         out.extend(self.follow_people(now));
         self.follow_making(now);
         out.extend(self.name_readers());
@@ -1424,7 +1435,9 @@ impl Client {
                 fields: vec![],
                 buttons: if room.thread.is_none() {
                     let call = self.call_button(room.account, &room.channel);
-                    call.into_iter().collect()
+                    let more = channels::menu_of(room.account, &room.channel);
+                    let more = channel.map(|_| Button::other(more, "More"));
+                    call.into_iter().chain(more).collect()
                 } else {
                     vec![]
                 },

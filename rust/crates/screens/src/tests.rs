@@ -36,10 +36,7 @@ fn chance() -> Chance {
         bytes[0] = COUNT.replace(COUNT.get().wrapping_add(1));
         Some(bytes)
     }
-    Chance {
-        unit: || 1.,
-        bytes,
-    }
+    Chance { unit: || 1., bytes }
 }
 
 fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {
@@ -171,10 +168,12 @@ fn rows(client: &mut Client) -> Vec<Row> {
         let leads = matches!(
             &row.tap,
             Some((
-                Action::People(
-                    _,
-                    people::Act::Open(people::Pane::Members | people::Pane::New)
-                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                Action::OpenThreads(_)
+                    | Action::People(
+                        _,
+                        people::Act::Open(people::Pane::Members | people::Pane::New)
+                    )
+                    | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
                 _
             ))
         );
