@@ -615,6 +615,8 @@ pub fn format_name(format: Format) -> &'static str {
         Format::Gif => "GIF",
         Format::Webp => "WebP",
         Format::Text => "text",
+        // Google writes none of these, but a newer server can know more.
+        Format::Film | Format::Sound | Format::Other => "a file",
     }
 }
 

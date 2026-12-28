@@ -13,7 +13,7 @@ mod saving;
 mod search;
 mod sheet;
 
-use aulora_api::files::{File, Format};
+use aulora_api::files::File;
 use aulora_client_files::rights::{Allowed, Rights};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_workspace::for_members;
@@ -98,21 +98,4 @@ fn may(shell: Shell, file: &File, ask: impl FnOnce(Rights<'_>) -> Allowed) -> bo
         user.as_ref()
             .is_some_and(|user| ask(Rights { file, user }).is_ok())
     })
-}
-
-/// What a file is, by the ending of its name. The server looks into it and
-/// refuses what isn't that. Anything it can't name is taken for text.
-fn format(name: &str) -> Format {
-    let ending = name.rsplit_once('.').map(|it| it.1.to_ascii_lowercase());
-    match ending.as_deref() {
-        Some("docx") => Format::Docx,
-        Some("xlsx") => Format::Xlsx,
-        Some("pptx") => Format::Pptx,
-        Some("pdf") => Format::Pdf,
-        Some("png") => Format::Png,
-        Some("jpg" | "jpeg") => Format::Jpeg,
-        Some("gif") => Format::Gif,
-        Some("webp") => Format::Webp,
-        _ => Format::Text,
-    }
 }

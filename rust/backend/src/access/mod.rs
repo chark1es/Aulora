@@ -33,6 +33,7 @@ pub(crate) use account::{
 };
 #[allow(unused_imports)]
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
+pub(crate) use channels::join_to_hear;
 #[allow(unused_imports)]
 pub(crate) use codes::CodeKey;
 pub(crate) use directs::{bot_leaves, bot_left};
@@ -140,6 +141,7 @@ pub fn module() -> Module {
         .query::<api::Directs>()
         .query::<api::GetOverrides>()
         .query::<api::ChannelMembers>()
+        .query::<api::Staying>()
         .query::<api::Readers>()
         .query::<api::Members>()
         .query::<api::MembersById>()

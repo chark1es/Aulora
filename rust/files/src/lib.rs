@@ -6,6 +6,7 @@ mod auth;
 mod collect;
 mod commit;
 mod crypto;
+mod detect;
 mod digest;
 mod error;
 mod format;
@@ -31,6 +32,7 @@ mod upload;
 pub use auth::{Actor, Holder};
 pub use collect::{Collected, Swept};
 pub use crypto::{Binding, KeyProvider, open, seal};
+pub use detect::detect;
 pub use digest::Digests;
 pub use error::Error;
 pub use format::Format;
@@ -43,7 +45,7 @@ pub use retention::{Expired, Hold, hold_in, lock_file, release_in};
 pub use s3::S3;
 pub use stage::{
     Capture, Choice, Command, Create, Fork, Import, Member, Resolve, Save, Side, Staged,
-    fitting_name,
+    fitting_name, settled,
 };
 #[cfg(feature = "standalone")]
 pub use standalone::{Standalone, migrate, revoke_grant};
@@ -75,6 +77,9 @@ pub trait Attach: Send + Sync {
 /// The log's tables. A host that has migrations of its own applies this, and adds
 /// what says who may use a file.
 pub const SCHEMA: &str = include_str!("../migrations/0001_files.sql");
+
+/// What films, sounds and other files need, on top of [`SCHEMA`].
+pub const ANY_FILE: &str = include_str!("../migrations/0002_any_file.sql");
 
 pub struct Files<S> {
     pool: PgPool,

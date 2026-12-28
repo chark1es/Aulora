@@ -19,6 +19,7 @@ Who may do what in the workspace. The rules are those of 1.x
 | `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
 | `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
 | `enter(db, user, scope, now)`, or `look` in a query | What needs no permission, only that they see the place. `participates` also refuses a timeout. |
+| `join_to_hear(ctx, user, channel)` | Someone wants to hear everything of a channel, so they join it. |
 | `browse(view)` | A list that every member may read. |
 | `change(db)` | A command that changes policy. Call it first, then `allowed`. |
 | `settings(db)` | The workspace's switches and limits. |
@@ -55,6 +56,11 @@ passed on as stored, so send only IDs.
   While one waits for a slow command, new commands queue behind it for at most 250 ms at a time,
   and then pass. Never make a network call in a transaction that has called `require` or `change`.
 - **Owners in private channels.** As in 1.x, nobody reads a private channel without being in it.
+- **Nobody falls out of a channel that becomes private or public.** One that becomes private keeps whoever has joined
+  it or sits in its call, and `access.staying` names them before. Only those who see the channel at that moment stay:
+  somebody who was blocked after joining would come back in otherwise, because being in a private channel is enough.
+  Following a thread isn't being in the channel. Whoever follows one loses sight of it, and finds it again if the channel
+  is public later. In a public channel roles decide again, so a role that may not see it takes its people out.
 - **Cleanup after an import.** `audit_days` starts as `None`, and then nothing is deleted. The import
   or an owner sets it.
 - **The last owner.** Deleting an account and ending its membership share one transaction. The

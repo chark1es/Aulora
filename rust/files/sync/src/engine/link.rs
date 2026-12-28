@@ -49,8 +49,9 @@ pub(crate) struct NewLink<'a> {
     pub id: &'a str,
     pub pick: &'a Pick,
     pub drive_id: Option<&'a str>,
-    /// For a conflicted copy: the link of its original.
-    pub copy_of: Option<&'a str>,
+    /// For a conflicted copy: the link of its original, and the audience that somebody has agreed
+    /// to for that one. The copy never gets another, whoever may read the file by now.
+    pub copy_of: Option<(&'a str, &'a str)>,
     pub owner: &'a str,
     pub original: &'a Original,
     pub content: Content,
@@ -69,10 +70,13 @@ impl NewLink<'_> {
             return Err(Error::Invalid("the grant was disconnected"));
         }
         // The bytes took a while, and by now somebody else may manage the workspace.
-        if self.copy_of.is_none() && !self.host.agrees(db, &self.pick.file, self.owner).await? {
-            return Err(aulora_files::Error::Denied.into());
-        }
-        let audience = self.host.audience(db, &self.pick.file).await?;
+        let audience = match self.copy_of {
+            Some((_, agreed)) => agreed.to_owned(),
+            None if self.host.agrees(db, &self.pick.file, self.owner).await? => {
+                self.host.audience(db, &self.pick.file).await?
+            }
+            None => return Err(aulora_files::Error::Denied.into()),
+        };
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
              audience,pair_revision,pair_drive_revision,pair_md5,pair_size,pair_sha,pulled_at,
@@ -92,7 +96,7 @@ impl NewLink<'_> {
         .bind(&self.content.sha)
         .bind(self.at)
         .bind(self.original.head.version)
-        .bind(self.copy_of)
+        .bind(self.copy_of.map(|(original, _)| original))
         .bind(self.owner)
         .execute(&mut *db)
         .await?;

@@ -1,10 +1,10 @@
-//! Before others can read a picture that is here already: whether somebody has to be asked, and
+//! Before others can read a file that is here already: whether somebody has to be asked, and
 //! what. The server looks at the file, see [`GetTells`](aulora_api::files::GetTells).
 use aulora_api::files::{File, FilePlace, Finding, Format, Person, Told};
 use aulora_client_clean::{Doing, Kind, Question, Tells, question};
 
 const LEAVE: &str = "Don’t share it";
-const UNSURE_BEFORE: &str = "Nobody can say for certain whether an older version of this picture tells where it was \
+const UNSURE_BEFORE: &str = "Nobody can say for certain whether an older version of this file tells where it was \
                              taken. If you share it as it is, others can read its older versions too. A copy becomes \
                              a second file, and yours stays as it is.";
 
@@ -26,10 +26,12 @@ pub struct Ask {
     pub answers: [(Take, &'static str); 2],
 }
 
-/// Whether the server says anything about files of this kind. It looks only at pictures.
+/// Whether the server says anything about files of this kind. A photo from a phone can be one that
+/// nothing here shows, such as a HEIC, so it looks at every other file too.
 pub fn is_looked_at(format: Format) -> bool {
     match format {
         Format::Png | Format::Jpeg | Format::Gif | Format::Webp => true,
+        Format::Film | Format::Sound | Format::Other => true,
         Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf | Format::Text => false,
     }
 }
@@ -44,9 +46,9 @@ pub fn opens(file: &File, place: &FilePlace, people: &[Person]) -> bool {
     moves || !people.iter().all(has_it)
 }
 
-/// What to ask before the file goes to others as it is. `None` if there is nothing to ask.
+/// What to ask before a file of this kind goes to others as it is. `None` if there is nothing to ask.
 /// [`Take::Clean`] is [`CopyClean`](aulora_api::files::CopyClean): the file itself stays.
-pub fn ask(told: &Told) -> Option<Ask> {
+pub fn ask(told: &Told, format: Format) -> Option<Ask> {
     let (now, before) = (told.current, told.older);
     let as_it_is = Doing::Share.as_it_is();
     if now.unsure {
@@ -62,8 +64,13 @@ pub fn ask(told: &Told) -> Option<Ask> {
             place: finding.place,
             camera: finding.camera,
         };
-        // Its own kind makes no difference: all of them are pictures.
-        question(&[(Kind::Jpeg, tells)], doing)
+        let kind = match format {
+            Format::Film => Kind::Film,
+            Format::Sound => Kind::Sound,
+            // Which kind of picture makes no difference.
+            _ => Kind::Jpeg,
+        };
+        question(&[(kind, tells)], doing)
     };
     let asked = if now.is_empty() {
         about(before, Doing::ShareOlder)
@@ -118,7 +125,27 @@ mod tests {
             current,
             older,
         };
-        ask(&told).map(|ask| (ask.text, ask.answers.map(|(take, _)| take)))
+        ask(&told, Format::Jpeg).map(|ask| (ask.text, ask.answers.map(|(take, _)| take)))
+    }
+
+    #[test]
+    fn the_question_names_what_it_is_about() {
+        let told = Told {
+            revision: 1,
+            current: PLACE,
+            older: NOTHING,
+        };
+        for (format, beginning) in [
+            (Format::Film, "This film says where it was taken."),
+            (Format::Sound, "This recording says where it was made."),
+            // Only a photo that nothing here shows says so.
+            (Format::Other, "This picture says where it was taken."),
+        ] {
+            assert!(is_looked_at(format));
+            let text = ask(&told, format).unwrap().text;
+            assert!(text.starts_with(beginning), "{text}");
+        }
+        assert!(!is_looked_at(Format::Docx) && !is_looked_at(Format::Text));
     }
 
     #[test]

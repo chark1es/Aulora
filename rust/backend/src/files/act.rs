@@ -22,7 +22,7 @@ use aulora_api::{
     documents::TextKind,
     files::{self as api, Action, Decision, Edited, Once, Saved, Side, Viewed},
 };
-use aulora_files::{Actor, Choice, Fork, Receipt};
+use aulora_files::{Actor, Choice, Fork, Receipt, detect, settled};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State as Shared},
@@ -127,12 +127,15 @@ impl Act for api::Create {
         let actor = author(state, caller, &self.once)?;
         let _room = state.files().room(&caller.user).await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
+        let format = settled(to_format(self.format), &bytes)
+            .await
+            .map_err(from_log)?;
         let command = aulora_files::Create {
             file: self.file.to_string(),
             save: self.once.save.to_string(),
             epoch: self.once.epoch,
             name: self.name.trim().to_owned(),
-            format: to_format(self.format),
+            format,
             access: access(&caller.user, &self.place, &self.people),
         };
         let done = log(state).await?.create(&actor, command, &bytes).await;
@@ -627,9 +630,11 @@ async fn download(
             .await?;
     let name = super::host::open_name(&state, file, &name);
     let format = to_format(format_of(&format)?);
+    // Never what somebody says that a film is. Anything else has just the one.
+    let found = detect(bytes.start()).filter(|_| format.is_media());
     let sending = serve::Sending {
         name: name.as_deref(),
-        mime: format.mime(),
+        mime: found.unwrap_or(format.mime()),
         size,
         range: range.clone(),
         inline: true,

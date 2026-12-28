@@ -1,4 +1,4 @@
-//! Pictures say where they were taken. Drive keeps them as they are, so before others can read
+//! Pictures and films say where they were taken. Drive keeps them as they are, so before others can read
 //! one, the person is asked, but only if it really says something. This is for files that somebody
 //! adds. For those that are here already, see `passing`.
 
@@ -13,7 +13,7 @@ pub use aulora_client_files::sharing::{Ask, Take};
 /// What looking at one file came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
-    /// It says nothing, or it is no picture.
+    /// It says nothing, or it is no picture, film or sound.
     Nothing,
     Tells(Kind, Tells),
     /// Nobody can say what is in it, so it can't be taken out either.

@@ -76,6 +76,9 @@ pub struct Limits {
     pub idle: Duration,
     /// Time for one message to reach a slow reader.
     pub send: Duration,
+    /// How long a socket stays at all. Its client knows by then that there is a new app, and
+    /// somebody else may wait for the place. 1.x connects again by itself.
+    pub whole: Duration,
 }
 
 impl Default for Limits {
@@ -88,6 +91,7 @@ impl Default for Limits {
             ping: Duration::from_secs(15),
             idle: Duration::from_secs(60),
             send: Duration::from_secs(10),
+            whole: Duration::from_secs(5 * 60),
         }
     }
 }

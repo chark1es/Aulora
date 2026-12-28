@@ -265,6 +265,7 @@ async fn gaps_are_true(world: &World) -> Check {
             }
             ("G4", "download denied or failed") => is("not served"),
             ("G5", "pin-headroom") => pins >= 180,
+            ("G5", "pin-reserve") => pins >= 120,
             ("G5", "pin-limit") => pins >= 200 && is("not pinned"),
             ("G6", "byte verification failed") => is("served wrong"),
             ("G7", "missing boundary") => {

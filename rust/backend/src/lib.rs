@@ -491,7 +491,7 @@ async fn build(
         providers: identity::Cache::default(),
         files: files::Cache::default(),
         attachments: attachments::Cache::default(),
-        bodies: seats::Seats::new(http::BODIES, http::BODIES_EACH),
+        bodies: seats::Seats::new(http::BODIES, http::BODIES_EACH).with_visitors(http::BODIES),
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
         room: notifications::Room::default(),

@@ -209,33 +209,49 @@ bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in th
 - **What that doesn't take over:** formats other than that of a number, and whole paragraphs, rows, slides and tabs
   that were added, moved or deleted. It says what was done, and somebody does it again.
 
+## Larger files in Drive
+
+A file has at most 100 MB (`MAX_FILE` in `backend/src/files/mod.rs`), which is short for a phone's film. Uploads come in
+parts of 4 MiB and downloads go out in parts of 1 MiB, and stored files are sealed in segments of 1 MiB already. What
+holds the limit is everything between an upload and a version, which has the whole file in memory, up to three times:
+
+1. **Saving** (`attachments::take`, then `stage`, `seal` and `upload` in `files/src`). The parts of the upload would have to be
+   opened, digested and sealed one after another. The digest is an HMAC over all bytes and has to be known before the first
+   segment is sealed, because each is bound to it, so that means reading the upload twice.
+2. **Storing** (`Storage::put`). One request carries all of it. Larger ones need an upload in parts to the bucket, with
+   `If-None-Match` at its end, and somebody who takes away what was begun and never finished.
+3. **Checking it afterwards** (`load`). It is read back whole. Segment by segment does as well, and so does a restore.
+4. **The type check and the place question** (`Format::check`, `tells.rs`). Films, sounds and `other` need only a few bytes.
+   Office files, PDFs and pictures should keep today's limit, since the engines need all of it.
+5. **Copies**: restoring an older version, a copy without the place, and a file from Google Drive. The first two could share
+   the stored object or go through in parts. Google's comes in one answer of at most that size.
+6. **The time.** A save is one request, and sealing 2 GB twice takes longer than one may. It needs a job, or an answer
+   that the client asks for again.
+7. **Seats and quota.** Four changes at once hold 100 MB each. In parts, a place would cost a few MB.
+
+Then `MAX_FILE` can be 2 GB for what nothing opens, and an operator's lower upload limit counts as today.
+
 ## Drive sync (M0d slices 3a, 3b and 4)
 
-The [sync engine](files/sync/README.md) has run only against its fake, and the
-[Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What
-Google itself [still has to show](files/sync/google/README.md#owed-live) needs the
-owner's accounts.
+**Only a test with real accounts closes these.** The [sync engine](files/sync/README.md) has run only against its
+fake, and the [Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What Google itself
+[still has to show](files/sync/google/README.md#owed-live) needs the owner's accounts.
 
-- **Pins on busy files, for the owner.** A busy synthetic file costs
-  [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
-  p95, so its 180 slots last 16 to 30 such days. Only 2% of them went to a version
-  that Aulora had displaced. The rest were quick saves in Drive that the next one
-  there replaced. Choose between keeping every one of them, letting a
-  `modifiedTime` well outside each push excuse a pin (the council ruled times out as
-  proof on 21 December), and a lower cap for each day.
-- Two links to one Drive file count pins apart, so both can take the 180th.
-- A head that every read hides can be pinned and captured, then imported again.
-  Its bytes are then in the log twice, on a branch nobody needs.
-- The adapter does not combine redundant reads, and holds a chunk in memory twice.
-- Linking an existing Aulora file and approval of a workspace link by a manager are not
-  built.
-- An ended link never releases the versions that it held for a push, a conflict or an
-  inspection, so retention keeps them.
-- The simulations drive no supplied bytes and no disconnect. Those have only their
-  named cases.
-- Each proof reads a link's whole observation ledger. An observation also makes a
-  log commit that began before it start again, which has not been measured on a
-  busy file.
+**Pins on busy files.** By the measured 6 to 11 a day, a busy file uses up 120 of its places in 11 to 20 such days, and
+[keeps the last 60](files/sync/README.md#what-a-busy-file-costs-in-pins) for what Aulora itself displaces. The next long
+run of `ordinary.rs` has to say how long those last.
+
+**Left as they are.** None of these loses a version or shows one to somebody who may not read it:
+
+- A head that every read hides can be pinned and captured, then imported again. Its bytes are then in the log twice, on a
+  branch nobody needs.
+- The adapter does not combine redundant reads, and holds a chunk in memory twice. That costs requests and memory.
+- The simulations drive no supplied bytes and no disconnect. Those have only their named cases.
+- Each proof reads a link's whole observation ledger, which only grows. An observation also makes a log commit that began
+  before it start again. Neither has been measured on a file that is busy for months.
+
+**Later, not for 2.0:** putting a file that began in Aulora into Google Drive and keeping it linked. Today a link begins
+with a file that is picked there.
 
 ## Checkpoint B harness problems
 
@@ -355,9 +371,10 @@ these are called, and this is best done together with it.
 
 ## Many devices at once (M5 benchmark)
 
-A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and
-[all goals are met](evidence/m5/devices.md). Still to be measured: how long it takes until all devices have opened what
-they follow after an update of the server. Put the label `rust-devices` on a pull request, and record the numbers there.
+A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and after an update of the server they
+have opened everything again after 3.4 seconds. [One goal is missed by a little](evidence/m5/devices.md): meanwhile
+somebody else waits 521 ms (95%) and not 500. Still to be measured: the same with messages in the channels, different
+rights, and the questions that an app asks when it starts. The label `rust-devices` on a pull request measures it.
 
 ## Half-sent messages on many sockets
 

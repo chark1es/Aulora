@@ -55,7 +55,7 @@ the call: whoever made one of its links and is in it, or holds `ManageGuestAcces
 | In the lobby | 10 for a link, for 10 minutes each |
 | In a call | 8 guests, for 4 hours each |
 | Waiting for news | 3 requests of one guest. One more ends the oldest |
-| At the database at once | 2 requests of one guest, 6 of all guests, on each server |
+| At the database at once | 2 requests of one guest, 3 of one network, 6 of all guests, on each server |
 
 ## Transcripts
 

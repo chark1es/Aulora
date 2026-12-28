@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Drive, Error,
-    rules::{PUSH_DEADLINE_MS, capture::again_after, sharing::Access},
+    rules::{PIN_LIMIT, PIN_ORDINARY, PUSH_DEADLINE_MS, capture::again_after, sharing::Access},
     store::{self, Audit, Item, JobKind, Link, NewJob, Undelivered},
 };
 use aulora_files::{Host, ObjectStore};
@@ -180,6 +180,42 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let notice = store::notice(db, &link.id, "access", &subject, self.now()).await?;
         let line = "Other people can use this file now. Nothing goes to Drive in your name until \
                     you agree. Open the file to look at that";
+        store::say(db, notice, &[line.into()]).await?;
+        self.route_all(db, &link.id, notice, vec![("holder", link.holder.clone())])
+            .await
+    }
+
+    /// The last places for pins of this file are kept for what Aulora itself displaces.
+    pub(crate) async fn tell_of_reserve(
+        &self,
+        db: &mut PgConnection,
+        link: &Link,
+    ) -> Result<(), Error> {
+        let notice = store::notice(db, &link.id, "access", "reserve", self.now()).await?;
+        let line = format!(
+            "Google Drive has room for {PIN_LIMIT} versions of a file that are kept for good, and \
+             {PIN_ORDINARY} of them are used for this one. Aulora leaves the others for versions \
+             that a save from here replaces. So if somebody saves several times in a row in \
+             Google Drive, the versions in between are only in Google Drive's own history from \
+             now on, mostly for 30 days. The last one of them comes here as before"
+        );
+        store::say(db, notice, &[line]).await?;
+        self.route_all(db, &link.id, notice, vec![("holder", link.holder.clone())])
+            .await
+    }
+
+    /// A conflicted copy was on its way to Drive when it was stopped. Aulora deletes nothing
+    /// there, so whoever's account it is hears that it can be there, once for each link.
+    pub(crate) async fn tell_of_left_copy(
+        &self,
+        db: &mut PgConnection,
+        link: &Link,
+    ) -> Result<(), Error> {
+        let notice = store::notice(db, &link.id, "access", "copy", self.now()).await?;
+        let line = "There can be a copy of this file in your Google Drive, with “Aulora conflict” \
+                    in its name. Only you can see it, and nothing goes to it now. If a conflict \
+                    of this file needs a copy again, Aulora uses this one. If you delete it, \
+                    Aulora makes no other";
         store::say(db, notice, &[line.into()]).await?;
         self.route_all(db, &link.id, notice, vec![("holder", link.holder.clone())])
             .await

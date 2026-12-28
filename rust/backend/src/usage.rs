@@ -12,10 +12,14 @@
 //! | Changes | Somebody who writes fast makes 1 a second, and sorting a board or marking everything as read some dozens at once. A program of theirs can make some thousand cards or notes | 1,000 at once, and 30 more each second. Uploads begin more slowly than that: see `throttle` in `attachments/upload.rs` |
 //!
 //! **Guests** have no account, and anybody can come as many. So all of them share what one
-//! account may use of the database, and one of them gets a third of it at most. A page waits
+//! account may use of the database. One of them gets a third of it at most, and one network
+//! half of it, because whoever makes up another token looks like another guest. A page waits
 //! for news with one request, so three leave room for a reload and a second tab.
 
-use crate::{Error, Result};
+use crate::{
+    Address, Error, Result,
+    seats::{Seat, Seats},
+};
 use aulora_api::Id;
 use std::{
     collections::{HashMap, VecDeque},
@@ -25,7 +29,7 @@ use std::{
     },
 };
 use tokio::{
-    sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
     time::{Duration, Instant, timeout},
 };
 
@@ -35,6 +39,7 @@ const SUBSCRIPTIONS: usize = 5_000;
 const BURST: f64 = 1_000.0;
 const PER_SECOND: f64 = 30.0;
 const GUEST_AT_ONCE: usize = 2;
+const NETWORK_AT_ONCE: usize = 3;
 const WATCHES: usize = 3;
 /// As long as for a connection from the pool.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -184,7 +189,8 @@ struct Visit {
 
 /// Everyone who comes without an account.
 pub(crate) struct Guests {
-    at_once: Arc<Semaphore>,
+    /// Of all of them, and of each network.
+    places: Seats,
     /// By the digest of their token.
     visits: Mutex<HashMap<Vec<u8>, Weak<Visit>>>,
 }
@@ -192,7 +198,7 @@ pub(crate) struct Guests {
 impl Default for Guests {
     fn default() -> Self {
         Self {
-            at_once: Arc::new(Semaphore::new(AT_ONCE)),
+            places: Seats::new(AT_ONCE, NETWORK_AT_ONCE),
             visits: Mutex::default(),
         }
     }
@@ -200,7 +206,7 @@ impl Default for Guests {
 
 /// A guest's place at the database. Dropping it gives it back.
 pub(crate) struct Turn {
-    _all: OwnedSemaphorePermit,
+    _place: Seat,
     _own: Option<OwnedSemaphorePermit>,
     /// Without it, the next request would begin to count anew.
     _visit: Option<Arc<Visit>>,
@@ -225,22 +231,26 @@ impl Guests {
 
     /// Take it before a connection, and never a second one while you hold it. `token` is the
     /// digest of the guest's, if this is one already.
-    pub async fn turn(&self, token: Option<&[u8]>) -> Result<Turn> {
+    pub async fn turn(&self, from: &Address, token: Option<&[u8]>) -> Result<Turn> {
         let visit = token.map(|token| self.visit(token));
         let turns = async {
-            // One's own first, so that nobody waits in the place of others.
+            // One's own first, then those of the network, so that nobody waits in the place of
+            // others.
             let own = match &visit {
-                Some(visit) => Some(visit.at_once.clone().acquire_owned().await?),
+                Some(visit) => {
+                    let own = visit.at_once.clone().acquire_owned().await;
+                    Some(own.map_err(anyhow::Error::from)?)
+                }
                 None => None,
             };
-            Ok::<_, AcquireError>((own, self.at_once.clone().acquire_owned().await?))
+            Ok::<_, Error>((own, self.places.take_from(from).await?))
         };
         let turns = timeout(PATIENCE, turns).await;
-        let Ok(Ok((own, all))) = turns else {
+        let Ok(Ok((own, place))) = turns else {
             return Err(Error::busy());
         };
         Ok(Turn {
-            _all: all,
+            _place: place,
             _own: own,
             _visit: visit,
         })
@@ -346,23 +356,52 @@ mod tests {
     #[tokio::test]
     async fn guests_share_their_places_and_one_of_them_never_gets_all() {
         let guests = Guests::default();
-        let waits =
-            |token: &'static [u8]| timeout(Duration::from_millis(50), guests.turn(Some(token)));
         let mut turns = Vec::new();
         for _ in 0..GUEST_AT_ONCE {
-            turns.push(guests.turn(Some(b"sam")).await.unwrap());
+            turns.extend(soon(&guests, "9.9.9.1", b"sam").await);
         }
-        assert!(waits(b"sam").await.is_err());
-        for token in [b"kim", b"kim", b"lee", b"lee"] {
-            turns.push(guests.turn(Some(token)).await.unwrap());
+        assert_eq!(turns.len(), GUEST_AT_ONCE);
+        assert!(soon(&guests, "9.9.9.1", b"sam").await.is_none());
+        for (ip, token) in [("9.9.9.2", b"kim"), ("9.9.9.3", b"lee")] {
+            for _ in 0..GUEST_AT_ONCE {
+                turns.extend(soon(&guests, ip, token).await);
+            }
         }
         // All of them together have no more than one account.
         assert_eq!(turns.len(), AT_ONCE);
-        assert!(waits(b"new").await.is_err());
+        assert!(soon(&guests, "9.9.9.4", b"new").await.is_none());
         turns.remove(0);
-        turns.push(guests.turn(None).await.unwrap());
+        let somebody = Address::new("9.9.9.5".parse().unwrap());
+        turns.push(guests.turn(&somebody, None).await.unwrap());
         turns.clear();
-        let _again = waits(b"sam").await.unwrap().unwrap();
+        assert!(soon(&guests, "9.9.9.1", b"sam").await.is_some());
+    }
+
+    /// A turn for this guest, unless they have to wait for it.
+    async fn soon(guests: &Guests, ip: &str, token: &[u8]) -> Option<Turn> {
+        let from = Address::new(ip.parse().unwrap());
+        let turn = timeout(Duration::from_millis(50), guests.turn(&from, Some(token)));
+        turn.await.ok().map(Result::unwrap)
+    }
+
+    #[tokio::test]
+    async fn made_up_guests_of_one_network_leave_turns_for_the_others() {
+        let guests = Guests::default();
+        let mut held = Vec::new();
+        for n in 0..9_u8 {
+            // Each has a token of its own.
+            held.extend(soon(&guests, "9.9.9.9", &[n]).await);
+        }
+        assert_eq!(held.len(), NETWORK_AT_ONCE);
+        assert!(soon(&guests, "9.9.9.1", b"sam").await.is_some());
+        held.clear();
+        for n in 0..9_u8 {
+            // And with IPv6 also an address, out of the /48 that one customer can have.
+            let ip = format!("2001:db8:1:{n:x}00::1");
+            held.extend(soon(&guests, &ip, &[n]).await);
+        }
+        assert_eq!(held.len(), NETWORK_AT_ONCE);
+        assert!(soon(&guests, "9.9.9.1", b"sam").await.is_some());
     }
 
     #[tokio::test]

@@ -64,7 +64,8 @@ that no feature here enables. It is never built.
 
 ## Schema
 
-[The migration](migrations/0001_files.sql) applies on top of the server's.
+[The migration](migrations/0001_files.sql) applies on top of the server's, and then
+[that for every kind of file](migrations/0002_any_file.sql).
 Times are milliseconds from an injected clock.
 
 | Table | Holds |
@@ -140,6 +141,7 @@ Each line claims what its test exercises and no more.
 | Version 1 of the payload encoding is pinned | `payload::tests::version_one_never_changes` |
 | Listed keys are exact, foreign keys are reported and kept, and a repeated cursor ends the listing | `listing::*` |
 | Each format's synthetic package is accepted and mismatched, hostile or oversized ones are refused | `input::*` |
+| What isn't what somebody takes it for is kept as what its bytes say, or as `other`, which nothing opens | `format::a_new_file_is_what_its_bytes_say` |
 | A `Default` types the main part unless an `Override` does; a second of either is refused | `opc::a_default_types_…` |
 | The main part is the one the relationships name; two, external, escaping or missing targets are refused | `opc::the_main_part_is_…` |
 | Only a short blank tail may follow the archive, and it is stored as sent | `opc::only_blank_bytes_…`, `…trailing_bytes_…` |

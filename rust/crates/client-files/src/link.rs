@@ -27,6 +27,36 @@ pub enum Standing {
     Stopped,
 }
 
+/// The same as a sentence, and whether somebody should look at it.
+pub fn stands(link: &DriveLink) -> (&'static str, bool) {
+    match (standing(link), link.is_copy) {
+        (Standing::Synced, false) => ("Linked to Google Drive. Both are kept the same.", false),
+        (Standing::Gaps, false) => (
+            "Linked to Google Drive. Some versions are missing or in doubt.",
+            true,
+        ),
+        (Standing::Waiting, false) => (
+            "The link to Google Drive has stopped until somebody looks at it.",
+            true,
+        ),
+        (Standing::Synced, true) => (
+            "Google Drive also has a copy with your version. It is kept up to date until somebody \
+             decides between the two.",
+            false,
+        ),
+        (Standing::Gaps, true) => (
+            "Google Drive also has a copy with your version. Some versions of it are missing or in \
+             doubt.",
+            true,
+        ),
+        (Standing::Waiting, true) => (
+            "Google Drive also has a copy with your version. Nothing goes to it for now.",
+            true,
+        ),
+        (Standing::Stopped, _) => ("The link to Google Drive has ended.", false),
+    }
+}
+
 fn because(link: &DriveLink, why: &str) -> bool {
     link.reasons.iter().any(|reason| reason == why)
 }
@@ -144,8 +174,8 @@ pub fn ends(link: &DriveLink) -> Option<Ends> {
     let seen = link.ending?;
     let mut text = vec![
         "Both files stay as they are, here and in Google Drive. Nothing goes back and forth \
-         between them any more. The versions that Aulora has stay here. If this server clears \
-         away old ones, it still keeps a few that the link needed, and they go on using space.",
+         between them any more. The versions that Aulora has stay here, as those of any other \
+         file do.",
         "This can’t be undone. If you link the file again later, that makes a new file here.",
     ];
     let open = [
@@ -204,6 +234,9 @@ pub fn turn(when: &str) -> String {
     )
 }
 
+/// With so many places left or fewer, Aulora keeps only what its own saves replace.
+const RESERVED: u32 = 60;
+
 /// What Drive's history of a file holds, in words. Show it before a file is linked and afterwards.
 pub fn depth(history: &DriveHistory) -> String {
     let versions = match history.versions {
@@ -215,11 +248,15 @@ pub fn depth(history: &DriveHistory) -> String {
         1 => "One of them is".to_owned(),
         many => format!("{many} of them are"),
     };
+    let only = match history.headroom {
+        ..=RESERVED => ", for versions that a save from here replaces",
+        _ => "",
+    };
     let more = match history.headroom {
         0 => "Aulora keeps no more there, so a version that somebody replaces can be lost."
             .to_owned(),
-        1 => "Aulora can keep one more there.".to_owned(),
-        many => format!("Aulora can keep {many} more there."),
+        1 => format!("Aulora can keep one more there{only}."),
+        many => format!("Aulora can keep {many} more there{only}."),
     };
     let purge = if history.early_purge {
         " The next upload can make Google Drive delete old ones earlier than after 30 days."
@@ -265,6 +302,9 @@ mod tests {
         );
         (history.unpinned, history.early_purge) = (100, true);
         assert!(depth(&history).ends_with("earlier than after 30 days."));
+        history.headroom = 60;
+        let last = "keep 60 more there, for versions that a save from here replaces.";
+        assert!(depth(&history).contains(last));
         history.headroom = 0;
         assert!(depth(&history).contains("can be lost"));
         let new = DriveHistory {
@@ -321,7 +361,26 @@ mod tests {
             gaps: Vec::new(),
             history: DriveHistory::default(),
             copy: None,
+            is_copy: false,
             ending: None,
+        }
+    }
+
+    #[test]
+    fn a_copy_isn_t_taken_for_the_link_of_the_file() {
+        for (state, reasons) in [
+            (LinkState::Active, &[][..]),
+            (LinkState::Blocked, &["diverged"][..]),
+        ] {
+            let mut own = link(state, reasons);
+            let of_file = stands(&own);
+            own.is_copy = true;
+            let of_copy = stands(&own);
+            assert!(
+                of_copy.0.contains("a copy with your version"),
+                "{of_copy:?}"
+            );
+            assert!(!of_file.0.contains("copy") && of_file.1 == of_copy.1);
         }
     }
 
@@ -337,7 +396,7 @@ mod tests {
             "stay as they are",
             "back and forth",
             "stay here",
-            "using space",
+            "any other file",
         ] {
             assert!(plain.text[0].contains(words), "{words}");
         }

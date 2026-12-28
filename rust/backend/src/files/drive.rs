@@ -505,7 +505,8 @@ impl Act for api::GetLink {
         let is_holder = holder.as_deref() == Some(caller.user.as_str());
         // Only editors get an audience from the engine.
         let holder = holder.filter(|_| status.audience.is_some());
-        let copy = status.copy.map(|copy| {
+        // Once its conflict is decided, the copy is only a file that is left in Drive.
+        let copy = status.copy.filter(|copy| !copy.over).map(|copy| {
             Ok::<_, Error>(api::ConflictCopy {
                 drive_file: copy.drive_file,
                 name: copy.name,
@@ -538,6 +539,7 @@ impl Act for api::GetLink {
                 .collect(),
             history: super::picked::history(&status.pins),
             copy: copy.transpose()?,
+            is_copy: status.is_copy,
             ending: status.ending.map(|open| api::Ending {
                 unsent: open.unsent,
                 uncertain: open.uncertain,
