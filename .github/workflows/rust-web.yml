@@ -113,6 +113,30 @@ jobs:
           workspaces: rust/web
           key: check
       - run: cargo fmt --all --check
+      # Loads every browser test and its fixtures, without a browser, so that a
+      # mistake in one doesn't first show after everything was built.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: ${{ !cancelled() }}
+        with:
+          bun-version: 1.4.4
+      - name: Load all browser tests
+        if: ${{ !cancelled() }}
+        run: |
+          (cd ../.. && bun install --frozen-lockfile --filter @aulora/web)
+          ln -s ../../apps/web/node_modules node_modules
+          status=0
+          node --check tests/real/stage.mjs || status=1
+          list() { (cd "$1" && "$OLDPWD/node_modules/.bin/playwright" test --list --reporter=list) || status=1; }
+          CLIENT=harness list tests
+          CLIENT=demo list tests
+          list tests/real
+          list trial/tests
+          exit "$status"
       # Each of these says everything that it finds, also after another failed.
       - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
         if: ${{ !cancelled() }}
