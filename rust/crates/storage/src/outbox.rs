@@ -35,6 +35,8 @@ pub struct Operation {
     /// Zero until the operation is bound to a server epoch.
     pub epoch: i64,
     pub state: OperationState,
+    /// Why it failed, as the caller of [`Store::fail`] numbers its reasons. Zero is none.
+    pub reason: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +114,7 @@ impl Entry {
                 // the first transmission.
                 epoch: 0,
                 state: OperationState::Queued,
+                reason: 0,
             },
             ordinal,
             retries: 0,
@@ -152,13 +155,16 @@ impl Entry {
             OperationState::Failed => 2,
         });
         out.u8(self.retries);
+        if self.operation.reason != 0 {
+            out.u8(self.operation.reason);
+        }
         out.finish()
     }
 
     fn decode(ordinal: i64, record: &[u8], now: Duration) -> Result<Self> {
         const BAD: Error = Error::Damaged("outbox entry");
         let mut input = Reader::new(record);
-        let operation = Operation {
+        let mut operation = Operation {
             id: input.string()?,
             stream: input.string()?,
             payload: input.bytes()?.to_vec(),
@@ -169,8 +175,13 @@ impl Entry {
                 2 => OperationState::Failed,
                 _ => return Err(BAD),
             },
+            reason: 0,
         };
         let retries = input.u8()?;
+        // Most have none, and so do all from before there were any.
+        if !input.is_over() {
+            operation.reason = input.u8()?;
+        }
         input.end()?;
         let unbound = operation.epoch == 0;
         if retries > MAX_RETRIES
@@ -500,6 +511,18 @@ impl Store {
         self.outbox.unsaved.insert(id.into());
         let _ = self.commit(vec![]);
         Some(Outcome::Changed(state))
+    }
+
+    /// Like [`Self::resolve`] with `Conflict`, and keeps why, also for the next start.
+    pub fn fail(&mut self, id: &str, reason: u8) -> Option<Outcome> {
+        let index = self.outbox.find(id)?;
+        let before = std::mem::replace(&mut self.outbox.entries[index].operation.reason, reason);
+        let failed = self.resolve(id, Reply::Conflict);
+        if failed.is_none() {
+            // It had failed already.
+            self.outbox.entries[index].operation.reason = before;
+        }
+        failed
     }
 
     /// Like [`Self::resolve`] with `Acknowledged`, and puts `next` in its place in the same

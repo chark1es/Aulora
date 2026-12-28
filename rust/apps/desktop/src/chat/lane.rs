@@ -23,6 +23,7 @@ use aulora_conversation::{
 };
 use aulora_desktop_people::Model as Known;
 use aulora_feature::HostAccount as _;
+use aulora_ui_connections::Linked;
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place as OpenIn},
@@ -166,6 +167,8 @@ pub struct Lane {
     reacted: Option<Reacted>,
     /// The people of the workspace, for their pictures.
     faces: Option<(Entity<Known>, Subscription)>,
+    /// What is under messages with links to GitHub.
+    linked: Linked,
     /// The next reply goes to the channel, too.
     also: bool,
     editing: Option<Editing>,
@@ -306,6 +309,7 @@ impl Lane {
             palette: None,
             reacted: None,
             faces: None,
+            linked: Linked::new(number, cx, Self::links_known),
             also: false,
             editing: None,
             begins: false,
@@ -508,8 +512,26 @@ impl Lane {
             people.extend(row.message.mentions.users.iter().cloned());
             files.extend(row.message.attachments.iter().cloned());
         }
+        // Also those without a link, because it can have been edited out.
+        let texts = messages.iter().filter_map(|id| {
+            let row = line.row(line.position(id)?)?;
+            Some((id.clone(), row.message.body.clone().unwrap_or_default()))
+        });
+        let texts = texts.collect();
+        self.linked.see(texts, cx);
         self.ask_for(people, cx);
         self.describe(files, cx);
+    }
+
+    /// Something else is under these messages now, and their rows can be higher.
+    fn links_known(&mut self, messages: &[Id], cx: &mut Context<Self>) {
+        if let Some(line) = self.line(cx) {
+            let own = messages.iter().filter_map(|id| line.position(id));
+            for (at, key) in own.filter_map(|at| Some((at, line.keys().nth(at)?))) {
+                self.list.change(at, row_key(key));
+            }
+        }
+        cx.notify();
     }
 
     fn ask_for(&self, people: Vec<Id>, cx: &mut Context<Self>) {
@@ -1310,6 +1332,9 @@ impl Lane {
             spoken += &format!(". {extras}");
         }
         spoken += &self.spoken_files(message, cx);
+        if let Some(linked) = self.linked.spoken(message, cx) {
+            spoken += &format!(". {linked}");
+        }
         let id = self.id(&format!("row.{}", message.id));
         // Its buttons are only there for whoever is at it, so that Tab doesn't have to pass
         // all of a long conversation.
@@ -1363,6 +1388,7 @@ impl Lane {
             }))
             .child(text)
             .children(self.files(message, here, cx))
+            .children(self.linked.draw(&self.host, message, here, cx))
             .children(below)
             .children(self.reacted_lines(message, cx));
         let side = if joined {
