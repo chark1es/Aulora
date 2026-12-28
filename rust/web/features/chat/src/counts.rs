@@ -132,6 +132,8 @@ impl Counts {
     /// Asks for the counts, then follows each channel from there on.
     fn ask(&self, channels: Vec<Id>) {
         let counts = *self;
+        let user = self.workspace.shell().user();
+        let own = user.get_untracked();
         spawn_local(async move {
             for some in channels.chunks(MAX_CHANNELS) {
                 let question = UnreadCounts {
@@ -142,6 +144,10 @@ impl Counts {
                 let Ok(found) = http.ask(&question).await else {
                     return;
                 };
+                if user.with_untracked(|now| *now != own) {
+                    // These are the counts of whoever was signed in before.
+                    return;
+                }
                 for one in &found {
                     counts.subscribe(one);
                 }
