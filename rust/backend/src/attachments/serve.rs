@@ -1,11 +1,15 @@
 //! Giving files out: what a member sees of one, and its bytes.
 use super::{
-    content,
+    MAX_PICTURE, content,
     link::{self, Ticket},
     store::{self, BLURHASH, DIMENSIONS, MIME, NAME, Part, Row, open},
     upload::load,
+    whole,
 };
-use crate::{Answer, Caller, Error, Result, State, View};
+use crate::{
+    Address, Answer, Caller, Error, Result, State, View,
+    seats::{PATIENCE, Seat, Tap, tap},
+};
 use aulora_api::{
     Id,
     attachments::{Attachment, CONTENT, Get, MAX_IDS, Place, Variant},
@@ -16,9 +20,9 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
-use futures_util::stream;
 use sqlx::PgConnection;
 use std::{collections::HashMap, ops::Range};
+use tokio::time::timeout;
 
 /// Attachments as `reader` sees them, in the order asked for. Those they may not read
 /// are left out. A stream's `hydrate` calls this for the files of its messages.
@@ -200,8 +204,18 @@ pub(crate) fn unsatisfiable(size: u64) -> Result<Response> {
 #[derive(Clone)]
 enum Reader {
     Ticket(Ticket),
-    /// The logo, for anybody.
-    Public,
+    /// The logo, for anybody at this address.
+    Public(Address),
+}
+
+impl Reader {
+    /// Whose places it takes. Nobody can choose an account's ID that looks like an address.
+    fn who(&self) -> String {
+        match self {
+            Self::Ticket(ticket) => format!("user:{}", ticket.user),
+            Self::Public(address) => format!("from:{}", address.as_str()),
+        }
+    }
 }
 
 struct Rest {
@@ -209,9 +223,6 @@ struct Rest {
     id: Id,
     reader: Reader,
     parts: Vec<Part>,
-    /// The next part, and where it starts in the file.
-    next: usize,
-    offset: u64,
     range: Range<u64>,
 }
 
@@ -225,7 +236,7 @@ async fn check(state: &State, id: &Id, reader: &Reader) -> Result<Row> {
             ticket.stands(&mut db, now).await?;
             store::may_read(&mut db, &row, &ticket.user, now).await?;
         }
-        Reader::Public => {
+        Reader::Public(_) => {
             let logo: Option<String> = sqlx::query_scalar("SELECT logo FROM workspace")
                 .fetch_one(&mut *db)
                 .await?;
@@ -238,30 +249,43 @@ async fn check(state: &State, id: &Id, reader: &Reader) -> Result<Row> {
 }
 
 impl Rest {
-    /// The next bytes, or nothing at the end. An error ends the connection, so that
-    /// nobody takes a part of a file for all of it.
-    async fn step(mut self) -> Result<Option<(Bytes, Self)>, std::io::Error> {
-        while let Some(part) = self.parts.get(self.next).cloned() {
-            let start = self.offset;
-            let end = start + part.size.max(0) as u64;
-            (self.next, self.offset) = (self.next + 1, end);
-            if end <= self.range.start {
+    /// Gives out what was asked for, with never more than one part in memory. The place is free
+    /// again after the last piece, or as soon as nobody takes them. `first` is the first part,
+    /// if it is here already.
+    async fn give(self, tap: Tap, mut first: Option<Vec<u8>>, _seat: Seat) {
+        let mut end = 0;
+        for part in &self.parts {
+            let start = end;
+            end += part.size.max(0) as u64;
+            let (from, to) = (self.range.start.max(start), self.range.end.min(end));
+            if from >= to {
+                first = None;
                 continue;
             }
-            if start >= self.range.end {
-                break;
-            }
-            let failed = |e: Error| std::io::Error::other(e.into_failure().message);
-            // Before each part: whoever lost access gets no more of it.
-            check(&self.state, &self.id, &self.reader)
+            let here = first.take();
+            let next = async {
+                // Before each part: whoever lost access gets no more of it.
+                check(&self.state, &self.id, &self.reader).await?;
+                match here {
+                    Some(bytes) => Ok(bytes),
+                    None => load(&self.state, part).await,
+                }
+            };
+            let bytes = tokio::select! {
+                () = tap.closed() => return,
+                bytes = next => bytes,
+            };
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                Err(e) => return tap.fail(e.into_failure().message),
+            };
+            if !tap
+                .pour(&bytes[(from - start) as usize..(to - start) as usize])
                 .await
-                .map_err(failed)?;
-            let bytes = Bytes::from(load(&self.state, &part).await.map_err(failed)?);
-            let from = (self.range.start.max(start) - start) as usize;
-            let to = (self.range.end.min(end) - start) as usize;
-            return Ok(Some((bytes.slice(from..to), self)));
+            {
+                return;
+            }
         }
-        Ok(None)
     }
 }
 
@@ -287,13 +311,16 @@ async fn send(
     let Ok(range) = range(headers, size) else {
         return unsatisfiable(size);
     };
-    let mime = match variant {
-        Variant::Original => open(&state, MIME, row.mime.as_deref()),
+    // Before anything of it is in memory.
+    let seat = state.attachments().downloads.take(&reader.who()).await?;
+    let first = match (variant, parts.first()) {
+        (Variant::Thumbnail, Some(part)) => Some(load(&state, part).await?),
+        _ => None,
+    };
+    let mime = match &first {
         // Checked when it came in: it is a picture. Which kind, its bytes say.
-        Variant::Thumbnail => match parts.first() {
-            Some(part) => content::detect(&load(&state, part).await?).map(str::to_owned),
-            None => None,
-        },
+        Some(bytes) => content::detect(bytes).map(str::to_owned),
+        None => open(&state, MIME, row.mime.as_deref()),
     };
     let name = open(&state, NAME, row.name.as_deref());
     let sending = Sending {
@@ -308,12 +335,12 @@ async fn send(
         id,
         reader,
         parts,
-        next: 0,
-        offset: 0,
         range: range.unwrap_or(0..size),
     };
-    let body = Body::from_stream(stream::try_unfold(rest, Rest::step));
-    sending.response(body)
+    let (tap, body) = tap();
+    let response = sending.response(body)?;
+    tokio::spawn(rest.give(tap, first, seat));
+    Ok(response)
 }
 
 pub(super) async fn download(
@@ -329,15 +356,64 @@ pub(super) async fn download(
 }
 
 /// The logo is on the sign-in page, so it needs no session, as in 1.x.
-pub(super) async fn logo(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Response> {
+pub(super) async fn logo(
+    Shared(state): Shared<State>,
+    address: Address,
+    headers: HeaderMap,
+) -> Result<Response> {
     let logo: Option<String> = sqlx::query_scalar("SELECT logo FROM workspace")
         .fetch_one(state.pool())
         .await?;
-    let id = logo.and_then(Id::new).ok_or_else(Error::not_found)?;
-    let mut response = send(state, id, Variant::Original, Reader::Public, &headers).await?;
+    let Some(id) = logo.and_then(Id::new) else {
+        if let Ok(mut kept) = state.attachments().logo.try_lock() {
+            *kept = None;
+        }
+        return Err(Error::not_found());
+    };
+    let reader = Reader::Public(address);
+    let row = check(&state, &id, &reader).await?;
+    let mut response = if row.size > MAX_PICTURE {
+        // Only an import can bring one that is so large. It isn't kept.
+        send(state, id, Variant::Original, reader, &headers).await?
+    } else {
+        let bytes = kept_logo(&state, &row).await?;
+        let Ok(range) = range(&headers, row.size) else {
+            return unsatisfiable(row.size);
+        };
+        let name = open(&state, NAME, row.name.as_deref());
+        let mime = open(&state, MIME, row.mime.as_deref());
+        let sending = Sending {
+            name: name.as_deref(),
+            mime: mime.as_deref().unwrap_or("application/octet-stream"),
+            size: row.size,
+            range: range.clone(),
+            inline: true,
+        };
+        let bytes = match range {
+            Some(range) => bytes.slice(range.start as usize..range.end as usize),
+            None => bytes,
+        };
+        sending.response(Body::from(bytes))?
+    };
     let public = HeaderValue::from_static("public, max-age=300");
     response.headers_mut().insert(header::CACHE_CONTROL, public);
     Ok(response)
+}
+
+/// The bytes of the logo, which are in memory once, however many read them. The caller has
+/// checked that this is the logo now.
+async fn kept_logo(state: &State, row: &Row) -> Result<Bytes> {
+    // Whoever comes while it is loaded waits for that, and doesn't load it too.
+    let turn = timeout(PATIENCE, state.attachments().logo.lock()).await;
+    let mut kept = turn.map_err(|_| Error::busy())?;
+    if let Some((id, bytes)) = &*kept
+        && *id == row.id
+    {
+        return Ok(bytes.clone());
+    }
+    let bytes = Bytes::from(whole(state, row).await?);
+    *kept = Some((row.id.clone(), bytes.clone()));
+    Ok(bytes)
 }
 
 #[cfg(test)]
