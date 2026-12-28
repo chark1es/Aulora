@@ -811,6 +811,138 @@ fn a_comment_is_never_lost_and_never_called_sent_too_early() {
 }
 
 #[test]
+fn whoever_wrote_a_comment_decides_when_nobody_knows_whether_it_arrived() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.open_thread(accounts, &subject(), false, now));
+    let page = |all: &[u64]| {
+        let items: Vec<_> = all.iter().map(|number| comment(*number)).collect();
+        json!({"items": items, "more": false})
+    };
+    app.answer("/github/comments", page(&[1]));
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.call(|services, accounts, now| services.comment(accounts, &subject(), now));
+    app.deliver(json!("m1"));
+    app.answer("github.sent", json!({"state": "unsure"}));
+    let told = app.told();
+    assert!(told[0].contains("may be there already"), "{told:?}");
+    assert!(!told[0].contains("didn’t work"), "{told:?}");
+    // What is on GitHub is loaded again, so that they can look.
+    app.answer("/github/comments", page(&[1, 2]));
+    let letter = &app.services.letters()[0];
+    assert!(matches!(&letter.standing, Standing::Refused(why) if why.contains("Look there")));
+    let op = letter.op.clone();
+    app.call(|services, accounts, now| services.give_up(accounts, &op, now));
+    assert!(app.services.letters().is_empty());
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
+fn a_draft_that_nobody_has_opened_is_known_after_a_start() {
+    let mut app = App::connected();
+    assert_eq!(app.services.has_drafts(), Some(false));
+    let unsaved = |app: &App| has_unsaved(&app.store, &id("mira")).unwrap();
+    assert!(!unsaved(&app) && app.services.unsaved_mark().is_none());
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    assert_eq!(app.services.has_drafts(), Some(true));
+    let mark = app.services.unsaved_mark();
+    assert!(unsaved(&app) && mark.is_some());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine!".into(), now));
+    assert_ne!(app.services.unsaved_mark(), mark);
+    app.restart();
+    assert!(unsaved(&app) && app.services.unsaved_mark().is_some());
+    assert_eq!(app.services.has_drafts(), Some(true));
+    assert_eq!(app.services.draft(&name), None);
+    app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
+    app.call(|services, accounts, now| services.typed(accounts, &name, String::new(), now));
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.restart();
+    app.call(|services, accounts, now| services.typed(accounts, "meeting", String::new(), now));
+    assert_eq!(app.services.has_drafts(), Some(false));
+    assert!(!unsaved(&app) && app.services.unsaved_mark().is_none());
+    app.restart();
+    assert_eq!(app.services.has_drafts(), Some(false));
+}
+
+#[test]
+fn what_github_refuses_is_still_there_after_a_start() {
+    let mut app = App::connected();
+    let unsaved = |app: &App| has_unsaved(&app.store, &id("mira")).unwrap();
+    let standing = |app: &App| app.services.letters()[0].standing.clone();
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.call(|services, accounts, now| services.comment(accounts, &subject(), now));
+    app.deliver(json!("m1"));
+    // The app ends before GitHub has answered. The server goes on, so nothing is lost yet.
+    app.restart();
+    assert_eq!(standing(&app), Standing::Sending);
+    assert!(!unsaved(&app));
+    app.reconnect();
+    let refused = json!({"state": "failed", "message": "This conversation is locked."});
+    app.answer("github.sent", refused);
+    let why = Standing::Refused("This conversation is locked.".into());
+    assert_eq!(standing(&app), why);
+    let mark = app.services.unsaved_mark();
+    assert!(unsaved(&app) && mark.is_some());
+
+    app.restart();
+    assert_eq!(standing(&app), why);
+    assert_eq!(app.services.has_drafts(), Some(true));
+    let letter = app.services.letters()[0].clone();
+    let today = local(START, &|_| 0).0;
+    assert_eq!(letter.wish.text(today, &|_| 0).unwrap(), "Fine.");
+    app.call(|services, accounts, now| services.try_again(accounts, &letter.op, now));
+    // The outbox has it now, and only that.
+    assert_eq!(app.outbox[0].args["body"], "Fine.");
+    assert!(!unsaved(&app) && app.services.unsaved_mark().is_none());
+    app.restart();
+    assert_eq!(app.services.letters().len(), 1);
+
+    // The server has forgotten it meanwhile, so nobody knows.
+    app.reconnect();
+    app.deliver(json!("m2"));
+    app.refuse("github.sent", &failure(Code::NotFound, "Not here."));
+    assert!(standing(&app).words().contains("Look there"));
+    let op = app.services.letters()[0].op.clone();
+    app.call(|services, accounts, now| services.give_up(accounts, &op, now));
+    app.restart();
+    assert!(app.services.letters().is_empty() && !unsaved(&app));
+}
+
+#[test]
+fn an_event_that_google_refuses_is_kept_and_can_be_copied() {
+    let mut app = App::connected();
+    let day = |date: &str| When::Day { date: date.into() };
+    let draft = Draft {
+        title: "Lunch".into(),
+        description: "Bring maps".into(),
+        location: "Hut".into(),
+        start: day("2027-01-16"),
+        end: day("2027-01-17"),
+    };
+    let wish = Wish::Create {
+        calendar: id("work"),
+        draft,
+    };
+    app.call(|services, accounts, now| services.change_event(accounts, wish, "event.new", now));
+    app.deliver(json!({"id": "w1", "event": "e1"}));
+    let refused = json!({"state": "failed", "message": "Google says no."});
+    app.answer("calendar.write", refused);
+    app.restart();
+    let letter = &app.services.letters()[0];
+    assert_eq!(letter.standing.words(), "Google says no.");
+    let today = local(START, &|_| 0).0;
+    let text = letter.wish.text(today, &|_| 0).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(
+        (lines[0], lines[2], lines[3]),
+        ("Lunch", "Hut", "Bring maps")
+    );
+}
+
+#[test]
 fn a_refusal_of_the_outbox_can_be_given_up() {
     let mut app = App::connected();
     let draft = Draft {
@@ -839,6 +971,170 @@ fn a_refusal_of_the_outbox_can_be_given_up() {
     assert!(app.outbox.is_empty() && app.services.letters().is_empty());
 }
 
+const PULL: &str = "https://github.com/ridgeline/maps/pull/7";
+
+fn pull(title: &str) -> Value {
+    json!({"url": PULL, "title": title, "kind": "pull", "state": "open"})
+}
+
+/// The title under a message, and whether its author showed it to everyone.
+fn under(app: &App, message: &str) -> Vec<(String, bool)> {
+    let shown = app.services.linked().of(&id(message));
+    let shown = shown
+        .iter()
+        .map(|one| (one.shared.title.clone(), one.by_author));
+    shown.collect()
+}
+
+fn see(app: &mut App, message: &str) {
+    let seen = [
+        (id(message), format!("See {PULL}")),
+        (id("other"), "Lunch?".into()),
+    ];
+    app.call(|services, accounts, now| services.see_messages(accounts, &seen, now));
+}
+
+#[test]
+fn a_reader_without_an_account_sees_only_what_the_author_showed() {
+    let mut app = App::online();
+    app.links(&[]);
+    see(&mut app, "m1");
+    let (ticket, asked) = app.request("github.cards");
+    // Nobody hears about a message without such a link.
+    assert!(asked.to_string().contains("m1") && !asked.to_string().contains("other"));
+    app.reply(ticket, 200, "[]".into());
+    assert!(under(&app, "m1").is_empty());
+    assert!(!app.is_asked("github/resolve"));
+    assert!(app.services.linked().own(&id("m1")).is_empty());
+
+    app.event("chat:general", "github", json!({"message": "m1"}));
+    let shared = json!([{"message": "m1", "shared": pull("Faster maps")}]);
+    app.answer("github.cards", shared);
+    assert_eq!(under(&app, "m1"), [(String::from("Faster maps"), true)]);
+}
+
+#[test]
+fn what_an_account_sees_goes_with_it() {
+    let mut app = App::connected();
+    see(&mut app, "m1");
+    app.answer("github.cards", json!([]));
+    app.answer(
+        "github/resolve",
+        json!([{"url": PULL, "now": pull("Secret plan")}]),
+    );
+    assert_eq!(under(&app, "m1"), [(String::from("Secret plan"), false)]);
+    app.event("user:mira", "connection", json!({"service": "github"}));
+    app.links(&[github("c9")]);
+    assert!(under(&app, "m1").is_empty());
+    // The other account can't see it.
+    app.answer("github/resolve", json!([{"url": PULL, "now": null}]));
+    assert!(under(&app, "m1").is_empty());
+    app.close("workspace");
+    assert!(app.services.linked().own(&id("m1")).is_empty());
+}
+
+#[test]
+fn an_author_shows_a_title_after_reading_what_others_will_see() {
+    let mut app = App::connected();
+    see(&mut app, "m1");
+    app.answer("github.cards", json!([]));
+    app.call(|services, accounts, now| services.offer_link(accounts, id("m1"), PULL, now));
+    let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    let asks = |app: &App| {
+        let mut says = app.says.iter().rev();
+        says.find_map(|say| match say {
+            Say::Offer { message, question } => Some((message.clone(), question.clone())),
+            _ => None,
+        })
+    };
+    let (message, question) = asks(&app).unwrap();
+    assert_eq!(message, id("m1"));
+    assert!(question.contains("“Faster maps”") && question.contains("private repository"));
+    assert!(app.left("github.shareLink").is_empty());
+    app.call(|services, accounts, now| services.answer_offer(accounts, true, now));
+    let sent = app.left("github.shareLink");
+    assert_eq!(sent[0]["args"], json!({"message": "m1", "preview": "p1"}));
+    let op = id(sent[0]["op"].as_str().unwrap());
+    let error = failure(Code::Conflict, "Look at it again first.");
+    app.hear(Server::Failed { op, error });
+    let why = Say::NotOffered {
+        message: id("m1"),
+        why: "Look at it again first.".into(),
+    };
+    assert!(app.says.contains(&why));
+
+    // One question has one answer, and a no sends nothing.
+    app.call(|services, accounts, now| services.answer_offer(accounts, true, now));
+    app.call(|services, accounts, now| services.offer_link(accounts, id("m1"), PULL, now));
+    let preview = json!({"id": "p2", "private": false, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    app.call(|services, accounts, now| services.answer_offer(accounts, false, now));
+    assert_eq!(app.left("github.shareLink").len(), 1);
+    // The timer goes on, or nobody would be reminded of an event any more.
+    assert!(app.wake.is_some());
+}
+
+#[test]
+fn a_card_is_made_after_reading_what_others_will_see() {
+    let mut app = App::connected();
+    app.call(|services, accounts, now| services.open_making(accounts, PULL, now));
+    let board = |name: &str, title: &str, archived: bool| {
+        json!({"id": name, "name": title, "private": false, "archived": archived,
+            "updatedAt": 1})
+    };
+    let boards = json!([
+        board("z", "Zoo", false),
+        board("old", "Attic", true),
+        board("b", "barn", false),
+    ]);
+    app.snapshot("boards", boards);
+    let names = |app: &App| {
+        let making = app.services.making(PULL).unwrap();
+        let boards = making.boards().unwrap().iter();
+        boards.map(|one| one.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&app), ["barn", "Zoo"]);
+    let column = |name: &str| json!({"id": name, "name": name});
+    let columns = json!({"board": {"columns": [column("todo"), column("done")]}, "cards": []});
+    app.snapshot("board:b", columns);
+    // Nobody has read what others will see.
+    let make = |app: &mut App| {
+        let mut sent = None;
+        app.call(|services, accounts, now| {
+            let (op, step) = services.make_card(accounts, " Faster maps ", now);
+            sent = op;
+            step
+        });
+        sent
+    };
+    assert_eq!(make(&mut app), None);
+    assert!(app.wake.is_some());
+    let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    let making = app.services.making(PULL).unwrap();
+    assert_eq!(making.title(), Some("Faster maps"));
+    let question = making.question().unwrap();
+    assert!(question.starts_with("Everyone who can see the board will see “Faster maps”"));
+    app.call(|services, accounts, now| services.choose_column(accounts, "done", now));
+    let op = make(&mut app).unwrap();
+    let args = json!({"board": "b", "column": "done", "title": "Faster maps", "githubLink": PULL});
+    assert_eq!(app.left("board.create_card")[0]["args"], args);
+    app.done("board.create_card", json!("c7"));
+    assert_eq!(app.services.ended(&op), Some(Ok(json!("c7"))));
+
+    // Another board has other columns.
+    app.call(|services, accounts, now| services.choose_board(accounts, &id("z"), now));
+    assert!(app.services.making(PULL).unwrap().columns().is_empty());
+    assert_eq!(make(&mut app), None);
+    // The form of another tab is gone. This one stays.
+    let other = "https://github.com/ridgeline/maps/issues/12";
+    app.call(|services, accounts, now| services.close_making(accounts, other, now));
+    assert!(app.services.making(PULL).is_some());
+    app.close("workspace");
+    assert!(app.services.making(PULL).is_none());
+}
+
 #[test]
 fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     let mut app = App::connected();
@@ -865,8 +1161,14 @@ fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     };
     app.pass(HOUR);
     assert_eq!(count(&app), 0);
+    // A phone gives this to its system, which shows it while the app is stopped.
+    let ahead = |app: &App| app.services.calendar().ahead(app.now().unix);
+    let next = ahead(&app);
+    assert_eq!(next.len(), 1);
+    assert_eq!((next[0].0, &*next[0].1.title), (from - 10 * MINUTE, "Call"));
     app.pass(50 * MINUTE + 100);
     assert_eq!(count(&app), 1);
+    assert!(ahead(&app).is_empty());
     app.pass(MINUTE);
     app.call(Services::tick);
     assert_eq!(count(&app), 1);
@@ -1104,6 +1406,81 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     // Nobody has the form open any more.
     app.done("meetings.create", json!("m1"));
     assert_eq!(app.services.draft("meeting"), Some(""));
+}
+
+#[test]
+fn a_link_to_an_old_meeting_finds_it_or_says_that_it_is_gone() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    let (old, gone) = (id("old"), id("gone"));
+    app.call(|services, accounts, now| services.open_meeting(accounts, &old, false, now));
+    assert!(app.services.meetings().search(&old).unwrap().is_loading());
+    app.answer("meetings.get", meeting("old", START - 90 * DAY, true));
+    assert_eq!(app.services.meetings().get(&old).unwrap().title, "old");
+    // It is known now, so nobody asks again.
+    app.asked.clear();
+    app.call(|services, accounts, now| services.open_meeting(accounts, &old, false, now));
+    assert!(!app.is_asked("meetings.get"));
+
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, false, now));
+    app.refuse("meetings.get", &failure(Code::NotFound, "Not here."));
+    let search = app.services.meetings().search(&gone).unwrap();
+    assert_eq!(search.problem().unwrap().code, Code::NotFound);
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, false, now));
+    assert!(!app.is_asked("meetings.get"));
+    app.call(|services, accounts, now| services.open_meeting(accounts, &gone, true, now));
+    assert!(app.is_asked("meetings.get"));
+
+    // The person may no longer see the old one.
+    app.event("meetings", "meeting", json!({"id": "old", "meeting": null}));
+    assert!(app.services.meetings().get(&old).is_none());
+}
+
+#[test]
+fn older_meetings_come_after_a_page_of_which_none_is_over() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    app.call(|services, accounts, now| services.open_past(accounts, false, now));
+    let live: Vec<_> = (0..50)
+        .map(|n| meeting(&format!("live{n}"), START - MINUTE, true))
+        .collect();
+    app.answer("meetings.list", json!(live));
+    let (ticket, body) = app.request("meetings.list");
+    assert_eq!(
+        (&body["after"], &body["until"]),
+        (&json!("live49"), &json!(START - MINUTE))
+    );
+    let old = json!([meeting("old", START - DAY, true)]);
+    app.reply(ticket, 200, old.to_string());
+    let past = app.services.meetings().past();
+    assert_eq!(
+        past.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(),
+        ["old"]
+    );
+    assert!(!app.services.meetings().has_older());
+}
+
+#[test]
+fn an_old_meeting_gets_a_note_and_stays_in_its_list() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[]));
+    app.call(|services, accounts, now| services.open_past(accounts, false, now));
+    let mut old = meeting("old", START - DAY, true);
+    app.answer("meetings.list", json!([old]));
+    let mut sent = None;
+    app.call(|services, accounts, now| {
+        let (op, step) = services.note_of_meeting(accounts, id("old"), now);
+        sent = op;
+        step
+    });
+    app.done("meetings.note", json!("n1"));
+    let made = app.services.ended(&sent.unwrap());
+    assert_eq!(made, Some(Ok(json!("n1"))));
+    old["note"] = json!("n1");
+    app.event("meetings", "meeting", json!({"id": "old", "meeting": old}));
+    let past = app.services.meetings().past();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].note, Some(id("n1")));
 }
 
 fn lobby(call: &str, names: &[&str]) -> Value {
