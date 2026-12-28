@@ -12,6 +12,7 @@ mod transcripts;
 mod turn;
 mod watch;
 
+pub(crate) use plan::copies_ended;
 pub use transcripts::{TranscriberHealth, transcriber_health};
 pub(crate) use watch::WatchEntry;
 pub use watch::{MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch};

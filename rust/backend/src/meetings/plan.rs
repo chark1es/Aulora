@@ -479,11 +479,11 @@ impl Handle for CancelMeeting {
         // Before the lists are gone.
         let people = concerned(ctx.db(), &meeting, Some(&user)).await?;
         turn::close(ctx, &meeting, MeetingStatus::Cancelled).await?;
-        watch::take_copy(ctx, &meeting.id, None).await?;
         sqlx::query("DELETE FROM meeting_copies WHERE meeting_id = $1")
             .bind(meeting.id.as_str())
             .execute(ctx.db())
             .await?;
+        watch::take_copy(ctx, &meeting.id, None).await?;
         watch::tell(ctx, &meeting, MeetingMoment::Cancelled { people }).await?;
         access::audit(ctx, "scheduledCall.cancel", Some(&meeting.id), json!({})).await
     }
@@ -529,21 +529,41 @@ impl Handle for CopyMeeting {
         if zone.is_empty() || zone.len() > 64 || !zone.bytes().all(plain) {
             return Err(Error::invalid("That isn't the name of a time zone."));
         }
-        if !watch::put_copy(ctx, &user, &copy_of(&state, &meeting, &zone)).await? {
-            return Ok(false);
-        }
         sqlx::query(
             "INSERT INTO meeting_copies (meeting_id, user_id, zone) VALUES ($1, $2, $3)
              ON CONFLICT (meeting_id, user_id) DO UPDATE SET zone = $3",
         )
         .bind(meeting.id.as_str())
         .bind(user.as_str())
-        .bind(zone)
+        .bind(&zone)
         .execute(ctx.db())
         .await?;
+        let kept = watch::put_copy(ctx, &user, &copy_of(&state, &meeting, &zone)).await?;
+        if !kept {
+            copies_ended(ctx, &user, Some(&meeting.id)).await?;
+        }
         changed(ctx, &meeting.id);
-        Ok(true)
+        Ok(kept)
     }
+}
+
+/// This person's copies are gone, or the one of this meeting: they deleted it in
+/// their calendar, or disconnected that. Nothing brings it back but a new wish.
+///
+/// Whoever keeps copies calls this before they touch their own rows.
+pub(crate) async fn copies_ended(ctx: &mut Ctx, user: &Id, meeting: Option<&Id>) -> Result<()> {
+    let ended: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM meeting_copies WHERE user_id = $1 AND ($2::text IS NULL OR meeting_id = $2)
+         RETURNING meeting_id",
+    )
+    .bind(user.as_str())
+    .bind(meeting.map(Id::as_str))
+    .fetch_all(ctx.db())
+    .await?;
+    for meeting in ended {
+        changed(ctx, &crate::stored_id(meeting)?);
+    }
+    Ok(())
 }
 
 /// Brings everyone's copy up to date, and takes it from those who can't see the
@@ -551,7 +571,8 @@ impl Handle for CopyMeeting {
 pub(super) async fn refresh_copies(ctx: &mut Ctx, meeting: &Row) -> Result<()> {
     let (state, now) = (ctx.state.clone(), ctx.now);
     let copies: Vec<(String, String)> = sqlx::query_as(
-        "SELECT user_id, zone FROM meeting_copies WHERE meeting_id = $1 ORDER BY user_id",
+        "SELECT user_id, zone FROM meeting_copies WHERE meeting_id = $1 ORDER BY user_id
+         FOR UPDATE",
     )
     .bind(meeting.id.as_str())
     .fetch_all(ctx.db())
@@ -564,7 +585,10 @@ pub(super) async fn refresh_copies(ctx: &mut Ctx, meeting: &Row) -> Result<()> {
         };
         match seen {
             Ok(_) => {
-                watch::put_copy(ctx, &user, &copy_of(&state, meeting, &zone)).await?;
+                if !watch::put_copy(ctx, &user, &copy_of(&state, meeting, &zone)).await? {
+                    // There is no calendar for it any more.
+                    copies_ended(ctx, &user, Some(&meeting.id)).await?;
+                }
             }
             Err(Error::Failure(_)) => {
                 sqlx::query("DELETE FROM meeting_copies WHERE meeting_id = $1 AND user_id = $2")

@@ -16,7 +16,7 @@ pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 
 use crate::{
     Answer as Reads, Cleanup, Ctx, Error, Handle, Job, Module, Result, Run, State, View, access,
-    calendar, github, stored_id,
+    calendar, github, meetings, stored_id,
 };
 use aulora_api::{
     Id,
@@ -306,6 +306,10 @@ impl Handle for Disconnect {
 /// Throws the connection away and gives the grant back.
 async fn end(ctx: &mut Ctx, user: &Id, service: Service) -> Result<()> {
     let state = ctx.state.clone();
+    if service == Service::GoogleCalendar {
+        // What is in the calendar stays there, and nothing changes it any more.
+        meetings::copies_ended(ctx, user, None).await?;
+    }
     let row = sqlx::query_as::<_, Old>(
         "SELECT id, account_id, client_id, tokens, token_expires_at FROM connections
          WHERE user_id = $1 AND service = $2 FOR UPDATE",

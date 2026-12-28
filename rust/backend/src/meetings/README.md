@@ -114,9 +114,17 @@ Everything runs in the transaction of the change. An error undoes it, so queue a
 **For a checkup,** `transcriber_health(state)` asks the transcriber how it is. `Silent` means that it answers
 but never reports here, which is usually another `TRANSCRIBER_TOKEN` or a wrong address on its side.
 
-With the calendar package, `copy` calls `calendar::put_meeting` and `drop_copy` calls
-`calendar::drop_meeting`. Both take the same values. The meeting goes from the calendar when its owner can't
-see it any more.
+**Copies in calendars** are written by [`calendar/meetings.rs`](../calendar/meetings.rs). `meeting_copies` says who
+wants one, and the calendar keeps what is really there:
+
+| What happens | The copy |
+| --- | --- |
+| The meeting changes or is cancelled | Changes, or goes |
+| Someone can't see the meeting any more | Goes from their calendar |
+| They delete it at Google | Stays away until they ask again. `copies_ended` tells the meeting |
+| Google takes the grant away | Waits, and gets the newest text once they connect again |
+| They disconnect their calendar | Stays there as it is. Nothing changes it any more |
+| Someone leaves the workspace | Stays as it is, because Aulora may not use their account any more |
 
 ## Locks
 
