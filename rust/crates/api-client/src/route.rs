@@ -219,9 +219,8 @@ impl Route {
             | Self::Chat
             | Self::Channel(_)
             | Self::Message { .. }
-            | Self::Thread { .. }
-            | Self::People
-            | Self::Person(_) => "chat",
+            | Self::Thread { .. } => "chat",
+            Self::People | Self::Person(_) => "people",
             Self::Call(_) => "calls",
             Self::Meetings | Self::Meeting(_) | Self::Transcript(_) => "meetings",
             Self::Boards | Self::Board(_) | Self::Card { .. } => "board",
