@@ -7,6 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     fs,
+    io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -99,6 +100,8 @@ pub struct App {
     shared: RefCell<Vec<Held>>,
     /// For photos that are being taken. Empty after a start.
     photos: Option<PathBuf>,
+    /// What someone chose for calls on this phone.
+    tuning: Option<PathBuf>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
@@ -209,6 +212,9 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
     client.version(VERSION);
+    let tuning = folder.as_deref().map(|folder| folder.join("calls"));
+    let kept = tuning.as_deref().and_then(kept_calls);
+    client.use_call_settings(kept.as_deref());
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
@@ -232,6 +238,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         portrait: Cell::new(None),
         shared: RefCell::default(),
         photos: photo_folder(env, context),
+        tuning,
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         field: RefCell::new(None),
@@ -258,6 +265,14 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Nothing if there is no such file. One that can't be read isn't the same: then it's empty.
+fn kept_calls(file: &Path) -> Option<String> {
+    match fs::read_to_string(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        read => Some(read.unwrap_or_default()),
+    }
 }
 
 /// Names this installation, by which a server knows which seat in a call is this phone's. It goes
@@ -466,6 +481,7 @@ impl App {
                 match hint {
                     // Whoever listens hears who comes and goes.
                     Hint::Cue(cue, volume) => sounds::cue(cue, volume),
+                    Hint::KeepCalls(text) => self.keep_calls(&text),
                     hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
                     _ => {}
                 }
@@ -494,6 +510,7 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
+                Hint::KeepCalls(text) => self.keep_calls(&text),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
@@ -873,6 +890,13 @@ impl App {
     /// The activity that is there, if there is one.
     pub fn front(&self) -> Option<Rc<Host>> {
         self.newest().map(|window| window.host.clone())
+    }
+
+    fn keep_calls(&self, text: &str) {
+        if let Some(file) = &self.tuning {
+            // Without any room left, it counts until the app ends.
+            let _ = net::replace(file, text.as_bytes());
+        }
     }
 
     /// Rings exactly while the client says so.
@@ -1337,4 +1361,23 @@ fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {
         .add_category(env, &category)?
         .set_data(env, &address)?;
     context.start_activity(env, &intent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_can_not_be_read_are_not_the_same_as_none() {
+        let folder = std::env::temp_dir().join(format!("aulora-calls-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("calls");
+        assert_eq!(kept_calls(&file), None);
+        net::replace(&file, b"{}").unwrap();
+        assert_eq!(kept_calls(&file).as_deref(), Some("{}"));
+        // Not text any more.
+        net::replace(&file, &[0xff, 0xfe]).unwrap();
+        assert_eq!(kept_calls(&file).as_deref(), Some(""));
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
