@@ -5,6 +5,7 @@
 //! someone is, and describes the screens: `enter` those of adding a workspace, `view` what a
 //! screen is made of, and `panes` what is open.
 
+pub mod board;
 pub mod chat;
 pub mod chores;
 pub mod copies;
@@ -83,6 +84,8 @@ enum Pane {
     Rescued,
     /// The search for messages.
     Search,
+    /// Something of a board.
+    Board(board::Pane),
     /// What others made that is in the app.
     Licences,
     /// One of those.
@@ -95,6 +98,7 @@ impl Pane {
     fn lasts(&self) -> bool {
         match self {
             Self::Account | Self::Room(_) => true,
+            Self::Board(pane) => pane.lasts(),
             Self::End(_)
             | Self::Message(..)
             | Self::Delete(..)
@@ -350,6 +354,16 @@ impl Client {
         let mut out = match stored {
             Stored::Back { account, backs } => match backs {
                 Backs::Chat(backs) => self.rooms.back(&mut self.accounts, account, backs, now),
+                Backs::Boards(Some(back)) => {
+                    let desks = &mut self.sections.board;
+                    let outcome = desks.back(&mut self.accounts, account, *back, now);
+                    self.take(outcome)
+                }
+                Backs::Boards(None) => vec![],
+                Backs::BoardsRest => {
+                    self.sections.board.rested(account);
+                    vec![]
+                }
             },
             Stored::Unopened(account) => {
                 self.rooms.unopened.insert(account);
@@ -641,6 +655,7 @@ impl Client {
                 self.notice = None;
                 return self.does(room, message, does, now);
             }
+            Action::Board(account, act) => return self.board_act(*account, act, now),
             Action::SaveFile(account, file) => {
                 self.notice = None;
                 let hint = self.saving(*account, file);
@@ -801,9 +816,14 @@ impl Client {
 
     /// What is open on top of the first screen of a workspace.
     fn opened(&mut self, account: u64, pane: &Pane, notice: Option<String>) -> Option<View> {
+        if let Pane::Board(pane) = pane {
+            return self.board_view(account, pane, notice);
+        }
         let several = self.accounts.all().len() > 1;
         let account = self.accounts.account(account)?;
         Some(match pane {
+            // Its screens are above.
+            Pane::Board(_) => return None,
             Pane::Account => devices(account, &mut self.numbers, several),
             Pane::End(session) => ending(account, session),
             Pane::Room(room) => {
@@ -852,6 +872,7 @@ impl Client {
             is_heading: false,
             badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
+            ..Row::default()
         });
         View {
             shape: Shape {
@@ -960,6 +981,7 @@ fn channels(
             is_heading: true,
             badge: None,
             tap: None,
+            ..Row::default()
         });
         for entry in group.channels {
             rows.push(Row {
@@ -970,6 +992,7 @@ fn channels(
                 at: None,
                 is_heading: false,
                 tap: Some((Action::OpenChannel(account.number, entry.id), "Open")),
+                ..Row::default()
             });
         }
     }
@@ -1097,6 +1120,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             let id = session.id.as_str().to_owned();
             (Action::EndSession(account.number, id), "Sign out")
         }),
+        ..Row::default()
     });
     let mut rows: Vec<Row> = rows.collect();
     rows.push(Row {
@@ -1107,6 +1131,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         is_heading: true,
         badge: None,
         tap: None,
+        ..Row::default()
     });
     rows.push(Row {
         id: numbers.of(account, "licences".into()),
@@ -1116,6 +1141,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
         is_heading: false,
         badge: None,
         tap: Some((Action::OpenLicences(account.number), "Open")),
+        ..Row::default()
     });
     let loading = account.sessions.is_none().then(|| "Loading…".to_owned());
     View {

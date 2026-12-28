@@ -11,6 +11,7 @@ use aulora_api::access::{Section, SectionState};
 
 use crate::{
     Errand, Numbers, Pane,
+    board::{self, Act, Desks},
     chat::Hint,
     files::Chore,
     view::{Action, Row},
@@ -18,7 +19,9 @@ use crate::{
 
 /// Those that this version has, in the order of their rows, with their names and with what
 /// opens them in this account.
-const READY: [(Section, &str, fn(u64) -> Action); 0] = [];
+const READY: [(Section, &str, fn(u64) -> Action); 1] = [(Section::Board, "Boards", |account| {
+    Action::Board(account, Act::Open(board::Pane::List))
+})];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]
@@ -41,7 +44,7 @@ pub(crate) struct Outcome {
 }
 
 impl Outcome {
-    fn join(&mut self, other: Self) {
+    pub fn join(&mut self, other: Self) {
         self.dos.extend(other.dos);
         self.errands.extend(other.errands);
         self.chores.extend(other.chores);
@@ -84,15 +87,17 @@ pub(crate) trait Part {
 
 /// The state of all of them.
 #[derive(Default)]
-pub(crate) struct Sections {}
+pub(crate) struct Sections {
+    pub board: Desks,
+}
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 0] {
-        []
+    fn all(&self) -> [&dyn Part; 1] {
+        [&self.board]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 0] {
-        []
+    fn all_mut(&mut self) -> [&mut dyn Part; 1] {
+        [&mut self.board]
     }
 
     fn each(&mut self, mut call: impl FnMut(&mut dyn Part) -> Outcome) -> Outcome {
@@ -152,6 +157,7 @@ pub(crate) fn rows(account: &Account, numbers: &mut Numbers) -> Vec<Row> {
         is_heading: false,
         badge: None,
         tap: Some((open(account.number), "Open")),
+        ..Row::default()
     };
     there.map(row).collect()
 }

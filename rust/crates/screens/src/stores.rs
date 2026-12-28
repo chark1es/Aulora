@@ -36,12 +36,17 @@ pub enum Stored {
 #[derive(Debug, PartialEq)]
 pub enum Work {
     Chat(Job),
+    Boards(Box<aulora_boards::Job>),
+    /// Comes back after everything that was given for boards before it.
+    BoardsRest,
 }
 
 /// What came of it.
 #[derive(Debug, PartialEq)]
 pub enum Backs {
     Chat(Vec<Back>),
+    Boards(Option<Box<aulora_boards::Back>>),
+    BoardsRest,
 }
 
 impl Backs {
@@ -49,6 +54,8 @@ impl Backs {
     fn is_empty(&self) -> bool {
         match self {
             Self::Chat(backs) => backs.is_empty(),
+            Self::Boards(back) => back.is_none(),
+            Self::BoardsRest => false,
         }
     }
 }
@@ -57,12 +64,15 @@ impl Backs {
 #[derive(Default)]
 pub struct Hands {
     drawer: Drawer,
+    cabinet: aulora_boards::Cabinet,
 }
 
 impl Hands {
     pub fn run(&mut self, store: &mut Store, work: Work) -> Backs {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
+            Work::Boards(job) => Backs::Boards(self.cabinet.run(store, *job).map(Box::new)),
+            Work::BoardsRest => Backs::BoardsRest,
         }
     }
 }

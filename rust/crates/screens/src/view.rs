@@ -4,7 +4,10 @@
 use aulora_api::Id;
 use aulora_api_client::Secret;
 
-use crate::chat::{Does, Room};
+use crate::{
+    board,
+    chat::{Does, Room},
+};
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub enum Kind {
     Invite,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for cards on every board.
+    SearchCards,
 }
 
 impl Kind {
@@ -30,12 +35,13 @@ impl Kind {
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
             Self::Search => "Search messages",
+            Self::SearchCards => "Search cards",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        self == Self::Search
+        matches!(self, Self::Search | Self::SearchCards)
     }
 
     /// Whether the app may put it back into its field after a rotation.
@@ -79,6 +85,8 @@ pub enum Action {
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
+    /// Something of a board, by its account.
+    Board(u64, board::Act),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
 }
@@ -150,6 +158,15 @@ pub struct Shape {
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
     pub picture: Option<(u64, Id)>,
+    /// The columns of this board, by its account. The app draws them from
+    /// [`Client::wall`](crate::Client::wall), and `rows` is empty.
+    pub wall: Option<(u64, Id)>,
+    /// A field for one text, which the app draws from [`Client::paper`](crate::Client::paper).
+    /// `rows` stand below it.
+    pub page: Option<board::Page>,
+    /// A calendar of the phone that begins with this day, `2026-12-28`. The app hands the
+    /// chosen day to [`Client::choose_day`](crate::Client::choose_day).
+    pub day: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,7 +192,7 @@ pub struct Open {
     pub stack: Option<(u64, Vec<View>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// Stays the row's own while others come and go.
     pub id: i64,
@@ -189,6 +206,12 @@ pub struct Row {
     pub badge: Option<Badge>,
     /// What a tap does, and what a screen reader calls it.
     pub tap: Option<(Action, &'static str)>,
+    /// What a long press does, and a button at the end of the row.
+    pub more: Option<Action>,
+    /// Whether it is chosen, if that can be said of it.
+    pub check: Option<bool>,
+    /// A dot before the title, `#rrggbb`. Its name is in the words too.
+    pub color: Option<String>,
 }
 
 impl Row {

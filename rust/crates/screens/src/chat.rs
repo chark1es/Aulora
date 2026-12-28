@@ -113,6 +113,9 @@ pub enum Hint {
     /// Go to the question about this file above the field. Someone has to answer it first, and
     /// then the message goes by itself.
     Ask(Room, u64),
+    /// Let someone choose photos or files for this card, by its account, and add each with
+    /// [`Client::attach_to_card`].
+    Choose(u64, Id),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }
@@ -452,6 +455,7 @@ impl Client {
             }
             out.extend(self.follow_panes(now));
         }
+        out.extend(self.follow_boards(now));
         out.extend(self.name_readers());
         let panes = &self.panes;
         if !panes
@@ -1025,6 +1029,7 @@ impl Client {
                 is_heading: false,
                 badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),
+                ..Row::default()
             });
         };
         let (talk, place) = (self.talk(room), room.place());
@@ -1202,7 +1207,7 @@ pub(crate) fn deleting() -> View {
 pub(crate) fn rescued(words: &str) -> View {
     form(
         "Not sent",
-        format!("You can’t see that conversation any more. This is what you wrote:\n\n{words}"),
+        format!("You can’t see where this belonged any more. This is what you wrote:\n\n{words}"),
         vec![
             Button::main(Action::CopyRescued, "Copy"),
             Button::other(Action::Back, "Discard"),

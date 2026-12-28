@@ -16,7 +16,7 @@ use std::{
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Part, Read};
+use aulora_conversation::Part;
 
 use crate::{
     copies::{Copies, Kept},

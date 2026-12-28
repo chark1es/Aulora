@@ -30,6 +30,8 @@ pub struct Held {
     /// In UTF-16 units.
     chosen: Range<usize>,
     is_composing: bool,
+    /// What the next fill puts there, with its caret.
+    goes: Option<(String, usize)>,
 }
 
 impl Held {
@@ -50,9 +52,16 @@ impl Held {
             None => text.clone(),
         };
         self.has = Some(text);
+        self.goes = None;
         self.chosen = chosen;
         self.is_composing = is_composing;
         both
+    }
+
+    /// The text is this from now on, with the caret there, in UTF-16 units: someone took a
+    /// name that was offered. [`Held::fill`] brings it into the field.
+    pub fn goes_to(&mut self, text: String, caret: usize) {
+        self.goes = Some((text, caret));
     }
 
     /// Only the caret or the selection moved.
@@ -75,6 +84,12 @@ impl Held {
     pub fn fill(&self, known: &str) -> Option<Fill> {
         if self.is_composing || self.has.as_deref() == Some(known) {
             return None;
+        }
+        if let Some((text, caret)) = self.goes.as_ref().filter(|(text, _)| text == known) {
+            return Some(Fill {
+                text: text.clone(),
+                chosen: Some(*caret..*caret),
+            });
         }
         let chosen = self.has.as_deref().map(|has| {
             let chosen = follow(has, known, self.chosen());
@@ -111,6 +126,19 @@ mod tests {
             assert_eq!(known, typed);
             assert_eq!(held.fill(&known), None);
         }
+    }
+
+    #[test]
+    fn the_caret_goes_behind_a_name_that_someone_took() {
+        let mut held = filled("ask @mi soon", 7);
+        held.goes_to("ask @Mira soon".into(), 9);
+        let fill = held.fill("ask @Mira soon").unwrap();
+        assert_eq!(fill.chosen, Some(9..9));
+        held.wrote("ask @Mira soon".into(), 9..9, false, "ask @Mira soon");
+        assert_eq!(held.fill("ask @Mira soon"), None);
+        // Somebody else was faster, and then it is like any other text.
+        held.goes_to("ask @Mira".into(), 9);
+        assert_eq!(held.fill("ask @Mira now").unwrap().chosen, Some(9..9));
     }
 
     #[test]

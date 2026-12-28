@@ -50,6 +50,9 @@ pub(crate) struct Finding {
 impl Client {
     /// What was typed in the field of [`Kind::Search`], in the workspace that is shown.
     pub fn searched(&self) -> &str {
+        if let Some(words) = self.searched_cards() {
+            return words;
+        }
         let here = self.panes.here();
         let finding = here.and_then(|here| self.finding.get(here));
         finding.map_or("", |finding| &finding.words)
@@ -57,6 +60,9 @@ impl Client {
 
     /// The field of [`Kind::Search`] has this text now.
     pub fn search(&mut self, words: &str, now: Now) -> Vec<Do> {
+        if self.searched_cards().is_some() {
+            return self.search_cards(words, now);
+        }
         let Some(here) = self.panes.here().copied() else {
             return vec![];
         };
@@ -244,6 +250,7 @@ pub(crate) fn view(
                 Action::OpenMessage(account.number, message.channel.clone(), message.id.clone()),
                 "Open",
             )),
+            ..Row::default()
         });
     }
     if search.has_more() {
@@ -255,6 +262,7 @@ pub(crate) fn view(
             is_heading: false,
             badge: None,
             tap: Some((Action::MoreResults(account.number), "Show")),
+            ..Row::default()
         });
     }
     view

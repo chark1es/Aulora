@@ -1,5 +1,6 @@
 //! Conversations, with a store in memory that answers at once.
 
+mod board;
 mod files;
 mod sharing;
 

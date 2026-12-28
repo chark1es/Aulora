@@ -42,7 +42,7 @@ pub use self::{
     forms::{Form, FormState},
     open::{Key, NewCard, Open, Row},
     search::Search,
-    settings::Setting,
+    settings::{COLORS, Setting},
     uploads::Read,
     words::{github_name, refusal},
 };
