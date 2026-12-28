@@ -187,10 +187,10 @@ describe("Coolify instance updates", () => {
     const t = newTest();
     await seedWorkspace(t);
     const owner = t.withIdentity({ subject: "owner-1" });
-    network({ version: "9.0.0" }, { version: "9.0.0" });
+    network({ version: "1.99.0" }, { version: "1.99.0" });
     await owner.action(api.updates.installCoolify, {});
     expect(await owner.query(api.updates.capabilities, {})).toMatchObject({
-      status: { phase: "installing", targetVersion: "9.0.0" },
+      status: { phase: "installing", targetVersion: "1.99.0" },
     });
     await expect(owner.action(api.updates.installCoolify, {})).rejects.toThrow(
       "already in progress",

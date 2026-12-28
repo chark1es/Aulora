@@ -68,7 +68,9 @@ const newer = (a, b) => {
 
 // Tags for a published release: always the exact version. The floating tags move
 // only forward, so re-publishing an old release never points `latest`, `X.Y` or
-// `X` at older code. `existing` holds the other release tags (`v1.2.3`).
+// `X` at older code. `existing` holds the other release tags (`v1.2.3`). Another
+// major version doesn't count: 2.0 has images of other names, so `latest` of
+// these stays with 1.x.
 export function releaseTags(version, existing = []) {
   validateVersion(version);
   const current = parse(version);
@@ -80,8 +82,7 @@ export function releaseTags(version, existing = []) {
   const tags = [version];
   if (isNewest((other) => other[0] === current[0] && other[1] === current[1]))
     tags.push(`${current[0]}.${current[1]}`);
-  if (isNewest((other) => other[0] === current[0])) tags.push(`${current[0]}`);
-  if (isNewest(() => true)) tags.push("latest");
+  if (isNewest((other) => other[0] === current[0])) tags.push(`${current[0]}`, "latest");
   return tags;
 }
 

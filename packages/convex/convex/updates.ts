@@ -65,6 +65,7 @@ export const check = action({
       return { ...emptyPlan(channel), error: repo.error, autoUpdate };
     }
     const loaded = await loadPublishedRelease({
+      sourceVersion: AULORA_VERSION,
       manifestUrl: manifest.url,
       githubRepo: repo.repo,
       channel,
