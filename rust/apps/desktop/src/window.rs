@@ -10,6 +10,8 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 pub const MIN_SIZE: Size<Pixels> = size(px(640.), px(676.));
@@ -240,11 +242,42 @@ struct Entry<V: 'static> {
     normal: Rc<Cell<NormalBounds>>,
 }
 
-/// A normal quit saves every open window in one operation. Closing a window
-/// removes it from the set, except that the last window is saved on close.
+/// How long changes collect before they are written, so that dragging an edge
+/// or scrolling doesn't write all the time.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// Writes on whichever thread it is called, one after the other.
+struct Writer {
+    file: WindowFile,
+    /// The number of the last save, and what the file has since.
+    last: Mutex<(u64, Vec<SavedWindow>)>,
+}
+
+impl Writer {
+    /// Does nothing if a later save got here first or nothing has changed.
+    fn write(&self, turn: u64, windows: Vec<SavedWindow>) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if turn < last.0 || windows == last.1 {
+            return;
+        }
+        match self.file.save(&windows) {
+            Ok(()) => *last = (turn, windows),
+            Err(error) => eprintln!("Could not save the windows: {error}"),
+        }
+    }
+}
+
+/// Every open window is saved in one operation, soon after a change and once
+/// more on quitting, so a crash or the end of the session costs little.
+/// Closing a window removes it from the set, except that the last window is
+/// saved on close.
 pub struct Windows<V: 'static> {
     entries: RefCell<Vec<Entry<V>>>,
-    file: Option<WindowFile>,
+    writer: Option<Arc<Writer>>,
+    /// Counts the saves.
+    turns: Cell<u64>,
+    /// A save is due.
+    waiting: Cell<bool>,
     snapshot: fn(&V, &App) -> Option<String>,
     /// One for each window the platform is still creating.
     opening: RefCell<Vec<Option<SavedPlace>>>,
@@ -263,7 +296,14 @@ impl<V: 'static> Windows<V> {
     ) -> Rc<Self> {
         let windows = Rc::new(Self {
             entries: RefCell::default(),
-            file,
+            writer: file.map(|file| {
+                Arc::new(Writer {
+                    file,
+                    last: Mutex::default(),
+                })
+            }),
+            turns: Cell::default(),
+            waiting: Cell::default(),
             snapshot,
             opening: RefCell::default(),
             when_empty: RefCell::default(),
@@ -283,6 +323,7 @@ impl<V: 'static> Windows<V> {
                 open
             });
             drop(entries);
+            group.changed(cx);
             if group.is_deserted(cx) && !group.goes_on(view, cx) {
                 cx.quit();
             }
@@ -325,9 +366,9 @@ impl<V: 'static> Windows<V> {
 
     /// The windows as the last save left them.
     pub fn saved(&self) -> Vec<SavedWindow> {
-        self.file
+        self.writer
             .as_ref()
-            .and_then(|file| file.load().ok())
+            .and_then(|writer| writer.file.load().ok())
             .unwrap_or_default()
     }
 
@@ -397,9 +438,56 @@ impl<V: 'static> Windows<V> {
         deserted
     }
 
+    /// Saves the windows a little later, off the main thread. Call this for
+    /// any change that could show in the file.
+    fn changed(self: &Rc<Self>, cx: &mut App) {
+        if self.writer.is_none() || self.waiting.replace(true) {
+            return;
+        }
+        let group = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(SETTLE).await;
+                let Some(group) = group.upgrade() else { return };
+                // The file still has windows that aren't here yet.
+                if group.opening.borrow().is_empty() {
+                    group.waiting.set(false);
+                    return cx.update(|cx| group.save_aside(cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn save_aside(&self, cx: &App) {
+        let entries = self.entries.borrow();
+        // The last window saved itself when it closed.
+        if let Some(writer) = &self.writer
+            && !entries.is_empty()
+        {
+            let (writer, turn) = (writer.clone(), self.next_turn());
+            let windows = self.records(&entries, cx);
+            cx.background_executor()
+                .spawn(async move { writer.write(turn, windows) })
+                .detach();
+        }
+    }
+
+    /// Saves before going on. Waits for a write that has begun.
     fn save(&self, entries: &[Entry<V>], cx: &App) {
-        let Some(file) = &self.file else { return };
-        let saved: Vec<_> = entries
+        if let Some(writer) = &self.writer {
+            writer.write(self.next_turn(), self.records(entries, cx));
+        }
+    }
+
+    fn next_turn(&self) -> u64 {
+        let turn = self.turns.get() + 1;
+        self.turns.set(turn);
+        turn
+    }
+
+    fn records(&self, entries: &[Entry<V>], cx: &App) -> Vec<SavedWindow> {
+        entries
             .iter()
             .filter_map(|entry| {
                 let view = entry.view.upgrade()?;
@@ -411,23 +499,30 @@ impl<V: 'static> Windows<V> {
                     layout: (self.snapshot)(view.read(cx), cx),
                 })
             })
-            .collect();
-        if let Err(error) = file.save(&saved) {
-            eprintln!("Could not save the windows: {error}");
-        }
+            .collect()
     }
 
-    pub fn remember(&self, view: &Entity<V>, window: &mut Window, cx: &mut App) {
+    pub fn remember(self: &Rc<Self>, view: &Entity<V>, window: &mut Window, cx: &mut App) {
         let normal = Rc::new(Cell::new(NormalBounds::new(reported(window, cx))));
         view.update(cx, |_, cx| {
-            let moved = normal.clone();
-            cx.observe_window_bounds(window, move |_, window, cx| track(&moved, window, cx))
-                .detach();
+            let (moved, group) = (normal.clone(), self.clone());
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                track(&moved, window, cx);
+                group.changed(cx);
+            })
+            .detach();
             // The platform can report the move before the new display.
-            let moved = normal.clone();
-            cx.observe_window_display(window, move |_, window, cx| track(&moved, window, cx))
-                .detach();
+            let (moved, group) = (normal.clone(), self.clone());
+            cx.observe_window_display(window, move |_, window, cx| {
+                track(&moved, window, cx);
+                group.changed(cx);
+            })
+            .detach();
         });
+        // Tabs and splits. This also comes with changes that aren't saved, and
+        // then there is nothing to write.
+        let group = self.clone();
+        cx.observe(view, move |_, cx| group.changed(cx)).detach();
 
         self.entries.borrow_mut().push(Entry {
             handle: window.window_handle(),
@@ -522,6 +617,85 @@ mod tests {
         close(handle, cx);
         let saved = arranged(1200, 800, cx);
         assert_eq!(scratch.file().load().unwrap(), [saved]);
+    }
+
+    fn settle(cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(SETTLE);
+        cx.run_until_parked();
+    }
+
+    /// Without closing or quitting, as after a crash.
+    #[gpui::test]
+    fn the_arrangement_is_saved_while_the_app_runs(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("running");
+        let windows = scratch.windows(cx);
+        let handle = open(&windows, cx);
+        cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
+        settle(cx);
+        let saved = arranged(1200, 800, cx);
+        assert_eq!(scratch.file().load().unwrap(), [saved.clone()]);
+
+        // The same contents aren't written again.
+        let show = |layout: &'static str, cx: &mut TestAppContext| {
+            handle
+                .update(cx, |root, _, cx| {
+                    root.downcast::<View>()
+                        .ok()
+                        .unwrap()
+                        .update(cx, |view, cx| {
+                            view.0 = layout;
+                            cx.notify();
+                        })
+                })
+                .unwrap();
+            settle(cx);
+        };
+        fs::remove_dir_all(&scratch.0).unwrap();
+        show("arranged", cx);
+        assert!(!scratch.0.exists());
+        show("another tab", cx);
+        let layout = Some("another tab".into());
+        let changed = SavedWindow {
+            layout,
+            ..saved.clone()
+        };
+        assert_eq!(scratch.file().load().unwrap(), [changed]);
+
+        // A window that is still opening has to keep its place in the file.
+        let default = size(px(1000.), px(700.));
+        let place = cx.update(|cx| windows.start_opening(None, &[], default, cx).place);
+        show("arranged", cx);
+        assert_ne!(scratch.file().load().unwrap(), [saved.clone()]);
+        let second = open(&windows, cx);
+        cx.update(|cx| windows.finish_opening(place, cx));
+        settle(cx);
+        assert_eq!(scratch.file().load().unwrap().len(), 2);
+        // One that closes doesn't come back after a crash.
+        close(second, cx);
+        settle(cx);
+        assert_eq!(scratch.file().load().unwrap(), [saved]);
+    }
+
+    #[test]
+    fn an_older_save_never_replaces_a_newer_one() {
+        let scratch = Scratch::new("turns");
+        let writer = Writer {
+            file: scratch.file(),
+            last: Mutex::default(),
+        };
+        let window = |width| SavedWindow {
+            width,
+            height: 700,
+            place: None,
+            layout: None,
+        };
+        writer.write(2, vec![window(1000)]);
+        writer.write(1, vec![window(900)]);
+        assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
+        // Nothing to save leaves the file alone too.
+        writer.write(3, vec![]);
+        assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
     }
 
     #[gpui::test]
