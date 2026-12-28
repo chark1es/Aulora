@@ -45,6 +45,10 @@ failed was recorded as answered.
 | Try again, go on, review, give up a version or hand one in, as a reader | Holds: only editors | `cases_review`, `a_viewer_reviews_nothing`. The others by reading: all of them ask `editable` |
 | Agree to new readers without being the holder of the Google account | Holds. In a channel it also takes who manages the workspace | `files/tests/drive`, `new_people_in_a_channel_wait_for_whose_account_it_is` |
 | Agree to a list of readers that has changed since | Holds: it compares the list under a lock | `access`, `a_changed_audience_waits_for_review` |
+| End the link of somebody else | Holds: only who linked the file, whose Google account it uses, or who manages the file, and only if they can read it | `cases_end`, `only_some_may_end_it` ◦, and `files/tests/drive`, `a_link_ends_for_good_after_a_look_at_what_is_open` ◦ |
+| End a link while something is on its way, so that somebody's change is lost | Holds: each side keeps what it has. Who ends it is shown what is open, and the server refuses if more has come since | `cases_end`, `what_came_meanwhile_is_shown_before_it_ends` ◦, `a_conflict_ends_with_both_versions_in_aulora` ◦ |
+| Have Aulora go on using the account for a link that has ended | Holds: Google is asked nothing more for it, also not for an upload in the air | `cases_end`, `nothing_goes_between_them_after_the_end` ◦, `an_upload_in_the_air_is_named_and_not_asked_after` ◦ |
+| Bring back a link that has ended | Holds: no button does, nor picking the file again, and the database refuses | `cases_end`, `nothing_brings_an_ended_link_back` ◦ |
 | Link into a channel without managing the workspace | Holds | `files/tests/drive`, in `linked` |
 | Take the ID of somebody else's file for a new link | Holds: refused like any other | By reading, `new_file` in `host.rs` |
 | Link again what is linked, to get another pair of rights | Holds: it takes reading the file here and the Drive file there, and changes neither the writer nor the rights | `link`, `two_grants_of_one_pair_share_one_authority` |

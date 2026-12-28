@@ -102,7 +102,8 @@ async fn linked(
     let files: Vec<&str> = picks.iter().map(|pick| pick.file.as_str()).collect();
     let mut db = state.pool().acquire().await?;
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT drive_file_id, file_id FROM drive_links WHERE drive_file_id = ANY($1) ORDER BY id",
+        "SELECT drive_file_id, file_id FROM drive_links WHERE drive_file_id = ANY($1)
+         AND ended_at IS NULL ORDER BY id",
     )
     .bind(files)
     .fetch_all(&mut *db)

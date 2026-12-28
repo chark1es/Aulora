@@ -333,6 +333,25 @@ impl Host for Desk {
         })
     }
 
+    fn manages<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        file: &'a str,
+        member: &'a str,
+    ) -> Step<'a, bool> {
+        Box::pin(async move {
+            let manages = async {
+                let (now, user) = (self.state()?.now(), stored_id(member.to_owned())?);
+                match rights::reads(db, &user, file, Hold::No, now).await {
+                    Ok(right) => Ok(right.manage),
+                    Err(Error::Failure(_)) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            manages.await.map_err(to_log)
+        })
+    }
+
     fn reserve<'a>(&'a self, db: &'a mut PgConnection, bytes: i64) -> Step<'a, ()> {
         Box::pin(async move {
             let refused = async {

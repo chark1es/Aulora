@@ -40,7 +40,7 @@ async fn manage(ctx: &mut Ctx, file: &Id, deleted: bool) -> Result<Details> {
 /// the file's own stream has each socket that follows it prove its access once more, which ends
 /// it for whoever has lost that. Nobody else's rights are another now, so no other stream is
 /// looked at.
-async fn announce(
+pub(super) async fn announce(
     ctx: &mut Ctx,
     file: &Id,
     kind: &'static str,

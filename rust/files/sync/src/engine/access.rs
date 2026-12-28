@@ -16,6 +16,8 @@ use sqlx::PgConnection;
 /// The stop reason that approval clears.
 pub(crate) const AUDIENCE: &str = "the file's audience changed: review it";
 
+/// Somebody ended the link. Nothing lifts this.
+pub(crate) const ENDED: &str = "the link was ended";
 pub(crate) const DISCONNECTED: &str = "the grant was disconnected";
 /// Consent alone brings back no file: each has to be picked again.
 pub(crate) const PICK_AGAIN: &str = "pick this file again in Drive to go on";
@@ -47,7 +49,10 @@ pub(crate) async fn unusable(
     db: &mut PgConnection,
     link: &Link,
 ) -> Result<Option<&'static str>, Error> {
-    if link.grant_revoked {
+    if link.ended {
+        return Ok(Some(ENDED));
+    }
+    if link.cut_off {
         return Ok(Some(DISCONNECTED));
     }
     if store::has_halt(db, &link.id, PICK_AGAIN).await? {

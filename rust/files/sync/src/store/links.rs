@@ -32,7 +32,10 @@ pub(crate) struct Link {
     pub grant: String,
     pub reference: String,
     pub holder: String,
-    pub grant_revoked: bool,
+    /// The grant was disconnected or the link has ended: Drive is asked nothing more
+    /// for it.
+    pub cut_off: bool,
+    pub ended: bool,
     pub drive_id: Option<String>,
     pub audience: String,
     /// The worst of the open halts.
@@ -82,7 +85,8 @@ fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
         grant: row.try_get("grant_id")?,
         reference: row.try_get("reference")?,
         holder: row.try_get("member")?,
-        grant_revoked: row.try_get("revoked")?,
+        cut_off: row.try_get("cut_off")?,
+        ended: row.try_get::<Option<i64>, _>("ended_at")?.is_some(),
         drive_id: row.try_get("drive_id")?,
         audience: row.try_get("audience")?,
         state: match state.as_str() {
@@ -108,8 +112,8 @@ fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
     })
 }
 
-const LINK: &str =
-    "SELECT l.*, drive_state(l.id) AS state, g.reference, g.member, g.revoked, g.address
+const LINK: &str = "SELECT l.*, drive_state(l.id) AS state, g.reference, g.member, g.address,
+      g.revoked OR l.ended_at IS NOT NULL AS cut_off
     FROM drive_links l JOIN drive_grants g ON g.id=l.grant_id WHERE l.id=$1";
 
 pub(crate) async fn find_link(db: &mut PgConnection, id: &str) -> Result<Option<Link>, Error> {
