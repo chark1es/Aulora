@@ -56,6 +56,8 @@ table as `dead`.
 
 **Settings and requests.** Read variables with `state.env()` and call other servers with
 `state.outbound()`, so that tests can replace both. Outbound requests follow no redirect.
+Owners can change [some variables](src/administration/README.md) in the app. Read those with
+`administration::environment`.
 
 **Rate limits by address.** Extract `Address`. It believes `X-Forwarded-For` only from the
 proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
