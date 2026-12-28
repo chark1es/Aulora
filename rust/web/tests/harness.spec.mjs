@@ -301,8 +301,10 @@ test.describe("service worker", () => {
     expect(guest).toBe("failed");
   });
 
-  // Runs in both of Chromium's builds. The headless shell that the other checks
-  // use isn't the browser that people have. Full Chromium is.
+  // Runs in both of Chromium's builds. Full Chromium is the browser that people
+  // have. The headless shell, which the other checks use, denies notifications
+  // even after a test grants them, so there the refusal has to be recorded. If
+  // that fails one day because it shows them, expect the same as in Chromium.
   test("a wake shows nothing of what the push carried @notifications", async ({
     page,
     context,
@@ -312,7 +314,6 @@ test.describe("service worker", () => {
     const origin = "http://localhost:38300";
     await context.grantPermissions(["notifications"], { origin });
     await start(page, plain);
-    measure("notification permission", await page.evaluate(() => Notification.permission));
     await register(page);
     const push = await pusher(page, origin);
     await page.evaluate(() => {
@@ -341,14 +342,8 @@ test.describe("service worker", () => {
       const shown = [{ title: "Aulora", body: "New activity", data: null }];
       await expect.poll(outcome).toEqual({ shown, refused: null });
     } else {
-      // Whatever this build does, it isn't silent.
-      await expect
-        .poll(async () => {
-          const { shown, refused } = await outcome();
-          return shown.length + Number(refused !== null);
-        })
-        .toBe(1);
-      measure("notification in the headless shell", (await outcome()).refused ?? "shown");
+      const refused = expect.stringMatching(/^TypeError: .*No notification permission/);
+      await expect.poll(outcome).toEqual({ shown: [], refused });
     }
   });
 });
