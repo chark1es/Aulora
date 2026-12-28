@@ -679,12 +679,30 @@ address, or the workspace removed and added again.
 
 It is the app that people have on the day of their move. A 1.9.3 only helps those who install it before.
 
-- [ ] The fix for freezing a large server is in it, and the large rehearsal has passed
+What has to be in it, beside what `main` has already:
+
+| Change | Why only 1.9.2 can bring it |
+| --- | --- |
+| Freezing a large server (#265, in `main` since #272) | The last step of the old server. Without it, a large one can't be exported |
+| Offering 2.0 only where it runs, and finding a server that has moved (#288) | The old app decides both, on the day of the move |
+| The push relay understands `"v": 2` (#286) | Its image comes only with a release of 1.x. Without it, phones with 2.0 still get their notifications, but Android shows only "New message" |
+
+What has to have passed:
+
+- [ ] The large rehearsal, with 50,000 messages in one channel, into the 2.0 that people will get
+- [ ] The checks of #286 and #288, and those of `main` after both
+- [ ] An app that says that its system is too old, seen once on a real one: macOS 10.15 or 11, or an iPhone before
+      iOS 18. After the move, **Open in browser** has to work there. The web client needs Safari 16, Chrome or Edge
+      108, or Firefox 102, so on macOS 10.15 it needs Firefox
+- [ ] A phone with 1.9.x that still gets its notifications through the new relay
 - [ ] The oldest iOS and Android of 2.0 are confirmed. The feed can still correct them
 - [ ] It is on Google Play and in TestFlight, not only on GitHub. Older phones reach 2.0 only through it
 - [ ] Fixes for phones without a store work ([mobile OTA](github-actions.md#faster-desktop-and-mobile-updates)):
       `EAS_PROJECT_ID` is set when 1.9.2 is built, and one was tried. Desktop has nothing like it
 - [ ] Every desktop package of 2.0 has replaced a 1.x app once, with the updater that 1.9.2 contains
+- [ ] The release notes name what operators have to do: the [list for UnifiedPush](#push-endpoints), the
+      [two commands for the relays](#bundled-call-relay) after an update from 1.9.1, and the nightly backups that
+      may be off by now
 
 Not solved by 1.9.2, and why:
 

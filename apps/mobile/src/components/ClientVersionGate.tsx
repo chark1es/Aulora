@@ -59,7 +59,7 @@ export function ClientVersionRequired({
           <Heading level={2}>This phone is too old for Aulora 2</Heading>
           <Text tone="muted" size="base" className="text-center">
             This workspace has moved to Aulora 2. The app for it needs {needs} or newer, so this one
-            stays as it is. Open the workspace in a browser instead.
+            stays as it is. Open the workspace in an up-to-date browser instead.
           </Text>
           <Text tone="muted" size="sm" className="text-center">
             Workspaces that haven’t moved still open here. Drafts and unsent messages stay on this

@@ -254,7 +254,7 @@ function NextAppTooNew({
           </Text>
           <Text tone="muted" size="sm">
             This workspace has moved to Aulora 2. The app for it needs {needs} or newer, so this one
-            stays as it is. Open the workspace in a browser instead.
+            stays as it is. Open the workspace in an up-to-date browser instead.
           </Text>
           <Text tone="muted" size="sm">
             Workspaces that haven’t moved still open here. Drafts and unsent messages stay on this
