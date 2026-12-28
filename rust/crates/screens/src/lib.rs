@@ -90,6 +90,7 @@ use self::{
     finding::{Ahead, Finding},
     log::Log,
     panes::Panes,
+    pictures::What,
     playing::Playing,
     reacting::Emojis,
     review::Review,
