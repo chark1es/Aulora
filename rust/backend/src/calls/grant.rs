@@ -5,7 +5,7 @@ use super::{
     livekit::{LiveKit, TOKEN_MS},
     store,
 };
-use crate::{Answer, Env, Result, View, access};
+use crate::{Answer, Env, Result, View, access, administration};
 use aulora_api::calls::{GetGrant, GetRelay, Grant, Granted, Relay, identity};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::hmac;
@@ -92,7 +92,9 @@ fn sign_in(secret: &str, user: &str, expires_at: i64) -> (String, String) {
 impl Answer for GetRelay {
     async fn run(self, view: &mut View) -> Result<Option<Relay>> {
         access::browse(view).await?;
-        let Some((urls, secret, ttl_seconds)) = relay(view.state.env()) else {
+        let state = view.state.clone();
+        let env = administration::environment(&state, view.db()).await?;
+        let Some((urls, secret, ttl_seconds)) = relay(&env) else {
             return Ok(None);
         };
         let expires_at = view.now / 1000 + ttl_seconds;

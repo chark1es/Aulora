@@ -83,6 +83,8 @@ const DATABASE: &str = "Database";
 const OBJECTS: &str = "File storage";
 const CALLS: &str = "Calls";
 const PUSH: &str = "Push notifications";
+const CONNECTED: &str = "Connected accounts";
+const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
 const LICENSE: &str = "Commercial license";
@@ -720,6 +722,28 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         PUSH,
+        "VAPID_PUBLIC_KEY",
+        "",
+        SERVER,
+        "By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end.",
+    ),
+    secret(PUSH, "VAPID_PRIVATE_KEY", "", SERVER, "Its private half."),
+    set(
+        PUSH,
+        "VAPID_SUBJECT",
+        "the public address",
+        SERVER,
+        "Whom push services can ask about this server, as `https://` or `mailto:`.",
+    ),
+    set(
+        PUSH,
+        "DEVICE_RETENTION_DAYS",
+        "180",
+        SERVER,
+        "After how many days without use a device gets no more notifications. 0 keeps every device.",
+    ),
+    set(
+        PUSH,
         "PUSH_RELAY_URL",
         "",
         SERVER,
@@ -739,6 +763,83 @@ pub const SETTINGS: &[Setting] = &[
         "the public address",
         SERVER,
         "The name of this server in a wake. Phones learn it from the server.",
+    ),
+    set(
+        CONNECTED,
+        "GITHUB_APP_CLIENT_ID",
+        "",
+        SERVER,
+        "A GitHub App of your own. Without it, an owner can register one in the app. It isn't the one for signing in.",
+    ),
+    secret(
+        CONNECTED,
+        "GITHUB_APP_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Its secret.",
+    ),
+    set(
+        CONNECTED,
+        "GITHUB_APP_SLUG",
+        "",
+        SERVER,
+        "Its name in GitHub's addresses. It shows people where to install the app.",
+    ),
+    secret(
+        CONNECTED,
+        "GITHUB_APP_WEBHOOK_SECRET",
+        "",
+        SERVER,
+        "The secret of its webhook. Without it the server asks GitHub every 15 minutes.",
+    ),
+    set(
+        CONNECTED,
+        "GOOGLE_CALENDAR_CLIENT_ID",
+        "",
+        SERVER,
+        "Connecting Google Calendar.",
+    ),
+    secret(
+        CONNECTED,
+        "GOOGLE_CALENDAR_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Connecting Google Calendar.",
+    ),
+    set(
+        CONNECTED,
+        "GOOGLE_CALENDAR_PUSH",
+        "on",
+        SERVER,
+        "`off` if Google can't reach this server. It then reads calendars every 10 minutes.",
+    ),
+    set(
+        CONNECTED,
+        "GOOGLE_DRIVE_CLIENT_ID",
+        "",
+        SERVER,
+        "Connecting Google Drive. It needs a Google Cloud project of its own.",
+    ),
+    secret(
+        CONNECTED,
+        "GOOGLE_DRIVE_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Connecting Google Drive.",
+    ),
+    set(
+        BOTS,
+        "AULORA_HOSTED_BOTS",
+        "false",
+        SERVER,
+        "`true` lets a bot runner use this server, together with the token below. The runner isn't part of this deployment.",
+    ),
+    secret(
+        BOTS,
+        "BOT_RUNNER_TOKEN",
+        "",
+        SERVER,
+        "The token that the runner shows.",
     ),
     set(
         BACKUPS,
@@ -1073,7 +1174,7 @@ mod tests {
     fn what_sounds_secret_is_secret() {
         for setting in SETTINGS {
             let name = setting.name;
-            let sounds = ["PASSWORD", "SECRET", "TOKEN", "DATABASE_URL"]
+            let sounds = ["PASSWORD", "SECRET", "TOKEN", "DATABASE_URL", "PRIVATE_KEY"]
                 .iter()
                 .any(|word| name.contains(word))
                 && name != "AUTH_MIN_PASSWORD_LENGTH";

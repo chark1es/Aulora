@@ -6,10 +6,11 @@ use super::{
     store::Store,
 };
 use crate::{
-    Env, Outbound, Request, State, administration,
+    Env, Outbound, Request, State, administration, connections,
     keys::{explain, may_pass},
     mail,
 };
+use aulora_api::connections::{Service, SetupLevel};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
@@ -78,6 +79,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.push(smtp(state, sign_in).await);
     findings.extend([relayed, livekit]);
     findings.extend(turn);
+    findings.extend(accounts(state).await);
     findings.push(backups(state).await);
     findings
 }
@@ -432,6 +434,35 @@ async fn relays(state: &State, env: &Env, try_them: bool) -> Vec<Finding> {
     findings
 }
 
+/// What people can connect. It asks none of these services.
+async fn accounts(state: &State) -> Vec<Finding> {
+    let list = async {
+        let mut db = state.pool().acquire().await?;
+        connections::setup(state, &mut db).await
+    };
+    let Ok(list) = list.await else {
+        return vec![finding(
+            "connected accounts",
+            Level::Broken,
+            "what is set up can't be read. See the database and the encryption keys above",
+        )];
+    };
+    let described = list.into_iter().map(|setup| {
+        let what = match setup.service {
+            Service::Github => "GitHub",
+            Service::GoogleCalendar => "Google Calendar",
+            Service::GoogleDrive => "Google Drive",
+        };
+        let level = match setup.level {
+            SetupLevel::Ready => Level::Ok,
+            SetupLevel::Incomplete => Level::Broken,
+            SetupLevel::Off => Level::Off,
+        };
+        finding(what, level, setup.detail)
+    });
+    described.collect()
+}
+
 async fn backups(state: &State) -> Finding {
     let last = sqlx::query_as::<_, (i64, bool, Option<i64>, Option<bool>)>(
         "SELECT finished_at, one_disk, checked_at, check_passed FROM backup_runs
@@ -497,6 +528,32 @@ async fn backups(state: &State) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{modules, support::server_with};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn half_of_a_connected_service_is_broken_and_none_is_off() {
+        let started = server_with(modules(), |settings| {
+            settings.env = settings
+                .env
+                .with("GOOGLE_CALENDAR_CLIENT_ID", "calendar-id")
+                .with("GOOGLE_DRIVE_CLIENT_ID", "drive-id")
+                .with("GOOGLE_DRIVE_CLIENT_SECRET", "synthetic-drive");
+        });
+        let Some(server) = started.await else {
+            return;
+        };
+        let found = examine(&server.state, Effort::Regular { sign_in: false }).await;
+        let about = |what: &str| found.iter().find(|finding| finding.what == what).unwrap();
+        let calendar = about("Google Calendar");
+        assert_eq!(calendar.level, Level::Broken);
+        assert!(calendar.detail.contains("GOOGLE_CALENDAR_CLIENT_SECRET"));
+        assert_eq!(about("Google Drive").level, Level::Ok);
+        assert_eq!(about("GitHub").level, Level::Off);
+        for finding in &found {
+            assert!(!finding.detail.contains("synthetic"), "{finding:?}");
+        }
+        server.close().await;
+    }
 
     #[test]
     fn relay_addresses() {

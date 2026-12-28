@@ -100,7 +100,7 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 | Package | Call or fill in |
 | --- | --- |
 | Board, chat | `github::link(url)` recognizes the links of 1.x. The client gets a preview from `/v2/github/preview`, shows it, and sends its ID. In the command, `github::shared(ctx, &id)` gives the title and state to seal with the card or message. For everyone else, `/v2/github/resolve` shows what their own account sees |
-| Operations | `connections::setup(state, db)` says for each service whether it is `Ready`, `Incomplete` or `Off`, with a sentence. Add them to `operations::examine`, and both `auloractl check` and the owner's overview show them |
+| Operations | `connections::setup(state, db)` says for each service whether it is `Ready`, `Incomplete` or `Off`, with a sentence. `operations::examine` asks it, so `auloractl check` and the owner's overview show them |
 | Notifications | Fill in `seams::review_requested` and `seams::connection_lost`. Read the entry with `github::waiting` |
 | Meetings | `calendar::put_meeting(ctx, user, &meeting)` for each person who wants a copy, and `calendar::drop_meeting`. Show `COPY_NOTICE` to whoever puts a meeting into their calendar. An event has `meeting` if it is such a copy, so show it once |
 | Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Fill in `drive_picked`, `drive_disconnecting` and `drive_ended`. The picked files are in `connection_picks` |

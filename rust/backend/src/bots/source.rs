@@ -2,7 +2,8 @@
 //! so that what a person deploys is exactly what they looked at.
 use super::{Actor, changed, managing, store};
 use crate::{
-    Answer, Caller, Ctx, Error, Handle, Result, State, View, access::Member, command, stored_id,
+    Answer, Caller, Ctx, Error, Handle, Result, State, View, access::Member, command, http::Body,
+    stored_id,
 };
 use aulora_api::{
     Call, Code, Command, Id,
@@ -407,7 +408,7 @@ impl Handle for SetEnv {
 pub(super) async fn save_large(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(call): Json<Call>,
+    Body(call): Body<Call>,
 ) -> Result<Json<Value>> {
     if call.name != SaveFiles::NAME {
         return Err(Error::invalid("Only files can be saved here."));

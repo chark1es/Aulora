@@ -148,10 +148,35 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `VAPID_PUBLIC_KEY` |  | By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end. |
+| `VAPID_PRIVATE_KEY` 🔒 |  | Its private half. |
+| `VAPID_SUBJECT` | the public address | Whom push services can ask about this server, as `https://` or `mailto:`. |
+| `DEVICE_RETENTION_DAYS` | 180 | After how many days without use a device gets no more notifications. 0 keeps every device. |
 | `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
 | `AULORA_SERVER_ID` | the public address | The name of this server in a wake. Phones learn it from the server. |
+
+## Connected accounts
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `GITHUB_APP_CLIENT_ID` |  | A GitHub App of your own. Without it, an owner can register one in the app. It isn't the one for signing in. |
+| `GITHUB_APP_CLIENT_SECRET` 🔒 |  | Its secret. |
+| `GITHUB_APP_SLUG` |  | Its name in GitHub's addresses. It shows people where to install the app. |
+| `GITHUB_APP_WEBHOOK_SECRET` 🔒 |  | The secret of its webhook. Without it the server asks GitHub every 15 minutes. |
+| `GOOGLE_CALENDAR_CLIENT_ID` |  | Connecting Google Calendar. |
+| `GOOGLE_CALENDAR_CLIENT_SECRET` 🔒 |  | Connecting Google Calendar. |
+| `GOOGLE_CALENDAR_PUSH` | on | `off` if Google can't reach this server. It then reads calendars every 10 minutes. |
+| `GOOGLE_DRIVE_CLIENT_ID` |  | Connecting Google Drive. It needs a Google Cloud project of its own. |
+| `GOOGLE_DRIVE_CLIENT_SECRET` 🔒 |  | Connecting Google Drive. |
+
+## Bots
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `AULORA_HOSTED_BOTS` | false | `true` lets a bot runner use this server, together with the token below. The runner isn't part of this deployment. |
+| `BOT_RUNNER_TOKEN` 🔒 |  | The token that the runner shows. |
 
 ## Backups
 
