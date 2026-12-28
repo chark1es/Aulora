@@ -9,7 +9,7 @@ client whether a person can reach it. [What's left](whats-left.md#what-1x-has-an
 **How it was found:** by reading. Every command and query of the server was looked for in each client, then the words
 and buttons on its screens, and those were compared with the controls that 1.x has. **Nobody pressed anything for
 this.** So "yes" says that the way there is in the code, and not that it works on a real device. The gates for
-[the desktop](desktop-gate.md), [the web](web-gate.md) and [the documents](documents-gate.md) say what is proved. The
+[the desktop](desktop-gate.md), the web and the documents say what is proved. The
 last two pages are still in the bundles.
 
 | Word | Meaning |
