@@ -1,23 +1,26 @@
 //! Who is in the workspace, and what can be done about each.
 use crate::{
+    asked::Pick,
+    bans::BanDialog,
     for_members,
     picker::{Finder, talk_to},
+    why::Why,
     workspace,
 };
 use aulora_api::{
     Id,
     access::{
-        AssignRole, BanUser, Demote, EVERYONE, Kick, MemberView, Permission, Promote, SetNickname,
-        TimeOut, UnassignRole,
+        AssignRole, Demote, EVERYONE, Kick, MemberView, Permission, Promote, SetNickname, TimeOut,
+        UnassignRole,
     },
+    identity::RecoverFactor,
     people::{GetNote, GetProfile, Status, WriteNote},
 };
+use aulora_client_settings::terms::TIMEOUTS;
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Choice, Confirm, For, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Confirm, For, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
-
-const HOUR: i64 = 60 * 60 * 1000;
 
 pub struct People;
 
@@ -235,12 +238,13 @@ fn person(shell: Shell, id: Id) -> AnyView {
         RwSignal::new(false),
         RwSignal::new(false),
     );
-    let pause = RwSignal::new("1".to_owned());
-    let pauses = Signal::derive(|| {
-        [("1", "1 hour"), ("24", "1 day"), ("168", "1 week")]
-            .map(|(id, text)| (id.to_owned(), text.to_owned()))
-            .to_vec()
-    });
+    let (explaining, recovering) = (RwSignal::new(false), RwSignal::new(false));
+    let pause = Pick::new(Signal::derive(|| {
+        let terms = TIMEOUTS.iter();
+        terms
+            .map(|(words, ms)| (ms.to_string(), (*words).to_owned()))
+            .collect()
+    }));
     let away = move || shell.go(&Route::People);
     let others = move || !own_page() && !owner.get();
     view! {
@@ -307,20 +311,16 @@ fn person(shell: Shell, id: Id) -> AnyView {
                             when=move || silent.get().is_some()
                             fallback=move || {
                                 view! {
-                                    <Choice
-                                        label="For"
-                                        options=pauses
-                                        value=pause
-                                        on_change=Callback::new(move |now| pause.set(now))
-                                    />
+                                    {pause.field("For")}
                                     <button
                                         class="button"
                                         type="button"
                                         on:click=move |_| {
-                                            let hours: i64 = pause.get_untracked().parse().unwrap_or(1);
+                                            // Without one it would end a timeout.
+                                            let Ok(duration) = pause.now().parse() else { return };
                                             let command = TimeOut {
                                                 user: user(),
-                                                duration_ms: Some(hours * HOUR),
+                                                duration_ms: Some(duration),
                                             };
                                             run(shell, command, |()| {});
                                         }
@@ -353,6 +353,19 @@ fn person(shell: Shell, id: Id) -> AnyView {
                     </form>
                 </Show>
                 <div class="actions">
+                    <Show when=move || can(Permission::ManageRoles)>
+                        <button class="button" type="button" on:click=move |_| explaining.set(true)>
+                            "What they may do, and why"
+                        </button>
+                    </Show>
+                    <Show when=move || {
+                        let bot = member.with(|m| matches!(m, Some(Some(m)) if m.bot));
+                        workspace().is_owner() && !own_page() && !bot
+                    }>
+                        <button class="button" type="button" on:click=move |_| recovering.set(true)>
+                            "They lost their second factor"
+                        </button>
+                    </Show>
                     <Show when=move || workspace().is_owner() && !own_page()>
                         <button class="button" type="button" on:click=move |_| promoting.set(true)>
                             {move || if owner.get() { "Remove as owner" } else { "Make an owner" }}
@@ -402,14 +415,16 @@ fn person(shell: Shell, id: Id) -> AnyView {
                     run(shell, Kick { user: user() }, move |()| away());
                 })
             />
+            <BanDialog open=banning user=user() gone=Callback::new(move |()| away()) />
+            <Why open=explaining user=user() />
             <Confirm
-                open=banning
-                title="Ban this person?"
-                text="They lose access at once, and no invite lets them back in."
-                action="Ban"
+                open=recovering
+                title="Remove their second factor?"
+                text="All of their devices are signed out, and their password alone lets them in until they set up another one. First make sure that it is really them who asked."
+                action="Remove it"
                 on_yes=Callback::new(move |()| {
-                    let command = BanUser { user: user(), reason: None, duration_ms: None };
-                    run(shell, command, move |()| away());
+                    let done = move |()| shell.say("They can sign in with their password now");
+                    run(shell, RecoverFactor { user: user() }, done);
                 })
             />
         </div>

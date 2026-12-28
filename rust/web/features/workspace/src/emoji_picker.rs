@@ -20,7 +20,9 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, Element, HtmlCanvasElement};
 
 const COLUMNS: usize = 8;
-/// How many rows can be seen, with the one that is cut off. The styles have the height.
+/// Of one row, as in the styles.
+const ROW: &str = "2.5rem";
+/// How many rows can be seen, with the one that is cut off.
 const SHOWN: usize = 8;
 /// Drawn beyond each edge.
 const BEYOND: usize = 4;
@@ -312,7 +314,7 @@ fn Choices(wish: Wish) -> impl IntoView {
         })
     };
     let row = move |(_, place, line): (u32, usize, usize)| {
-        let top = format!("calc({place} * var(--row))");
+        let top = format!("calc({place} * {ROW})");
         picker.with_value(|picker| {
             Some(match picker.rows().get(place)? {
                 Row::Heading(section) => view! {
@@ -475,7 +477,7 @@ fn Choices(wish: Wish) -> impl IntoView {
             <div
                 role="presentation"
                 node_ref=whole
-                style:height=move || format!("calc({} * var(--row))", count())
+                style:height=move || format!("calc({} * {ROW})", count())
             >
                 <For each=rows key=|row| *row children=row />
             </div>

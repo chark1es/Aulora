@@ -1,12 +1,12 @@
 // From an empty server to everyone's own account. This file runs first, because
 // a server is claimed only once.
-import { createHmac } from "node:crypto";
 import { expect } from "@playwright/test";
 import {
   CODE,
   OWNER,
   PASSWORD,
   SITE,
+  authenticator,
   fresh,
   heading,
   mailed,
@@ -20,20 +20,6 @@ const title = (page) => page.getByRole("heading", { level: 1 });
 const field = (page, name) => page.getByRole("textbox", { name, exact: true });
 const press = (page, name) => page.getByRole("button", { name, exact: true }).click();
 const password = (page, name = "Password") => page.getByLabel(name, { exact: true });
-
-/** What an authenticator shows, now or some steps later. */
-function authenticator(secret, later = 0) {
-  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const bits = [...secret.replace(/[\s=]/g, "")]
-    .map((letter) => letters.indexOf(letter).toString(2).padStart(5, "0"))
-    .join("");
-  const key = Buffer.from(bits.match(/.{8}/g).map((byte) => Number.parseInt(byte, 2)));
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + later));
-  const hash = createHmac("sha1", key).update(counter).digest();
-  const at = hash[19] & 15;
-  return String((hash.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, "0");
-}
 
 async function start(page, path = "/") {
   await page.goto(path);

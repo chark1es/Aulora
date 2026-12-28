@@ -8,6 +8,7 @@ mod note;
 mod search;
 mod shelf;
 mod write;
+pub use write::Changes;
 
 use aulora_api::access::{Addon, Permission};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};

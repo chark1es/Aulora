@@ -1,0 +1,15 @@
+[package]
+name = "aulora-web-bots"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-client-settings.workspace = true
+aulora-web-identity.workspace = true
+aulora-web-notes.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-ui.workspace = true
+aulora-web-workspace.workspace = true
+leptos.workspace = true

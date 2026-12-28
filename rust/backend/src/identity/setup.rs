@@ -52,7 +52,16 @@ pub(super) async fn status(Shared(state): Shared<State>) -> Result<Json<Setup>> 
     )
     .fetch_one(&mut *db)
     .await?;
-    Ok(Json(Setup { claimed, complete }))
+    let workspace = if claimed {
+        Some(access::welcome(&mut db).await?)
+    } else {
+        None
+    };
+    Ok(Json(Setup {
+        claimed,
+        complete,
+        workspace,
+    }))
 }
 
 /// Refuses new accounts until the server has an owner and can send mail.

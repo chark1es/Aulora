@@ -141,6 +141,35 @@ test("the settings are in groups, each with an address", async ({ owner }) => {
   await expect(view(page).getByText("There are no such settings.")).toBeVisible();
 });
 
+test("a box shows what is true again after a refusal", async ({ owner }) => {
+  let refuses = true;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    page.onMessage((text) => {
+      const { type, name, op } = JSON.parse(text);
+      if (!refuses || type !== "command" || name !== "access.update_settings") {
+        return server.send(text);
+      }
+      const error = { code: "denied", message: "Not today." };
+      page.send(JSON.stringify({ type: "failed", op, error }));
+    });
+  });
+  const page = await owner.open("/admin/workspace");
+  const box = view(page).getByRole("checkbox", { name: "Only people with an invite can join" });
+  await expect(box).toBeVisible();
+  const before = await box.isChecked();
+  await box.click();
+  await expect(page.getByText("Not today.")).toBeVisible();
+  await expect(box).toBeChecked({ checked: before });
+  refuses = false;
+  await box.click();
+  await expect(box).toBeChecked({ checked: !before });
+  const now = async () => (await owner.ask("access.settings", {})).inviteOnly;
+  await expect.poll(now).toBe(!before);
+  await owner.run("access.update_settings", { inviteOnly: before });
+
+});
+
 test("a role is made and given to someone", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open("/admin/roles");
@@ -177,8 +206,12 @@ test("an invite lets someone in, and removal shuts the door", async ({
 }) => {
   const page = await owner.open("/admin/invites");
   await view(page).getByRole("button", { name: "Make an invite" }).click();
-  const link = await view(page).locator("code").textContent();
+  const shown = page.getByRole("dialog");
+  const link = await shown.locator("pre").innerText();
   expect(link).toMatch(/\/invite\/[0-9a-f]{48}$/);
+  // It is there once.
+  await shown.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText(link)).toHaveCount(0);
 
   await owner.run("access.update_settings", { inviteOnly: true });
   const context = await browser.newContext(contextOptions);
