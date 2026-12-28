@@ -3,6 +3,7 @@ use crate::{Connection, Effect, Fetch, Link, News, Reply};
 use aulora_api::{
     Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
 };
+use aulora_api_client::Reader;
 use futures_channel::oneshot;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -18,8 +19,6 @@ use web_sys::{
     RequestRedirect, Response, VisibilityState, WebSocket, Window,
 };
 
-/// How long a stream stays open after its last view, for a quick return.
-const GRACE: i32 = 20_000;
 const REQUEST_LIMIT: u32 = 20_000;
 /// The server tries a mail relay for up to 45 seconds, for example.
 const CALL_LIMIT: u32 = 60_000;
@@ -214,7 +213,6 @@ struct Inner {
     socket: RefCell<Option<Socket>>,
     timer: RefCell<Option<Timer>>,
     listeners: RefCell<BTreeMap<String, Vec<(u64, Listener)>>>,
-    leaving: RefCell<BTreeMap<String, Timer>>,
     watchers: RefCell<Vec<Watcher>>,
     answers: RefCell<BTreeMap<Id, Answer>>,
     next: Cell<u64>,
@@ -230,6 +228,7 @@ pub struct Subscription {
     live: Weak<Inner>,
     stream: String,
     id: u64,
+    reader: Option<Reader>,
 }
 
 fn now() -> u64 {
@@ -251,7 +250,6 @@ impl Live {
             socket: RefCell::default(),
             timer: RefCell::default(),
             listeners: RefCell::default(),
-            leaving: RefCell::default(),
             watchers: RefCell::default(),
             answers: RefCell::default(),
             next: Cell::new(0),
@@ -304,18 +302,23 @@ impl Live {
     pub fn subscribe(&self, stream: &str, listener: impl Fn(&Update) + 'static) -> Subscription {
         let id = self.0.next.get();
         self.0.next.set(id + 1);
-        self.0.leaving.borrow_mut().remove(stream);
         self.0
             .listeners
             .borrow_mut()
             .entry(stream.into())
             .or_default()
             .push((id, Rc::new(listener)));
-        self.act(|c, _| c.subscribe(stream));
+        let mut reader = None;
+        self.act(|c, _| {
+            let (new, effects) = c.subscribe(stream, None);
+            reader = Some(new);
+            effects
+        });
         Subscription {
             live: Rc::downgrade(&self.0),
             stream: stream.into(),
             id,
+            reader,
         }
     }
 
@@ -441,7 +444,7 @@ impl Live {
         match &news {
             News::Done { op, output } => self.answer(op, Ok(output.clone())),
             News::Failed { op, error } => self.answer(op, Err(error.clone())),
-            News::Snapshot { stream, data } => {
+            News::Snapshot { stream, data, .. } => {
                 self.update(stream, &Update::Snapshot(data.clone()));
             }
             News::Event {
@@ -461,6 +464,8 @@ impl Live {
             News::Closed { stream, error } => {
                 self.update(stream, &Update::Closed(error.clone()));
             }
+            // An operation from the outbox, which watches for its answers.
+            News::Absent { .. } => {}
             News::Link(_) | News::Welcome { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
@@ -501,37 +506,17 @@ impl Drop for Subscription {
             return;
         };
         let live = Live(inner);
-        let left = {
+        {
             let mut listeners = live.0.listeners.borrow_mut();
-            let Some(of_stream) = listeners.get_mut(&self.stream) else {
-                return;
-            };
-            of_stream.retain(|(id, _)| *id != self.id);
-            let left = of_stream.len();
-            if left == 0 {
-                listeners.remove(&self.stream);
+            if let Some(of_stream) = listeners.get_mut(&self.stream) {
+                of_stream.retain(|(id, _)| *id != self.id);
+                if of_stream.is_empty() {
+                    listeners.remove(&self.stream);
+                }
             }
-            left
-        };
-        if left > 0 {
-            return;
         }
-        let stream = self.stream.clone();
-        let again = live.clone();
-        let timer = after(GRACE, move || {
-            let old = again.0.leaving.borrow_mut().remove(&stream);
-            later(old);
-            if !again.0.listeners.borrow().contains_key(&stream) {
-                again.act(|c, _| c.unsubscribe(&stream));
-            }
-        });
-        if let Some(timer) = timer {
-            let old = live
-                .0
-                .leaving
-                .borrow_mut()
-                .insert(self.stream.clone(), timer);
-            later(old);
+        if let Some(reader) = self.reader.take() {
+            live.act(|c, now| c.unsubscribe(reader, now));
         }
     }
 }

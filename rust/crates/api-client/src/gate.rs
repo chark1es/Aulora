@@ -26,7 +26,9 @@ pub struct Reply {
     pub body: String,
 }
 
-/// Same-origin `GET` that follows no redirect. `None` when nothing answered.
+/// `GET` of a path on one server, which a page came from or someone typed as an
+/// [`Origin`](crate::Origin). It must follow no redirect: that would lead a
+/// password to a server that nobody named. `None` when nothing answered.
 #[allow(async_fn_in_trait)]
 pub trait Fetch {
     async fn get(&self, path: &str) -> Option<Reply>;
@@ -230,6 +232,13 @@ mod tests {
         for bad in ["", "2", "2.x.0", "2.0.0.0"] {
             assert_eq!(run(&modern(bad), "2.0.0"), Gate::Unknown, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_redirect_is_not_a_server() {
+        let mut server = modern("2.0.0");
+        server.pages[0].1 = 301;
+        assert_eq!(run(&server, "2.0.0"), Gate::Unknown);
     }
 
     #[test]

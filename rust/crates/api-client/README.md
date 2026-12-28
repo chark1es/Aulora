@@ -7,13 +7,21 @@ phone. It has no network code, no views and no storage, and it never reads a clo
 | --- | --- |
 | [`check`](src/gate.rs) | Whether this client can use this server. Nothing else runs before it says `Gate::Open` |
 | [`Connection`](src/connection.rs) | What to say on the socket: when to connect again, when a quiet connection counts as lost, which streams to ask for again, and sending an operation again under the same ID |
+| [`Origin`](src/origin.rs) | Which server someone means by the address that they typed. HTTPS, except on this device |
+| [`SignIn`](src/sign_in.rs) | Each step of signing in, registering and visiting a provider |
+| [`Route`](src/route.rs) | Where every channel, card, note and page is, so that a link means the same in every client |
 
 The browser client drives it in [`web.rs`](../../web/crates/client/src/web.rs).
 
 ## Driving a connection
 
 Tell the `Connection` what happened and what time it is, in milliseconds from any fixed start.
-Each call returns a list of `Effect`s. Carry them out in order.
+Use a clock that goes on while the device sleeps. Each call returns a list of `Effect`s. Carry
+them out in order.
+
+This client runs in a page. One that sends its token with the socket's request uses
+`Connection::native` instead. It begins with `signed_in`, is never asked to `Probe`, and calls
+`refused` when the server answers the request with 401.
 
 ```rust
 use aulora_api::{Client, Id, Server};
@@ -54,7 +62,10 @@ let mut connection = Connection::new(|| 0.5);
 
 app.run(connection.start());
 app.run(connection.probed(Some(true), 0));
-app.run(connection.subscribe("channel:general"));
+// Nothing is stored yet, so begin with a snapshot. The reader goes back to
+// `unsubscribe` when the view closes.
+let (_reader, effects) = connection.subscribe("channel:general", None);
+app.run(effects);
 app.run(connection.received(
     Server::Welcome { epoch: 1_800_000_000_000, user: id("mira"), session: id("laptop") },
     40,
@@ -65,9 +76,36 @@ assert_eq!(app.sent, [Client::Subscribe { stream: "channel:general".into(), curs
 assert!(matches!(app.news.last(), Some(News::Welcome { .. })));
 ```
 
-Call `offline` and `nudge` when the system says that the network went away or came back, and
-`signed_in` after a sign-in. Each `Connection` stands alone, so a client with several servers or
-accounts keeps one for each.
+Each `Connection` stands alone. A client with several servers or accounts keeps one for each.
+
+| When | Call |
+| --- | --- |
+| Someone signed in | `signed_in` |
+| Another request finds that the session is over | `probed(Some(false), now)` |
+| The network went away | `offline` |
+| The network came back, or the device woke up | `nudge` |
+| The last window was hidden | `background`, with the streams that go on, such as `user:<id>` |
+| A window is shown again | `foreground` |
+
+**Several windows** share the connection. Give every `News` to each of them. Each view has a
+`Reader` of its own, and a stream closes 20 seconds after its last reader has gone.
+
+**With a store**, pass its cursor to `subscribe`. Send what is in its outbox with `transmit` and
+`check`: they send an operation once and just as it is, and the store decides about another try.
+`command` is for everything that needn't survive a restart, and tries again by itself.
+
+**`News::Closed`** means lost access only with `Denied` or `NotFound`. Purge nothing for any other
+code.
+
+## Signing in
+
+`sign_in::SignIn` works in the same way. Each thing that a person does gives at most one
+`Effect`: a request to send, a page to open or the finished session. Draw its `step()`, its
+`problem()` and whether it `is_busy()`.
+
+A native client gets a token and keeps it in the system's secure storage. The web client begins
+with `Return::Web` and gets none, because its session is in a cookie. A visit to a provider can
+outlive the app or page: save its `PendingVisit`, and go on with `SignIn::resume` and `returned`.
 
 ## Checks
 
