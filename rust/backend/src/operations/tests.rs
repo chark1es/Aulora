@@ -614,9 +614,17 @@ async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
         code("owner", UpdateAction::Check).await,
         Some(Code::Conflict)
     );
+    // Under way from the first moment on, or the page would stop asking.
+    let phase = async || {
+        let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+        updates.phase
+    };
+    assert_eq!(phase().await, UpdatePhase::Checking);
     let polled = host::poll(&pool, server.now()).await.unwrap();
     assert_eq!(polled.as_deref(), Some("check"));
+    assert_eq!(phase().await, UpdatePhase::Checking);
     assert_eq!(host::poll(&pool, server.now()).await.unwrap(), None);
+    assert_eq!(phase().await, UpdatePhase::Checking);
     let report = r#"{"phase":"ready","step":null,"latestVersion":"2.1.0","notes":"New",
         "error":null,"automatic":true,"checkedAt":5}"#;
     host::report(&pool, report, server.now()).await.unwrap();
@@ -626,6 +634,7 @@ async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
     assert_eq!(updates.latest_version.as_deref(), Some("2.1.0"));
     assert!(updates.connected && updates.automatic);
     assert_eq!(code("owner", UpdateAction::Install).await, None);
+    assert_eq!(phase().await, UpdatePhase::Installing);
     server.advance(31_000);
     let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
     assert!(!updates.connected);
