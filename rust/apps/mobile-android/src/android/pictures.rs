@@ -29,8 +29,33 @@ bind! { ImageDecoder => "android.graphics.ImageDecoder",
 }
 bind! { Bitmap => "android.graphics.Bitmap",
     methods {
+        static fn create_bitmap(width: jint, height: jint, config: BitmapConfig) -> Bitmap,
         fn compress(format: CompressFormat, quality: jint, into: OutputStream) -> jboolean,
         fn get_allocation_byte_count() -> jint,
+    },
+}
+bind! { BitmapConfig => "android.graphics.Bitmap$Config",
+    fields {
+        static argb { sig = BitmapConfig, name = "ARGB_8888", get = argb },
+    },
+}
+bind! { Canvas => "android.graphics.Canvas",
+    constructors { fn new(bitmap: Bitmap) },
+    methods {
+        fn draw_circle(x: jfloat, y: jfloat, radius: jfloat, paint: Paint),
+        fn draw_path(path: Curve, paint: Paint),
+        fn scale(x: jfloat, y: jfloat),
+    },
+}
+bind! { Curve => "android.graphics.Path",
+    constructors { fn new() },
+    methods {
+        fn close(),
+        #[allow(clippy::too_many_arguments, reason = "Android decides how many there are")]
+        fn cubic_to(a: jfloat, b: jfloat, c: jfloat, d: jfloat, x: jfloat, y: jfloat),
+        fn line_to(x: jfloat, y: jfloat),
+        fn move_to(x: jfloat, y: jfloat),
+        fn quad_to(a: jfloat, b: jfloat, x: jfloat, y: jfloat),
     },
 }
 bind! { CompressFormat => "android.graphics.Bitmap$CompressFormat",

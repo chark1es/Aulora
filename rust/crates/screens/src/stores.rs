@@ -16,7 +16,7 @@ use aulora_account::shelf::{Place, Shelf};
 use aulora_conversation::{Back, Drawer, Job};
 use aulora_storage::{Account as Owner, KeyProvider, Store};
 
-use crate::Errand;
+use crate::{Errand, keeping, setting};
 
 /// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
 #[derive(Debug, PartialEq)]
@@ -39,6 +39,9 @@ pub enum Stored {
 pub enum Work {
     Chat(Job),
     Notes(aulora_notebook::Job),
+    Settings(Box<setting::Job>),
+    /// For any part that keeps only words.
+    Words(keeping::Job),
 }
 
 /// What came of it.
@@ -46,6 +49,8 @@ pub enum Work {
 pub enum Backs {
     Chat(Vec<Back>),
     Notes(Vec<aulora_notebook::Back>),
+    Settings(Option<Box<setting::Back>>),
+    Words(Option<keeping::Back>),
 }
 
 impl Backs {
@@ -54,6 +59,8 @@ impl Backs {
         match self {
             Self::Chat(backs) => backs.is_empty(),
             Self::Notes(backs) => backs.is_empty(),
+            Self::Settings(back) => back.is_none(),
+            Self::Words(back) => back.is_none(),
         }
     }
 }
@@ -70,6 +77,8 @@ impl Hands {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
             Work::Notes(job) => Backs::Notes(self.keeper.run(store, job)),
+            Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
+            Work::Words(job) => Backs::Words(job.run(store)),
         }
     }
 }

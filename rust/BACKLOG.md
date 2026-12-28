@@ -20,6 +20,8 @@ The measurements above still decide whether it is enough.
   who there is, and to begin a conversation.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
+- **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
+  each system's player would need a source of its own that waits for the missing parts.
 
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
   pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
@@ -117,6 +119,14 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - Acrobat has not opened any output.
 - An annotation that was saved can't be removed or changed.
 - Text that only a font program explains reads as unknown.
+
+## Files section of the native apps
+
+1.x has neither of these, and the feature audit asks for neither.
+
+- **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
+  (`GoogleChange::AddTab` and the two after it).
+- **Two versions side by side.** Someone who decides between two versions looks at one after the other.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
@@ -241,3 +251,14 @@ The owner made this decision on 16 December 2026.
 - (Opus) CI installs only Rust 1.100.0, so `test_cargo_ignores_toolchain_override` never exercises a second toolchain. The absolute path pins the compiler and the Cargo-level `profile-rustflags` test checks that protection.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
+
+## The bundled push relay serves no UnifiedPush
+
+`push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
+that a member's app names, also into the deployment's network, and follows redirects. So the service doesn't
+get `UNIFIEDPUSH_ENABLED`, and phones without Apple or Google aren't woken. The source has checked addresses
+since d7bc9fa5. With an image that has that check, or with a relay in Rust:
+
+- change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
+- let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
+- change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.

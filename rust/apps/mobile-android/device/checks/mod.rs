@@ -3,6 +3,7 @@
 mod accessibility;
 mod audio;
 mod lifecycle;
+mod people;
 mod reopen;
 mod server;
 mod timeline;
@@ -59,6 +60,22 @@ const SERVER: &[(&str, Check)] = &[
         server::explains_calls,
     ),
     ("server: signing out leaves nothing", server::signs_out),
+    (
+        "people: a private note is saved, and a draft survives a restart",
+        people::notes,
+    ),
+    (
+        "people: a conversation is started with someone",
+        people::starts,
+    ),
+    (
+        "channels: one is hidden by a long press, and comes back",
+        people::hides,
+    ),
+    (
+        "channels: a private one is made, and nobody else sees it",
+        people::makes_a_channel,
+    ),
     ("server: someone joins with an invite", server::joins),
 ];
 

@@ -156,6 +156,9 @@ jobs:
       - name: Check dependency inventory
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo xtask license-drift
+      - name: Look for what GPUI has only for tests
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo xtask test-only
       - name: Check license policy
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo deny check licenses

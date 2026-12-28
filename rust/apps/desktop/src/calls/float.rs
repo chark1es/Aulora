@@ -111,6 +111,32 @@ impl Float {
         Some(card.into_any_element())
     }
 
+    /// A meeting is open for them, and they are in another call.
+    fn asks(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let colors = self.shell.upgrade()?.read(cx).cover_colors();
+        let asks = self.calling.read(cx).asks.as_ref()?;
+        let (number, title) = (asks.number, asks.title.clone());
+        let yes = kit::button(colors, "asks.yes", "Leave and join", Kind::Main, true).on_click(
+            cx.listener(move |this, _, w, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.answer(true, cx));
+                this.open(number, home(), w, cx);
+            }),
+        );
+        let no = kit::button(colors, "asks.no", "Stay here", Kind::Other, true).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.answer(false, cx));
+            }),
+        );
+        let words = format!("{title}: you can join now. {}", words::SWITCH);
+        let card = self
+            .card(cx)?
+            .child(kit::status(colors, "asks.words", words, true))
+            .child(div().flex().flex_wrap().gap_2().child(yes).child(no));
+        Some(card.into_any_element())
+    }
+
     fn unheard(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let colors = self.shell.upgrade()?.read(cx).cover_colors();
         let calling = self.calling.read(cx);
@@ -136,6 +162,7 @@ impl Render for Float {
             .flex()
             .flex_col()
             .children(rings.iter().filter_map(|ring| self.ring(ring, cx)))
+            .children(self.asks(cx))
             .children(self.unheard(cx))
     }
 }

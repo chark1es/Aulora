@@ -383,6 +383,9 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
   frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved".
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
+- [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
+  there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
+  owner makes a private channel, which nobody else sees.
 
 Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
 outside the network thread.

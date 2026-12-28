@@ -3,6 +3,7 @@
 //! and goes to the back of the queue, so that a call to everyone in a large
 //! workspace doesn't hold up anybody else's message.
 use super::{
+    for_you,
     push::{self, Kind, Outcome, Push, Wake},
     wakes::{self, Candidate, Reached, Reason},
 };
@@ -49,8 +50,8 @@ pub(crate) struct Audience {
     pub everyone: bool,
     /// Only those who are connected.
     pub here: bool,
-    /// The thread that it happened in. Of those who unfollowed it, only the
-    /// `people` hear of it.
+    /// The thread that it happened in. A reply that names nobody is only for those who
+    /// follow it, and whoever unfollowed it hears only of their own name.
     pub thread: Option<Id>,
 }
 
@@ -66,7 +67,7 @@ pub(crate) struct Notice {
     pub to: Audience,
 }
 
-fn kind_name(kind: NoticeKind) -> &'static str {
+pub(super) fn kind_name(kind: NoticeKind) -> &'static str {
     match kind {
         NoticeKind::Message => "message",
         NoticeKind::Ring => "ring",
@@ -147,6 +148,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
     let subjects: Vec<&str> = subjects.iter().map(Id::as_str).collect();
     match people {
         None => {
+            for_you::forget(ctx, &subjects).await?;
             sqlx::query("DELETE FROM notices WHERE subject = ANY($1)")
                 .bind(subjects)
                 .execute(ctx.db())

@@ -26,6 +26,8 @@ desktop has its own screens.
 | [`foryou`](src/foryou.rs) | The list of everything that waits for someone |
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
+| [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
+| [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
 | [`pictures`](src/pictures.rs) | Which pictures of messages are loaded, and which leave the memory |
@@ -98,6 +100,40 @@ notice of the system. It stays valid while no screen is open.
   isn't any more. `engine()` has the newest frame and the levels.
 - **Transcripts.** As long as there is a `Call::transcript`, all its sentences have to be on the screen. Say so with
   `notice_shown`: whoever comes into such a call isn't heard before they have stood for three seconds.
+
+## The account and its settings
+
+[`account`](src/account/mod.rs) has the screens of one's own account: profile, sign-in and security, devices, the error
+log, and the end of the account. They also work for someone who isn't in the workspace. [`setting`](src/setting.rs)
+keeps one `aulora-settings` for each account, for these screens and for every other one that changes a setting:
+
+- **Pages open and close by themselves.** `Pane::settings_pages` names those that a screen needs.
+- **Fields** are a `Paper::Setting`, with the page and its fields. What isn't saved goes to the account's sealed store
+  within half a second, and is there again after a restart. A password or code never is: it goes through a field of
+  `Shape::fields`.
+- **The question for the password** or a code opens on top of whatever is open, and what waited goes on afterwards.
+  Going back gives it up.
+- **Before someone signs out or deletes the account,** the question says whether unsent messages will be lost. Open
+  conversations know that, and the store is asked about all others when the account's screen opens. If nobody knows,
+  such as before all channels are here, it says that whatever isn't sent or saved will be lost.
+- **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
+
+The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or
+an `Act::Wish` for all of someone's devices. The volume counts only for the sounds of calls, which the app plays itself.
+
+An app also does this:
+
+| When | What |
+| --- | --- |
+| `Hint::CopySecret` | Copy it so that the system neither shows it nor passes it on to other devices |
+| `Hint::Authenticator` | Open the address in an app for codes, or say that there is none |
+| `Hint::Picture` | Let someone choose one picture, make it ready with `chores::portrait` in a thread of its own, and hand it to `Client::portrait` |
+| A provider's page was closed | Call `Client::visit_closed` |
+| At the start, after an update from 1.x | Hand the text of `choices.json` to `Client::sounds_from_1x` until `Client::has_sounds_of_1x` is true, which it is from the next start on |
+| At the start | Say with `Client::version` which version this is, for a copy of the error log |
+
+The error log only takes words that stand in the code, names of questions and commands, and numbers. So no message, name,
+address or password can be in it. It lasts until the app ends.
 
 ## Files in messages
 
@@ -213,6 +249,21 @@ it: tell `limits(metered, saving, now)` whenever either may have changed. On an 
 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.
+
+## People and channels
+
+[`people`](src/people/mod.rs) and [`channels`](src/channels/mod.rs) are parts of their own. Their rules are in
+[`aulora-people`](../people/README.md) and [`aulora-settings`](../settings/README.md).
+
+- **Members, a profile, a private note, a new conversation, one's own status, an invite, timeouts and bans** are
+  lists and texts. An app draws nothing for them. `Kind::Find` stands above a list of people, and the keyboard waits
+  for a tap there: ask `Kind::opens_keyboard`.
+- **A channel's menu** is what `Row::more` opens on the first screen of a workspace.
+- **Pictures of people:** `Face::drawing` has the generated one as shapes, for as long as there is no uploaded one. Draw it
+  on `surface-3`, and keep it by `seed` and size.
+- `Hint::Share` hands a text to the system, for another app.
+
+[`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
 
 ## Notices
 

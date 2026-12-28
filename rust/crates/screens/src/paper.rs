@@ -28,6 +28,10 @@ pub enum Paper {
     Note(Id),
     /// What a new note, a folder or a tag is called.
     NoteName(Name),
+    /// Fields of a page of settings.
+    Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
+    /// Something about people, or a channel that someone makes.
+    People(crate::people::Text),
 }
 
 /// The buttons for Markdown, with their names.

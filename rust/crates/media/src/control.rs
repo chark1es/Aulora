@@ -23,7 +23,7 @@ macro_rules! id {
         }
     )+};
 }
-id!(CallId, ChannelId, UserId, ClientId, TranscriptId);
+id!(CallId, ChannelId, UserId, ClientId, TranscriptId, MeetingId);
 id! {
     /// Who a seat is in LiveKit. The server chooses it, and it says nothing about
     /// the account, so it is only ever compared. The engine plays media only from
@@ -66,6 +66,22 @@ pub enum JoinTarget {
         ring: Option<Vec<UserId>>,
     },
     Call(CallId),
+    /// A planned meeting. The first one who joins starts its call.
+    Meeting {
+        meeting: MeetingId,
+        /// The call that it has now, as far as anyone here knows.
+        call: Option<CallId>,
+        /// Only from [`Refusal::InUse`], after the person agreed.
+        claim: Option<Claim>,
+    },
+}
+
+/// Agrees to put everyone out of a channel's call who isn't invited to the meeting. It says
+/// nothing about those who came after `seen`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub call: CallId,
+    pub seen: i64,
 }
 
 /// What a seat may send. Everyone in a call may listen and watch.
@@ -267,6 +283,19 @@ pub enum Refusal {
     /// The workspace turned calls off, or has no LiveKit server.
     #[error("calls aren't available in this workspace")]
     Unavailable,
+    /// The meeting opens later, on the server's clock.
+    #[error("this meeting isn't open yet")]
+    NotOpen { opens_at: u64 },
+    /// A host has to let them in first.
+    #[error("a host has to let you in")]
+    MustAsk,
+    /// People who aren't invited are in the channel's call. Nothing has changed. Ask whether
+    /// they may be put out, and then join `again`.
+    #[error("the channel's call is in use")]
+    InUse { again: JoinTarget, count: u64 },
+    /// Another meeting is using the channel.
+    #[error("another meeting is in this channel")]
+    Occupied,
     /// Worth another try: no network, or the server is restarting.
     #[error("the server can't be reached")]
     Unreachable,

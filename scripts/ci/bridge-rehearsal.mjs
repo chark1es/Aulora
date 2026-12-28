@@ -368,6 +368,15 @@ async function same(before, after) {
   console.log(`${left.size} tables are identical after the restore`);
 }
 
+/** A page that ran twice would count its 500 messages again, and a lost one not at all. */
+async function prepared(rows) {
+  const { messages } = load("state.json");
+  const read = Number(rows);
+  const right = Number.isInteger(read) && read >= messages.length && read < messages.length + 500;
+  must(right, `the backfill read "${rows}" messages, and ${messages.length} were sent`);
+  console.log(`the backfill read each message once, ${read} in all`);
+}
+
 /** Writes work again after a rollback. */
 async function reopened() {
   const state = load("state.json");
@@ -384,6 +393,7 @@ const COMMANDS = new Map([
   ["seed", seed],
   ["check", check],
   ["accounts", accounts],
+  ["prepared", prepared],
   ["traffic", traffic],
   ["keep-session", keepSession],
   ["draining", draining],

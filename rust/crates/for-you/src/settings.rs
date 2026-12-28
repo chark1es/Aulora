@@ -6,7 +6,7 @@ use aulora_api::{
     notifications::{Dnd, Level, Mute},
     people::Choice,
 };
-use aulora_client_notices::{Chosen, Content, Cue, Edit, Same, Scope};
+use aulora_client_notices::{Chosen, Content, Cue, Edit, Same, Scope, Sounds};
 use aulora_feature::{HostAccount as _, numbered};
 use aulora_ui_gpui::{
     Field,
@@ -24,6 +24,32 @@ use crate::{Model, time};
 
 const NAME: &str = "Notifications";
 const HOUR: i64 = 3_600_000;
+type Switched = fn(&mut Sounds) -> &mut bool;
+/// In the order and with the words of 1.x and of the phones. The last three are for someone who
+/// is in a call, and no notice brings them.
+const SOUNDS: [(&str, &str, Switched, Option<Cue>); 6] = [
+    (
+        "message",
+        "Messages",
+        |own| &mut own.message,
+        Some(Cue::Message),
+    ),
+    (
+        "mention",
+        "Mentions",
+        |own| &mut own.mention,
+        Some(Cue::Mention),
+    ),
+    (
+        "ring",
+        "Incoming call",
+        |own| &mut own.ring,
+        Some(Cue::Ring),
+    ),
+    ("connected", "Call connects", |own| &mut own.connected, None),
+    ("joined", "Someone joins", |own| &mut own.joined, None),
+    ("left", "Someone leaves", |own| &mut own.left, None),
+];
 const DAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
@@ -331,43 +357,38 @@ impl Settings {
 
     fn sounds(&self, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
-        let sounds = self.model.read(cx).settings().sounds;
-        let rows = [
-            ("message", "Messages", sounds.message, Cue::Message),
-            ("mention", "Mentions", sounds.mention, Cue::Mention),
-            ("ring", "Calls", sounds.ring, Cue::Ring),
-        ];
-        let rows = rows.into_iter().map(|(id, name, on, cue)| {
+        let mut sounds = self.model.read(cx).settings().sounds;
+        let heard = sounds.volume > 0;
+        let rows = SOUNDS.map(|(id, name, of, cue)| {
+            let on = *of(&mut sounds);
             let switch = self.switch(&format!("sound.{id}"), name, on, cx, move |this, cx| {
                 this.set(
                     |own| {
-                        let own = match cue {
-                            Cue::Message => &mut own.sounds.message,
-                            Cue::Mention => &mut own.sounds.mention,
-                            Cue::Ring => &mut own.sounds.ring,
-                        };
+                        let own = of(&mut own.sounds);
                         *own = !*own;
                     },
                     cx,
                 );
             });
-            let play = self.id(&format!("play.{id}"));
-            let heard = sounds.volume > 0;
-            let play = kit::button(colors, play, "Listen", Look::Quiet, heard)
-                .aria_label(format!("Listen to the sound for {}", name.to_lowercase()))
-                .when(!heard, |x| x.aria_description("The volume is silent."))
-                .when(heard, |x| {
-                    x.on_click(cx.listener(move |this, _, _, cx| {
-                        let model = this.model.clone();
-                        model.update(cx, |model, cx| model.preview(cue, cx));
-                    }))
-                });
+            // Those in a call belong to whoever plays them.
+            let play = cue.map(|cue| {
+                let play = self.id(&format!("play.{id}"));
+                kit::button(colors, play, "Listen", Look::Quiet, heard)
+                    .aria_label(format!("Listen to the sound for {}", name.to_lowercase()))
+                    .when(!heard, |x| x.aria_description("The volume is silent."))
+                    .when(heard, |x| {
+                        x.on_click(cx.listener(move |this, _, _, cx| {
+                            let model = this.model.clone();
+                            model.update(cx, |model, cx| model.preview(cue, cx));
+                        }))
+                    })
+            });
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(switch))
-                .child(play)
+                .children(play)
         });
         let volume = [0_u8, 25, 50, 70, 100].map(|volume| {
             let name = if volume == 0 {
@@ -380,7 +401,7 @@ impl Settings {
             })
         });
         let volume = self.answers("volume", "Volume", volume.into(), cx);
-        rows.chain([volume]).collect()
+        rows.into_iter().chain([volume]).collect()
     }
 
     fn quiet(&self, w: &Window, cx: &Context<Self>) -> Vec<Div> {

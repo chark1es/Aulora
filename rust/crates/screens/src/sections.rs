@@ -15,8 +15,10 @@ use crate::{
     chat::Hint,
     files::Chore,
     input::Held,
-    notes::{self, Act, Desks},
+    notes::{self, Act},
     paper::{At, Page, Paper, Typing},
+    people,
+    setting::Desks,
     view::{Action, Row},
 };
 
@@ -119,28 +121,34 @@ pub(crate) trait Part {
 /// The state of all of them.
 #[derive(Default)]
 pub(crate) struct Sections {
-    pub notes: Desks,
+    pub notes: notes::Desks,
+    pub setting: Desks,
+    pub people: people::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 1] {
-        [&self.notes]
+    fn all(&self) -> [&dyn Part; 3] {
+        [&self.notes, &self.setting, &self.people]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 1] {
-        [&mut self.notes]
+    fn all_mut(&mut self) -> [&mut dyn Part; 3] {
+        [&mut self.notes, &mut self.setting, &mut self.people]
     }
 
     /// The section that this text belongs to.
     pub fn on(&self, paper: &Paper) -> &dyn Part {
         match paper {
             Paper::Note(_) | Paper::NoteName(_) => &self.notes,
+            Paper::Setting(..) => &self.setting,
+            Paper::People(_) => &self.people,
         }
     }
 
     pub fn on_mut(&mut self, paper: &Paper) -> &mut dyn Part {
         match paper {
             Paper::Note(_) | Paper::NoteName(_) => &mut self.notes,
+            Paper::Setting(..) => &mut self.setting,
+            Paper::People(_) => &mut self.people,
         }
     }
 

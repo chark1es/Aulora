@@ -1,7 +1,13 @@
 //! What chat and calls tell in their own transactions, as notices.
-use super::spread::{Audience, Notice, notify, withdraw};
+use super::{
+    for_you::{self, Entry},
+    spread::{Audience, Notice, notify, withdraw},
+};
 use crate::{CallInfo, CallMoment, CallWatch, Ctx, Happening, MessageHook, Posted, Result};
-use aulora_api::{Id, notifications::NoticeKind};
+use aulora_api::{
+    Id,
+    notifications::{Deed, NoticeKind},
+};
 
 pub(super) struct Messages;
 
@@ -18,8 +24,8 @@ impl MessageHook for Messages {
     }
 }
 
-/// As in 1.x, a reply in a thread concerns everyone who has joined the channel,
-/// until they unfollow it.
+/// Everyone who has joined the channel is named, also for a reply in a thread. Who of them
+/// follows the thread is asked when their devices would be woken.
 fn message(posted: &Posted) -> Notice {
     Notice {
         kind: NoticeKind::Message,
@@ -57,7 +63,15 @@ impl CallWatch for Rings {
                 if missed.is_empty() {
                     return Ok(());
                 }
-                notify(ctx, &about(call, NoticeKind::MissedCall, missed)).await
+                notify(ctx, &about(call, NoticeKind::MissedCall, missed)).await?;
+                let entry = Entry {
+                    kind: NoticeKind::MissedCall,
+                    subject: &call.id,
+                    channel: call.channel.as_ref(),
+                    deed: Deed::Missed,
+                    by: Some(&call.initiator),
+                };
+                for_you::add(ctx, &entry, missed).await
             }
             CallMoment::Started | CallMoment::Joined(_) | CallMoment::Left(_) => Ok(()),
         }

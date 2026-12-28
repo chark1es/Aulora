@@ -27,7 +27,7 @@ use objc2_ui_kit::{
     UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UIStackView,
     UITableView, UITableViewCell, UITableViewCellSelectionStyle, UITableViewController,
     UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewStyle,
-    UITextView, UITextViewDelegate, UIView,
+    UITextView, UITextViewDelegate, UITraitCollection, UIView,
 };
 
 use crate::app;
@@ -154,6 +154,16 @@ define_class!(
             let seen = self.seen();
             if self.ivars().seen.replace(seen) != seen {
                 turn::wake(app::draw);
+            }
+        }
+
+        /// Light or dark, among others. The pictures of people are drawn for one of them.
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn looks_changed(&self, old: Option<&UITraitCollection>) {
+            // SAFETY: matches UITraitEnvironment's declaration, with the argument that came.
+            let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: old] };
+            if let Some(table) = self.tableView() {
+                list::repaint(&table);
             }
         }
     }

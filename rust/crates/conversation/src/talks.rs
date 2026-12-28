@@ -81,6 +81,9 @@ pub enum Say {
     Added,
     /// More is known of these files. See [`Talks::file`].
     Files(Vec<Id>),
+    /// Send what is written there now, as if someone had asked for it again: every question
+    /// about its files is answered. See [`Talks::press_send`].
+    Send { channel: Id, slot: Slot },
     /// Once after a start: [`Talks::sources`] has all that is still needed.
     Sources,
     /// After [`Talks::pause`]: everything is written down.
@@ -106,6 +109,17 @@ impl Chosen {
             Self::Tone(tone) => recent.tone = *tone,
         }
     }
+}
+
+/// What a press on Send means, from [`Talks::press_send`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// Nothing is in the way. Send it now.
+    Send,
+    /// Give this file's question the focus.
+    Asks(u64),
+    /// It was the second press, so the message doesn't leave by itself any more.
+    TakenBack,
 }
 
 struct Talk {
@@ -222,6 +236,15 @@ impl Talks {
     /// Everything that waits to be sent, in order.
     pub fn unsent(&self) -> &[Unsent] {
         &self.unsent
+    }
+
+    /// What is written in the conversations that are open, and not sent. The store has the
+    /// others: see [`has_unsent_words`](crate::has_unsent_words).
+    pub fn written(&self) -> impl Iterator<Item = &str> {
+        let late = self.late.values().flat_map(BTreeMap::values);
+        let late = late.map(String::as_str);
+        let open = self.talks.values().flat_map(|talk| talk.talk.written());
+        open.chain(late.filter(|text| !text.trim().is_empty()))
     }
 
     pub fn search(&self) -> &Search {
@@ -482,6 +505,8 @@ impl Talks {
                     Some((slot, text)) => talk.found_draft(slot, text, clock),
                     None => Out::default(),
                 });
+                // Something in it may have waited for its text.
+                self.go_files(accounts, now, step);
             }
             Came::Unfinished(channel, found) => {
                 to(self, channel, &mut |talk| {
@@ -654,6 +679,23 @@ impl Talks {
 
     /// Lets everything about files go on that can, after every change.
     fn go_files(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
+        // After a restart someone can answer before the conversation is open, or before its draft
+        // has come from the store.
+        let talks = &self.talks;
+        let granted = self.files.granted(|channel, slot, text| {
+            let talk = talks.get(channel);
+            talk.is_some_and(|talk| text.is_empty() || talk.talk.has_draft(slot))
+        });
+        for (channel, slot, text) in granted {
+            let talk = self.get(&channel);
+            // Otherwise half a sentence could leave with the last answer.
+            let is_same = talk.is_some_and(|talk| talk.draft(&slot) == text);
+            // Without the file nothing may be left of it.
+            let is_empty = text.trim().is_empty() && !self.files.is_attached(&channel, &slot);
+            if is_same && !is_empty {
+                step.says.push(Say::Send { channel, slot });
+            }
+        }
         self.files.drive(accounts, now, step);
         for (channel, talk) in &mut self.talks {
             talk.talk.attached(self.files.slots(channel));
@@ -959,8 +1001,86 @@ impl Talks {
         now: Clock,
     ) -> Step {
         self.change_files(accounts, now, |files, _, step| {
-            files.picked(file, picked, step);
+            files.picked(file, picked, false, step);
         })
+    }
+
+    /// The same for one that may say where it was taken, if the app couldn't take that out.
+    /// It stays here with [`Going::Asks`](crate::Going::Asks), also after a restart, and so
+    /// does a message with it, until someone calls [`Talks::send_anyway`] or
+    /// [`Talks::remove`].
+    pub fn ask_about(
+        &mut self,
+        accounts: &mut Accounts,
+        file: u64,
+        picked: Picked,
+        now: Clock,
+    ) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.picked(file, picked, true, step);
+        })
+    }
+
+    /// Someone sends such a file all the same. The answer counts for this one file.
+    pub fn send_anyway(&mut self, accounts: &mut Accounts, file: u64, now: Clock) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.send_anyway(file);
+            step.says.push(Say::Added);
+        })
+    }
+
+    /// The first file in this place that somebody has to answer for.
+    pub fn question(&self, channel: &Id, slot: &Slot) -> Option<u64> {
+        self.files.question(channel, slot)
+    }
+
+    /// Call it for each press on Send, before anything else, and do what it says. While a file
+    /// has an open question, everything stays in the field. [`Say::Send`] comes after the last
+    /// answer. A second press takes that back, and so does a change of the text: whoever goes
+    /// on writing presses Send again.
+    pub fn press_send(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        slot: &Slot,
+        now: Clock,
+    ) -> (Pressed, Step) {
+        let wished = self.is_wanted(channel, slot);
+        let text = self.get(channel).map(|talk| talk.draft(slot).to_owned());
+        let pressed = match self.files.question(channel, slot) {
+            None => Pressed::Send,
+            Some(_) if wished => Pressed::TakenBack,
+            Some(file) => Pressed::Asks(file),
+        };
+        let step = match pressed {
+            Pressed::Send => self.finish(Step::default(), now),
+            Pressed::TakenBack => self.take_back(accounts, channel, slot, now),
+            Pressed::Asks(_) => self.change_files(accounts, now, |files, _, step| {
+                files.wish(channel, slot, text.unwrap_or_default());
+                step.says.push(Say::Added);
+            }),
+        };
+        (pressed, step)
+    }
+
+    /// They changed their mind, such as with Escape on the question. The question stays.
+    pub fn take_back(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        slot: &Slot,
+        now: Clock,
+    ) -> Step {
+        self.change_files(accounts, now, |files, _, step| {
+            files.take_back(channel, slot);
+            step.says.push(Say::Added);
+        })
+    }
+
+    /// Whether what is written there leaves by itself after the last answer.
+    pub fn is_wanted(&self, channel: &Id, slot: &Slot) -> bool {
+        let wished = self.files.wished(channel, slot);
+        wished.is_some() && wished == self.get(channel).map(|talk| talk.draft(slot))
     }
 
     /// The app couldn't get the file. `why` is for the person.

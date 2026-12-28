@@ -7,7 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use aulora_media::control::{
@@ -17,7 +17,10 @@ use aulora_media::control::{
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
-    services::room::{RemoveParticipantOptions, RoomClient},
+    services::{
+        ServerError, ServerErrorCode, ServiceError,
+        room::{RemoveParticipantOptions, RoomClient},
+    },
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -28,6 +31,11 @@ type Answer<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// The plan allows ten minutes at most.
 const TOKEN_LIFE: Duration = Duration::from_secs(600);
+
+/// How long LiveKit may take to remove someone, with every try. A takeover waits for it, and
+/// the engine gives that 20 seconds.
+const REMOVAL: Duration = Duration::from_secs(15);
+const PAUSE: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct LiveKit {
@@ -121,6 +129,8 @@ struct State {
     /// Members that count as able to show VP8 only.
     only_vp8: BTreeSet<UserId>,
     grants: u64,
+    /// Why the old seat is still in LiveKit's room after a takeover.
+    not_removed: Option<String>,
     listeners: Vec<(UserId, UnboundedSender<ServerEvent>)>,
 }
 
@@ -237,22 +247,50 @@ impl Server {
         }
     }
 
-    /// Ejects a seat and refuses every token it was given before now.
-    async fn eject(&self, room: &str, seat: &Seat) {
+    /// Ejects a seat and refuses every token it was given before now. Like the real server it
+    /// tries again until LiveKit has confirmed it, but not for longer than [`REMOVAL`].
+    async fn eject(&self, room: &str, seat: &Seat) -> Result<(), String> {
         let identity = seat.identity();
         // LiveKit refuses tokens from before this second, so one made in the
         // current second needs the next.
-        let options = RemoveParticipantOptions {
-            revoke_token_ts: (now_ms() / 1_000 + 1) as i64,
-        };
-        let removed = self
-            .livekit
-            .rooms()
-            .remove_participant_with_options(room, &identity.0, options)
-            .await;
-        if let Err(error) = removed {
-            eprintln!("removing {identity} failed: {error}");
+        let revoke_token_ts = (now_ms() / 1_000 + 1) as i64;
+        let rooms = self.livekit.rooms();
+        let began = Instant::now();
+        let mut was_missing = false;
+        let mut reason = "no answer".to_owned();
+        loop {
+            let options = RemoveParticipantOptions { revoke_token_ts };
+            let asked = rooms.remove_participant_with_options(room, &identity.0, options);
+            let left = REMOVAL.saturating_sub(began.elapsed());
+            match tokio::time::timeout(left, asked).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(ServiceError::Twirp(ServerError::Twirp(error))))
+                    if error.code == ServerErrorCode::NOT_FOUND =>
+                {
+                    // The real server asks twice too: LiveKit notes nothing if the room closes
+                    // in between.
+                    if was_missing {
+                        return Ok(());
+                    }
+                    was_missing = true;
+                    continue;
+                }
+                Ok(Err(error)) => reason = error.to_string(),
+                Err(_) => {}
+            }
+            if began.elapsed() + PAUSE >= REMOVAL {
+                return Err(format!(
+                    "LiveKit didn't remove {identity} within {REMOVAL:?}: {reason}"
+                ));
+            }
+            eprintln!("removing {identity} failed, trying again: {reason}");
+            tokio::time::sleep(PAUSE).await;
         }
+    }
+
+    /// Whether LiveKit has removed the old seat after each takeover until now.
+    pub fn removed(&self) -> Result<(), String> {
+        self.state().not_removed.clone().map_or(Ok(()), Err)
     }
 
     /// Makes a member look like an old browser.
@@ -263,7 +301,7 @@ impl Server {
     }
 
     /// Takes a member's access away in the middle of a call.
-    pub async fn remove(&self, user: &str) {
+    pub async fn remove(&self, user: &str) -> Result<(), String> {
         let user = UserId::from(user);
         let seat = {
             let mut state = self.state();
@@ -272,8 +310,9 @@ impl Server {
             self.publish(&mut state);
             seat
         };
-        if let Some((generation, ..)) = seat {
-            self.eject(&self.room(), &Seat { user, generation }).await;
+        match seat {
+            Some((generation, ..)) => self.eject(&self.room(), &Seat { user, generation }).await,
+            None => Ok(()),
         }
     }
 
@@ -380,8 +419,11 @@ impl CallControl for Control {
             generation,
         });
         Box::pin(async move {
-            if let Some(old) = old {
-                server.eject(&room, &old).await;
+            if let Some(old) = old
+                && let Err(reason) = server.eject(&room, &old).await
+            {
+                eprintln!("{reason}");
+                server.state().not_removed = Some(reason);
             }
             Ok(joined)
         })

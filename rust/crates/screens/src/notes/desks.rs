@@ -242,6 +242,14 @@ impl Desks {
         self.desks.keys().copied().collect()
     }
 
+    /// Whether someone wrote something in a note, open or not, that the server doesn't have.
+    /// Nothing until the store has said what an earlier run left.
+    pub fn has_unsaved(&self, account: u64) -> Option<bool> {
+        let book = self.desks.get(&account)?.book();
+        let has = book.unsaved().next().is_some();
+        (has || book.knows_unsaved()).then_some(has)
+    }
+
     pub(super) fn get(&self, account: u64) -> Option<&Desk> {
         self.desks.get(&account)
     }

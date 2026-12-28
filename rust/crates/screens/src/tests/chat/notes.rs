@@ -107,7 +107,7 @@ impl Phone {
     }
 
     /// Answers the last request of this kind.
-    fn answer(&mut self, query: &str, body: &impl Serialize) {
+    fn notes_say(&mut self, query: &str, body: &impl Serialize) {
         let path = format!("/v2/query/notes.{query}");
         let requests = sent(&self.out);
         let last = requests.iter().rfind(|(_, to, _)| *to == path);
@@ -119,7 +119,7 @@ impl Phone {
     /// Opens a note to read.
     fn read(&mut self, note: &Note) {
         self.show(Screen::Note(note.summary.id.clone()));
-        self.answer("note", note);
+        self.notes_say("note", note);
     }
 
     /// The same, and goes to its fields.
@@ -129,7 +129,7 @@ impl Phone {
         self.fills(&Paper::Note(note.summary.id.clone()));
     }
 
-    fn page(&self, paper: &Paper) -> Page {
+    fn sheet(&self, paper: &Paper) -> Page {
         self.client.page(self.account, paper, self.now()).unwrap()
     }
 
@@ -151,7 +151,7 @@ impl Phone {
 
     /// Puts into the fields what they need, as an app does after every call.
     fn fills(&mut self, paper: &Paper) -> Vec<Option<String>> {
-        let page = self.page(paper);
+        let page = self.sheet(paper);
         let mut all = vec![];
         for (at, field) in page.fields.into_iter().enumerate() {
             let text = field.fill.as_ref().map(|fill| fill.text.clone());
@@ -166,7 +166,12 @@ impl Phone {
             }
             all.push(text);
         }
-        assert!(self.page(paper).fields.iter().all(|own| own.fill.is_none()));
+        assert!(
+            self.sheet(paper)
+                .fields
+                .iter()
+                .all(|own| own.fill.is_none())
+        );
         all
     }
 
@@ -202,7 +207,7 @@ impl Phone {
         buttons.into_iter().map(|button| button.label).collect()
     }
 
-    fn title(&mut self) -> String {
+    fn heading(&mut self) -> String {
         view(&mut self.client).shape.title
     }
 
@@ -227,15 +232,7 @@ impl Phone {
         let account = client.accounts.all()[0].number;
         let stores = self.stores.into_values();
         let stores = stores.map(|(store, _)| (account, (store, Hands::default())));
-        let mut this = Self {
-            client,
-            stores: stores.collect(),
-            account,
-            socket: socket(&out),
-            ticks: 0,
-            out: vec![],
-            errands: vec![],
-        };
+        let mut this = Self::before(client, &out, stores.collect());
         this.settle(out);
         this
     }
@@ -306,12 +303,12 @@ fn a_note_is_read_first_and_saved_after_a_pause_in_typing() {
     assert!(shape.buttons.is_empty() && !shape.is_list);
     let filled = phone.fills(&paper);
     assert_eq!(filled, [Some("Title of a".into()), Some(a.body.clone())]);
-    let page = phone.page(&paper);
+    let page = phone.sheet(&paper);
     assert!(page.has_marks && !page.fields[1].is_locked);
     assert_eq!(page.starts_in, Some(1));
 
     phone.typed(&paper, 1, "Bring maps and rope.");
-    let state = |phone: &Phone| phone.page(&paper).fields[1].state.clone().unwrap();
+    let state = |phone: &Phone| phone.sheet(&paper).fields[1].state.clone().unwrap();
     assert_eq!(state(&phone), ("Not saved yet…".into(), false));
     // Another shape would be another screen, in the middle of a word.
     assert_eq!(view(&mut phone.client).shape, shape);
@@ -322,7 +319,7 @@ fn a_note_is_read_first_and_saved_after_a_pause_in_typing() {
     phone.done(&call, json!(2));
     assert_eq!(state(&phone).0, "Saved");
     phone.notes(Act::Done(id("a")));
-    assert_eq!(phone.title(), "Title of a");
+    assert_eq!(phone.heading(), "Title of a");
     assert_eq!(phone.lines(), ["Bring maps and rope."]);
 }
 
@@ -344,7 +341,7 @@ fn a_long_note_is_kept_and_saved_as_soon_as_a_short_one() {
     let call = phone.left("notes.update").remove(0);
     assert_eq!(call["args"]["body"], typed);
     phone.done(&call, json!(2));
-    let state = phone.page(&paper).fields[1].state.clone();
+    let state = phone.sheet(&paper).fields[1].state.clone();
     assert_eq!(state, Some(("Saved".into(), false)));
 }
 
@@ -394,8 +391,8 @@ fn what_others_write_comes_in_around_the_caret() {
     phone.client.chose((account, &paper, 1), 6..10);
     let theirs = note("a", 2, "please bring maps");
     phone.saved(11, &theirs);
-    phone.answer("note", &theirs);
-    let fill = phone.page(&paper).fields[1].fill.clone().unwrap();
+    phone.notes_say("note", &theirs);
+    let fill = phone.sheet(&paper).fields[1].fill.clone().unwrap();
     assert_eq!(fill.text, "please bring maps");
     assert_eq!(fill.chosen, Some(13..17));
     // Someone was faster than the fill, and nothing of either is lost.
@@ -427,12 +424,12 @@ fn no_letter_is_lost_whatever_comes_between_two() {
             let mut theirs = note("a", 2, "bring maps");
             theirs.summary.title = "Theirs".into();
             phone.saved(11, &theirs);
-            phone.answer("note", &theirs);
+            phone.notes_say("note", &theirs);
         }),
         ("another text", |phone| {
             let theirs = note("a", 2, "please bring maps");
             phone.saved(11, &theirs);
-            phone.answer("note", &theirs);
+            phone.notes_say("note", &theirs);
         }),
         ("a change that is announced, and not here yet", |phone| {
             phone.saved(11, &note("a", 2, ""));
@@ -491,13 +488,13 @@ fn a_word_that_is_being_composed_stays_in_its_field() {
         ..note("a", 2, "")
     };
     phone.saved(11, &theirs);
-    phone.answer("note", &theirs);
+    phone.notes_say("note", &theirs);
     phone.grant(&ALL[..1]);
-    let fields = phone.page(&paper).fields;
+    let fields = phone.sheet(&paper).fields;
     assert_eq!((&fields[0].fill, fields[0].is_locked), (&None, false));
     assert_eq!(fields[1].fill.as_ref().unwrap().text, "two maps");
     assert!(fields[1].is_locked);
-    assert_eq!(phone.page(&paper).starts_in, None);
+    assert_eq!(phone.sheet(&paper).starts_in, None);
     let account = phone.account;
     assert_eq!(phone.client.mark((account, &paper, 0), Format::Bold), None);
 }
@@ -510,7 +507,7 @@ fn a_field_that_was_built_anew_gets_its_text_back() {
     let (account, paper) = (phone.account, paper("a"));
     phone.client.chose((account, &paper, 1), 6..10);
     phone.client.page_is_new(account, &paper);
-    let fields = phone.page(&paper).fields;
+    let fields = phone.sheet(&paper).fields;
     assert_eq!(fields[0].fill.as_ref().unwrap().text, "Title of a");
     let fill = fields[1].fill.clone().unwrap();
     assert_eq!(
@@ -540,14 +537,14 @@ fn contested() -> Phone {
     phone.typed(&paper("a"), 1, "mine");
     let theirs = note("a", 2, "theirs");
     phone.saved(11, &theirs);
-    phone.answer("note", &theirs);
+    phone.notes_say("note", &theirs);
     phone
 }
 
 #[test]
 fn a_person_sees_both_versions_before_they_choose() {
     let mut phone = contested();
-    let page = phone.page(&paper("a"));
+    let page = phone.sheet(&paper("a"));
     // The field keeps what they wrote.
     assert_eq!(page.fields[1].fill, None);
     let (words, needs) = page.fields[1].state.clone().unwrap();
@@ -555,7 +552,7 @@ fn a_person_sees_both_versions_before_they_choose() {
     let compare = page.buttons[0].clone();
     assert_eq!(compare.label, "Compare the versions");
     phone.act(&compare.action);
-    assert_eq!(phone.title(), "Two versions");
+    assert_eq!(phone.heading(), "Two versions");
     let rows = view(&mut phone.client).rows;
     let looks: Vec<_> = rows
         .iter()
@@ -577,9 +574,9 @@ fn taking_their_version_asks_first() {
     let mut phone = contested();
     phone.show(Screen::Conflict(id("a")));
     phone.tap("Take theirs");
-    assert_eq!(phone.title(), "Take their version?");
+    assert_eq!(phone.heading(), "Take their version?");
     phone.act(&Action::Back);
-    assert_eq!(phone.title(), "Two versions");
+    assert_eq!(phone.heading(), "Two versions");
     phone.tap("Take theirs");
     phone.act(&Action::Continue);
     let filled = phone.fills(&paper("a"));
@@ -598,8 +595,8 @@ fn one_of_two_versions_can_become_a_note_of_its_own() {
     phone.done(&call, json!("b"));
     let b = note("b", 1, "mine");
     phone.saved(12, &b);
-    phone.answer("note", &b);
-    assert_eq!(phone.title(), "Title of b");
+    phone.notes_say("note", &b);
+    assert_eq!(phone.heading(), "Title of b");
     // The first one has only theirs now.
     phone.act(&Action::Back);
     phone.show(Screen::Note(id("a")));
@@ -614,7 +611,7 @@ fn a_note_that_someone_deletes_keeps_the_words_of_whoever_writes() {
     let paper = paper("a");
     phone.typed(&paper, 1, "maps and rope");
     phone.changed(11, &id("a"), None);
-    let page = phone.page(&paper);
+    let page = phone.sheet(&paper);
     let labels: Vec<&str> = page.buttons.iter().map(|own| own.label.as_str()).collect();
     assert_eq!(labels, ["Make a new note of it", "Copy", "Discard"]);
     assert!(page.fields[1].is_locked);
@@ -628,7 +625,7 @@ fn a_note_that_someone_deletes_keeps_the_words_of_whoever_writes() {
     phone.tap("Title of a");
     phone.tap("Discard it");
     phone.act(&Action::Continue);
-    assert_eq!(phone.title(), "Notes");
+    assert_eq!(phone.heading(), "Notes");
     assert_eq!(view(&mut phone.client).rows[0].title, "All notes");
 }
 
@@ -645,7 +642,7 @@ fn an_earlier_version_is_compared_and_comes_back() {
         action: RevisionAction::Updated,
         at: NOW.unix,
     };
-    phone.answer("history", &[&entry]);
+    phone.notes_say("history", &[&entry]);
     let rows = view(&mut phone.client).rows;
     assert_eq!(rows[0].title, "Changed by You");
     assert_eq!(rows[0].at, Some(NOW.unix));
@@ -662,11 +659,11 @@ fn an_earlier_version_is_compared_and_comes_back() {
         before: Some(text("first")),
         after: Some(text("old")),
     };
-    phone.answer("revision", &revision);
-    assert_eq!(phone.title(), "What this change did");
+    phone.notes_say("revision", &revision);
+    assert_eq!(phone.heading(), "What this change did");
     assert_eq!(phone.lines(), ["first", "old"]);
     phone.tap("Compare with the note now");
-    assert_eq!(phone.title(), "From this version to now");
+    assert_eq!(phone.heading(), "From this version to now");
     assert_eq!(phone.lines(), ["old", "new"]);
     phone.tap("Bring this version back");
     assert!(phone.left("notes.update").is_empty());
@@ -676,7 +673,7 @@ fn an_earlier_version_is_compared_and_comes_back() {
     phone.client.hints();
     phone.done(&call, json!(4));
     // The history is closed, and a screen reader hears why.
-    assert_eq!(phone.title(), "Details");
+    assert_eq!(phone.heading(), "Details");
     assert!(matches!(phone.client.hints()[..], [Hint::Say(_)]));
 }
 
@@ -692,13 +689,13 @@ fn a_new_note_gets_its_name_and_then_its_text() {
     assert_eq!(shown.shape.paper, Some((phone.account, paper.clone())));
     phone.fills(&paper);
     phone.notes(Act::Make);
-    let state = phone.page(&paper).fields[0].state.clone();
+    let state = phone.sheet(&paper).fields[0].state.clone();
     assert_eq!(state, Some(("Give it a name first.".into(), true)));
     phone.typed(&paper, 0, "Pack\ning");
     assert_eq!(phone.fills(&paper), [Some("Pack ing".into())]);
     phone.typed(&paper, 0, "Packing");
-    assert_eq!(phone.page(&paper).fields[0].state, None);
-    assert_eq!(phone.page(&paper).starts_in, Some(0));
+    assert_eq!(phone.sheet(&paper).fields[0].state, None);
+    assert_eq!(phone.sheet(&paper).starts_in, Some(0));
     phone.notes(Act::Make);
     // The second of two quick taps.
     phone.notes(Act::Make);
@@ -712,14 +709,14 @@ fn a_new_note_gets_its_name_and_then_its_text() {
     let mut made = note("n", 1, "");
     made.summary.title = "Packing".into();
     phone.saved(11, &made);
-    phone.answer("note", &made);
+    phone.notes_say("note", &made);
     let paper = Paper::Note(id("n"));
     let shown = view(&mut phone.client);
     assert_eq!(shown.shape.paper, Some((phone.account, paper.clone())));
     assert_eq!(phone.fills(&paper)[0].as_deref(), Some("Packing"));
     phone.act(&Action::Back);
     phone.act(&Action::Back);
-    assert_eq!(phone.title(), "Trips");
+    assert_eq!(phone.heading(), "Trips");
 }
 
 #[test]
@@ -745,7 +742,7 @@ fn a_name_that_the_server_refuses_stays_with_the_reason() {
     };
     let op = id(call["op"].as_str().unwrap());
     phone.hear(Server::Failed { op, error });
-    let page = phone.page(&paper);
+    let page = phone.sheet(&paper);
     let state = page.fields[0].state.clone().unwrap();
     assert_eq!(state, ("There is a tag with this name.".into(), true));
     assert_eq!((&page.fields[0].fill, page.buttons.len()), (&None, 1));
@@ -768,11 +765,11 @@ fn a_folder_and_tags_are_set_on_a_note() {
     let call = phone.left("notes.update").remove(0);
     assert_eq!(call["args"]["folder"], "alps");
     phone.done(&call, json!(2));
-    assert_eq!(phone.title(), "Details");
+    assert_eq!(phone.heading(), "Details");
     let mut moved = note("a", 2, "");
     moved.summary.folder = Some(id("alps"));
     phone.saved(11, &moved);
-    phone.answer("note", &moved);
+    phone.notes_say("note", &moved);
     assert_eq!(view(&mut phone.client).rows[0].detail, "Alps");
     phone.tap("Tags");
     phone.tap("Soon");
@@ -798,10 +795,10 @@ fn only_an_empty_folder_can_go_and_only_after_a_question() {
     phone.saved(11, &out);
     phone.show(Screen::Menu(Which::Folder(id("alps"))));
     phone.tap("Delete");
-    assert_eq!(phone.title(), "Delete “Alps”?");
+    assert_eq!(phone.heading(), "Delete “Alps”?");
     phone.act(&Action::Continue);
     assert_eq!(phone.left("notes.delete_folder").len(), 1);
-    assert_eq!(phone.title(), "Notes");
+    assert_eq!(phone.heading(), "Notes");
 }
 
 #[test]
@@ -819,7 +816,7 @@ fn whoever_may_only_read_sees_why() {
     // A tap from before the rights went.
     phone.act(&Action::Back);
     phone.notes(Act::Write(id("a")));
-    assert_eq!(phone.title(), "Title of a");
+    assert_eq!(phone.heading(), "Title of a");
     assert!(status(&mut phone.client).contains("Your roles don’t allow this."));
 }
 
@@ -867,7 +864,7 @@ fn a_draft_survives_the_end_of_the_app_and_leaves_with_the_connection() {
         client.handle(closed, now)
     });
     phone.typed(&paper, 1, "one two");
-    let state = phone.page(&paper).fields[1].state.clone().unwrap();
+    let state = phone.sheet(&paper).fields[1].state.clone().unwrap();
     assert!(state.0.contains("offline"), "{state:?}");
     phone.client.hints();
     phone.call(Client::pause);
@@ -888,6 +885,65 @@ fn a_draft_survives_the_end_of_the_app_and_leaves_with_the_connection() {
     assert_eq!(calls.last().unwrap()["args"]["body"], "one two three");
 }
 
+/// What the questions before signing out and before deleting the account begin with.
+fn leaving(phone: &mut Phone) -> [String; 2] {
+    phone.act(&Action::OpenAccount(phone.account));
+    ["Sign out", "Delete account"].map(|words| {
+        phone.press(words);
+        let text = view(&mut phone.client).shape.text.unwrap();
+        phone.press("Cancel");
+        text
+    })
+}
+
+#[test]
+fn whoever_leaves_reads_first_that_a_note_is_not_saved() {
+    const LOST: &str = "Changes to notes that aren’t saved yet will be lost.";
+    let a = note("a", 1, "one");
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    for text in leaving(&mut phone) {
+        assert!(!text.contains("lost"), "{text}");
+    }
+    // Its fields are open below.
+    phone.act(&Action::Back);
+    phone.typed(&paper("a"), 1, "one two");
+    for text in leaving(&mut phone) {
+        assert!(text.starts_with(LOST), "{text}");
+    }
+
+    // They go back to the library, and the server hasn't answered yet.
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    phone.typed(&paper("a"), 1, "one two");
+    phone.act(&Action::Back);
+    phone.act(&Action::Back);
+    assert_eq!(phone.heading(), "Notes");
+    for text in leaving(&mut phone) {
+        assert!(text.starts_with(LOST), "{text}");
+    }
+    let call = phone.left("notes.update").remove(0);
+    phone.done(&call, json!(2));
+    for text in leaving(&mut phone) {
+        assert!(!text.contains("lost"), "{text}");
+    }
+}
+
+#[test]
+fn a_note_that_an_earlier_run_left_unsaved_counts_too() {
+    let a = note("a", 1, "one");
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    phone.typed(&paper("a"), 1, "one two");
+    phone.call(Client::pause);
+    // Nobody opens notes in this run.
+    let mut phone = phone.again();
+    for text in leaving(&mut phone) {
+        let words = "Changes to notes that aren’t saved yet will be lost.";
+        assert!(text.starts_with(words), "{text}");
+    }
+}
+
 #[test]
 fn notes_are_found_by_their_words() {
     let mut old = note("b", 1, "");
@@ -904,7 +960,7 @@ fn notes_are_found_by_their_words() {
     phone.pass(PAUSE);
     let page = json!({"hits": [{"id": "b", "title": "Title of b", "snippet": "a title",
         "score": 3, "archived": true, "updatedAt": 5}], "scanned": 300, "next": {"at": 5, "id": "b"}});
-    phone.answer("search", &page);
+    phone.notes_say("search", &page);
     let rows = view(&mut phone.client).rows;
     assert_eq!(rows[0].detail, "Archived · a title");
     assert!(status(&mut phone.client).contains("Older ones haven’t been searched"));

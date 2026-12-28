@@ -508,6 +508,69 @@ async fn a_copy_at_another_address_sends_nothing_until_it_goes_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_backups_of_a_rehearsal_stay_on_its_own_machine() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let env = place.env.with("AULORA_SITE_URL", "https://team.example");
+    let runner = backup::Runner::from_env(&env).await.unwrap();
+    assert!(!runner.held().await.unwrap());
+    for rehearsal in [false, true] {
+        sqlx::query(
+            "INSERT INTO imports (digest, source_version, rehearsal, started_at)
+             VALUES ('synthetic', '1.9.2', $1, 1)
+             ON CONFLICT (singleton) DO UPDATE SET rehearsal = excluded.rehearsal",
+        )
+        .bind(rehearsal)
+        .execute(&place.server)
+        .await
+        .unwrap();
+        assert_eq!(runner.held().await.unwrap(), rehearsal);
+    }
+    drop(runner);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_night_without_a_backup_is_what_an_owner_or_the_deployment_wanted() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let planned = async |env: &Env| {
+        sqlx::query("DELETE FROM backup_runs")
+            .execute(&place.server)
+            .await
+            .unwrap();
+        let runner = backup::Runner::from_env(env).await.unwrap();
+        runner.schedule().await.unwrap();
+        // Again within the same night it is no news.
+        runner.schedule().await.unwrap();
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backup_runs")
+            .fetch_one(&place.server)
+            .await
+            .unwrap()
+    };
+    let owner = async |off: Option<i64>| {
+        sqlx::query("UPDATE installation SET nights_off_since = $1")
+            .bind(off)
+            .execute(&place.server)
+            .await
+            .unwrap();
+    };
+    let env = place.env.with("AULORA_SITE_URL", "https://team.example");
+    let never = env.with("BACKUP_ENABLED", "false");
+    assert_eq!(planned(&env).await, 1);
+    assert_eq!(planned(&never).await, 0);
+    owner(Some(1)).await;
+    assert_eq!(planned(&env).await, 0);
+    owner(None).await;
+    // The deployment's word stays the last one.
+    assert_eq!(planned(&never).await, 0);
+    assert_eq!(planned(&env).await, 1);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owners_ask_for_backups_once() {
     let Some(server) = claimed().await else {
         return;
