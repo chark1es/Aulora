@@ -249,12 +249,13 @@ impl Account {
         self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
-    /// No window is shown. The account's own stream goes on.
+    /// No window is shown. The account's own stream goes on, and so do its calls, for an app
+    /// that follows them: they ring, and one can be running.
     pub(crate) fn background(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.awake = false;
         let own = self.own_stream();
         self.act(now, tickets, |live, _| {
-            let mut effects = live.background(&[own.as_str()]);
+            let mut effects = live.background(&[own.as_str(), "calls"]);
             effects.extend(live.activity(false));
             effects
         })
