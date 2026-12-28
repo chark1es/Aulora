@@ -1,5 +1,5 @@
 //! Carries out what [`Updates`](crate::Updates) decides, in a thread of its own.
-use crate::{Done, Offer, Order, Problem, Way, Web, check, install, read};
+use crate::{Done, Offer, Order, Problem, Way, Web, check, feed, install, needs};
 use aulora_api_client::Origin;
 use semver::Version;
 use std::{
@@ -56,8 +56,8 @@ impl Setup {
     }
 
     pub async fn ask(&self, web: &Web) -> Result<Option<Offer>, Problem> {
-        let feed = web.feed(&self.feed).await?;
-        read(&feed, &self.version, self.way.target())
+        let answer = web.feed(&self.feed).await?;
+        feed::read(&answer, &self.version, self.way.target(), &needs::here())
     }
 
     pub async fn load(

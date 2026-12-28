@@ -7,6 +7,7 @@
 mod feed;
 mod install;
 pub mod links;
+mod needs;
 #[cfg(test)]
 mod room;
 mod sign;
@@ -15,7 +16,7 @@ mod way;
 mod web;
 mod worker;
 
-pub use feed::{Offer, Package, read};
+pub use feed::{Offer, Package};
 pub use install::{Done, install};
 pub use semver::Version;
 pub use sign::{KEY, check};
@@ -41,6 +42,8 @@ pub enum Problem {
     Unreadable,
     /// There is a newer version, and none for this system.
     NoPackage,
+    /// There is a newer version, and it needs at least this system.
+    TooOld(String),
     /// The package isn't from us, or was changed on its way, or is another version.
     Forged,
     /// The system asked for a password, and didn't get one.
@@ -57,6 +60,10 @@ impl fmt::Display for Problem {
             Self::Offline => f.write_str("Can’t reach the page with the updates."),
             Self::Unreadable => f.write_str("The list of updates can’t be read. Try again later."),
             Self::NoPackage => f.write_str("The newest version isn’t there for this system."),
+            Self::TooOld(needs) => write!(
+                f,
+                "The newest version needs {needs} or newer. This one stays as it is."
+            ),
             Self::Forged => f.write_str(
                 "The update isn’t signed by Aulora, so it was deleted. Nothing was changed.",
             ),

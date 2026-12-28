@@ -44,13 +44,14 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       accepted. Otherwise the notarization is refused
 - [ ] `release-signing` allows the tags `aulora-*` beside `main`, and has a reviewer
 - [ ] The Windows installer stays without a signature, as in 1.x. Windows then warns people who install it by hand
-- [ ] The oldest systems, because the updater of 1.x asks nobody. Nobody has started 2.0 on one of them yet:
+- [ ] The oldest systems. Up to 1.9.1 the updater asks nobody, and 1.9.2 holds 2.0 back where it can't run. Nobody
+      has started 2.0 on one of them yet:
 
       | | 1.x | 2.0, as the packages are made now |
       | --- | --- | --- |
-      | Windows | 10, with WebView2 | 10, version 1809. The installer refuses older ones, and 1.x stays |
-      | Mac with an Intel chip | macOS 10.15 | macOS 10.15 |
-      | Mac with an Apple chip | macOS 11 | macOS 11 |
+      | Windows | 10, with WebView2 | 10, version 1809, and a graphics driver with Direct3D 10.1 |
+      | Mac with an Intel chip | macOS 10.15 | macOS 12 |
+      | Mac with an Apple chip | macOS 11 | macOS 12 |
       | Linux | glibc of Ubuntu 22.04 | the same, and a driver for Vulkan or EGL |
 - [ ] One dry run on `main` with `signed`. After that `ready` in `parts.json` can become `true`
 

@@ -3845,6 +3845,21 @@
    ]
   },
   {
+   "name": "windows-version",
+   "version": "0.1.7",
+   "license": "MIT OR Apache-2.0",
+   "texts": [
+    [
+     "license-apache-2.0",
+     183
+    ],
+    [
+     "license-mit",
+     184
+    ]
+   ]
+  },
+  {
    "name": "writeable",
    "version": "0.6.4",
    "license": "Unicode-3.0",
