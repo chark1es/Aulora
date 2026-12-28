@@ -9,7 +9,9 @@ mod route;
 mod secret;
 pub mod sign_in;
 mod visit;
-pub use connection::{Connection, Effect, Link, News, Reader};
+pub use connection::{
+    Connection, Effect, Link, MAX_WAITING, MAX_WAITING_BYTES, News, Reader, WINDOW,
+};
 pub use gate::{Fetch, Gate, OLD_SERVER, Reply, check};
 pub use origin::{BadAddress, Origin};
 pub use route::{Day, Name, Restore, Route, Section};

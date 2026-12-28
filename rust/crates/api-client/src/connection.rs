@@ -1,7 +1,7 @@
 //! One socket for one account on one server. This decides what to send and when
 //! to try again. It holds no socket and no clock: the caller passes in what
 //! happened and the time, and carries out the [`Effect`]s in order.
-use aulora_api::{Call, Client, Code, EPOCH_MS, Failure, Id, Server};
+use aulora_api::{Call, Client, Code, EPOCH_MS, Failure, Id, MAX_CLIENT_FRAME, Server};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,6 +30,14 @@ const GONE: u64 = 75_000;
 const REFRESH: u64 = 12 * 60 * 60 * 1000;
 /// How long a stream stays open after its last reader, for a quick return.
 const GRACE: u64 = 20_000;
+/// How many operations wait for an answer at once. The server works on them one
+/// after the other, so more would only make every reconnect a burst.
+pub const WINDOW: usize = 8;
+/// What [`Connection::command`] keeps at most, sent or not: as many operations,
+/// and as many bytes. That is four of the largest frames, or sixty of the
+/// longest messages.
+pub const MAX_WAITING: usize = 100;
+pub const MAX_WAITING_BYTES: usize = 4 * MAX_CLIENT_FRAME;
 /// How often an operation is sent again while the server says `Unavailable` or
 /// nothing at all.
 const TRIES: u32 = 5;
@@ -137,6 +145,8 @@ struct Pending {
     after: Option<u64>,
     /// When it was sent on this socket, while its answer is due.
     sent: Option<u64>,
+    /// Bytes of its frame.
+    size: usize,
 }
 
 impl Pending {
@@ -195,9 +205,9 @@ pub struct Connection {
     streams: BTreeMap<String, Stream>,
     last_reader: u64,
     pending: Vec<Pending>,
-    /// How many answers are due on this socket for operations that are kept
-    /// elsewhere. Each frame gets one.
-    relayed: BTreeMap<Id, u32>,
+    /// The operations of others whose answers are due on this socket, and when
+    /// they were sent. Each frame gets one answer.
+    relayed: Vec<(Id, u64)>,
     /// The server's time less ours.
     ahead: Option<i64>,
     /// Nobody is at this device now.
@@ -229,7 +239,7 @@ impl Connection {
             streams: BTreeMap::new(),
             last_reader: 0,
             pending: vec![],
-            relayed: BTreeMap::new(),
+            relayed: vec![],
             ahead: None,
             away: false,
             page: true,
@@ -311,6 +321,12 @@ impl Connection {
         out.push(Effect::Open);
         self.schedule(now, &mut out);
         out
+    }
+
+    /// How many operations have no answer yet on this socket.
+    fn on_the_way(&self) -> usize {
+        let own = self.pending.iter().filter(|p| p.sent.is_some());
+        own.count() + self.relayed.len()
     }
 
     fn unsend(&mut self) {
@@ -494,10 +510,13 @@ impl Connection {
             Link::Connecting => self.asked.map(|at| at + ANSWER),
             Link::Online => {
                 let silence = self.asked.map_or(self.heard + QUIET, |at| at + ANSWER);
+                // Without room, the next answer makes some.
+                let room = self.on_the_way() < WINDOW;
                 self.pending
                     .iter()
-                    .filter(|p| p.of == self.user)
+                    .filter(|p| p.of == self.user && (room || p.sent.is_some()))
                     .filter_map(Pending::due)
+                    .chain(self.relayed.iter().map(|(_, sent)| sent + PATIENCE))
                     .chain(
                         self.streams
                             .values()
@@ -554,6 +573,8 @@ impl Connection {
                             }
                         }
                     }
+                    // Whoever keeps the operation sends it again.
+                    self.relayed.retain(|(_, sent)| now < sent + PATIENCE);
                     self.send_due(now, &mut out);
                 }
             }
@@ -689,7 +710,9 @@ impl Connection {
     }
 
     /// Sends an operation that is kept elsewhere, such as in the outbox, just
-    /// as it is and once. Does nothing unless online. The answer is told as
+    /// as it is and once. Without any effect it wasn't sent: the connection isn't
+    /// online, or [`WINDOW`] operations have no answer yet. Try again after the
+    /// next answer. The answer is told as
     /// `Done` or `Failed`, whatever the reason. If the connection ends first,
     /// nothing is told, and whoever keeps the operation sends it again.
     pub fn transmit(&mut self, call: Call, now: u64) -> Effects {
@@ -703,10 +726,10 @@ impl Connection {
     }
 
     fn relay(&mut self, op: Id, frame: Client, now: u64) -> Effects {
-        if self.link != Link::Online {
+        if self.link != Link::Online || self.on_the_way() >= WINDOW {
             return vec![];
         }
-        *self.relayed.entry(op).or_default() += 1;
+        self.relayed.push((op, now));
         self.asked.get_or_insert(now);
         let mut out = vec![Effect::Send(frame)];
         self.schedule(now, &mut out);
@@ -715,19 +738,15 @@ impl Connection {
 
     /// Whether this answers something that [`Connection::relay`] sent.
     fn relayed(&mut self, op: &Id) -> bool {
-        let Some(due) = self.relayed.get_mut(op) else {
-            return false;
-        };
-        *due -= 1;
-        if *due == 0 {
-            self.relayed.remove(op);
-        }
-        true
+        let found = self.relayed.iter().position(|(own, _)| own == op);
+        found.map(|at| self.relayed.remove(at)).is_some()
     }
 
     /// Sends an operation, now or once online, until it has an answer. It
     /// lives as long as this connection. What must survive a restart goes
-    /// through the outbox first, and then to [`Connection::transmit`].
+    /// through the outbox first, and then to [`Connection::transmit`]. It fails at
+    /// once if it is larger than a frame may be, or if too much waits already:
+    /// see [`MAX_WAITING`] and [`MAX_WAITING_BYTES`].
     pub fn command(&mut self, op: Id, name: &str, args: Value, now: u64) -> Effects {
         if self.link == Link::SignedOut {
             return vec![Effect::Tell(News::Failed {
@@ -735,14 +754,34 @@ impl Connection {
                 error: failure(Code::SignInRequired, "Sign in again to continue."),
             })];
         }
+        let call = Call {
+            op,
+            // As long as a real one, for the size.
+            epoch: i64::MAX,
+            name: name.into(),
+            args,
+        };
+        let frame = Client::Command(call.clone());
+        let size = serde_json::to_string(&frame).map_or(usize::MAX, |text| text.len());
+        let waiting: usize = self.pending.iter().map(|p| p.size).sum();
+        let refused = if size > MAX_CLIENT_FRAME {
+            Some(failure(Code::Invalid, "This is too large to send."))
+        } else if self.pending.len() >= MAX_WAITING || waiting + size > MAX_WAITING_BYTES {
+            Some(failure(
+                Code::Unavailable,
+                "Too much is waiting to be sent. Try again once you're connected.",
+            ))
+        } else {
+            None
+        };
+        if let Some(error) = refused {
+            let op = call.op;
+            return vec![Effect::Tell(News::Failed { op, error })];
+        }
         self.pending.push(Pending {
             of: self.user.clone(),
-            call: Call {
-                op,
-                epoch: 0,
-                name: name.into(),
-                args,
-            },
+            call,
+            size,
             first: None,
             tries: 0,
             after: Some(now),
@@ -757,11 +796,18 @@ impl Connection {
     }
 
     fn send_due(&mut self, now: u64, out: &mut Effects) {
+        let mut on_the_way = self.on_the_way();
         let (epoch, user) = (self.epoch, &self.user);
         let before = out.len();
         self.pending.retain_mut(|p| {
             if p.of != *user || p.due().is_none_or(|at| at > now) {
                 return true;
+            }
+            if p.sent.is_none() {
+                if on_the_way >= WINDOW {
+                    return true;
+                }
+                on_the_way += 1;
             }
             if p.after.is_none() {
                 // Its answer is overdue. Sending it again is safe.
@@ -851,7 +897,6 @@ impl Connection {
                 for p in &mut self.pending {
                     p.after.get_or_insert(now);
                 }
-                self.send_due(now, &mut out);
             }
             Server::Snapshot { stream, head, data } => {
                 if let Some(held) = self.streams.get_mut(&stream) {
@@ -936,6 +981,10 @@ impl Connection {
                 }
             }
             Server::SignInRequired => return self.sign_out(),
+        }
+        // An answer makes room for the next operation.
+        if self.link == Link::Online {
+            self.send_due(now, &mut out);
         }
         self.schedule(now, &mut out);
         out
@@ -1363,6 +1412,61 @@ mod tests {
         c.nudge(6002);
         assert!(commands(&c.received(welcome(2000), 6003)).is_empty());
         assert!(told(&c.received(done("op-2"), 6004)).is_empty());
+    }
+
+    #[test]
+    fn what_waits_is_limited_and_goes_out_a_few_at_a_time() {
+        let done = |op: &str| Server::Done {
+            op: id(op),
+            output: Value::Null,
+        };
+        let mut c = online();
+        c.closed(1);
+        for number in 0..MAX_WAITING {
+            let op = id(&format!("op-{number}"));
+            assert!(c.command(op, "a.b", json!({}), 1).is_empty());
+        }
+        let refused = |out: &[Effect]| match &told(out)[..] {
+            [News::Failed { error, .. }] => Some(error.code),
+            _ => None,
+        };
+        let more = c.command(id("more"), "a.b", json!({}), 1);
+        assert_eq!(refused(&more), Some(Code::Unavailable));
+
+        c.nudge(2);
+        let first = commands(&c.received(welcome(2000), 3));
+        assert_eq!(first.len(), WINDOW);
+        assert_eq!((&first[0][..], &first[7][..]), ("op-0", "op-7"));
+        // The outbox shares the room.
+        let call = Call {
+            op: id("stored"),
+            epoch: 7,
+            name: "chat.send".into(),
+            args: json!({}),
+        };
+        assert!(c.transmit(call.clone(), 4).is_empty());
+        assert_eq!(commands(&c.received(done("op-0"), 5)), ["op-8"]);
+        // Everything gets its turn, in order, and the timer never spins.
+        for number in 1..MAX_WAITING {
+            let out = c.received(done(&format!("op-{number}")), 6);
+            assert!(wake(&out) > 0);
+            let next = number + WINDOW;
+            let expected = (next < MAX_WAITING).then(|| format!("op-{next}"));
+            assert_eq!(commands(&out), expected.into_iter().collect::<Vec<_>>());
+        }
+        assert_eq!(commands(&c.transmit(call, 7)), ["stored"]);
+
+        // By size too.
+        let big = json!("x".repeat(MAX_CLIENT_FRAME - 1000));
+        c.closed(8);
+        let fit = (0..10).take_while(|n| {
+            c.command(id(&format!("big-{n}")), "a.b", big.clone(), 8)
+                .is_empty()
+        });
+        assert_eq!(fit.count(), 4);
+        let huge = json!("x".repeat(MAX_CLIENT_FRAME));
+        let out = c.command(id("huge"), "a.b", huge, 8);
+        assert_eq!(refused(&out), Some(Code::Invalid));
     }
 
     #[test]
