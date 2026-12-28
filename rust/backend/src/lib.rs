@@ -259,6 +259,7 @@ struct Inner {
     connections: people::Connections,
     usage: usage::Usage,
     room: notifications::Room,
+    guests: usage::Guests,
     call_address: calls::MediaAddress,
     held: Option<String>,
 }
@@ -311,6 +312,9 @@ impl State {
     /// The places of the wakes that are under way.
     pub(crate) fn room(&self) -> &notifications::Room {
         &self.0.room
+    }
+    pub(crate) fn guests(&self) -> &usage::Guests {
+        &self.0.guests
     }
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
@@ -483,6 +487,7 @@ async fn build(
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
         room: notifications::Room::default(),
+        guests: usage::Guests::default(),
         call_address: calls::MediaAddress::default(),
         held,
     }));
