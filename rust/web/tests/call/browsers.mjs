@@ -120,7 +120,9 @@ const chromium = () =>
     channel: "chromium",
     args: [
       "--use-fake-ui-for-media-stream",
-      "--use-fake-device-for-media-stream=device-count=2",
+      // The second of them measures depth, which Chromium shows and never sends.
+      // The first and the last are ordinary cameras.
+      "--use-fake-device-for-media-stream=device-count=4",
       "--autoplay-policy=no-user-gesture-required",
     ],
   });

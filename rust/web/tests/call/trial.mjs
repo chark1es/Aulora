@@ -436,6 +436,8 @@ const scenarios = {
     }
     for (const at of [0, cameras.length - 1]) {
       await room.call("a", "camera", wants(cameras[at]), 640, 360, 15);
+      // Until then, the last pictures of the camera before may still arrive.
+      await pause(1_000);
       await room.sees("b", "a", { color: null }).catch(explained(room, "b", "a"));
     }
     equal("devices that are on", (await tab.run("open_devices")).sort(), ["audio", "video"]);
