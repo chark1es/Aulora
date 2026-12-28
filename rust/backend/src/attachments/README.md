@@ -11,8 +11,8 @@ Files with a history are in [`files`](../files/README.md), and use this for thei
    needed. The server seals it before it leaves for the bucket. `attachments.progress` says what has
    arrived, so an upload goes on after an interruption.
    A part that comes once more takes the place of the first one, whose bytes stay in the bucket for some
-   days. So it is only taken as often as somebody may begin an upload, and while the quota has room for what
-   is deleted.
+   days. So it is only taken 30 times and then 30 times a minute, or as often as an owner lets people begin
+   uploads, and while the quota has room for what is deleted.
 3. `attachments.finish` checks that every part is there and settles the type from the first bytes.
 
 An owner's quota counts an upload with its whole size and its preview from the start, together with every

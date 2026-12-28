@@ -1240,10 +1240,7 @@ async fn somebody_can_begin_many_uploads_at_once_and_some_each_second() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sending_a_part_again_and_again_ends_too() {
-    // So that there is an end soon.
-    let Some(world) = world_with(&[("UPLOAD_RATE_LIMIT", "30")]).await else {
-        return;
-    };
+    let Some(world) = world().await else { return };
     let quota = 2048;
     world
         .sql(&format!(
