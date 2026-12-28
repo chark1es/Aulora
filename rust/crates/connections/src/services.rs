@@ -196,6 +196,12 @@ impl Services {
         step
     }
 
+    /// For a call that changes nothing. An empty step would turn off the timer that reminders
+    /// and doors wait for.
+    fn nothing(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |_, _| {})
+    }
+
     fn online(&mut self, ctx: &mut Ctx<'_>) {
         self.online = true;
         self.links.refresh(ctx);
@@ -584,7 +590,7 @@ impl Services {
     pub fn answer_offer(&mut self, accounts: &mut Accounts, yes: bool, now: Now) -> Step {
         let offered = self.linked.offered().filter(|_| yes);
         let Some((message, preview)) = offered else {
-            return Step::default();
+            return self.nothing(accounts, now);
         };
         let then = Then::Offer(message.clone());
         let share = ShareLink { message, preview };
@@ -654,7 +660,7 @@ impl Services {
         let making = self.making.as_ref();
         match making.and_then(|making| making.command(title)) {
             Some(command) => self.fill_in(accounts, now, &command, Part::GitHub, ""),
-            None => (None, Step::default()),
+            None => (None, self.nothing(accounts, now)),
         }
     }
 
