@@ -1,6 +1,17 @@
 //! Bindings for the classes that only the tests use.
 
+use std::sync::OnceLock;
+
 use crate::callbacks;
+
+/// Android's API level, from [`BuildVersion`]. The first thing that `Phone` does is to set
+/// it, because bindings ask for it while they are being set up.
+pub static LEVEL: OnceLock<u32> = OnceLock::new();
+
+/// Whether this Android is at least that new.
+pub fn since(api: u32) -> bool {
+    LEVEL.get().is_some_and(|level| *level >= api)
+}
 
 macro_rules! bind {
     ($rust:ident => $java:literal, $($rest:tt)*) => {
@@ -35,6 +46,9 @@ macro_rules! bind {
     };
 }
 
+bind! { BuildVersion => "android.os.Build$VERSION",
+    fields { static level { sig = jint, name = "SDK_INT", get = level } },
+}
 bind! { Context => "android.content.Context",
     methods {
         fn get_resources() -> Resources,
@@ -99,6 +113,7 @@ bind! { AccessibilityNodeInfo => "android.view.accessibility.AccessibilityNodeIn
         fn get_content_description() -> JCharSequence,
         fn get_hint_text() -> JCharSequence,
         fn get_package_name() -> JCharSequence,
+        #[jni(requires = since(30))]
         fn get_state_description() -> JCharSequence,
         fn get_text() -> JCharSequence,
         fn get_view_id_resource_name() -> JString,

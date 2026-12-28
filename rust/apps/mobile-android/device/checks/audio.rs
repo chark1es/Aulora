@@ -6,7 +6,10 @@ use super::{
     accessibility::{BUTTON, audit},
     ensure,
 };
-use crate::phone::{APP, Outcome, Phone};
+use crate::{
+    android::since,
+    phone::{APP, Outcome, Phone},
+};
 
 /// What the `audio` counter says. See `voice::report`.
 const OFF: u64 = 0;
@@ -19,10 +22,14 @@ const STOPPING: u64 = 4;
 const AUDIOFOCUS_GAIN: i32 = 1;
 const AUDIOFOCUS_GAIN_TRANSIENT: i32 = 2;
 
+/// What the button that switches the output is called.
+const SWITCH: &str = "Audio output";
+
 /// Answers one of Android's permission questions.
 fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
     let button = match (question, allow) {
-        ("microphone", true) => "permission_allow_foreground_only_button",
+        // Android 11 was the first to offer it for one time only.
+        ("microphone", true) if since(30) => "permission_allow_foreground_only_button",
         (_, true) => "permission_allow_button",
         (_, false) => "permission_deny_button",
     };
@@ -33,12 +40,44 @@ fn answer(phone: &Phone, question: &str, allow: bool) -> Outcome {
 
 fn start(phone: &Phone, microphone: bool, notifications: bool) -> Outcome {
     phone.fresh("")?;
+    // Before Android 13 nobody is asked, and people turn them off in the settings.
+    let asks = since(33);
+    if !asks && !notifications {
+        turn_off_notifications(phone)?;
+    }
     phone.press("Audio")?;
     phone.press("Start")?;
     answer(phone, "microphone", microphone)?;
+    if !asks {
+        return Ok(());
+    }
     // The second question can reuse the first one's window.
     sleep(Duration::from_millis(1500));
     answer(phone, "notifications", notifications)
+}
+
+/// As a person does it. `Phone::fresh` turns them on again, with all the app's data.
+fn turn_off_notifications(phone: &Phone) -> Outcome {
+    phone.shell(&format!(
+        "am start -W -a android.settings.APP_NOTIFICATION_SETTINGS \
+         --es android.provider.extra.APP_PACKAGE {APP}"
+    ))?;
+    phone.press_system("the switch for all notifications", |node| {
+        node.package == "com.android.settings" && node.id.ends_with("/switch_bar")
+    })?;
+    phone.launch()
+}
+
+/// The button that switches the output, and the output that it names. Before Android 11
+/// a button has no state of its own, so its name has both.
+fn switch(phone: &Phone) -> Outcome<(String, String)> {
+    let node = phone.find_start(SWITCH)?;
+    let label = node.label().to_owned();
+    let output = match label.strip_prefix(SWITCH) {
+        Some("") | None => node.state,
+        Some(rest) => rest.trim_start_matches(", ").to_owned(),
+    };
+    Ok((label, output))
 }
 
 fn in_foreground(phone: &Phone) -> Outcome<bool> {
@@ -108,7 +147,7 @@ pub fn runs(phone: &Phone) -> Outcome {
     let outputs = phone.until_counter("outputs", |now| now >= 1)?;
     let mut controls = vec![("Back", BUTTON), ("Stop", BUTTON)];
     if outputs > 1 {
-        controls.push(("Audio output", BUTTON));
+        controls.push((SWITCH, BUTTON));
     }
     audit(phone, "running audio", &controls)?;
 
@@ -163,8 +202,9 @@ fn switches(phone: &Phone, outputs: u64) -> Outcome {
     if outputs == 1 {
         // There is nothing to switch, so nothing may offer it.
         phone.find_start("Output: ")?;
+        let nodes = phone.app()?;
         ensure!(
-            !phone.shows("Audio output")?,
+            !nodes.iter().any(|node| node.label().starts_with(SWITCH)),
             "it offers to switch between one output"
         );
         return phone.note("this device has one audio output, so switching wasn’t checked");
@@ -173,10 +213,11 @@ fn switches(phone: &Phone, outputs: u64) -> Outcome {
     let mut seen = vec![first];
     for turn in 1..=outputs {
         let last = phone.counter("output")?;
-        phone.press("Audio output")?;
+        let (button, _) = switch(phone)?;
+        phone.press(&button)?;
         let now = phone.until_counter("output", |now| now != last && now != 0)?;
-        let state = phone.find("Audio output")?.state;
-        ensure!(!state.is_empty(), "turn {turn}: the output has no name");
+        let (_, name) = switch(phone)?;
+        ensure!(!name.is_empty(), "turn {turn}: the output has no name");
         seen.push(now);
         moves(phone)?;
     }

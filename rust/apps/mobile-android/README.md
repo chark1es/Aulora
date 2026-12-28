@@ -95,7 +95,8 @@ M7 criterion that an emulator can show, on the signed and shrunk release APK tha
 builds. No criterion needs the fallback. The milestone still needs two phones, for what is
 [listed below](#what-the-two-phones-still-have-to-show).
 
-CI runs the checks on an emulator with Android 16 whenever this code changes. They drive
+CI runs the checks on two emulators whenever this code changes: Android 10, the
+[oldest version](#the-oldest-android) that the app runs on, and Android 17, the newest. They drive
 the app from an APK of their own, in another process. One thing in the app is built differently
 for them: it can fill a conversation with synthetic messages. The phones' APK can't.
 
@@ -113,8 +114,8 @@ for them: it can fill a conversation with synthetic messages. The phones' APK ca
 
 ### What the two phones still have to show
 
-Use a Pixel 8 and a second phone from another maker, if possible with Android 13. That is
-the oldest version the app supports, and CI only runs Android 16.
+Use a Pixel 8 and a second phone from another maker, if possible with one of the versions between
+the two that CI runs.
 
 - TalkBack, by ear: reading order, announcements and its gestures.
 - Real keyboards, such as Gboard in Japanese and a floating or one-handed one.
@@ -206,6 +207,32 @@ the owner's project.
 from source, and the published builds of WebRTC for calls and PDFium for documents, which the app
 doesn't have yet, include it.
 
+## The oldest Android
+
+It is Android 10, and `min_api` in [ndk.sh](ndk.sh) is the only place that says so. What came later is marked
+on its binding, and has another way for older versions:
+
+| Came with | What it is | Without it | Where |
+| --- | --- | --- | --- |
+| 14 | A gesture for Back that shows where it leads | Back without a preview | [`widgets::Back`](../../crates/ui-android/src/widgets/back.rs) |
+| 13 | Registering for Back | The activity is asked each time | The same |
+| 13 | A question before the first notification | Notifications are on until someone turns them off | [`voice`](src/voice/mod.rs) |
+| 12 | Choosing and following the device for a call | The switches for the speaker and Bluetooth | [`voice::output`](src/voice/output.rs) |
+| 11 | Insets by kind, the size of the window, and the state of a control for a screen reader | The older insets, the size of the view, and the state as part of the name | [`older`](../../crates/ui-android/src/older.rs) |
+
+[check-api.py](check-api.py) compares every binding with the SDK's own table, without a device. It fails if
+something doesn't exist, has another signature, or is newer than the minimum and not marked. With a level
+it lists what that version would need, such as `check-api.py 24` for Android 7. Some of that only needs a
+mark, because only newer versions use it. The rest needs another way, on top of the row above it:
+
+| Oldest | Needs another way for |
+| --- | --- |
+| 9 (API 28) | The kind of a foreground service |
+| 8 (API 26) | Headings and the names of screen parts for a screen reader |
+| 7 (API 24) | Notification channels, asking for the audio, starting a foreground service, autofill hints, and following the network |
+
+The list covers what Rust calls. Themes, manifests and libraries have to be looked at too.
+
 ## How it works
 
 | Part | Does |
@@ -268,7 +295,7 @@ write the function that the build then asks for.
   A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can
   preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
-  gesture.
+  gesture. Before Android 13 nothing can be registered, and the activity answers.
 - A conversation normally goes to its newest message whenever the list changes size.
   Opening the keyboard keeps a search result in view until you scroll by touch or
   with TalkBack. Scrolling leaves the highlight in place without pulling you back

@@ -18,6 +18,11 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnNewIntent(long session, MainActivity self, android.content.Intent intent);
 
+    @Override public void onBackPressed() {
+        nativeOnBackPressed(session, this);
+    }
+    private static native void nativeOnBackPressed(long session, MainActivity self);
+
     @Override protected void onStart() {
         super.onStart();
         nativeOnStart(session, this);

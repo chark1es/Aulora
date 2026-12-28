@@ -3,7 +3,10 @@
 use std::{thread::sleep, time::Duration};
 
 use super::ensure;
-use crate::phone::{APP, Outcome, Phone};
+use crate::{
+    android::since,
+    phone::{APP, Outcome, Phone},
+};
 
 fn draft(phone: &Phone, hint: &str) -> Outcome<Option<String>> {
     let nodes = phone.app()?;
@@ -163,7 +166,7 @@ pub fn back(phone: &Phone) -> Outcome {
     phone.fresh("")?;
     phone.open_conversation("#general")?;
     // Android 14 is the first that reports the gesture while it is under way.
-    let reports = phone.api()? >= 34;
+    let reports = since(34);
     // Out and back to the edge, which cancels.
     swipe(phone, &[1, 40, 120, 260, 420, 260, 120, 30, 3])?;
     if reports {

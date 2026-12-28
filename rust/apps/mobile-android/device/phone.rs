@@ -169,7 +169,13 @@ fn read(env: &mut Env, node: &AccessibilityNodeInfo) -> Result<Node> {
         let shown = node.get_text(env)?;
         let description = node.get_content_description(env)?;
         let hint = node.get_hint_text(env)?;
-        let state = node.get_state_description(env)?;
+        // Before Android 11, a state is part of the name.
+        let state = if since(30) {
+            let state = node.get_state_description(env)?;
+            text(env, &state)?
+        } else {
+            String::new()
+        };
         // An empty field reports its hint as its text.
         let shown = if node.is_showing_hint_text(env)? {
             String::new()
@@ -187,7 +193,7 @@ fn read(env: &mut Env, node: &AccessibilityNodeInfo) -> Result<Node> {
             text: shown,
             description: text(env, &description)?,
             hint: text(env, &hint)?,
-            state: text(env, &state)?,
+            state,
             bounds: bounds(env, &rect)?,
             visible: node.is_visible_to_user(env)?,
             enabled: node.is_enabled(env)?,
@@ -247,6 +253,8 @@ fn walk(env: &mut Env, node: &AccessibilityNodeInfo, visit: &mut Visit) -> Resul
 
 impl Phone {
     pub fn new(env: &mut Env, instrumentation: &Instrumentation) -> Result<Self> {
+        let level = BuildVersion::level(env)?;
+        let _ = LEVEL.set(level.unsigned_abs());
         let automation = instrumentation.get_ui_automation(env)?;
         let info = automation.get_service_info(env)?;
         let flags = info.flags(env)? | FLAG_REPORT_VIEW_IDS | FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
@@ -568,13 +576,6 @@ impl Phone {
              -f 0x10200000 -n {ACTIVITY}"
         ))?;
         self.until("app", 20, || Ok((!self.app()?.is_empty()).then_some(())))
-    }
-
-    /// Which Android this is.
-    pub fn api(&self) -> Outcome<u32> {
-        let answer = self.shell("getprop ro.build.version.sdk")?;
-        let api = answer.trim().parse();
-        api.map_err(|_| format!("unexpected version: {answer}"))
     }
 
     pub fn pid(&self, process: &str) -> Outcome<Option<u32>> {
