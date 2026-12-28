@@ -15,6 +15,10 @@ pub enum Planted {
     /// leaves is older than the push's base. Nothing else is looked for but at
     /// the commit and when the watch retires.
     OlderBySeq,
+    /// Read a conflicted copy that has not been made.
+    ReadUnmadeCopy,
+    /// Make the conflicted copy with another grant than the link's.
+    BorrowedGrant,
     /// Commit whatever the capture of a revision was served.
     UnverifiedCapture,
     /// Let a capture follow the one with the next earlier time.

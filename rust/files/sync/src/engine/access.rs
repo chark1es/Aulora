@@ -111,9 +111,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         drop(db);
         let call = request(link);
+        // With the parameter, whatever the link says: a file that has moved to a
+        // shared drive is not found without it, and would look deleted.
         let found = self
             .call(budget, point!("metadata"), || {
-                self.drive.metadata(&call, &link.drive_file, link.shared())
+                self.drive.metadata(&call, &link.drive_file, true)
             })
             .await;
         Ok(match found {

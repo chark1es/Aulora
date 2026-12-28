@@ -62,7 +62,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             // Never on the way to the head, even if nobody has saved since.
             let command = Capture {
                 file: link.file.clone(),
-                save: format!("capture:copy:{hash}"),
+                save: format!("capture:copy{hash}"),
                 link: link.id.clone(),
                 drive_file: link.drive_file.clone(),
                 remote_revision: remote.head.revision.clone(),

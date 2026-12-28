@@ -1,6 +1,6 @@
 //! What a person's decision about a gap rests on and changes.
 
-use crate::Error;
+use crate::{Error, store::Session};
 use sqlx::PgConnection;
 
 /// Whether what a push may have displaced is still being looked for.
@@ -28,6 +28,32 @@ pub(crate) async fn doubted_still(
     )
     .bind(link)
     .bind(detail)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Whether a revision with this session's bytes is the upload that a person has
+/// reviewed: its G8s all are, and no other revision was taken for it. A session
+/// makes one revision, so a second one with its bytes is a new doubt. Judged under
+/// the link's lock, one revision after another.
+pub(crate) async fn awaited(
+    db: &mut PgConnection,
+    link: &str,
+    session: &Session,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_gaps g JOIN drive_reviews r ON r.gap_id=g.id
+             WHERE g.operation=$2 AND g.reason='G8')
+           AND NOT EXISTS (SELECT FROM drive_gaps g WHERE g.operation=$2 AND g.reason='G8'
+             AND NOT EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id))
+           AND NOT EXISTS (SELECT FROM drive_revisions v JOIN drive_observations o
+             ON o.link_id=v.link_id AND o.revision_id=v.revision_id
+             WHERE v.link_id=$1 AND v.annotation IS NOT NULL AND o.md5=$3 AND o.size=$4)",
+    )
+    .bind(link)
+    .bind(&session.operation)
+    .bind(&session.md5)
+    .bind(session.size as i64)
     .fetch_one(db)
     .await?)
 }
