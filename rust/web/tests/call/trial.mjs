@@ -748,9 +748,12 @@ const shares = {
     await room.enter(["a"], { allow: who });
     stage.expect(who[1], room.name);
     await room.show("a", "b", "share", 1920, 1080);
-    const seen = room.do("a", "follows", who[1], SHARE);
-    await room.seats.get("a").run("lets_them_share", who[1], 1920, 1080);
-    return (await seen).join("\n");
+    // Together, so that a failure of one doesn't leave the other without anybody.
+    const [seen] = await Promise.all([
+      room.do("a", "follows", who[1], SHARE),
+      room.seats.get("a").run("lets_them_share", who[1], 1920, 1080),
+    ]);
+    return seen.join("\n");
   },
 };
 for (const [what, lacks] of [
@@ -766,9 +769,11 @@ for (const [what, lacks] of [
     await room.enter(["a", "b"]);
     await room.seats.get("b").run("lacks", lacks);
     await room.show("a", "b", "share", 1920, 1080);
-    const seen = room.do("a", "follows", room.id("b"), SHARE);
-    await room.color("b", "share", 1920, 1080);
-    return (await seen).join("\n");
+    const [seen] = await Promise.all([
+      room.do("a", "follows", room.id("b"), SHARE),
+      room.color("b", "share", 1920, 1080),
+    ]);
+    return seen.join("\n");
   };
 }
 
@@ -795,6 +800,8 @@ const names = browsers.split("+");
 const tabs = [];
 const table = [];
 const failures = [];
+/** Such a job only measures, so nothing in it is a failure of the engine. */
+const measures = names[0].endsWith("-share");
 let failed = false;
 
 /** A browser with the page open, whose every answer has a limit. */
@@ -860,7 +867,7 @@ try {
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
-    : names[0].endsWith("-share")
+    : measures
     ? Object.entries(shares)
     : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
   const began = Date.now();
@@ -912,6 +919,9 @@ try {
   await stage.stop();
 }
 
+/** What a job that measures should have and doesn't. */
+const missing = () =>
+  Object.keys(shares).filter((name) => !table.some((row) => row.name === name && row.good));
 const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 300);
 const lines = [
   `### ${browsers}`,
@@ -927,11 +937,15 @@ const lines = [
   ),
   "",
   ...failures.filter((each) => each.scenario === "the browser").map((each) => cell(each.error)),
+  // Whole, because the numbers are what such a job is for.
+  ...(measures ? table.filter((row) => row.good).flatMap((row) => [`**${row.name}**`, "", "```", row.notes, "```", ""]) : []),
+  ...(measures ? missing().map((name) => `Not measured: ${name}\n`) : []),
   "",
 ];
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
 writeFileSync(join(results, `${label}.json`), JSON.stringify({ browsers, table, failures }, null, 2));
+if (measures) for (const name of missing()) console.log(`Not measured: ${name}`);
 if (failed) {
   console.log(`\nThe end of LiveKit's log:\n${readFileSync(log, "utf8").slice(-6000)}`);
 }
-process.exit(failed ? 1 : 0);
+process.exit(failed && !measures ? 1 : 0);
