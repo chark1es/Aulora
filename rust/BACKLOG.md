@@ -9,6 +9,25 @@ on reference hardware with and without background load. Evaluate coalescing
 message inserts per frame, raising render priority and using GPU rendering
 on real hardware in place of the software renderer.
 
+Built since: messages that arrive together are applied in batches of at most 256
+and drawn in one frame, the task that applies them runs at high priority, and a
+frame's work no longer grows with the conversation. None of this has been timed.
+The measurements above still decide whether it is enough.
+
+## Desktop shell (M1)
+
+- **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3
+  has no API for native context menus, and showing one runs a nested event loop
+  while GPUI's state is borrowed.
+- **Shortcuts** can be changed in the model and stay changed after a restart, but
+  Settings only lists them. Matching physical keys and following a change of
+  keyboard layout (I-15) needs scancodes that GPUI 0.3 doesn't pass on.
+- **Servers** can only be added to the end of a running shell's profile. Removing
+  or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
+- **Focus** inside a pane isn't restored when a window returns from the tray.
+- **The tray icon** is a simple drawing of the mark. Release packaging should
+  supply the real one.
+
 ## Missing Xvfb screen samples in the native client benchmark
 
 All [twelve attempts on Ubuntu 22.04](evidence/m0b/README.md) recorded
