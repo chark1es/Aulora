@@ -1,0 +1,141 @@
+use crate::{Caller, Error, Result, State, command, socket, view};
+use aulora_api::{
+    COMMAND, CONFIG, Call, Config, DISCOVERY, Discovery, MAX_CLIENT_FRAME, QUERY, SYNC,
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, FromRequestParts, Path, State as Shared, ws::WebSocketUpgrade},
+    http::{HeaderMap, StatusCode, header, request::Parts},
+    response::Response,
+    routing::{get, post},
+};
+use serde_json::Value;
+
+/// The browser's session. `__Host-` ties it to this origin over HTTPS.
+pub const COOKIE: &str = "__Host-aulora";
+const MAX_TOKEN: usize = 256;
+
+fn cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// The token of a request. Native clients send it as a bearer. A browser sends
+/// its cookie by itself, even for another site's page, so then the page's
+/// origin must be ours.
+fn token<'a>(headers: &'a HeaderMap, origin: &str) -> Option<&'a str> {
+    let token = match headers.get(header::AUTHORIZATION) {
+        Some(value) => value.to_str().ok()?.strip_prefix("Bearer ")?,
+        None => {
+            if headers.get(header::ORIGIN)?.to_str().ok()? != origin {
+                return None;
+            }
+            cookie(headers)?
+        }
+    };
+    (1..=MAX_TOKEN).contains(&token.len()).then_some(token)
+}
+
+impl FromRequestParts<State> for Caller {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self> {
+        let token = token(&parts.headers, &state.settings().origin).ok_or_else(Error::sign_in)?;
+        let mut db = state.pool().acquire().await?;
+        Caller::authenticate(&mut db, token, state.now()).await
+    }
+}
+
+async fn run_command(
+    Shared(state): Shared<State>,
+    caller: Caller,
+    Json(call): Json<Call>,
+) -> Result<Json<Value>> {
+    command::execute(&state, &caller, &call).await.map(Json)
+}
+
+async fn run_query(
+    Shared(state): Shared<State>,
+    caller: Caller,
+    Path(name): Path<String>,
+    Json(args): Json<Value>,
+) -> Result<Json<Value>> {
+    view::query(&state, &caller, &name, args).await.map(Json)
+}
+
+async fn sync(Shared(state): Shared<State>, caller: Caller, ws: WebSocketUpgrade) -> Response {
+    socket::upgrade(ws, state, caller)
+}
+
+async fn config(Shared(state): Shared<State>) -> Json<Config> {
+    let settings = state.settings();
+    Json(Config {
+        api_version: aulora_api::API_VERSION,
+        version: settings.version.clone(),
+        min_client_version: settings.min_client_version.clone(),
+        recommended_client_version: settings.recommended_client_version.clone(),
+        capabilities: state.registry().capabilities.clone(),
+    })
+}
+
+/// Ready means that the database answers. Migrations ran before this existed.
+async fn ready(Shared(state): Shared<State>) -> StatusCode {
+    match sqlx::query("SELECT 1").execute(state.pool()).await {
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+pub(crate) fn router() -> Router<State> {
+    Router::new()
+        .route(COMMAND, post(run_command))
+        .route(&format!("{QUERY}/{{name}}"), post(run_query))
+        .layer(DefaultBodyLimit::max(MAX_CLIENT_FRAME))
+        .route(DISCOVERY, get(async || Json(Discovery::default())))
+        .route(CONFIG, get(config))
+        .route(SYNC, get(sync))
+        .route("/health/live", get(async || "ok"))
+        .route("/health/ready", get(ready))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let parse = |(k, v): &(&str, &str)| -> (header::HeaderName, header::HeaderValue) {
+            (k.parse().unwrap(), v.parse().unwrap())
+        };
+        pairs.iter().map(parse).collect()
+    }
+
+    #[test]
+    fn a_cookie_counts_only_from_our_own_pages() {
+        const ORIGIN: &str = "https://team.example";
+        let with = |pairs: &[_]| token(&headers(pairs), ORIGIN).map(str::to_owned);
+        let ours = ("origin", ORIGIN);
+        assert_eq!(
+            with(&[("authorization", "Bearer abc")]).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            with(&[ours, ("cookie", "a=b; __Host-aulora=abc")]).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(with(&[("cookie", "__Host-aulora=abc")]), None);
+        assert_eq!(
+            with(&[
+                ("origin", "https://evil.example"),
+                ("cookie", "__Host-aulora=abc")
+            ]),
+            None
+        );
+        assert_eq!(with(&[ours, ("cookie", "x__Host-aulora=abc")]), None);
+        assert_eq!(with(&[ours, ("cookie", "__Host-aulora=")]), None);
+        assert_eq!(with(&[("authorization", "Basic abc")]), None);
+    }
+}
