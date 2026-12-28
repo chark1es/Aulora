@@ -253,6 +253,22 @@ test.describe("without a service worker", () => {
   });
 });
 
+test.describe("with only its own part", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a bot opened by its link needs nothing else of the administration", async ({ owner }) => {
+    const bot = await newBot(owner, "Direct");
+    await stage(owner.context, "lose", { file: "part-admin." });
+    const page = await owner.open(`/admin/bots/${bot}`);
+    await expect(code(page)).toHaveValue(/new Bot/);
+    // The list of the pages is what was lost.
+    await view(page).getByRole("link", { name: "Administration" }).click();
+    await expect(page.getByText(/^This part of Aulora couldn't be loaded/)).toBeVisible();
+    await stage(owner.context, "lose");
+    await owner.run("bots.delete", { bot });
+  });
+});
+
 test("a phone shows the code without scrolling the page sideways", async ({ owner }) => {
   test.skip(!phone(), "about small screens");
   const bot = await newBot(owner, "Narrow");

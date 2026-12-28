@@ -22,9 +22,11 @@ use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
-/// More parts of the client draw pages here: what owners see of the server,
-/// webhooks with the list of bots, and one bot with its code.
+/// The administration, whose pages are in several parts of the client. The first
+/// screen has the list of them, so opening one loads only the part that draws it.
 pub struct Admin {
+    /// Draws [`pages`].
+    pub pages: Part,
     pub server: Part,
     pub bots: Part,
     pub bot: Part,
@@ -167,18 +169,19 @@ impl View for Admin {
             Some(Drawn::Server) => self.server,
             Some(Drawn::Bots) if matches!(route, Route::Bot(_)) => self.bot,
             Some(Drawn::Bots) => self.bots,
-            _ => {
-                return for_members(shell, move || {
-                    page.map_or_else(menu, |page| framed(page, move || own(shell, page.name)))
-                });
-            }
+            Some(Drawn::Here) | None => self.pages,
         };
         let title = page.map_or("Administration", |page| page.title);
         later(shell, title, part, Some(place))
     }
 }
 
-/// Draws a page of the administration from another part, for whoever may see it.
+/// Draws the list of the pages, and those about the workspace.
+pub fn pages(shell: Shell, place: Place) -> AnyView {
+    administration(shell, place, |shell, name, _| own(shell, name))
+}
+
+/// Draws a page of the administration in its part, for whoever may see it.
 /// `draw` gets its name.
 pub fn administration(
     shell: Shell,
