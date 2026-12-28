@@ -24,7 +24,8 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | `packages` | Lets a real 1.x app replace itself with [the desktop packages](desktop-packages.md), on each system |
 | `publish` | Waits for a person. Signs, pushes, says where it comes from, publishes |
 
-A dry run ends before `publish` and keeps `release-files` and `release-images` for 30 days.
+A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
+It ends before `publish` and keeps `release-files` and `release-images` for 30 days.
 
 ## Why nothing goes out by accident
 
@@ -46,7 +47,11 @@ with `AULORA_UPDATE_CHANNEL=beta` is offered it**, also one that took this setti
 without an ending needs all platforms, because [2.0 goes out for everyone at once](architecture.md), and it
 needs `RELEASE` in the import, the last release of 1.x.
 
-If `publish` fails halfway, run that job again. The release stays a draft until everything is there.
+If `publish` fails halfway, **run that job again** ("Re-run failed jobs"), and approve it again. The release stays a
+draft until everything is there. If the version is public already and only a feed is missing, the job compares its
+files with the approved ones and goes on with the feeds. It changes nothing in a public version, and it refuses when a
+newer one is out. Don't start the whole workflow again: that refuses a version that is out. GitHub keeps the approved
+files for 30 days.
 
 ## Tags
 
@@ -137,7 +142,8 @@ so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
 
 [`parts.json`](../../rust/deploy/release/parts.json) names the files that each platform brings. Its worker
 
-1. replaces the job in `rust-release-<name>.yml`, which uploads them as the artifact `part-<name>`,
+1. replaces the job in `rust-release-<name>.yml`, which uploads them as the artifact `part-<name>`. For the desktop that
+   is done, but it hasn't run with the real identities yet,
 2. signs them as 1.x did, so that apps update in place. What [desktop packages](desktop-packages.md) and
    [those for phones](phone-packages.md) need,
 3. sets `"ready": true`. From then on a missing or an extra file stops the release.

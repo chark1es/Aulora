@@ -17,6 +17,11 @@
 3. `View::new(host, focus, id, name, copy, kind, cx)` is an entity that draws the film and its controls. Drop it when
    the tab closes or access ends: then it is silent, and the copy is gone.
 
+`clear(place)` takes away every copy that no app needs any more, such as after a crash. An app holds a lock in each
+folder, and the system ends it with the app. Where nobody can tell, a copy goes after 24 hours. Call it at the start and
+a moment after somebody has signed out. `keep_lent(servers, cx)` is for that moment too: it lets go of what another
+program shows, except from accounts that are still here.
+
 `pause_all(cx)` is for a call that begins. Only one `View` plays at a time, without any help.
 
 ## Files come from strangers
