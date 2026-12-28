@@ -564,9 +564,12 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-crypto",
+ "aulora-documents",
  "aulora-drive-sync",
  "aulora-files",
  "aulora-google-drive",
+ "aulora-pdf",
+ "aulora-plain",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -577,6 +580,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "ring",
+ "rustix",
  "rusty-s3",
  "serde",
  "serde_json",
@@ -767,6 +771,24 @@ dependencies = [
 [[package]]
 name = "aulora-notes"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-pdf"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aulora-plain"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "aulora-preferences"

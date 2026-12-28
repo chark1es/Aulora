@@ -6,7 +6,10 @@
 //! What reads or writes content is an [`Action`]: a `POST` that is applied at most once
 //! for each `save` ID, for as long as the file exists. The rest are commands and
 //! queries. `file:<id>` follows one file, `files:<place>` a list.
-use crate::{Command, Id, Query};
+use crate::{
+    Command, Id, Query,
+    documents::{Content as Holds, Edits},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// A request to `POST` as JSON. A failure looks like a command's.
@@ -193,26 +196,79 @@ pub struct Save {
 }
 action!(Save, "/v2/files/save", Saved);
 
-/// Lets the server's editor change the version that was opened, and saves the result.
-/// `edits` is in the words of the editor for this format.
+/// Makes an empty file: a Word document, a workbook, a presentation, a PDF of one blank
+/// page, or text. There are no empty pictures.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct New {
+    /// As in [`Create`].
+    pub file: Id,
+    pub once: Once,
+    pub name: String,
+    pub format: Format,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(New, "/v2/files/new", Saved);
+
+/// Changes the version that was viewed, on the server, and saves the result.
+///
+/// If somebody has saved since, the changes are made to the current version instead,
+/// where they still fit. Otherwise nothing is saved and the answer is
+/// [`Edited::Moved`]. **Keep what was typed until the answer is `Saved`.** A refusal
+/// leaves it with the client too.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Edit {
     pub file: Id,
     pub once: Once,
+    /// The version that `edits` counts places in.
     pub base: i64,
-    pub edits: serde_json::Value,
+    pub edits: Edits,
+    /// If they don't fit the current version, save them over the old one all the same.
+    /// Both then wait for a decision, as after a stale [`Save`].
+    #[serde(default)]
+    pub beside: bool,
 }
-action!(Edit, "/v2/files/edit", Saved);
+action!(Edit, "/v2/files/edit", Edited);
 
-/// What the server's editor finds in a version, for a client to edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum Edited {
+    Saved {
+        saved: Saved,
+        /// Somebody else's changes are in it too: view it again.
+        merged: bool,
+        /// Charts or pivot tables in it still show the numbers from before, until
+        /// Excel opens it.
+        stale_charts: bool,
+    },
+    /// Nothing was saved: the file is another one by now, and why that matters. View
+    /// `head` and make the change again there, or send it with `beside`.
+    Moved { head: i64, why: String },
+}
+
+/// What a version holds, one part at a time. See [`documents`](crate::documents).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Outline {
+pub struct View {
     pub file: Id,
     pub revision: i64,
+    /// From zero.
+    #[serde(default)]
+    pub part: usize,
 }
-action!(Outline, "/v2/files/outline", serde_json::Value);
+action!(View, "/v2/files/view", Viewed);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Viewed {
+    pub revision: i64,
+    /// How many there are, at least one.
+    pub parts: usize,
+    pub content: Holds,
+}
 
 /// Makes an old version the current one again, as a new version over `base`.
 #[derive(Clone, Debug, Serialize, Deserialize)]

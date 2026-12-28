@@ -1,12 +1,23 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
-    Error, Settings, State, issue_setup_token, modules, recover_factor, seed_owner, spawn_workers,
-    start,
+    Error, Settings, State, WORKER, document_worker, issue_setup_token, modules, recover_factor,
+    seed_owner, spawn_workers, start,
 };
-use std::net::SocketAddr;
+use std::{net::SocketAddr, process::ExitCode};
+
+/// The server starts this program again for each file that it reads, with this argument.
+/// That process gets no settings and must not look for any.
+fn main() -> anyhow::Result<ExitCode> {
+    // Nosemgrep: a fixed word and two numbers are accepted.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.split_first() {
+        Some((first, limits)) if first == WORKER => Ok(document_worker(limits)),
+        _ => serve().map(|()| ExitCode::SUCCESS),
+    }
+}
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     let mut settings = Settings::from_env()?;
     if let Ok(owner) = std::env::var("AULORA_MIGRATION_DATABASE_URL") {
         settings.migrations = Some(sqlx::PgPool::connect(&owner).await?);

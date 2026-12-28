@@ -12,9 +12,12 @@ path = "src/main.rs"
 anyhow = "1"
 aulora-api = { path = "../crates/api" }
 aulora-crypto = { path = "../crates/crypto" }
+aulora-documents = { path = "../files/documents" }
 aulora-drive-sync = { path = "../files/sync", default-features = false }
 aulora-files = { path = "../files", default-features = false }
 aulora-google-drive = { path = "../files/sync/google" }
+aulora-pdf = { path = "../files/pdf" }
+aulora-plain = { path = "../files/plain" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false }
@@ -25,13 +28,18 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 ring = "0.17"
 rusty-s3 = "0.12"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# As in `aulora-api`.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "json"] }
 subtle = "2"
 tokio = { workspace = true, features = ["signal"] }
 url = "2"
 zeroize = "1"
+
+# The limits of the process that reads files.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }

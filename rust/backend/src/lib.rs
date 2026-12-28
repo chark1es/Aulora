@@ -29,6 +29,7 @@ pub use address::{Address, Proxies};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
+pub use files::{WORKER, document_worker};
 pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
