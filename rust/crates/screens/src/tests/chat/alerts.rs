@@ -381,7 +381,8 @@ fn beside(kept: &str, files: &Shared, wake: &str, there: bool) -> Outcome {
             })
             .collect();
         // It has no window, so it opens no connection that stays.
-        assert!(!out.iter().any(|one| matches!(one, Do::Open { .. })));
+        let live = |one: &Do| matches!(one, Do::Open { .. } | Do::Frame { .. });
+        assert!(!out.iter().any(live));
         out = events
             .into_iter()
             .flat_map(|event| apart.handle(event, NOW))

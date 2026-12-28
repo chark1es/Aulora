@@ -116,6 +116,9 @@ impl<L: Ledgers> Apart<L> {
                 self.outcomes.push(outcome);
             }
         }
+        // Questions go without a connection. Each push would open one for every account
+        // otherwise, and the server would take the person for connected.
+        out.retain(|one| !matches!(one, Do::Open { .. } | Do::Frame { .. } | Do::Close { .. }));
         out
     }
 }

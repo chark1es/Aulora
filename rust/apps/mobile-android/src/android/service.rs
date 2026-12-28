@@ -49,7 +49,7 @@ bind! { NotificationChannel => "android.app.NotificationChannel",
     methods { fn set_sound(sound: Uri, attributes: AudioAttributes) },
 }
 
-/// What gets an intent without a window.
+// What gets an intent without a window.
 bind! { BroadcastReceiver => "android.content.BroadcastReceiver", }
 
 bind! { NotificationStyle => "android.app.Notification$Style", }
@@ -62,10 +62,6 @@ bind! { BigTextStyle => "android.app.Notification$BigTextStyle",
 
 bind! { RingtoneManager => "android.media.RingtoneManager",
     methods { static fn get_default_uri(kind: jint) -> Uri },
-}
-
-bind! { DateUtils => "android.text.format.DateUtils",
-    methods { static fn format_date_time(context: Context, at: jlong, parts: jint) -> JString },
 }
 
 bind! { TimeZone => "java.util.TimeZone",
