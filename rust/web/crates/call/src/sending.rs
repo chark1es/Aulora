@@ -1,0 +1,227 @@
+//! What we send ourselves.
+use crate::{
+    js, layers,
+    mail::{Event, Mail},
+    peer::Peer,
+    sdp,
+    signal::{Layer, NewTrack, Source, add_track},
+};
+use js_sys::Array;
+use std::rc::Rc;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{MediaStreamTrack, RtcRtpTransceiver, RtcRtpTransceiverDirection};
+
+/// A track that is to be sent.
+pub struct Capture {
+    pub source: Source,
+    pub track: MediaStreamTrack,
+    /// The most that a picture will ever have. 0 for sound.
+    pub width: u32,
+    pub height: u32,
+    pub rate: u32,
+    /// We opened the device, so we also close it.
+    pub ours: bool,
+}
+
+impl Capture {
+    pub fn stop(&self) {
+        if self.ours {
+            self.track.stop();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Waiting,
+    /// The server was asked whether we may.
+    Asked,
+    Offered,
+    Live,
+}
+
+pub struct Sending {
+    pub source: Source,
+    pub stage: Stage,
+    /// Nothing while the device is off. The track stays known to the server,
+    /// so that turning it on again takes no new offer.
+    capture: Option<Capture>,
+    layers: Vec<Layer>,
+    transceiver: Option<RtcRtpTransceiver>,
+    pub cid: String,
+    pub sid: String,
+    /// What the server said about the track. It asks for it after a loss.
+    pub info: Vec<u8>,
+    _ended: Closure<dyn FnMut()>,
+}
+
+fn watch(capture: &Capture, mail: &Rc<Mail>) -> Closure<dyn FnMut()> {
+    let (source, id, inbox) = (capture.source, capture.track.id(), Rc::clone(mail));
+    let ended = Closure::<dyn FnMut()>::new(move || {
+        let id = id.clone();
+        inbox.push(Event::Ended { source, id });
+    });
+    capture
+        .track
+        .set_onended(Some(ended.as_ref().unchecked_ref()));
+    ended
+}
+
+impl Sending {
+    pub fn new(capture: Capture, mail: &Rc<Mail>) -> Self {
+        let Capture {
+            source,
+            width,
+            height,
+            rate,
+            ..
+        } = capture;
+        Self {
+            source,
+            stage: Stage::Waiting,
+            layers: match source {
+                Source::Camera => layers::camera(width, height, rate),
+                Source::Share => layers::share(width, height, rate),
+                _ => Vec::new(),
+            },
+            transceiver: None,
+            cid: String::new(),
+            sid: String::new(),
+            info: Vec::new(),
+            _ended: watch(&capture, mail),
+            capture: Some(capture),
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub fn is_track(&self, id: &str) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(|capture| capture.track.id() == id)
+    }
+
+    pub fn is_known(&self) -> bool {
+        !self.sid.is_empty()
+    }
+
+    pub fn enable(&self, enabled: bool) {
+        if let Some(capture) = &self.capture {
+            capture.track.set_enabled(enabled);
+        }
+    }
+
+    /// Starts over with a new connection.
+    pub fn reset(&mut self) {
+        self.stage = Stage::Waiting;
+        self.transceiver = None;
+        self.sid.clear();
+    }
+
+    /// Adds the track to the connection. Returns what asks the server for it.
+    pub fn begin(&mut self, peer: &Peer, muted: bool) -> Result<Vec<u8>, JsValue> {
+        let capture = self.capture.as_ref().ok_or(JsValue::UNDEFINED)?;
+        self.transceiver = Some(peer.send(&capture.track, &self.layers)?);
+        self.stage = Stage::Asked;
+        self.cid = capture.track.id();
+        Ok(add_track(&NewTrack {
+            cid: &self.cid,
+            source: self.source,
+            muted,
+            width: capture.width,
+            height: capture.height,
+            layers: &self.layers,
+        }))
+    }
+
+    fn release(&mut self) {
+        if let Some(old) = self.capture.take() {
+            old.track.set_onended(None);
+            old.stop();
+        }
+    }
+
+    async fn put(&self, track: Option<&MediaStreamTrack>) -> Result<(), JsValue> {
+        if let Some(transceiver) = &self.transceiver {
+            JsFuture::from(transceiver.sender().replace_track(track)).await?;
+        }
+        Ok(())
+    }
+
+    /// Goes on with another device, without a new offer.
+    pub async fn replace(&mut self, capture: Capture, mail: &Rc<Mail>) -> Result<(), JsValue> {
+        if let Err(error) = self.put(Some(&capture.track)).await {
+            capture.stop();
+            return Err(error);
+        }
+        self.release();
+        self._ended = watch(&capture, mail);
+        self.capture = Some(capture);
+        Ok(())
+    }
+
+    /// The device is off, and so is the browser's mark for it.
+    pub async fn stop(&mut self) {
+        let _ = self.put(None).await;
+        self.release();
+    }
+
+    /// The server doesn't take this track any more.
+    pub async fn withdraw(mut self) {
+        self.stop().await;
+        if let Some(transceiver) = &self.transceiver {
+            transceiver.set_direction(RtcRtpTransceiverDirection::Inactive);
+        }
+    }
+
+    /// How much this sound may take, by the part of the description it is in.
+    pub fn rate(&self) -> Option<(String, u32)> {
+        let rate = match self.source {
+            Source::Microphone => sdp::VOICE,
+            Source::ShareSound => sdp::SHARED_SOUND,
+            _ => return None,
+        };
+        Some((self.transceiver.as_ref()?.mid()?, rate))
+    }
+
+    /// Sends only the sizes that anybody wants. Firefox goes on sending a size
+    /// that is off, so there it becomes as small as it can.
+    pub async fn choose(&self, sizes: &[(u8, bool)], firefox: bool) {
+        let Some(transceiver) = &self.transceiver else {
+            return;
+        };
+        let sender = transceiver.sender();
+        let parameters = sender.get_parameters();
+        let Some(encodings) = parameters.get_encodings() else {
+            return;
+        };
+        choose(&encodings, &self.layers, sizes, firefox);
+        let _ = JsFuture::from(sender.set_parameters_with_parameters(&parameters)).await;
+    }
+}
+
+fn choose(encodings: &Array, layers: &[Layer], sizes: &[(u8, bool)], firefox: bool) {
+    let wanted = layers::wanted(layers, sizes);
+    for ((encoding, layer), on) in encodings.iter().zip(layers).zip(wanted) {
+        js::set(&encoding, "active", &on.into());
+        if firefox {
+            let (scale, bitrate, rate) = if on {
+                (layer.scale, layer.bitrate, layer.rate)
+            } else {
+                (4.0, 10, 2)
+            };
+            js::set(&encoding, "scaleResolutionDownBy", &scale.into());
+            js::set(&encoding, "maxBitrate", &bitrate.into());
+            js::set(&encoding, "maxFramerate", &rate.into());
+        }
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
