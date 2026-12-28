@@ -866,7 +866,7 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
             ("AULORA_COOLIFY_API_TOKEN", "synthetic"),
             ("AULORA_COOLIFY_APPLICATION_UUID", "app-1"),
             ("AULORA_UPDATE_MANIFEST_URL", PAGE),
-            ("AULORA_RELEASE_PUBLIC_KEY", &public),
+            ("AULORA_RELEASE_PUBLIC_KEY", public.as_str()),
         ] {
             settings.env = settings.env.with(name, value);
         }
