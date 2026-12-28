@@ -42,6 +42,7 @@ mod cover;
 mod float;
 mod page;
 mod pictures;
+mod removed;
 mod share;
 #[cfg(test)]
 mod tests;

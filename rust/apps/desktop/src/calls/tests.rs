@@ -1322,3 +1322,34 @@ fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
         calling.update(cx, |calling, cx| calling.asked(CallRequest::Leave, cx));
     });
 }
+
+#[gpui::test]
+fn whoever_was_put_out_can_be_let_back_in(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    // Mira may end calls, and so put people out of them.
+    let mut voice = fixtures::channel("voice", "voice", 0);
+    let rights = [
+        Permission::ViewChannel,
+        Permission::Connect,
+        Permission::MuteMembers,
+    ];
+    let rights = rights
+        .iter()
+        .fold(0_u64, |all, one| all | (1 << *one as u64));
+    voice["permissions"] = json!(rights.to_string());
+    stage.snapshot("workspace", fixtures::workspace(&[], &[voice]), cx);
+    stage.join(None, cx);
+    stage.choose("People", cx);
+    stage.sees("Remove Theo Park from the call", cx);
+    stage.answer("calls.removed", &json!(["ana"]), cx);
+    stage.answer(
+        "people.by_id",
+        &json!([fixtures::person("ana", "Ana Holm", None)]),
+        cx,
+    );
+    stage.sees("Removed from the call", cx);
+    stage.choose("Let Ana Holm back into the call", cx);
+    let (_, args) = stage.command("calls.remove", cx);
+    assert_eq!(args["user"], "ana");
+    assert_eq!(args["removed"], false);
+}
