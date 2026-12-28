@@ -1,0 +1,45 @@
+//! Real devices on macOS, Windows and Linux.
+
+mod audio;
+mod camera;
+mod screen;
+mod system_audio;
+
+use std::sync::Arc;
+
+pub use audio::SystemAudioDevices;
+pub use camera::SystemCameras;
+pub use screen::SystemScreens;
+
+use crate::{
+    camera::NoEffects, control::CallControl, engine::Hosts, livekit::LiveKitTransport,
+    livekit::WebRtcProcessor, pip::Surface,
+};
+
+/// Everything the engine needs on a desktop but the server's call control.
+pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
+    Hosts {
+        control,
+        transport: Arc::new(LiveKitTransport::default()),
+        audio: Arc::new(SystemAudioDevices),
+        camera: Arc::new(SystemCameras),
+        share: Arc::new(SystemScreens),
+        effects: Arc::new(NoEffects),
+        processor: Arc::new(|| Box::new(WebRtcProcessor::default())),
+    }
+}
+
+/// Whether the call window can be a window of its own here.
+pub fn call_window_surface() -> Surface {
+    if cfg!(target_os = "linux") && is_wayland() {
+        Surface::Dock
+    } else {
+        Surface::Window
+    }
+}
+
+fn is_wayland() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind.eq_ignore_ascii_case("wayland"))
+        || set("WAYLAND_DISPLAY")
+}

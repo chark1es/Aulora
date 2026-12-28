@@ -1,0 +1,1314 @@
+//! The one call engine of an account.
+//!
+//! [`Engine`] is a handle that every pane shares. Behind it one task owns the
+//! session, the connection and the devices, so two panes can never open two
+//! microphones. The window reads a [`CallView`] and pictures, and sends
+//! [`Command`]s. It never touches media.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use futures_util::future::BoxFuture;
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
+
+use crate::{
+    audio::{
+        AudioSink, Mixer, Playback, Voice, VoiceEvent, VoiceOptions, VoiceProcessor,
+        device::{AudioHost, Device, DeviceError, DeviceList},
+        isolation::Disabled,
+    },
+    camera::{CameraHost, CameraPath, EffectProvider},
+    control::{
+        CallControl, CallId, CallKind, CallSnapshot, ChannelId, ClientId, Generation, Grant,
+        JoinTarget, Joined, MediaFlags, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
+    },
+    quality::{Governor, LinkMeter, LinkSample, Quality, SAMPLE_MS, Stage},
+    session::{Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session},
+    settings::{Settings, Suppression},
+    share::{Capture, ShareError, ShareEvent, ShareHost, SourceId, SystemAudio},
+    transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
+    video::{
+        BgraFrame, DecodedPicture, I420Frame, Picture, ShareProfile, Tiles, TilesStats, VideoSink,
+        camera_encoding, share_profile,
+    },
+};
+
+/// How often levels, deadlines and retries are looked at.
+const TICK: Duration = Duration::from_millis(100);
+
+/// The system behind the engine.
+#[derive(Clone)]
+pub struct Hosts {
+    pub control: Arc<dyn CallControl>,
+    pub transport: Arc<dyn Transport>,
+    pub audio: Arc<dyn AudioHost>,
+    pub camera: Arc<dyn CameraHost>,
+    pub share: Arc<dyn ShareHost>,
+    pub effects: Arc<dyn EffectProvider>,
+    /// Makes the echo canceller. A new one is made for each call.
+    pub processor: Arc<dyn Fn() -> Box<dyn VoiceProcessor> + Send + Sync>,
+}
+
+/// A picture on screen: someone's camera or share, or our own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TileKey {
+    Remote(TrackKey),
+    OwnCamera,
+    OwnShare,
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    Join(JoinTarget),
+    /// Yes to "switch to this device?".
+    TakeOver,
+    /// Closes whatever question or notice shows.
+    Dismiss,
+    Leave,
+    EndForEveryone,
+    Decline(CallId),
+    Stay,
+    Mute(bool),
+    Deafen(bool),
+    /// The push-to-talk key went down or up.
+    Talk(bool),
+    Camera(bool),
+    Share(SourceId),
+    StopSharing,
+    /// Goes back to full video and stops reducing it for the rest of the call.
+    UndoReduction,
+    /// How large a tile is drawn, or `None` when it isn't.
+    Show(TileKey, Option<(u32, u32)>),
+    /// 0 to 2, for one person.
+    Volume(UserId, f32),
+    Settings(Box<Settings>),
+    /// Runs the microphone's meter outside a call, for the settings page.
+    TestMicrophone(bool),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Joining,
+    Connecting,
+    Live,
+    /// Was live and is coming back.
+    Reconnecting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParticipantView {
+    pub row: Participant,
+    pub is_self: bool,
+    pub speaking: bool,
+}
+
+impl ParticipantView {
+    pub fn tile(&self, source: Source) -> TileKey {
+        match source {
+            Source::Camera if self.is_self => TileKey::OwnCamera,
+            Source::Share if self.is_self => TileKey::OwnShare,
+            source => TileKey::Remote(TrackKey {
+                seat: SeatIdentity {
+                    user: self.row.user.clone(),
+                    generation: self.row.generation,
+                },
+                source,
+            }),
+        }
+    }
+}
+
+/// Something that didn't work, while the call goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Microphone(DeviceError),
+    Speaker(DeviceError),
+    Camera(DeviceError),
+    Share(ShareError),
+    /// The share goes on without sound.
+    ShareAudio(ShareError),
+    /// The effect needs a model that this build doesn't have. The camera is off,
+    /// because sending the room unblurred is worse.
+    BackgroundUnavailable,
+    NotPermitted(Source),
+}
+
+impl Problem {
+    /// Problems of the same kind replace each other.
+    fn kind(&self) -> u8 {
+        match self {
+            Self::Microphone(_) => 0,
+            Self::Speaker(_) => 1,
+            Self::Camera(_) | Self::BackgroundUnavailable => 2,
+            Self::Share(_) => 3,
+            Self::ShareAudio(_) => 4,
+            Self::NotPermitted(source) => 5 + *source as u8,
+        }
+    }
+}
+
+/// Everything the window shows about calls. It changes only when something in it
+/// does. Levels move too often for that: see [`Engine::level`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallView {
+    pub phase: Phase,
+    pub call: Option<CallSnapshot>,
+    /// Sharers first, then cameras, then by when they joined.
+    pub participants: Vec<ParticipantView>,
+    pub incoming: Vec<CallSnapshot>,
+    pub elsewhere: Option<Elsewhere>,
+    /// A call on another device, for "joined elsewhere" in the channel.
+    pub other_device: Option<CallId>,
+    pub notice: Option<Notice>,
+    pub refusal: Option<Refusal>,
+    pub media: MediaFlags,
+    /// The microphone is really being sent now.
+    pub transmitting: bool,
+    pub sharing_audio: Option<SystemAudio>,
+    pub quality: Option<Quality>,
+    pub reduction: Stage,
+    /// Whole seconds until a solo call ends, in its last minute.
+    pub alone_seconds: Option<u32>,
+    pub suppression: Option<Suppression>,
+    pub devices: DeviceList,
+    pub cameras: Vec<Device>,
+    pub problems: Vec<Problem>,
+}
+
+/// Shared by every pane. The call ends when the last clone is dropped.
+#[derive(Clone)]
+pub struct Engine {
+    commands: mpsc::UnboundedSender<Command>,
+    view: watch::Receiver<CallView>,
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    mixer: Arc<Mixer<TrackKey>>,
+    tiles: Tiles<TileKey>,
+    microphone: std::sync::Mutex<f32>,
+    link: std::sync::Mutex<LinkSample>,
+}
+
+impl Engine {
+    /// Starts the engine on the current Tokio runtime. `redraw` is told which
+    /// tile has a new picture, from a media thread.
+    pub fn start(
+        hosts: Hosts,
+        user: UserId,
+        client: ClientId,
+        settings: Settings,
+        redraw: impl Fn(&TileKey) + Send + Sync + 'static,
+    ) -> Self {
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (publish, view) = watch::channel(CallView::default());
+        let shared = Arc::new(Shared {
+            mixer: Arc::new(Mixer::default()),
+            tiles: Tiles::new(redraw),
+            microphone: std::sync::Mutex::new(0.0),
+            link: std::sync::Mutex::default(),
+        });
+        let driver = Driver::new(hosts, user, client, settings, Arc::clone(&shared), publish);
+        tokio::spawn(driver.run(inbox));
+        Self {
+            commands,
+            view,
+            shared,
+        }
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    /// The current view, and a way to wait for the next.
+    pub fn view(&self) -> watch::Receiver<CallView> {
+        self.view.clone()
+    }
+
+    /// The newest picture of a tile that [`Command::Show`] made visible.
+    pub fn picture(&self, tile: &TileKey) -> Option<Arc<BgraFrame>> {
+        self.shared.tiles.latest(tile)
+    }
+
+    /// Someone's voice level, 0 to 1. Read it while drawing a meter.
+    pub fn level(&self, seat: &SeatIdentity) -> f32 {
+        self.shared.mixer.level(&TrackKey {
+            seat: seat.clone(),
+            source: Source::Microphone,
+        })
+    }
+
+    pub fn microphone_level(&self) -> f32 {
+        *lock(&self.shared.microphone)
+    }
+
+    /// The last measurement of the connection, for diagnostics. Its totals start
+    /// over with each connection.
+    pub fn link(&self) -> LinkSample {
+        lock(&self.shared.link).clone()
+    }
+
+    pub fn picture_stats(&self) -> TilesStats {
+        self.shared.tiles.stats()
+    }
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+impl RemoteMedia for Shared {
+    fn audio(&self, track: &TrackKey, samples: &[i16]) {
+        self.mixer.push(track, samples);
+    }
+    fn video(&self, track: &TrackKey, picture: &dyn DecodedPicture) {
+        self.tiles.push(&TileKey::Remote(track.clone()), picture);
+    }
+    fn ended(&self, track: &TrackKey) {
+        self.mixer.remove(track);
+        self.tiles.blank(&TileKey::Remote(track.clone()));
+    }
+}
+
+/// What a background job of the driver came back with.
+enum Done {
+    Claimed(Epoch, Result<Joined, Refusal>),
+    Granted(Epoch, Result<Grant, Refusal>),
+    Heartbeat(Epoch, Result<(), Refusal>),
+    Connected(Epoch, u64, Result<Arc<dyn Connection>, TransportError>),
+    Link(Epoch, u64, LinkEvent),
+    Microphone(u64, Result<Arc<dyn AudioSink>, TransportError>),
+    CameraSink(u64, u64, Result<Arc<dyn VideoSink>, TransportError>),
+    CameraOpen(u64, Result<Box<dyn Send>, DeviceError>),
+    Cameras(Vec<Device>),
+    ShareSinks(u64, u64, Result<ShareSinks, TransportError>),
+    ShareOpen(u64, Result<Sharing, ShareError>),
+    ShareEnded(u64, ShareError),
+    Stats(u64, LinkSample),
+}
+
+type ShareSinks = (
+    Arc<dyn VideoSink>,
+    Option<Result<Arc<dyn AudioSink>, TransportError>>,
+);
+
+struct Sharing {
+    _picture: Capture,
+    audio: Option<Result<(Capture, SystemAudio), ShareError>>,
+}
+
+struct Driver {
+    hosts: Hosts,
+    user: UserId,
+    session: Session,
+    settings: Settings,
+    shared: Arc<Shared>,
+    publish: watch::Sender<CallView>,
+    done: mpsc::UnboundedSender<Done>,
+    finished: mpsc::UnboundedReceiver<Done>,
+    voice_events: mpsc::UnboundedReceiver<VoiceEvent>,
+    tell_voice: mpsc::UnboundedSender<VoiceEvent>,
+    began: Instant,
+    /// The server's clock minus ours, from its last snapshot.
+    server_offset: Option<i64>,
+
+    /// Counts connections, so that events of a replaced one are ignored.
+    link: u64,
+    connection: Option<Arc<dyn Connection>>,
+    /// Publishes and unpublishes one after the other, in the order asked for.
+    publisher: Option<mpsc::UnboundedSender<BoxFuture<'static, ()>>>,
+    permits: (bool, bool, bool),
+    voice: Option<Voice>,
+    testing_microphone: bool,
+    talking: bool,
+    media: MediaFlags,
+    reported: Option<MediaFlags>,
+    speaking: bool,
+
+    /// Counts camera requests, so that one that was cancelled closes again.
+    camera_request: u64,
+    camera: Option<Box<dyn Send>>,
+    camera_path: CameraPath,
+    share_request: u64,
+    share_source: Option<SourceId>,
+    share: Option<Sharing>,
+    shown: BTreeMap<TrackKey, (u32, u32)>,
+    volumes: BTreeMap<UserId, f32>,
+
+    meter: LinkMeter,
+    governor: Governor,
+    quality: Option<Quality>,
+    next_sample: u64,
+    suppression: Option<Suppression>,
+    devices: DeviceList,
+    cameras: Vec<Device>,
+    problems: Vec<Problem>,
+}
+
+impl Driver {
+    fn new(
+        hosts: Hosts,
+        user: UserId,
+        client: ClientId,
+        settings: Settings,
+        shared: Arc<Shared>,
+        publish: watch::Sender<CallView>,
+    ) -> Self {
+        let (done, finished) = mpsc::unbounded_channel();
+        let (tell_voice, voice_events) = mpsc::unbounded_channel();
+        Self {
+            session: Session::new(user.clone(), client),
+            hosts,
+            user,
+            settings,
+            shared,
+            publish,
+            done,
+            finished,
+            voice_events,
+            tell_voice,
+            began: Instant::now(),
+            server_offset: None,
+            link: 0,
+            connection: None,
+            publisher: None,
+            permits: (false, false, false),
+            voice: None,
+            testing_microphone: false,
+            talking: false,
+            media: MediaFlags::default(),
+            reported: None,
+            speaking: false,
+            camera_request: 0,
+            camera: None,
+            camera_path: CameraPath::default(),
+            share_request: 0,
+            share_source: None,
+            share: None,
+            shown: BTreeMap::new(),
+            volumes: BTreeMap::new(),
+            meter: LinkMeter::default(),
+            governor: Governor::default(),
+            quality: None,
+            next_sample: 0,
+            suppression: None,
+            devices: DeviceList::default(),
+            cameras: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
+
+    async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
+        let mut server = self.hosts.control.events();
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut listening = true;
+        loop {
+            tokio::select! {
+                command = inbox.recv() => match command {
+                    Some(command) => self.command(command),
+                    None => break,
+                },
+                Some(done) = self.finished.recv() => self.done(done),
+                Some(event) = self.voice_events.recv() => self.voice_event(event),
+                event = server.recv(), if listening => match event {
+                    Some(event) => self.server(event),
+                    None => listening = false,
+                },
+                _ = tick.tick() => self.tick(),
+            }
+            self.refresh();
+        }
+        // Every pane is gone. Free the seat before the account signs out.
+        let effects = self.session.leave();
+        self.carry_out(effects);
+    }
+
+    fn now(&self) -> u64 {
+        self.began.elapsed().as_millis() as u64
+    }
+
+    fn server_now(&self) -> Option<u64> {
+        self.server_offset
+            .map(|offset| self.now().saturating_add_signed(offset))
+    }
+
+    /// Runs `job` beside the driver and brings its result back.
+    fn spawn<T: Send + 'static>(
+        &self,
+        job: BoxFuture<'static, T>,
+        wrap: impl FnOnce(T) -> Done + Send + 'static,
+    ) {
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let _ = done.send(wrap(job.await));
+        });
+    }
+
+    /// The same for a change to what is published. Turning something off and on
+    /// again must not arrive the other way round.
+    fn in_order<T: Send + 'static>(
+        &self,
+        job: BoxFuture<'static, T>,
+        wrap: impl FnOnce(T) -> Option<Done> + Send + 'static,
+    ) {
+        let done = self.done.clone();
+        if let Some(publisher) = &self.publisher {
+            let _ = publisher.send(Box::pin(async move {
+                if let Some(result) = wrap(job.await) {
+                    let _ = done.send(result);
+                }
+            }));
+        }
+    }
+
+    /// The same for something that blocks, like opening a device.
+    fn block(&self, job: impl FnOnce() -> Done + Send + 'static) {
+        let done = self.done.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = done.send(job());
+        });
+    }
+
+    fn command(&mut self, command: Command) {
+        let effects = match command {
+            Command::Join(target) => self.session.join(target),
+            Command::TakeOver => self.session.take_over(),
+            Command::Dismiss => {
+                self.session.dismiss();
+                self.problems.clear();
+                vec![]
+            }
+            Command::Leave => self.session.leave(),
+            Command::EndForEveryone => self.session.end(),
+            Command::Decline(call) => self.session.decline(&call),
+            Command::Stay => self.session.stay(),
+            Command::Mute(muted) => {
+                self.media.muted = muted;
+                // Nobody expects to talk while hearing nothing.
+                if !muted && self.media.deafened {
+                    self.set_deafened(false);
+                }
+                self.apply_microphone();
+                vec![]
+            }
+            Command::Deafen(deafened) => {
+                self.set_deafened(deafened);
+                self.media.muted |= deafened;
+                self.apply_microphone();
+                vec![]
+            }
+            Command::Talk(talking) => {
+                self.talking = talking;
+                self.apply_microphone();
+                vec![]
+            }
+            Command::Camera(on) => {
+                if on {
+                    self.governor.camera_restarted();
+                }
+                self.set_camera(on);
+                vec![]
+            }
+            Command::Share(source) => {
+                self.start_sharing(source);
+                vec![]
+            }
+            Command::StopSharing => {
+                self.stop_sharing();
+                vec![]
+            }
+            Command::UndoReduction => {
+                match self.governor.undo() {
+                    Stage::Full => {}
+                    Stage::Reduced => self.publish_camera(),
+                    Stage::AudioOnly => self.set_camera(true),
+                }
+                vec![]
+            }
+            Command::Show(tile, size) => {
+                self.shared.tiles.set_visible(&tile, size.is_some());
+                if let TileKey::Remote(track) = tile {
+                    match size {
+                        Some(size) => self.shown.insert(track.clone(), size),
+                        None => self.shown.remove(&track),
+                    };
+                    if let Some(connection) = &self.connection {
+                        connection.show(&track, size);
+                    }
+                }
+                vec![]
+            }
+            Command::Volume(user, volume) => {
+                self.volumes.insert(user, volume.clamp(0.0, 2.0));
+                self.apply_volumes();
+                vec![]
+            }
+            Command::Settings(settings) => {
+                self.apply_settings(*settings);
+                vec![]
+            }
+            Command::TestMicrophone(on) => {
+                self.testing_microphone = on;
+                self.follow_voice();
+                vec![]
+            }
+        };
+        self.carry_out(effects);
+    }
+
+    fn server(&mut self, event: ServerEvent) {
+        if let ServerEvent::Call(call) = &event {
+            self.note_clock(call);
+        }
+        let now = self.now();
+        let effects = self.session.server(event, now);
+        self.carry_out(effects);
+        self.follow_roster();
+    }
+
+    fn note_clock(&mut self, call: &CallSnapshot) {
+        self.server_offset = Some(call.server_now as i64 - self.now() as i64);
+    }
+
+    fn done(&mut self, done: Done) {
+        let now = self.now();
+        let effects = match done {
+            Done::Claimed(epoch, answer) => {
+                if let Ok(joined) = &answer {
+                    self.note_clock(&joined.call);
+                }
+                let effects = self.session.claimed(epoch, answer, now);
+                self.follow_roster();
+                effects
+            }
+            Done::Granted(epoch, answer) => {
+                let server_now = self.server_now();
+                self.session.granted(epoch, answer, server_now, now)
+            }
+            Done::Heartbeat(epoch, answer) => self.session.heartbeat_answered(epoch, answer, now),
+            Done::Connected(epoch, link, answer) => {
+                if link != self.link {
+                    // Replaced or left while it was connecting.
+                    if let Ok(connection) = answer {
+                        close(connection);
+                    }
+                    return;
+                }
+                match answer {
+                    Ok(connection) => {
+                        if let Some(old) = self.connection.replace(connection) {
+                            close(old);
+                        }
+                        let (publisher, mut jobs) =
+                            mpsc::unbounded_channel::<BoxFuture<'static, ()>>();
+                        self.publisher = Some(publisher);
+                        tokio::spawn(async move {
+                            while let Some(job) = jobs.recv().await {
+                                job.await;
+                            }
+                        });
+                        self.connected();
+                        self.session.link_event(epoch, LinkEvent::Connected, now)
+                    }
+                    Err(TransportError::Unauthorized) => {
+                        self.session.link_event(epoch, LinkEvent::Unauthorized, now)
+                    }
+                    Err(TransportError::Unreachable(reason)) => {
+                        log::warn!("could not join the media room: {reason}");
+                        self.session.link_event(epoch, LinkEvent::Lost, now)
+                    }
+                }
+            }
+            Done::Link(epoch, link, event) => {
+                if link != self.link {
+                    return;
+                }
+                if matches!(event, LinkEvent::Lost | LinkEvent::Unauthorized) {
+                    // What it published is gone with it. A new one starts over.
+                    self.drop_connection();
+                }
+                self.session.link_event(epoch, event, now)
+            }
+            Done::Microphone(link, answer) => {
+                if link == self.link
+                    && let Ok(sink) = answer
+                    && let Some(voice) = &self.voice
+                {
+                    voice.send_to(Some(sink));
+                }
+                vec![]
+            }
+            Done::CameraSink(link, request, answer) => {
+                if link == self.link && request == self.camera_request && self.media.camera {
+                    self.camera_path.send_to(answer.ok());
+                }
+                vec![]
+            }
+            Done::CameraOpen(request, answer) => {
+                // A cancelled one is dropped here, which closes the camera.
+                if request == self.camera_request && self.media.camera {
+                    match answer {
+                        Ok(camera) => {
+                            self.camera = Some(camera);
+                            self.solve(2);
+                        }
+                        Err(error) => {
+                            self.set_camera(false);
+                            self.problem(Problem::Camera(error));
+                        }
+                    }
+                }
+                vec![]
+            }
+            Done::Cameras(cameras) => {
+                self.cameras = cameras;
+                vec![]
+            }
+            Done::ShareSinks(link, request, answer) => {
+                if link == self.link && request == self.share_request && self.media.sharing {
+                    match answer {
+                        Ok(sinks) => self.capture_share(sinks),
+                        Err(error) => self.share_failed(ShareError::Failed(error.to_string())),
+                    }
+                }
+                vec![]
+            }
+            Done::ShareOpen(request, answer) => {
+                if request == self.share_request && self.media.sharing {
+                    match answer {
+                        Ok(share) => {
+                            if let Some(Err(error)) = &share.audio {
+                                self.problem(Problem::ShareAudio(error.clone()));
+                            }
+                            self.share = Some(share);
+                        }
+                        Err(error) => self.share_failed(error),
+                    }
+                }
+                vec![]
+            }
+            Done::ShareEnded(request, error) => {
+                if request == self.share_request && self.media.sharing {
+                    self.share_failed(error);
+                }
+                vec![]
+            }
+            Done::Stats(link, sample) => {
+                if link == self.link {
+                    self.judge(&sample);
+                    *lock(&self.shared.link) = sample;
+                }
+                vec![]
+            }
+        };
+        self.carry_out(effects);
+    }
+
+    fn tick(&mut self) {
+        let now = self.now();
+        let effects = self.session.tick(now);
+        self.carry_out(effects);
+        *lock(&self.shared.microphone) = self.voice.as_ref().map_or(0.0, Voice::level);
+        if now >= self.next_sample
+            && self.session.link() == Some(Link::Connected)
+            && let Some(connection) = self.connection.clone()
+        {
+            self.next_sample = now + SAMPLE_MS;
+            let link = self.link;
+            self.spawn(
+                Box::pin(async move { connection.stats().await }),
+                move |sample| Done::Stats(link, sample),
+            );
+        }
+    }
+
+    fn carry_out(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            let control = &self.hosts.control;
+            match effect {
+                Effect::Claim {
+                    epoch,
+                    target,
+                    takeover,
+                } => self.spawn(control.join(target, takeover), move |answer| {
+                    Done::Claimed(epoch, answer)
+                }),
+                Effect::FetchGrant { epoch, call, seat } => {
+                    self.spawn(control.grant(call, seat), move |answer| {
+                        Done::Granted(epoch, answer)
+                    });
+                }
+                Effect::Heartbeat { epoch, call, seat } => {
+                    self.spawn(control.heartbeat(call, seat), move |answer| {
+                        Done::Heartbeat(epoch, answer)
+                    });
+                }
+                Effect::Connect { epoch, grant } => self.connect(epoch, grant),
+                Effect::Disconnect => self.drop_connection(),
+                Effect::StartMedia => self.start_media(),
+                Effect::StopMedia => self.stop_media(),
+                Effect::Leave { call, seat } => {
+                    tokio::spawn(control.leave(call, seat));
+                }
+                Effect::End(call) => {
+                    tokio::spawn(control.end(call));
+                }
+                Effect::Decline(call) => {
+                    tokio::spawn(control.decline(call));
+                }
+                Effect::Stay { call, seat } => {
+                    tokio::spawn(control.stay(call, seat));
+                }
+            }
+        }
+    }
+
+    // The connection.
+
+    fn connect(&mut self, epoch: Epoch, grant: Grant) {
+        // The old connection, if any, carries on until the new one is up. Its
+        // events no longer count.
+        self.link += 1;
+        let link = self.link;
+        self.permits = (grant.may_speak, grant.may_use_camera, grant.may_share);
+        let (events, mut inbox) = mpsc::unbounded_channel();
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            while let Some(event) = inbox.recv().await {
+                if done.send(Done::Link(epoch, link, event)).is_err() {
+                    return;
+                }
+            }
+        });
+        let media = Arc::clone(&self.shared) as Arc<dyn RemoteMedia>;
+        self.spawn(
+            self.hosts.transport.connect(grant, media, events),
+            move |answer| Done::Connected(epoch, link, answer),
+        );
+    }
+
+    fn drop_connection(&mut self) {
+        self.link += 1;
+        self.publisher = None;
+        if let Some(connection) = self.connection.take() {
+            close(connection);
+        }
+        if let Some(voice) = &self.voice {
+            voice.send_to(None);
+        }
+        self.camera_path.send_to(None);
+        self.shared.mixer.clear();
+        self.quality = None;
+    }
+
+    /// Publishes everything that is on. Also after a reconnect.
+    fn connected(&mut self) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        self.meter = LinkMeter::default();
+        self.next_sample = self.now() + SAMPLE_MS;
+        self.follow_roster();
+        connection.set_deafened(self.media.deafened);
+        for (track, size) in &self.shown {
+            connection.show(track, Some(*size));
+        }
+        if self.permits.0 {
+            let (link, muted) = (self.link, self.media.muted);
+            self.in_order(
+                Box::pin(async move { connection.publish_microphone(muted).await }),
+                move |answer| Some(Done::Microphone(link, answer)),
+            );
+        } else {
+            self.problem(Problem::NotPermitted(Source::Microphone));
+        }
+        if self.media.camera {
+            self.publish_camera();
+        }
+        if self.media.sharing {
+            // The capture writes into the room that is gone, so it starts over.
+            self.stop_sharing();
+            self.problem(Problem::Share(ShareError::Failed(
+                "the connection was lost, so sharing stopped".into(),
+            )));
+        }
+    }
+
+    fn follow_roster(&mut self) {
+        if let Some(connection) = &self.connection {
+            connection.admit(self.session.admitted().into_iter().collect());
+        }
+        self.apply_volumes();
+    }
+
+    fn apply_volumes(&self) {
+        for seat in self.session.admitted() {
+            if let Some(volume) = self.volumes.get(&seat.user) {
+                let track = TrackKey {
+                    seat,
+                    source: Source::Microphone,
+                };
+                self.shared.mixer.set_line_volume(track, *volume);
+            }
+        }
+    }
+
+    fn judge(&mut self, sample: &LinkSample) {
+        self.quality = self.meter.measure(sample);
+        match self.governor.sample(self.quality, self.media.camera) {
+            Some(Stage::Reduced) => self.publish_camera(),
+            Some(Stage::AudioOnly) => self.set_camera(false),
+            _ => {}
+        }
+    }
+
+    // Sound.
+
+    fn start_media(&mut self) {
+        self.governor = Governor::default();
+        self.problems.clear();
+        self.reported = None;
+        self.talking = false;
+        self.media = MediaFlags {
+            muted: self.settings.join_muted,
+            ..MediaFlags::default()
+        };
+        self.shared.mixer.set_deafened(false);
+        self.shared.mixer.set_volume(self.settings.output_volume);
+        self.follow_voice();
+        self.apply_microphone();
+        let video = self
+            .session
+            .call()
+            .is_some_and(|call| call.kind == CallKind::Video);
+        if video && self.settings.join_with_camera {
+            self.set_camera(true);
+        }
+    }
+
+    fn stop_media(&mut self) {
+        self.set_camera(false);
+        self.stop_sharing();
+        self.media = MediaFlags::default();
+        self.governor = Governor::default();
+        self.quality = None;
+        self.speaking = false;
+        self.shared.mixer.clear();
+        self.shared.tiles.clear();
+        self.shown.clear();
+        self.follow_voice();
+    }
+
+    /// Devices are open during a call and while the settings page tests them.
+    fn follow_voice(&mut self) {
+        let wanted = self.session.call().is_some() || self.testing_microphone;
+        if !wanted {
+            self.voice = None;
+            self.speaking = false;
+        } else if self.voice.is_none() {
+            let started = Voice::start(VoiceOptions {
+                host: Arc::clone(&self.hosts.audio),
+                playback: Arc::clone(&self.shared.mixer) as Arc<dyn Playback>,
+                processor: (self.hosts.processor)(),
+                isolation: Box::new(Disabled),
+                settings: self.settings.clone(),
+                events: self.tell_voice.clone(),
+            });
+            match started {
+                Ok(voice) => self.voice = Some(voice),
+                Err(error) => {
+                    self.problem(Problem::Microphone(DeviceError::Failed(error.to_string())))
+                }
+            }
+        }
+    }
+
+    fn transmitting(&self) -> bool {
+        self.session.call().is_some()
+            && !self.media.muted
+            && !self.media.deafened
+            && (!self.settings.push_to_talk || self.talking)
+    }
+
+    fn apply_microphone(&mut self) {
+        if let Some(voice) = &self.voice {
+            voice.transmit(self.transmitting());
+        }
+        if let Some(connection) = &self.connection {
+            // Push-to-talk sends silence between words instead, which costs next
+            // to nothing and starts without a delay.
+            connection.set_muted(self.media.muted);
+        }
+    }
+
+    fn set_deafened(&mut self, deafened: bool) {
+        self.media.deafened = deafened;
+        self.shared.mixer.set_deafened(deafened);
+        if let Some(connection) = &self.connection {
+            connection.set_deafened(deafened);
+        }
+    }
+
+    fn voice_event(&mut self, event: VoiceEvent) {
+        match event {
+            VoiceEvent::Devices(list) => self.devices = list,
+            VoiceEvent::Speaking(speaking) => self.speaking = speaking,
+            VoiceEvent::Suppression(level) => self.suppression = Some(level),
+            VoiceEvent::Input(Ok(())) => self.solve(0),
+            VoiceEvent::Output(Ok(())) => self.solve(1),
+            VoiceEvent::Input(Err(error)) => self.problem(Problem::Microphone(error)),
+            VoiceEvent::Output(Err(error)) => self.problem(Problem::Speaker(error)),
+        }
+    }
+
+    // The camera.
+
+    fn set_camera(&mut self, on: bool) {
+        if on == self.media.camera || on && self.session.call().is_none() {
+            return;
+        }
+        if on && self.connection.is_some() && !self.permits.1 {
+            self.problem(Problem::NotPermitted(Source::Camera));
+            return;
+        }
+        if on && !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+            self.problem(Problem::BackgroundUnavailable);
+            return;
+        }
+        self.media.camera = on;
+        if on {
+            self.open_camera();
+            self.publish_camera();
+        } else {
+            self.camera_request += 1;
+            self.camera = None;
+            self.camera_path.send_to(None);
+            self.shared.tiles.blank(&TileKey::OwnCamera);
+            self.unpublish(Source::Camera);
+        }
+    }
+
+    fn open_camera(&mut self) {
+        self.camera_request += 1;
+        // Closed first: most cameras open only once.
+        let old = self.camera.take();
+        let request = self.camera_request;
+        let host = Arc::clone(&self.hosts.camera);
+        let id = self.settings.camera_device_id.clone();
+        let size = camera_encoding(self.settings.video_resolution, Stage::Full).capture;
+        let path = self.camera_path.clone();
+        let shared = Arc::clone(&self.shared);
+        self.block(move || {
+            drop(old);
+            let sink = Box::new(move |frame: &mut I420Frame| {
+                path.picture(frame, |view| shared.tiles.push(&TileKey::OwnCamera, view));
+            });
+            Done::CameraOpen(request, host.open(id.as_deref(), size, sink))
+        });
+        let host = Arc::clone(&self.hosts.camera);
+        self.block(move || Done::Cameras(host.devices()));
+    }
+
+    fn publish_camera(&mut self) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if !self.media.camera {
+            return;
+        }
+        if !self.permits.1 {
+            self.set_camera(false);
+            self.problem(Problem::NotPermitted(Source::Camera));
+            return;
+        }
+        let encoding = camera_encoding(self.settings.video_resolution, self.governor.stage());
+        let (link, request) = (self.link, self.camera_request);
+        self.in_order(
+            Box::pin(async move { connection.publish_camera(encoding).await }),
+            move |answer| Some(Done::CameraSink(link, request, answer)),
+        );
+    }
+
+    fn unpublish(&self, source: Source) {
+        if let Some(connection) = self.connection.clone() {
+            self.in_order(
+                Box::pin(async move { connection.unpublish(source).await }),
+                |()| None,
+            );
+        }
+    }
+
+    // Sharing.
+
+    fn start_sharing(&mut self, source: SourceId) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if !self.permits.2 {
+            self.problem(Problem::NotPermitted(Source::Share));
+            return;
+        }
+        self.solve(3);
+        self.solve(4);
+        self.share_request += 1;
+        self.media.sharing = true;
+        self.share_source = Some(source);
+        let (link, request) = (self.link, self.share_request);
+        let profile = self.share_profile();
+        let audio = self.settings.stream_audio
+            && self.hosts.share.system_audio() != SystemAudio::Unsupported;
+        self.in_order(
+            Box::pin(async move {
+                let picture = connection.publish_share(profile).await?;
+                let sound = match audio {
+                    true => Some(connection.publish_share_audio().await),
+                    false => None,
+                };
+                Ok((picture, sound))
+            }),
+            move |sinks| Some(Done::ShareSinks(link, request, sinks)),
+        );
+    }
+
+    fn share_profile(&self) -> ShareProfile {
+        share_profile(
+            self.settings.stream_resolution,
+            self.settings.stream_frame_rate,
+            self.settings.screen_codec,
+        )
+    }
+
+    /// The room is ready to take the picture: start capturing.
+    fn capture_share(&mut self, (picture, sound): ShareSinks) {
+        let Some(source) = self.share_source else {
+            return;
+        };
+        let old = self.share.take();
+        let request = self.share_request;
+        let profile = self.share_profile();
+        let host = Arc::clone(&self.hosts.share);
+        let shared = Arc::clone(&self.shared);
+        let done = self.done.clone();
+        self.block(move || {
+            drop(old);
+            let sink = Box::new(move |event: ShareEvent<'_>| match event {
+                ShareEvent::Picture(frame) => {
+                    picture.push(frame);
+                    if let Picture::Bgra { .. } = frame {
+                        shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
+                    }
+                }
+                ShareEvent::Ended(error) => {
+                    let _ = done.send(Done::ShareEnded(request, error));
+                }
+            });
+            let opened = host.start(source, profile, sink).map(|picture| Sharing {
+                _picture: picture,
+                audio: sound.map(|sink| {
+                    sink.map_err(|error| ShareError::Failed(error.to_string()))
+                        .and_then(|sink| host.start_audio(sink))
+                }),
+            });
+            Done::ShareOpen(request, opened)
+        });
+    }
+
+    fn stop_sharing(&mut self) {
+        if !self.media.sharing {
+            return;
+        }
+        self.share_request += 1;
+        self.media.sharing = false;
+        // Stopping can wait for a capture thread, which must not hold us up.
+        if let Some(share) = self.share.take() {
+            tokio::task::spawn_blocking(move || drop(share));
+        }
+        self.shared.tiles.blank(&TileKey::OwnShare);
+        self.unpublish(Source::Share);
+        self.unpublish(Source::ShareAudio);
+    }
+
+    fn share_failed(&mut self, error: ShareError) {
+        self.stop_sharing();
+        // Closing the picker is a choice, not a problem.
+        if error != ShareError::Cancelled {
+            self.problem(Problem::Share(error));
+        }
+    }
+
+    // Settings, problems and the view.
+
+    fn apply_settings(&mut self, settings: Settings) {
+        let old = std::mem::replace(&mut self.settings, settings);
+        self.shared.mixer.set_volume(self.settings.output_volume);
+        if let Some(voice) = &self.voice {
+            voice.apply(&self.settings);
+        }
+        if old.push_to_talk != self.settings.push_to_talk {
+            self.talking = false;
+        }
+        self.apply_microphone();
+        if !self.media.camera {
+            return;
+        }
+        if !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+            self.set_camera(false);
+            self.problem(Problem::BackgroundUnavailable);
+            return;
+        }
+        let capture =
+            |settings: &Settings| (settings.camera_device_id.clone(), settings.video_resolution);
+        if capture(&old) != capture(&self.settings) {
+            self.open_camera();
+            self.publish_camera();
+        }
+    }
+
+    fn problem(&mut self, problem: Problem) {
+        self.solve(problem.kind());
+        self.problems.push(problem);
+    }
+
+    fn solve(&mut self, kind: u8) {
+        self.problems.retain(|problem| problem.kind() != kind);
+    }
+
+    /// Tells the server what changed, and the window.
+    fn refresh(&mut self) {
+        if let Some((call, seat)) = self.session.seat()
+            && self.reported != Some(self.media)
+        {
+            self.reported = Some(self.media);
+            self.report(call, seat);
+        }
+        let view = self.view();
+        self.publish.send_if_modified(|current| {
+            let changed = *current != view;
+            if changed {
+                *current = view;
+            }
+            changed
+        });
+    }
+
+    fn report(&self, call: CallId, seat: Generation) {
+        tokio::spawn(self.hosts.control.media(call, seat, self.media));
+    }
+
+    fn view(&self) -> CallView {
+        let transmitting = self.transmitting();
+        let speaking = self.shared.mixer.speaking();
+        let call = self.session.call().cloned();
+        let mut participants: Vec<_> = call
+            .iter()
+            .flat_map(|call| &call.participants)
+            .map(|row| {
+                let is_self = row.user == self.user;
+                let mut row = row.clone();
+                if is_self {
+                    // Ours show at once, not when the server has them.
+                    row.media = self.media;
+                }
+                let speaking = if is_self {
+                    self.speaking
+                } else {
+                    speaking.iter().any(|track| {
+                        track.source == Source::Microphone
+                            && track.seat.user == row.user
+                            && track.seat.generation == row.generation
+                    })
+                };
+                ParticipantView {
+                    row,
+                    is_self,
+                    speaking,
+                }
+            })
+            .collect();
+        participants.sort_by_key(|participant| {
+            let media = participant.row.media;
+            (!media.sharing, !media.camera, participant.row.joined_at)
+        });
+        CallView {
+            phase: match self.session.link() {
+                Some(Link::Connecting) => Phase::Connecting,
+                Some(Link::Connected) => Phase::Live,
+                Some(Link::Reconnecting) => Phase::Reconnecting,
+                None if self.session.joining() => Phase::Joining,
+                None => Phase::Idle,
+            },
+            call,
+            participants,
+            incoming: self.session.incoming().cloned().collect(),
+            elsewhere: self.session.elsewhere().cloned(),
+            other_device: self.session.on_another_device().map(|call| call.id.clone()),
+            notice: self.session.notice(),
+            refusal: self.session.refusal().cloned(),
+            media: self.media,
+            transmitting,
+            sharing_audio: self
+                .share
+                .as_ref()
+                .and_then(|share| share.audio.as_ref()?.as_ref().ok())
+                .map(|(_, kind)| *kind),
+            quality: self.quality,
+            reduction: self.governor.stage(),
+            alone_seconds: self
+                .session
+                .alone_remaining(self.now())
+                .map(|left| left.div_ceil(1_000) as u32),
+            suppression: self.suppression,
+            devices: self.devices.clone(),
+            cameras: self.cameras.clone(),
+            problems: self.problems.clone(),
+        }
+    }
+}
+
+/// Our own share, copied row by row for its small preview tile.
+struct OwnShare<'a>(Picture<'a>);
+
+impl DecodedPicture for OwnShare<'_> {
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+    fn write_bgra(&self, out: &mut [u8]) {
+        if let Picture::Bgra {
+            stride,
+            data,
+            width,
+            ..
+        } = self.0
+        {
+            let row = width as usize * 4;
+            for (to, from) in out
+                .chunks_exact_mut(row.max(1))
+                .zip(data.chunks(stride.max(1)))
+            {
+                to.copy_from_slice(&from[..row]);
+            }
+        }
+    }
+}
+
+fn close(connection: Arc<dyn Connection>) {
+    tokio::spawn(async move { connection.close().await });
+}
+
+/// The channel's call, or a new one that rings nobody.
+pub fn channel_call(channel: ChannelId, kind: CallKind) -> JoinTarget {
+    JoinTarget::Channel {
+        channel,
+        kind,
+        ring: vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests;

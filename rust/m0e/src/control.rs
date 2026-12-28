@@ -1,0 +1,387 @@
+//! A stand-in for the server's call control, which another package builds.
+//!
+//! It keeps the rules that the media depends on: one seat for each member, a
+//! generation that grows with every claim, identities that name it, short
+//! tokens minted only for the seat's holder, and removal that also revokes.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use aulora_media::control::{
+    CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation, Grant,
+    JoinTarget, Joined, MediaFlags, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
+};
+use livekit_api::{
+    access_token::{AccessToken, VideoGrants},
+    services::room::{RemoveParticipantOptions, RoomClient},
+};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+type Answer<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// The plan allows ten minutes at most.
+const TOKEN_LIFE: Duration = Duration::from_secs(600);
+
+#[derive(Clone)]
+pub struct LiveKit {
+    pub url: String,
+    pub key: String,
+    pub secret: String,
+}
+
+impl LiveKit {
+    /// The defaults are the public credentials of the test server's
+    /// configuration, which works for nothing else.
+    pub fn from_env() -> Self {
+        let read = |name: &str, fallback: &str| {
+            std::env::var(name).unwrap_or_else(|_| fallback.to_owned())
+        };
+        Self {
+            url: read("LIVEKIT_URL", "ws://127.0.0.1:7880"),
+            key: read("LIVEKIT_API_KEY", "fixture"),
+            secret: read(
+                "LIVEKIT_API_SECRET",
+                "fixture-secret-for-tests-only-0123456789",
+            ),
+        }
+    }
+
+    pub fn rooms(&self) -> RoomClient {
+        let host = self.url.replacen("ws", "http", 1);
+        RoomClient::with_api_key(&host, &self.key, &self.secret)
+    }
+
+    /// A token for one seat. `life` may be zero, for one that has expired.
+    pub fn token(&self, room: &str, seat: &SeatIdentity, life: Duration) -> String {
+        AccessToken::with_api_key(&self.key, &self.secret)
+            .with_identity(&seat.to_string())
+            .with_ttl(life)
+            .with_grants(VideoGrants {
+                room_join: true,
+                room: room.to_owned(),
+                can_publish: Some(true),
+                can_subscribe: Some(true),
+                can_publish_data: Some(false),
+                ..VideoGrants::default()
+            })
+            .to_jwt()
+            .expect("a token can be signed")
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is past 1970")
+        .as_millis() as u64
+}
+
+#[derive(Default)]
+struct State {
+    version: u64,
+    room_generation: u64,
+    last_seat: Generation,
+    seats: BTreeMap<UserId, (Generation, ClientId, MediaFlags)>,
+    shut_out: BTreeSet<UserId>,
+    grants: u64,
+    listeners: Vec<(UserId, UnboundedSender<ServerEvent>)>,
+}
+
+/// One call on one LiveKit server.
+pub struct Server {
+    livekit: LiveKit,
+    call: CallId,
+    state: Mutex<State>,
+}
+
+impl Server {
+    /// Seats start above `first`, so that a program started again doesn't use
+    /// an identity twice.
+    pub fn new(livekit: LiveKit, call: &str, first: Generation) -> Arc<Self> {
+        Arc::new(Self {
+            livekit,
+            call: call.into(),
+            state: Mutex::new(State {
+                version: 1,
+                room_generation: 1,
+                last_seat: first,
+                ..State::default()
+            }),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn room(&self) -> String {
+        format!("m0e-{}-{}", self.call, self.state().room_generation)
+    }
+
+    pub fn grants(&self) -> u64 {
+        self.state().grants
+    }
+
+    pub fn control(self: &Arc<Self>, user: &str, client: &str) -> Arc<Control> {
+        Arc::new(Control {
+            server: Arc::clone(self),
+            user: user.into(),
+            client: client.into(),
+        })
+    }
+
+    fn snapshot(&self, state: &State, viewer: &UserId) -> CallSnapshot {
+        CallSnapshot {
+            id: self.call.clone(),
+            channel: None,
+            kind: CallKind::Voice,
+            status: CallStatus::Active,
+            version: state.version,
+            room_generation: state.room_generation,
+            started_at: 0,
+            ringing: vec![],
+            participants: state
+                .seats
+                .iter()
+                .map(|(user, (generation, client, media))| Participant {
+                    user: user.clone(),
+                    generation: *generation,
+                    client: (user == viewer).then(|| client.clone()),
+                    guest_name: None,
+                    joined_at: *generation,
+                    media: *media,
+                })
+                .collect(),
+            alone_deadline: None,
+            alone_timeout_seconds: None,
+            ended_because: None,
+            server_now: now_ms(),
+        }
+    }
+
+    fn publish(&self, state: &mut State) {
+        state.version += 1;
+        let listeners = std::mem::take(&mut state.listeners);
+        for (user, listener) in listeners {
+            let call = self.snapshot(state, &user);
+            if listener.send(ServerEvent::Call(call)).is_ok() {
+                state.listeners.push((user, listener));
+            }
+        }
+    }
+
+    fn grant(&self, state: &mut State, seat: &SeatIdentity) -> Grant {
+        state.grants += 1;
+        let room = format!("m0e-{}-{}", self.call, state.room_generation);
+        Grant {
+            url: self.livekit.url.clone(),
+            token: self.livekit.token(&room, seat, TOKEN_LIFE),
+            generation: seat.generation,
+            room_generation: state.room_generation,
+            expires_at: now_ms() + TOKEN_LIFE.as_millis() as u64,
+            may_speak: true,
+            may_use_camera: true,
+            may_share: true,
+        }
+    }
+
+    /// Ejects a seat and refuses every token it was given before now.
+    async fn eject(&self, room: &str, seat: &SeatIdentity) {
+        let options = RemoveParticipantOptions {
+            revoke_token_ts: (now_ms() / 1_000) as i64,
+        };
+        let removed = self
+            .livekit
+            .rooms()
+            .remove_participant_with_options(room, &seat.to_string(), options)
+            .await;
+        if let Err(error) = removed {
+            eprintln!("removing {seat} failed: {error}");
+        }
+    }
+
+    /// Takes a member's access away in the middle of a call.
+    pub async fn remove(&self, user: &str) {
+        let user = UserId::from(user);
+        let seat = {
+            let mut state = self.state();
+            state.shut_out.insert(user.clone());
+            let seat = state.seats.remove(&user);
+            self.publish(&mut state);
+            seat
+        };
+        if let Some((generation, ..)) = seat {
+            self.eject(&self.room(), &SeatIdentity { user, generation })
+                .await;
+        }
+    }
+
+    /// Adds members that other programs seated, as LiveKit lists them. The two
+    /// devices of the call test have no server of their own to share.
+    pub async fn mirror_room(self: Arc<Self>) {
+        let rooms = self.livekit.rooms();
+        loop {
+            if let Ok(present) = rooms.list_participants(&self.room()).await {
+                let mut state = self.state();
+                let mut seats: BTreeMap<_, _> = present
+                    .iter()
+                    .filter_map(|row| SeatIdentity::parse(&row.identity))
+                    .map(|seat| {
+                        let row = (seat.generation, "elsewhere".into(), MediaFlags::default());
+                        (seat.user, row)
+                    })
+                    .collect();
+                // Ours are known better here.
+                let local: BTreeSet<_> = state
+                    .listeners
+                    .iter()
+                    .map(|(user, _)| user.clone())
+                    .collect();
+                seats.retain(|user, _| !local.contains(user));
+                for user in &local {
+                    if let Some(seat) = state.seats.get(user) {
+                        seats.insert(user.clone(), seat.clone());
+                    }
+                }
+                if seats != state.seats {
+                    state.seats = seats;
+                    self.publish(&mut state);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+/// The call control of one member on one client.
+pub struct Control {
+    server: Arc<Server>,
+    user: UserId,
+    client: ClientId,
+}
+
+impl Control {
+    fn holds(&self, state: &State, seat: Generation) -> Result<SeatIdentity, Refusal> {
+        if state.shut_out.contains(&self.user) {
+            return Err(Refusal::Forbidden);
+        }
+        match state.seats.get(&self.user) {
+            Some((generation, ..)) if *generation == seat => Ok(SeatIdentity {
+                user: self.user.clone(),
+                generation: seat,
+            }),
+            Some(_) => Err(Refusal::SeatTaken),
+            None => Err(Refusal::Forbidden),
+        }
+    }
+}
+
+impl CallControl for Control {
+    fn join(&self, _: JoinTarget, takeover: bool) -> Answer<Result<Joined, Refusal>> {
+        let server = Arc::clone(&self.server);
+        let mut state = server.state();
+        if state.shut_out.contains(&self.user) {
+            return Box::pin(async { Err(Refusal::Forbidden) });
+        }
+        let held = state.seats.get(&self.user).cloned();
+        if let Some((_, client, _)) = &held
+            && *client != self.client
+            && !takeover
+        {
+            let call = server.call.clone();
+            return Box::pin(async {
+                Err(Refusal::Elsewhere {
+                    call,
+                    channel: None,
+                })
+            });
+        }
+        state.last_seat += 1;
+        let generation = state.last_seat;
+        state.seats.insert(
+            self.user.clone(),
+            (generation, self.client.clone(), MediaFlags::default()),
+        );
+        server.publish(&mut state);
+        let seat = SeatIdentity {
+            user: self.user.clone(),
+            generation,
+        };
+        let joined = Joined {
+            call: server.snapshot(&state, &self.user),
+            generation,
+            grant: server.grant(&mut state, &seat),
+        };
+        drop(state);
+        let room = server.room();
+        let old = held.map(|(generation, ..)| SeatIdentity {
+            user: self.user.clone(),
+            generation,
+        });
+        Box::pin(async move {
+            if let Some(old) = old {
+                server.eject(&room, &old).await;
+            }
+            Ok(joined)
+        })
+    }
+
+    fn grant(&self, _: CallId, seat: Generation) -> Answer<Result<Grant, Refusal>> {
+        let mut state = self.server.state();
+        let answer = self
+            .holds(&state, seat)
+            .map(|seat| self.server.grant(&mut state, &seat));
+        Box::pin(async { answer })
+    }
+
+    fn leave(&self, _: CallId, seat: Generation) -> Answer<()> {
+        let mut state = self.server.state();
+        if self.holds(&state, seat).is_ok() {
+            state.seats.remove(&self.user);
+            self.server.publish(&mut state);
+        }
+        Box::pin(async {})
+    }
+
+    fn end(&self, _: CallId) -> Answer<Result<(), Refusal>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn decline(&self, _: CallId) -> Answer<Result<(), Refusal>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stay(&self, _: CallId, _: Generation) -> Answer<Result<(), Refusal>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn heartbeat(&self, _: CallId, seat: Generation) -> Answer<Result<(), Refusal>> {
+        let answer = self.holds(&self.server.state(), seat).map(|_| ());
+        Box::pin(async { answer })
+    }
+
+    fn media(&self, _: CallId, seat: Generation, flags: MediaFlags) -> Answer<()> {
+        let mut state = self.server.state();
+        if self.holds(&state, seat).is_ok()
+            && let Some((_, _, media)) = state.seats.get_mut(&self.user)
+        {
+            *media = flags;
+            self.server.publish(&mut state);
+        }
+        Box::pin(async {})
+    }
+
+    fn events(&self) -> UnboundedReceiver<ServerEvent> {
+        let (listener, events) = unbounded_channel();
+        let mut state = self.server.state();
+        if !state.seats.is_empty() {
+            let call = self.server.snapshot(&state, &self.user);
+            let _ = listener.send(ServerEvent::Call(call));
+        }
+        state.listeners.push((self.user.clone(), listener));
+        events
+    }
+}

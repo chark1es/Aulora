@@ -1,0 +1,14 @@
+[package]
+name = "aulora-m0e"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../crates/media"
+
+[dependencies]
+aulora-media = { path = "../crates/media" }
+livekit-api = { version = "=0.12.3", default-features = false, features = ["services", "access-token", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
