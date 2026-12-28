@@ -205,6 +205,14 @@ pub(crate) struct CleanupEntry {
     pub access: EndAccess,
 }
 
+/// A feature that clients can ask for by name.
+#[derive(Clone, Copy)]
+pub(crate) struct Capability {
+    name: &'static str,
+    /// Whether this server has the settings that it needs.
+    ready: fn(&Env) -> bool,
+}
+
 /// One feature: its tables, commands, queries, streams, jobs and extra routes.
 #[derive(Default)]
 pub struct Module {
@@ -215,7 +223,7 @@ pub struct Module {
     pub(crate) jobs: Vec<(&'static str, JobEntry)>,
     pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) append_only: Vec<&'static str>,
-    pub(crate) capabilities: Vec<(&'static str, fn(&Env) -> bool)>,
+    pub(crate) capabilities: Vec<Capability>,
     pub(crate) call_watches: Vec<WatchEntry>,
     pub(crate) routes: Option<Router<State>>,
 }
@@ -289,7 +297,7 @@ impl Module {
     /// The same for a feature that needs settings. It is announced only on a
     /// server that has them.
     pub fn capability_if(mut self, name: &'static str, ready: fn(&Env) -> bool) -> Self {
-        self.capabilities.push((name, ready));
+        self.capabilities.push(Capability { name, ready });
         self
     }
     /// Follows calls, and may have a say in them.
@@ -339,8 +347,8 @@ impl Registry {
         let mut capabilities: Vec<String> = modules
             .iter()
             .flat_map(|m| m.capabilities.iter())
-            .filter(|(_, ready)| ready(env))
-            .map(|(name, _)| name.to_string())
+            .filter(|capability| (capability.ready)(env))
+            .map(|capability| capability.name.to_owned())
             .collect();
         capabilities.sort();
         Self {
