@@ -103,7 +103,29 @@ if aulora test-mail owner@example.com; then fail 'the restored server sent mail'
 [ "$(mail_count)" = "$before" ]
 aulora doctor | has 'It sends nothing to the outside'
 [ "$(DATABASE=postgres sql "SELECT count(*) FROM pg_database WHERE datname LIKE 'aulora\\_before\\_%'")" = 1 ]
-operator restore forget
+
+step 'the way back from a restore, and from that'
+kept() { DATABASE=postgres sql "SELECT count(*) FROM pg_database WHERE datname LIKE 'aulora\\_before\\_%'"; }
+aulora doctor > "$work/doctor" || true
+has 'files that people delete stay in the storage' < "$work/doctor"
+ctl restore --undo
+proxy_ready
+[ "$(sql "SELECT name FROM workspace")" = 'after the backup' ] || fail 'the old data is gone'
+[ "$(sql "SELECT count(*) FROM jobs WHERE id = 'since' AND state = 'queued'")" = 1 ]
+[ "$(sql "SELECT held_since IS NULL FROM installation")" = t ] || fail 'the real server is held'
+python3 -I "$here/client.py" $api alive "$token" || fail 'the way back ended sessions'
+[ "$(kept)" = 1 ] || fail 'what was written since is gone'
+ctl restore "$good" --replace
+proxy_ready
+[ "$(sql "SELECT name FROM workspace")" != 'after the backup' ]
+[ "$(kept)" = 2 ]
+ctl restore --forget
+[ "$(kept)" = 0 ]
+if ctl restore --undo; then fail 'it went back to nothing'; fi
+server_ready
+proxy_ready
+aulora doctor > "$work/doctor" || true
+if has 'files that people delete stay in the storage' < "$work/doctor"; then fail 'it still warns'; fi
 ctl go-live
 aulora test-mail owner@example.com
 

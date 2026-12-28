@@ -52,6 +52,8 @@ The installation is in ./aulora unless --dir says otherwise.
   restore <name>           try a backup without touching the server
   restore <name> --replace put it in place of the live data
       --force              even if the backup isn't whole
+  restore --undo           go back to the data from before the last restore
+  restore --forget         give that up. Until then deleted files stay in the storage
   go-live                  let a restored server send mail again
 
   vault setup              move the root key into the bundled Vault
@@ -85,7 +87,9 @@ const WITH_VALUE: [&str; 10] = [
     "--local-images",
     "--url",
 ];
-const FLAGS: [&str; 15] = [
+const FLAGS: [&str; 17] = [
+    "--undo",
+    "--forget",
     "--rehearsal",
     "--verify",
     "--json",
@@ -263,6 +267,12 @@ fn run() -> anyhow::Result<()> {
         ["backup"] => operator(&["backup", "run"]),
         ["backup", "list"] => operator(&["backup", "list"]),
         ["backup", "fetch", name] => operator(&["backup", "fetch", name]),
+        ["restore"] if args.has("--undo") => {
+            let _lock = folder.lock()?;
+            folder.load()?;
+            updater.undo_restore()
+        }
+        ["restore"] if args.has("--forget") => operator(&["restore", "forget"]),
         ["restore", name] if args.has("--replace") => {
             let _lock = folder.lock()?;
             folder.load()?;

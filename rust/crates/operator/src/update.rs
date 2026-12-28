@@ -468,29 +468,54 @@ impl Updater<'_> {
     /// Puts a backup in place of the live data. The server stays away while
     /// that happens, and sends nothing afterwards until `go_live`.
     pub fn restore(&self, name: &str, force: bool) -> anyhow::Result<()> {
+        self.step(
+            "The database of now will be kept, so that `auloractl restore --undo` can go back to \
+             it. As long as it is there, files that people delete stay in the storage, also after \
+             30 days. `auloractl restore --forget` ends that",
+        );
+        let mut args = vec![name, "--replace"];
+        if force {
+            args.push("--force");
+        }
+        self.exchange(&args, &format!("Restoring the backup {name}"))?;
+        self.step(
+            "The backup is in place. The server sends no mail or notifications yet, and everyone \
+             has to sign in again. Look at it, then run auloractl go-live, and auloractl restore \
+             --forget once nobody needs the way back. Until then deleted files stay in the storage",
+        );
+        Ok(())
+    }
+
+    /// Goes back to the database from before the last restore.
+    pub fn undo_restore(&self) -> anyhow::Result<()> {
+        self.exchange(
+            &["undo"],
+            "Going back to the database from before the restore",
+        )?;
+        self.step(
+            "The old database is back, with everything that people had then. What they wrote since \
+             the restore is kept in the other one, and auloractl restore --undo goes there again. \
+             Until auloractl restore --forget, deleted files stay in the storage",
+        );
+        Ok(())
+    }
+
+    /// Runs a restore that exchanges the databases, while no server is there.
+    fn exchange(&self, args: &[&str], what: &str) -> anyhow::Result<()> {
         ensure!(
             self.journal()?.is_none_or(|j| j.stage == Stage::Ready),
             "an update was interrupted. Run auloractl resume first"
         );
         self.maintenance(true);
         self.compose(&["stop", "server", "backup"])?;
-        self.step(&format!("Restoring the backup {name}"));
-        let mut args = vec!["compose", "run", "--rm", "-T", "operator", "restore", name];
-        args.push("--replace");
-        if force {
-            args.push("--force");
-        }
+        self.step(what);
+        let run = ["compose", "run", "--rm", "-T", "operator", "restore"];
         // Its report says what was wrong. The old data is untouched if it fails.
-        let restored = self.machine.show(&args);
+        let done = self.machine.show(&[&run[..], args].concat());
         self.up(&[])?;
         self.gate()?;
         self.maintenance(false);
-        restored.context("the server runs with the data that it had before")?;
-        self.step(
-            "The backup is in place. The server sends no mail or notifications yet, and everyone \
-             has to sign in again. Look at it, then run auloractl go-live",
-        );
-        Ok(())
+        done.context("the server runs with the data that it had before")
     }
 
     pub fn go_live(&self) -> anyhow::Result<()> {
@@ -845,6 +870,25 @@ mod tests {
         assert!(fake.position("stop server backup") < fake.position(" restore "));
         assert!(fake.position(" restore ") < fake.position("up -d"));
         assert_eq!(fake.count("--force"), 0);
+    }
+
+    #[test]
+    fn a_restore_says_what_it_keeps_and_can_be_undone() {
+        let place = Temporary::create();
+        std::fs::write(place.0.compose(), "").unwrap();
+        EnvFile::default().save(&place.0.env()).unwrap();
+        let fake = Fake::new(|_| Ok(String::new()));
+        let updater = updater(&place, &fake);
+        updater.restore("20261228T030000Z", true).unwrap();
+        let said = fake.said.borrow().clone();
+        for text in [said.first().unwrap(), said.last().unwrap()] {
+            assert!(text.contains("stay in the storage"), "{text}");
+            assert!(text.contains("--forget"), "{text}");
+        }
+        assert_eq!(fake.count("20261228T030000Z --replace --force"), 1);
+        updater.undo_restore().unwrap();
+        assert!(fake.position("stop server backup") < fake.position("operator restore undo"));
+        assert_eq!(fake.count("up -d"), 2);
     }
 
     #[test]

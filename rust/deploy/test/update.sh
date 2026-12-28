@@ -40,6 +40,9 @@ proxy_ready
 [ "$(migrated)" = f ] || fail 'the migration stayed'
 [ "$(name)" = 'before the update' ]
 client alive "$token" || fail 'the way back ended sessions'
+# Nobody wrote into what the failed update left, so it holds nothing up.
+[ "$(DATABASE=postgres sql "SELECT count(*) FILTER (WHERE datname LIKE 'aulora\\_failed\\_%') || ' ' ||
+  count(*) FILTER (WHERE datname LIKE 'aulora\\_before\\_%') FROM pg_database")" = '1 0' ]
 
 step 'a version that fails on trial has sent nothing, and nobody got in'
 # A real letter waits, and becomes due while the new version is on trial.

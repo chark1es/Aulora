@@ -1,6 +1,9 @@
 //! Against a real Postgres. Backups and restores need its tools, so
 //! `deploy/test` runs them in the real containers.
-use super::{backup, database, host, jobs, restore::sealed_versions};
+use super::{
+    backup, database, host, jobs, may_delete_objects, replaced_since, restore::sealed_versions,
+    why_it_matters,
+};
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
     Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
@@ -237,6 +240,42 @@ async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
     assert!(error.err().unwrap().is::<Away>());
     again.close().await;
     pool.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_database_keeps_every_object() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let state = place.begin("https://team.example").await.unwrap();
+    assert!(may_delete_objects(&state).await.unwrap());
+    assert_eq!(replaced_since(state.pool()).await.unwrap(), None);
+    let old = "aulora_before_20261228t030000z";
+    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    admin(format!("CREATE DATABASE {old}")).await;
+    let (may, since) = (
+        may_delete_objects(&state).await.unwrap(),
+        replaced_since(state.pool()).await.unwrap(),
+    );
+    // Before the checks, because every other database here would see it too.
+    admin(format!("DROP DATABASE {old}")).await;
+    assert!(!may);
+    assert_eq!(since, Some(1_798_426_800_000));
+    assert!(may_delete_objects(&state).await.unwrap());
+    let day = 24 * 60 * 60 * 1000;
+    let text = why_it_matters(0, 15 * day);
+    assert!(
+        text.contains("15 days ago") && text.contains("--forget"),
+        "{text}"
+    );
+    state.pool().close().await;
+
+    // A copy at another address may share the real server's storage.
+    let copy = place.begin("https://copy.example").await.unwrap();
+    assert!(copy.held().is_some());
+    assert!(!may_delete_objects(&copy).await.unwrap());
+    copy.pool().close().await;
     place.remove().await;
 }
 

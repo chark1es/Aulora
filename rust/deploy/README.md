@@ -125,6 +125,8 @@ dump holds names, addresses and password hashes, so treat it as private.
 auloractl backup
 auloractl restore <name>              # a trial: restores a copy, checks it, removes it
 auloractl restore <name> --replace    # the real thing
+auloractl restore --undo              # back to the data from before it
+auloractl restore --forget            # give that up, so that deleted files go
 auloractl go-live
 ```
 
@@ -136,8 +138,11 @@ auloractl go-live
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
   and everyone signs in again. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
-- The replaced database stays as `aulora_before_…` until
-  `docker compose run --rm operator restore forget`.
+- **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
+  and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
+  file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
+  from the first day, and owners get a mail after 14 days and then each week. What a failed update left
+  behind holds up nothing, and `--forget` removes it too.
 - **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
 
 ## When something is wrong

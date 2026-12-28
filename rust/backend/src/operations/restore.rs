@@ -4,6 +4,7 @@ use super::{
     archive::{self, Archive, Manifest},
     backup::{self, Reference, archive_of, references},
     database::{Accounts, database_exists, quoted},
+    replaced::{BEFORE, FAILED},
     store::Store,
 };
 use crate::{Clock, Env, Settings, installation, keys, migrations_of, modules};
@@ -266,10 +267,16 @@ impl<'a> Restore<'a> {
             );
         }
         pool.close().await;
-        let kept = self.swap(copy).await?;
-        report.notes.push(format!(
-            "the database from before the restore is still there, as {kept}"
-        ));
+        let kept = self.swap(copy, mode).await?;
+        report.notes.push(if mode == Mode::Replace {
+            format!(
+                "the database from before the restore is still there, as {kept}. `auloractl \
+                 restore --undo` goes back to it. Until `auloractl restore --forget` removes it, \
+                 files that people delete stay in the storage"
+            )
+        } else {
+            format!("the database of the failed update is still there, as {kept}")
+        });
         Ok(report)
     }
 
@@ -375,10 +382,12 @@ impl<'a> Restore<'a> {
     }
 
     /// Exchanges the databases by name. The old one stays under another name.
-    async fn swap(&self, copy: &str) -> anyhow::Result<String> {
+    async fn swap(&self, copy: &str, mode: Mode) -> anyhow::Result<String> {
         let live = &self.accounts.server.database;
         let stamp = archive::name(Clock::System.now()).to_lowercase();
-        let kept = format!("aulora_before_{stamp}");
+        // Nobody wrote into the database of a failed update.
+        let prefix = if mode == Mode::Rewind { FAILED } else { BEFORE };
+        let kept = format!("{prefix}{stamp}");
         if database_exists(&self.admin, live).await? {
             let admin = &self.admin;
             quoted(admin, "ALTER DATABASE %I ALLOW_CONNECTIONS false", &[live]).await?;
@@ -415,10 +424,33 @@ impl<'a> Restore<'a> {
         }
     }
 
-    /// Removes the databases that earlier restores replaced.
+    /// Goes back to the database from before the last restore. What was written
+    /// since is kept the same way, so this can be undone too.
+    pub async fn undo(&self) -> anyhow::Result<String> {
+        let newest: Option<String> = sqlx::query_scalar(
+            "SELECT max(datname::text) FROM pg_database WHERE datname LIKE 'aulora\\_before\\_%'",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        let name = newest.context("there is no database from before a restore any more")?;
+        let pool = self.accounts.owner.with_database(&name).pool().await?;
+        let schema = installation::schema(&pool, &migrations_of(modules())?).await;
+        pool.close().await;
+        match schema? {
+            installation::Schema::Current | installation::Schema::Behind(_) => {}
+            installation::Schema::Ahead(_) | installation::Schema::Changed(_) => bail!(
+                "another version of Aulora used the database {name}, and this one can't read it. \
+                 Install that version first"
+            ),
+        }
+        self.swap(&name, Mode::Replace).await
+    }
+
+    /// Removes the databases that earlier restores and failed updates replaced.
     pub async fn forget(&self) -> anyhow::Result<Vec<String>> {
         let old: Vec<String> = sqlx::query_scalar(
-            "SELECT datname::text FROM pg_database WHERE datname LIKE 'aulora\\_before\\_%'",
+            "SELECT datname::text FROM pg_database
+             WHERE datname LIKE 'aulora\\_before\\_%' OR datname LIKE 'aulora\\_failed\\_%'",
         )
         .fetch_all(&self.admin)
         .await?;

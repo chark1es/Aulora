@@ -19,7 +19,15 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const REMIND_MS: i64 = 7 * DAY_MS;
 
 /// These are read when an owner looks, so an older answer isn't kept.
-const LIVE: [&str; 4] = ["server", "jobs", "backups", "encryption key"];
+const LIVE: [&str; 5] = [
+    "server",
+    "jobs",
+    "backups",
+    "encryption key",
+    "old database",
+];
+/// How long the way back from a restore is nobody's business.
+const OLD_DATABASE_MS: i64 = 14 * DAY_MS;
 
 impl From<Finding> for Check {
     fn from(finding: Finding) -> Self {
@@ -57,14 +65,64 @@ pub(super) async fn last(db: &mut PgConnection) -> Result<Last> {
     })
 }
 
-/// Tells every owner once when backups fail or stop, and then once a week.
+/// While it is there, deleted files stay in the storage.
+pub(super) fn old_database(since: i64, now: i64) -> Check {
+    Check {
+        what: "old database".into(),
+        level: Level::Warning,
+        detail: operations::why_it_matters(since, now),
+    }
+}
+
+/// A letter that comes again as long as there is a reason.
+struct Reminder {
+    subject: &'static str,
+    before: &'static str,
+    after: &'static str,
+}
+
+const BACKUPS: Reminder = Reminder {
+    subject: "Your Aulora backups need attention",
+    before: "The backups of your Aulora server need attention.",
+    after: "The server settings in Aulora show the last backups. On the server's machine, the log \
+            of the backup service says more.",
+};
+const OLD_DATABASE: Reminder = Reminder {
+    subject: "Deleted files are still kept on your Aulora server",
+    before: "Your Aulora server keeps files that people have deleted.",
+    after: "Whoever looks after the server's machine can end that once nobody needs the way back.",
+};
+
+/// Tells every owner once, and then once a week. Returns when they last heard.
+async fn remind(
+    ctx: &mut Ctx,
+    state: &State,
+    reminder: &Reminder,
+    troubles: &[Check],
+    mailed_at: Option<i64>,
+) -> Result<Option<i64>> {
+    let now = ctx.now;
+    Ok(if troubles.is_empty() {
+        None
+    } else if mailed_at.is_some_and(|at| now - at < REMIND_MS) {
+        mailed_at
+    } else if mail_owners(ctx, state, reminder, troubles).await? {
+        Some(now)
+    } else {
+        // Nobody heard it, so it's tried again next time.
+        None
+    })
+}
+
+/// Speaks up when backups fail or stop, and when a restore's old database has
+/// been forgotten.
 async fn alarm(run: &Run) -> Result<()> {
     let mut ctx = run.begin().await?;
     let (now, state) = (ctx.now, run.state.clone());
     // The lock lets two servers mail only once.
-    let (first_at, mailed_at) = sqlx::query_as::<_, (i64, Option<i64>)>(
+    let (first_at, backups_at, old_at) = sqlx::query_as::<_, (i64, Option<i64>, Option<i64>)>(
         "UPDATE checkup SET first_at = coalesce(first_at, $1)
-         RETURNING first_at, backups_mailed_at",
+         RETURNING first_at, backups_mailed_at, old_database_mailed_at",
     )
     .bind(now)
     .fetch_one(ctx.db())
@@ -72,18 +130,17 @@ async fn alarm(run: &Run) -> Result<()> {
     let facts = backups::read(state.env(), ctx.db()).await?;
     let mut troubles = backups::judge(&facts, first_at, now);
     troubles.retain(|check| check.level == Level::Broken);
-    let mailed_at = if troubles.is_empty() {
-        None
-    } else if mailed_at.is_some_and(|at| now - at < REMIND_MS) {
-        mailed_at
-    } else if mail_owners(&mut ctx, &state, &troubles).await? {
-        Some(now)
-    } else {
-        // Nobody heard it, so it's tried again next time.
-        None
-    };
-    sqlx::query("UPDATE checkup SET backups_mailed_at = $1")
-        .bind(mailed_at)
+    let backups_at = remind(&mut ctx, &state, &BACKUPS, &troubles, backups_at).await?;
+    let old = operations::replaced_since(ctx.db()).await?;
+    let old = old.filter(|since| now - since >= OLD_DATABASE_MS);
+    let old: Vec<Check> = old
+        .map(|since| old_database(since, now))
+        .into_iter()
+        .collect();
+    let old_at = remind(&mut ctx, &state, &OLD_DATABASE, &old, old_at).await?;
+    sqlx::query("UPDATE checkup SET backups_mailed_at = $1, old_database_mailed_at = $2")
+        .bind(backups_at)
+        .bind(old_at)
         .execute(ctx.db())
         .await?;
     ctx.commit().await
@@ -91,7 +148,12 @@ async fn alarm(run: &Run) -> Result<()> {
 
 /// `false` if there is no mail or nobody to write to. A restored copy stays
 /// quiet, because the real server speaks for itself.
-async fn mail_owners(ctx: &mut Ctx, state: &State, troubles: &[Check]) -> Result<bool> {
+async fn mail_owners(
+    ctx: &mut Ctx,
+    state: &State,
+    reminder: &Reminder,
+    troubles: &[Check],
+) -> Result<bool> {
     if state.held().is_some() || mail::configured(state, ctx.db()).await.is_err() {
         return Ok(false);
     }
@@ -105,13 +167,13 @@ async fn mail_owners(ctx: &mut Ctx, state: &State, troubles: &[Check]) -> Result
     let details: Vec<&str> = troubles.iter().map(|check| check.detail.as_str()).collect();
     let origin = &state.settings().origin;
     let text = format!(
-        "The backups of your Aulora server need attention.\n\n{}\n\n\
-         The server settings in Aulora show the last backups. On the server's machine, the log \
-         of the backup service says more.\n\n{origin}",
-        details.join("\n\n")
+        "{}\n\n{}\n\n{}\n\n{origin}",
+        reminder.before,
+        details.join("\n\n"),
+        reminder.after
     );
     for owner in &owners {
-        let letter = Letter::new(owner, "Your Aulora backups need attention", &text);
+        let letter = Letter::new(owner, reminder.subject, &text);
         mail::enqueue(ctx, &letter).await?;
     }
     Ok(!owners.is_empty())

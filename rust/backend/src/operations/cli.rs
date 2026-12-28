@@ -34,7 +34,8 @@ In a container of its own:
   restore <name> --replace        put it in place of the live database
   restore <name> --rewind         the same, after a failed update
       --force                     even if the backup isn't whole
-  restore forget                  remove databases that a restore replaced
+  restore undo                    go back to the database from before a restore
+  restore forget                  remove databases that restores replaced
   trial begin|end                 let a new version prove itself, or accept it
 
   health                          exit with 0 if the server is ready
@@ -134,6 +135,11 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
         for name in restore::Restore::new(env).await?.forget().await? {
             println!("removed {name}");
         }
+        return Ok(());
+    }
+    if args == ["undo"] {
+        let kept = restore::Restore::new(env).await?.undo().await?;
+        println!("the database from before the restore is back. The other one is kept as {kept}");
         return Ok(());
     }
     let mut mode = Mode::Trial;

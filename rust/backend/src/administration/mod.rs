@@ -51,6 +51,11 @@ pub fn module() -> Module {
             "administration",
             include_str!("../../migrations/1500_administration.sql"),
         )
+        .migration(
+            1501,
+            "old database",
+            include_str!("../../migrations/1501_old_database.sql"),
+        )
         .kept("storage_limits")
         .kept("checkup")
         .stream::<Feed>()

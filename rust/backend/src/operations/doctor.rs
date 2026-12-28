@@ -80,6 +80,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend([relayed, livekit]);
     findings.extend(turn);
     findings.push(backups(state).await);
+    findings.extend(old_database(state).await);
     findings
 }
 
@@ -463,6 +464,13 @@ async fn relays(state: &State, env: &Env, try_them: bool) -> Vec<Finding> {
         });
     }
     findings
+}
+
+/// It is easy to forget, and keeps what people have deleted.
+async fn old_database(state: &State) -> Option<Finding> {
+    let since = super::replaced::replaced_since(state.pool()).await.ok()??;
+    let detail = super::replaced::why_it_matters(since, state.now());
+    Some(finding("old database", Level::Warning, detail))
 }
 
 async fn backups(state: &State) -> Finding {
