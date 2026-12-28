@@ -24,6 +24,28 @@ connects once more, because a grant belongs to one app.
 
 `connections.setup` tells an owner what is ready and what is missing.
 
+GitHub, Calendar and Drive are off in a new workspace. Somebody who manages it turns each one on in the
+workspace settings, as well as the variables or the app that it needs.
+
+## Turning a service off
+
+The switch is an addon of the workspace, `github`, `calendar` or `drive`. Off means stop, and delete
+nothing:
+
+| What | While it is off | Once it is on again |
+| --- | --- | --- |
+| Grants | They stay sealed, and nothing uses or refreshes them. `connections.list` says `unavailable`, with the ID | They work, unless the service ended them meanwhile. Then the state is `lost` |
+| Reading | Queries and live reads are refused. What was read before stays | The sweeps read everything that is due, within a minute |
+| Webhooks and notifications | A real one is answered with 204 and forgotten | Channels that have ended are replaced |
+| Comments, changes and copies of meetings that somebody asked for before | They wait, for as long as it takes | They are sent. A change whose event is another one by now is refused, as always |
+| Drive links | The engine rests, and files are edited as before | It goes on where it was |
+| Connecting | Refused | Works |
+| Disconnecting, and removing an account | Works, and gives the grant back | |
+
+A request that is under way still finishes. Drive withdraws nothing while it is off: if a conflicted
+copy lies in Drive and somebody loses their access to the file, they can still see that copy until Drive
+is on again.
+
 ## Settings
 
 A service without both its values is absent: `connections.list` says `unavailable`, and its webhook

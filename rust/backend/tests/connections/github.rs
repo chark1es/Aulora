@@ -1,8 +1,9 @@
 use super::{
     net::{Answer as Reply, Fault},
-    world::{HOOK, MINUTE, Person, World},
+    world::{DAY, HOOK, MINUTE, Person, World},
 };
 use aulora_api::{
+    access::Addon,
     connections::{Access, Service, State},
     github::*,
 };
@@ -559,5 +560,89 @@ async fn a_refused_comment_says_why_and_a_disconnect_stops_it() {
         body: "Hello".into(),
     };
     world.command(&theo, &command).await.refused("denied");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_off_github_waits_and_loses_nothing() {
+    let Some((world, mira, theo)) = world().await else {
+        return;
+    };
+    let review = |people: Value| {
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.change("octo/app", 2, "requested_reviewers", people);
+    };
+    review(json!([{"id": 1, "login": "mira"}]));
+    world.command(&mira, &RefreshQueue {}).await.ok();
+    world.drain().await;
+    assert_eq!(queue(&world, &mira).await.items.len(), 1);
+    let id = comment(&world, &mira, "Later").await;
+
+    world.switch(&mira, Addon::Github, false).await;
+    let asked = || world.net.count("github.com");
+    let before = asked();
+    let body = json!({
+        "action": "review_requested", "requested_reviewer": {"id": 1}, "sender": {"id": 2},
+        "repository": {"full_name": "octo/app"},
+    });
+    let hook = |key| Hook {
+        event: "pull_request",
+        delivery: "d-1",
+        key,
+    };
+    assert_eq!(deliver(&world, &hook("guess"), &body).await, 403);
+    assert_eq!(deliver(&world, &hook(HOOK), &body).await, 204);
+    // Longer than a comment is kept that has nothing to wait for.
+    for _ in 0..8 {
+        world.advance(DAY);
+        world.drain().await;
+    }
+    assert_eq!(asked(), before);
+    for (rows, left) in [
+        ("connections WHERE tokens IS NOT NULL", 2),
+        ("github_queue", 1),
+        ("github_comments WHERE letter IS NOT NULL", 1),
+        ("github_deliveries", 0),
+        ("jobs WHERE kind LIKE 'github.%' AND error IS NOT NULL", 0),
+    ] {
+        assert_eq!(world.count(rows).await, left, "{rows}");
+    }
+    assert_eq!(sent(&world, &mira, &id).await, Sent::Sending);
+    // Nobody can use it, and everyone can still leave.
+    let refused = "denied";
+    world.query(&mira, &GetQueue {}).await.refused(refused);
+    world
+        .command(&mira, &RefreshQueue {})
+        .await
+        .refused(refused);
+    let command = SendComment {
+        repository: "octo/app".into(),
+        number: 1,
+        body: "Hello".into(),
+    };
+    world.command(&mira, &command).await.refused(refused);
+    let issues = items("octo/app", Kind::Issue);
+    world.fetch(&mira, &issues).await.refused(refused);
+    let start = world.start(&mira, Service::Github, Access::Read).await;
+    start.refused(refused);
+    let connection = world.connection(&mira, Service::Github).await;
+    assert_eq!(connection.state, State::Unavailable);
+    assert!(connection.id.is_some());
+    world.disconnect(&theo, Service::Github).await;
+    world.drain().await;
+    assert_eq!(world.net.octo.lock().unwrap().live(2), 0);
+
+    review(json!([]));
+    world.switch(&mira, Addon::Github, true).await;
+    world.drain().await;
+    world.advance(MINUTE);
+    world.drain().await;
+    assert!(matches!(sent(&world, &mira, &id).await, Sent::Sent { .. }));
+    assert_eq!(on_issue(&world), ["Later"]);
+    assert!(queue(&world, &mira).await.items.is_empty());
+    let connection = world.connection(&mira, Service::Github).await;
+    assert_eq!(connection.state, State::Active);
+    assert_eq!(deliver(&world, &hook(HOOK), &body).await, 204);
+    assert_eq!(world.count("github_deliveries").await, 1);
     world.server.close().await;
 }

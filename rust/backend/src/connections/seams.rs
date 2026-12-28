@@ -66,7 +66,7 @@ pub(crate) async fn drive_disconnecting(
 
 /// **Drive.** What the sync engine's `Tokens::access` needs. `Lost`,
 /// `NotConnected`, `NotMember` and `NotConfigured` are its `Revoked`. The rest
-/// is its `Unavailable`.
+/// is its `Unavailable`, also `SwitchedOff`, so that the links stay.
 pub(crate) async fn drive_token(
     state: &State,
     connection: &Id,

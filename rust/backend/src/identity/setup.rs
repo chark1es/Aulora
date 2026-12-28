@@ -5,12 +5,13 @@ use super::{
     sessions::{self, Proof},
     settings,
 };
-use crate::{Address, Ctx, Error, Result, State, access, http::Body, mail};
+use crate::{Address, Ctx, Error, Result, State, access, http::Body, limit, mail};
 use aulora_api::{
     Id,
     identity::{Claim, Setup},
 };
 use axum::{Json, extract::State as Shared, response::Response};
+use serde_json::json;
 use sqlx::PgConnection;
 use subtle::ConstantTimeEq;
 
@@ -18,6 +19,8 @@ const TOKEN_MS: i64 = 24 * 60 * 60 * 1000;
 /// Shorter ones could be guessed.
 const MIN_ENV_TOKEN: usize = 16;
 const MAX_WORKSPACE: usize = 80;
+/// Rejected claims that get an entry of their own in the log, in an hour.
+const LOGGED: u32 = 20;
 
 struct Row {
     token_hash: Option<Vec<u8>>,
@@ -61,40 +64,120 @@ pub(super) async fn require_complete(db: &mut PgConnection) -> Result<()> {
         .ok_or_else(|| Error::conflict("This server isn't set up yet. Ask its operator."))
 }
 
-fn claimed() -> Error {
-    Error::conflict("This server already has an owner.")
+/// Why a claim is refused.
+enum Refused {
+    Claimed,
+    Missing,
+    Expired,
+    Wrong,
+    /// The operator has to repair the settings first.
+    Broken(anyhow::Error),
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Claimed => Self::conflict("This server already has an owner."),
+            Refused::Missing => {
+                Self::invalid("No setup token is waiting. Run the setup command again to get one.")
+            }
+            Refused::Expired => Self::invalid(
+                "The setup token has expired. Run the setup command again to get another.",
+            ),
+            Refused::Wrong => Self::invalid("That setup token is wrong."),
+            Refused::Broken(e) => e.into(),
+        }
+    }
+}
+
+impl Refused {
+    /// For the log, in the words of 1.x. A server with an owner has nothing to win,
+    /// so nobody needs to hear of tries there.
+    fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Missing => Some("missing"),
+            Self::Expired => Some("expired"),
+            Self::Wrong => Some("invalid"),
+            Self::Claimed | Self::Broken(_) => None,
+        }
+    }
 }
 
 /// Whether the token may claim the server now.
-fn check(state: &State, row: &Row, token: &str, now: i64) -> Result<()> {
+fn check(state: &State, row: &Row, token: &str, now: i64) -> Result<(), Refused> {
     if row.claimed {
-        return Err(claimed());
+        return Err(Refused::Claimed);
     }
     let given = digest(token);
     if let Some(fixed) = state.env().get("SETUP_TOKEN") {
         if fixed.len() < MIN_ENV_TOKEN {
-            return Err(anyhow::anyhow!("SETUP_TOKEN needs {MIN_ENV_TOKEN} characters").into());
+            let short = anyhow::anyhow!("SETUP_TOKEN needs {MIN_ENV_TOKEN} characters");
+            return Err(Refused::Broken(short));
         }
         return if bool::from(digest(fixed).ct_eq(&given)) {
             Ok(())
         } else {
-            Err(Error::invalid("That setup token is wrong."))
+            Err(Refused::Wrong)
         };
     }
     let (Some(hash), Some(expires_at)) = (&row.token_hash, row.token_expires_at) else {
-        return Err(Error::invalid(
-            "No setup token is waiting. Run the setup command again to get one.",
-        ));
+        return Err(Refused::Missing);
     };
     if !bool::from(hash.ct_eq(&given)) {
-        return Err(Error::invalid("That setup token is wrong."));
+        return Err(Refused::Wrong);
     }
     if expires_at <= now {
-        return Err(Error::invalid(
-            "The setup token has expired. Run the setup command again to get another.",
-        ));
+        return Err(Refused::Expired);
     }
     Ok(())
+}
+
+/// Counts a refused claim and logs it. Only these count, so a flood can't keep the
+/// operator out. Returns what the client hears.
+async fn refuse(state: &State, address: &Address, refused: Refused) -> Error {
+    let limits = async {
+        limited(state, &format!("claim:{}", address.as_str()), 10, 2).await?;
+        limited(state, "claim", 300, 20).await
+    };
+    let allowed = limits.await;
+    if let Some(reason) = refused.reason() {
+        let reason = if allowed.is_ok() {
+            reason
+        } else {
+            "rate_limited"
+        };
+        if let Err(e) = log(state, address, reason).await {
+            return e;
+        }
+    }
+    allowed.err().unwrap_or_else(|| refused.into())
+}
+
+/// Never with the value that was tried, because it can be almost right. After
+/// [`LOGGED`] entries in an hour, the newest one counts how many more there were.
+async fn log(state: &State, address: &Address, reason: &str) -> Result<()> {
+    const REJECTED: &str = "setup.claim.rejected";
+    let mut ctx = Ctx::begin(state, None).await?;
+    let now = ctx.now;
+    match limit::take_hourly(ctx.db(), now, "claim-log", LOGGED, LOGGED).await {
+        Ok(()) => {
+            let metadata = json!({"reason": reason, "address": address.as_str()});
+            access::audit(&mut ctx, REJECTED, None, metadata).await?;
+        }
+        Err(Error::Failure(_)) => {
+            sqlx::query(
+                "UPDATE audit_log SET metadata = metadata || jsonb_build_object('more',
+                    coalesce((metadata->>'more')::bigint, 0) + 1)
+                 WHERE id = (SELECT id FROM audit_log WHERE action = $1
+                    ORDER BY at DESC, id DESC LIMIT 1)",
+            )
+            .bind(REJECTED)
+            .execute(ctx.db())
+            .await?;
+        }
+        Err(e) => return Err(e),
+    }
+    ctx.commit().await
 }
 
 pub(super) async fn claim(
@@ -106,12 +189,9 @@ pub(super) async fn claim(
     let minimum = {
         let mut db = state.pool().acquire().await?;
         let row = read(&mut db, false).await?;
-        // Only wrong tokens count, so a flood can't keep the operator out.
         if let Err(refused) = check(&state, &row, &wire.token, state.now()) {
             drop(db);
-            limited(&state, &format!("claim:{}", address.as_str()), 10, 2).await?;
-            limited(&state, "claim", 300, 20).await?;
-            return Err(refused);
+            return Err(refuse(&state, &address, refused).await);
         }
         settings::load(&state, &mut db).await?.min_password()
     };
@@ -168,12 +248,11 @@ async fn own(ctx: &mut Ctx, owner: &Owner, password_hash: &str) -> Result<Id> {
     access::claim_owner(ctx, &user, &owner.workspace).await?;
     let now = ctx.now;
     sqlx::query(
-        "UPDATE setup SET owner_id = $1, claimed_at = $2, workspace = $3, token_hash = NULL,
+        "UPDATE setup SET owner_id = $1, claimed_at = $2, token_hash = NULL,
             token_expires_at = NULL",
     )
     .bind(user.as_str())
     .bind(now)
-    .bind(&owner.workspace)
     .execute(ctx.db())
     .await?;
     Ok(user)

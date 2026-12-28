@@ -30,7 +30,8 @@ async fn prepared() -> Option<(World, Person, Person)> {
     let (everyone, planner) = (1_i64 | 1 << 23 | 1 << 49, 1_i64 << 47);
     for sql in [
         "UPDATE members SET owner = true WHERE user_id = 'owner'".to_owned(),
-        "UPDATE workspace SET settings = '{\"addons\": [\"scheduledCalls\"]}'".to_owned(),
+        "UPDATE workspace SET settings = '{\"addons\": [\"scheduledCalls\", \"calendar\"]}'"
+            .to_owned(),
         format!("UPDATE roles SET permissions = {everyone} WHERE id = 'everyone'"),
         format!(
             "INSERT INTO roles (id, name, position, permissions)

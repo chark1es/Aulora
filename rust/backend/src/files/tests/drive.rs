@@ -8,6 +8,7 @@ use crate::{
     attachments::tests::world_with,
     files::{drive::sync, grants::Asked},
 };
+use aulora_api::access::{Addon, SetAddon};
 use aulora_api::files::{
     Decide, DriveLink, FilePlace, GetLink, GetNotices, GetTerms, Link, LinkState, LinkStep,
     PreviewDisconnect, Share,
@@ -88,6 +89,9 @@ async fn settle(world: &World) {
 async fn linked(google: &Google) -> Option<(World, Id)> {
     google.create("drive-file", None, &pdf("one"));
     let world = world_with(&[("AULORA_DRIVE_ENDPOINT", google.origin.as_str())]).await?;
+    world
+        .sql(r#"UPDATE workspace SET settings = '{"addons": ["drive"]}'"#)
+        .await;
     let terms = world.question("mira", GetTerms {}).await.unwrap();
     assert!(terms.text.join(" ").contains("90 minutes"));
     let mut link = Link {
@@ -402,5 +406,69 @@ async fn a_version_that_was_lost_stops_its_link_until_the_file_is_saved_again() 
     settle(&world).await;
     assert_eq!(status(&world, &link).await.state, LinkState::Active);
     assert_eq!(google.head("drive-file"), pdf("three"));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_off_drive_rests_and_goes_on_where_it_was() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    settle(&world).await;
+    let switch = async |enabled| {
+        let addon = Addon::Drive;
+        let set = SetAddon { addon, enabled };
+        world.run("owner", set).await.unwrap();
+    };
+    switch(false).await;
+    let head = world.open("mira", 1).await.unwrap().file.revision;
+    // The files work without it.
+    world
+        .save_as("mira", 1, "a", head, &pdf("two"))
+        .await
+        .unwrap();
+    world.server.advance(HOUR);
+    while run_next(&world.server.state).await.unwrap() {}
+    assert_eq!(google.head("drive-file"), pdf("one"));
+    let refused = world.act("mira", &GetLink { link: link.clone() }).await;
+    assert_eq!(refused.unwrap_err().code, Code::Denied);
+    assert_eq!(
+        code(sync(&world.server.state).await.map(drop)),
+        Code::Denied
+    );
+    // Whoever wants to leave still sees what that ends.
+    let shown = world.question("mira", PreviewDisconnect {}).await.unwrap();
+    assert_eq!(shown.len(), 1);
+    // A file that was picked just before waits as well.
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    picked(&mut ctx, &id("mira"), &id("again"), &["drive-file".into()])
+        .await
+        .unwrap();
+    ctx.commit().await.unwrap();
+    while run_next(&world.server.state).await.unwrap() {}
+    let now = world.server.now();
+    let picks = |when: &str| {
+        format!("SELECT count(*) FROM jobs WHERE kind = 'files.drive.picked' AND run_at {when}")
+    };
+    assert_eq!(world.count(&picks(&format!("> {now}"))).await, 1);
+    for (rows, left) in [
+        ("drive_links", 1),
+        ("drive_grants WHERE NOT revoked", 1),
+        ("drive_halts WHERE closed_at IS NULL", 0),
+        (
+            "jobs WHERE kind LIKE 'files.drive%' AND error IS NOT NULL",
+            0,
+        ),
+    ] {
+        let sql = format!("SELECT count(*) FROM {rows}");
+        assert_eq!(world.count(&sql).await, left, "{rows}");
+    }
+
+    switch(true).await;
+    assert_eq!(world.count(&picks(&format!("<= {now}"))).await, 1);
+    settle(&world).await;
+    assert_eq!(google.head("drive-file"), pdf("two"));
+    assert_eq!(status(&world, &link).await.state, LinkState::Active);
     world.server.close().await;
 }
