@@ -598,3 +598,16 @@ fn what_has_no_owner_can_be_copied_and_goes_out_in_nobodys_name() {
     assert!(text(&mut phone.client).contains("didn’t note who wrote this"));
     assert_eq!(labels(&mut phone.client), ["Copy", "Don’t show again"]);
 }
+
+#[test]
+fn a_notice_leads_past_the_list_of_earlier_messages() {
+    let left = Left::new("notice");
+    let mut phone = Phone::with_past(&left);
+    phone.client.use_notices(None, 0);
+    phone.act(&Action::Arriving(None, Arrive::Open));
+    assert_eq!(view(&mut phone.client).shape.title, TITLE);
+    phone.call(|client, now| client.tapped_push("ridge", None, now));
+    assert_ne!(view(&mut phone.client).shape.title, TITLE);
+    // They only looked at the list, so all of it is still there.
+    assert_eq!(left.count(), 4);
+}

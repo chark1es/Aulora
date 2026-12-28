@@ -276,6 +276,16 @@ impl Arriving {
         past.is_some_and(|past| !past.workspaces().is_empty())
     }
 
+    /// Whether a page about 1.x's messages lies on everything else.
+    pub fn is_covering(&self) -> bool {
+        !self.cover.is_empty()
+    }
+
+    /// Somebody goes to a place that it would lie on. The messages stay where they are.
+    pub fn uncover(&mut self) {
+        self.cover.clear();
+    }
+
     /// What the first step of adding a workspace has beside the field for an address.
     pub fn on_first_step(&self, view: &mut View) {
         let mut text = view.shape.text.take().unwrap_or_default();
@@ -636,7 +646,7 @@ impl Client {
         }
     }
 
-    pub(crate) fn arrive(
+    pub(crate) fn do_arriving(
         &mut self,
         account: Option<u64>,
         what: &Does,

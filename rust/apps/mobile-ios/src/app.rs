@@ -7,9 +7,8 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use aulora_account::{Chance, Do, Now, shelf, thread::Net};
+use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_screens::{
@@ -48,15 +47,21 @@ use crate::{
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
+    notices::{self, Notices},
     pick::{self, Sheet},
+    shared::{self, CHANCE, now, random, ticks},
     sound::{self, Interruptions},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
 };
 
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://testflight.apple.com/join/YUp4ugyv";
@@ -97,6 +102,7 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
     /// The same when something else needs the sound.
@@ -186,40 +192,6 @@ pub fn main() {
     UIApplication::main(None, Some(&delegate), mtm);
 }
 
-fn random<const N: usize>() -> Option<[u8; N]> {
-    let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(bytes)
-}
-
-const CHANCE: Chance = Chance {
-    unit: || {
-        random().map_or(0.5, |bytes| {
-            f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
-        })
-    },
-    bytes: random,
-};
-
-/// Milliseconds that go on while the phone sleeps. `Instant` stands still then.
-fn ticks() -> u64 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: a clock that every iOS has, and a valid place for the answer.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
-    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
-}
-
-fn now() -> Now {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
-    Now {
-        ticks: ticks(),
-        unix: unix.map_or(0, |since| since.as_millis() as i64),
-    }
-}
-
 /// iOS deletes this folder with the app, which the vault relies on.
 fn own_folder() -> PathBuf {
     folder_of(NSSearchPathDirectory::ApplicationSupportDirectory)
@@ -300,6 +272,9 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
     client.runs(VERSION);
+    let notices = Notices::new(folder.join("notices"));
+    without_backup(notices.folder());
+    client.use_notices(notices.kept().as_deref(), shared::zone());
     let file = File::new(folder.join("open"));
     if let Some(place) = file.read() {
         client.resume(place);
@@ -329,6 +304,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
         _power: Power::watch(power),
@@ -381,6 +357,7 @@ fn news() {
                 }
             });
         }
+        todo.extend(app.notices.take_over(client, now));
         todo.extend(client.tick(now));
         todo
     });
@@ -456,8 +433,15 @@ pub fn typed(kind: Kind) -> String {
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
 }
 
+/// Lets the client decide something, if the app has started.
+pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
+    if let Some(app) = running() {
+        app.run(decide);
+    }
+}
+
 /// Opens a link of a message in whatever app the person uses for it.
-fn open_page(address: &str, mtm: MainThreadMarker) {
+pub fn open_page(address: &str, mtm: MainThreadMarker) {
     fn failed() {
         if let Some(mtm) = MainThreadMarker::new() {
             speech::say("No app on this phone opens that link", mtm);
@@ -1180,6 +1164,12 @@ impl App {
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
+        let alerts = self.client.borrow_mut().alerts();
+        if let Some(mtm) = MainThreadMarker::new() {
+            for alert in alerts {
+                self.notices.carry_out(alert, mtm);
+            }
+        }
         self.pause.set(wake);
     }
 
@@ -1301,6 +1291,14 @@ impl App {
         self.run(|client, now| client.shown(shown, now));
         if shown {
             self.past.look();
+            // All of these can be others since someone last looked.
+            self.notices.comes();
+            self.run(|client, now| {
+                let mut todo = client.zone(shared::zone(), now);
+                todo.extend(self.notices.take_over(client, now));
+                todo
+            });
+            notices::look();
             self.rest.end();
             if self.rest.is_paused.take() {
                 self.run(|client, now| client.go_on(now));

@@ -6,20 +6,24 @@ use aulora_storage::{KeyError, SecretVault};
 use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
 use objc2_security::{
     SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate, errSecItemNotFound,
-    errSecSuccess, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-    kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecReturnData,
-    kSecValueData,
+    errSecSuccess, kSecAttrAccessGroup, kSecAttrAccessible,
+    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccount, kSecAttrService, kSecClass,
+    kSecClassGenericPassword, kSecReturnData, kSecValueData,
 };
 use zeroize::Zeroizing;
 
-use crate::vault::{Item, Locked};
+use crate::{
+    shared,
+    vault::{Item, Locked},
+};
 
 /// Not one of 1.x, whose app this one replaces. It doesn't carry over any sign-in.
 const SERVICE: &str = "dev.spwnd.aulora.accounts";
 const ACCOUNT: &str = "v1";
 const STORES: &str = "dev.spwnd.aulora.stores";
 
-/// The sign-ins.
+/// The sign-ins. With the group in the owner's profile, the process for pushes can read them too.
+/// It gets nothing else: the keys of the stores stay with the app.
 pub struct Keychain;
 
 /// The keys of the accounts' stores, each under its store's name. If someone deletes the app,
@@ -80,7 +84,8 @@ fn read(service: &str, account: &str) -> Result<Option<Vec<u8>>, Locked> {
     Ok(Some(data.to_vec()))
 }
 
-fn write(service: &str, account: &str, data: &[u8]) -> bool {
+/// In the `group`, if there is one, and otherwise among what only the app can read.
+fn write(service: &str, account: &str, group: Option<&str>, data: &[u8]) -> bool {
     let data = CFData::from_bytes(data);
     // Readable once someone has unlocked the phone after a restart, so that a notice can
     // be shown while it is locked. Never on another phone.
@@ -94,13 +99,23 @@ fn write(service: &str, account: &str, data: &[u8]) -> bool {
             ),
         ]
     };
-    let (query, change) = (item(service, account, &[]), words(&values));
+    let group = group.map(CFString::from_str);
+    // SAFETY: a constant on every iOS.
+    let group = group
+        .as_deref()
+        .map(|group| (unsafe { kSecAttrAccessGroup }, &**group));
+    let group: Vec<(&CFString, &CFType)> = group.into_iter().collect();
+    let (query, change) = (item(service, account, &group), words(&values));
     // SAFETY: both have the types that their keys expect.
     let status = unsafe { SecItemUpdate((*query).as_ref(), (*change).as_ref()) };
     if status != errSecItemNotFound {
         return succeeded("change", status);
     }
-    let new = item(service, account, &values);
+    if !group.is_empty() {
+        // An earlier build without the group left it where the other process can't read it.
+        delete(service, account);
+    }
+    let new = item(service, account, &[&values[..], &group].concat());
     // SAFETY: the same, and nobody wants the item back.
     let status = unsafe { SecItemAdd((*new).as_ref(), null_mut()) };
     succeeded("add", status)
@@ -119,7 +134,8 @@ impl Item for Keychain {
     }
 
     fn write(&self, data: &[u8]) -> bool {
-        write(SERVICE, ACCOUNT, data)
+        let group = shared::folder().map(|_| shared::GROUP);
+        write(SERVICE, ACCOUNT, group, data)
     }
 
     fn delete(&self) -> bool {
@@ -138,7 +154,7 @@ impl SecretVault for StoreSecrets {
     }
 
     fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
-        let written = write(STORES, name, secret);
+        let written = write(STORES, name, None, secret);
         written.then_some(()).ok_or_else(|| refused("write"))
     }
 

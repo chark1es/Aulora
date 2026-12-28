@@ -14,7 +14,7 @@ use jni::{
 use crate::{
     android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
     app::{self, App},
-    call,
+    call, notices,
 };
 
 // Values of `Intent`.
@@ -29,7 +29,7 @@ pub fn on_create<'local>(
     state: Bundle<'local>,
 ) -> Result<()> {
     let activity = env.cast_local::<Activity>(activity)?;
-    let app = app::start(env, &activity)?;
+    let app = app::start(env, activity.as_ref())?;
     let host = Host::open(env, id, &activity)?;
     app.open(env, host)?;
     // Android gives a recreated activity the address that it first began with.
@@ -72,6 +72,9 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
     }
     if matches!(action.as_str(), SEND | SEND_MULTIPLE) {
         return app.share(env, intent);
+    }
+    if let Some(touch) = notices::touched(env, intent)? {
+        return app.touched(env, touch);
     }
     let address = intent.get_data_string(env)?;
     if address.is_null() {
@@ -143,7 +146,7 @@ pub fn on_activity_result<'local>(
     }
 }
 
-/// Someone answered whether the app may do something.
+/// Someone answered whether the app may do something, such as show notices.
 pub fn on_request_permissions_result<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
@@ -156,7 +159,11 @@ pub fn on_request_permissions_result<'local>(
     let mut answers = vec![-1; results.len(env)?];
     results.get_region(env, 0, &mut answers)?;
     match app::running() {
-        Some(app) => call::answered(env, &app, code, &answers),
+        Some(app) => {
+            // A call asks for notices too, so that one can show that it goes on.
+            app.look_at_permission(env)?;
+            call::answered(env, &app, code, &answers)
+        }
         None => Ok(()),
     }
 }

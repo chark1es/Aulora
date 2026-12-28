@@ -13,7 +13,7 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
 };
 
-pub struct Tray(TrayIcon, RefCell<Sighting>);
+pub struct Tray(TrayIcon, RefCell<Sighting>, RefCell<String>);
 
 const CHOICES: [(Choice, &str); 5] = [
     (Choice::Mute, "mute"),
@@ -69,7 +69,11 @@ impl Tray {
                 send(&clicked, Choice::Show);
             }
         }));
-        Ok(Self(tray, RefCell::default()))
+        Ok(Self(
+            tray,
+            RefCell::default(),
+            RefCell::new("Aulora".into()),
+        ))
     }
 
     /// Whether Windows has the icon, also when it is in the hidden part.
@@ -84,7 +88,7 @@ impl Tray {
             };
             IsHungAppWindow(taskbar).as_bool()
         };
-        (!hung).then(|| self.0.set_tooltip(Some("Aulora")).is_ok())
+        (!hung).then(|| self.0.set_tooltip(Some(&*self.2.borrow())).is_ok())
     }
 
     /// Looks again. Returns whether the icon is there if that has changed.
@@ -100,7 +104,16 @@ impl Tray {
         self.1.borrow_mut().check(there)
     }
 
-    pub fn update(&self, call: CallState) {
+    pub fn update(&self, call: CallState, badge: Badge) {
+        let words = words(call, badge);
+        if *self.2.borrow() != words {
+            // Windows reads the tooltip out as the icon's name.
+            let _ = self.0.set_tooltip(Some(&words));
+            if let Ok(icon) = Icon::from_rgba(marked(32, badge), 32, 32) {
+                let _ = self.0.set_icon(Some(icon));
+            }
+            self.2.replace(words);
+        }
         if let Ok(menu) = menu(call) {
             self.0.set_menu(Some(Box::new(menu)));
         }
