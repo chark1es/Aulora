@@ -96,11 +96,15 @@ the library that draws them. Other clients ask the server for both.
 - **Two processes at most**, and one on a machine with less than 2 GB. Each has 256 MiB and twice the size of
   its file. It stays for a minute after the last page, so that the next one doesn't load the file again.
 - **Nothing is stored.** The latest pictures stay in memory, 32 MiB for five minutes, by version and width.
-  So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
+  All of them go, and the open processes with them, as soon as anybody's access changes on any server or a file
+  is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
   a map of 100,000 lines half a second.
 - **Access** is checked for each request, also if the picture is still in memory, and once more after drawing.
   The address ends after five minutes and with the session, as for downloads.
 - Text comes as WebP without any loss, and scans and photographs as JPEG.
+
+`PDF_PREVIEWS=false` turns it off. `aulora doctor` draws an empty page and says whether that works, and what
+keeps the process in.
 
 **Not here:** fonts that a file names and doesn't bring, forms to fill in, links, and files with a password.
 Word, Excel and PowerPoint: the engines say what is in a file, and not where it goes on a page.

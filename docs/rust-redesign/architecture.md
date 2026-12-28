@@ -69,6 +69,33 @@ memory-unsafe parser there. The server appends an incremental update with safe
 Rust of its own, and PDFium judges the result from a locked-down container, as
 LibreOffice judges the Office edits.
 
+**Reviewer decision · 28 December 2026.** The server may draw pages of a PDF with
+PDFium, for the web, iOS and Android, which then need no renderer of their own.
+The desktop keeps drawing by itself. These conditions hold:
+
+1. PDFium never runs in the server's own process. Each open file has a process
+   that gives up files, network, programs and unlisted system calls before it
+   gets the file. Where the system can't hold it, nothing is drawn, and
+   `aulora doctor` says which of the two it is and why.
+2. `PDF_PREVIEWS=false` turns it off. The web then offers the history and saving
+   to disk.
+3. PDFium still writes no PDF in the server.
+4. The version is pinned by checksum. Whoever publishes a release looks at
+   PDFium's and Chrome's security notices first, and at any other time once they
+   hear of a flaw that is being used. A fix for such a flaw reaches servers in a
+   release of its own within three days, and until then the notice to operators
+   says to turn pages off. Any other fix comes with the next release. CI warns
+   once the pinned version is older than 60 days.
+5. Pages are kept in memory only, and are gone as soon as anybody's access ends
+   or a file is deleted.
+
+Measured in CI in the server's base image with 2 processors and 4 GB: a page of a
+report takes 36 ms and 18 MiB with a new process, a scan 75 ms and 40 MiB, one of
+60 scans in 68 MB 157 ms and 104 MiB, and a map of 100,000 lines 566 ms and
+47 MiB. Two processes at once draw 30, 13, 8 and 2 of them in a second, and more
+processes draw no more. The image grows by about 4.3 MB compressed. See
+[the trial](../../rust/pdf-pages/README.md#as-a-small-server).
+
 ### Drive and Microsoft pause, 24 December 2026
 
 **Owner decision · 24 December 2026.** Drive and Microsoft integration is paused,

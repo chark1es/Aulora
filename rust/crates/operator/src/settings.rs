@@ -694,6 +694,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         OBJECTS,
+        "PDF_PREVIEWS",
+        "true",
+        SERVER,
+        "`false` draws no pages of a PDF for the web and phones. They then offer to save the file.",
+    ),
+    set(
+        OBJECTS,
         "PDFIUM_LIBRARY",
         "the one in the image",
         SERVER,

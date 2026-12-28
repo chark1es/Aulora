@@ -15,6 +15,7 @@ use super::{
 use crate::{
     Caller, Error, Result, State,
     attachments::{link, serve},
+    hub::Wake,
 };
 use aulora_api::{
     Code, Id,
@@ -36,10 +37,16 @@ use std::{
     collections::VecDeque,
     path::PathBuf,
     process::ExitCode,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::Duration,
 };
-use tokio::sync::{Mutex as Turn, OwnedMutexGuard};
+use tokio::sync::{
+    Mutex as Turn, OwnedMutexGuard,
+    broadcast::{Receiver, error::RecvError},
+};
 
 /// The argument that makes this program the process that draws.
 pub const PAGE_WORKER: &str = "page-worker";
@@ -109,6 +116,11 @@ pub(super) struct Desk {
     program: PathBuf,
     library: PathBuf,
     slots: Vec<Arc<Turn<Slot>>>,
+    /// The operator doesn't want any pages drawn.
+    off: bool,
+    /// Counts every time that somebody's access may have ended. What was drawn before is
+    /// neither kept nor given out again.
+    ends: AtomicU64,
     /// What each slot had open last, and when, with the oldest first. Only to choose one.
     order: Mutex<Vec<(usize, Option<Version>)>>,
     kept: Mutex<VecDeque<Kept>>,
@@ -122,14 +134,53 @@ impl Desk {
             let program = path("DOCUMENT_WORKER").or_else(|| std::env::current_exe().ok());
             // Two on any machine with 2 GB, and one on a smaller one.
             let slots = if engines::half() >= 1000 { 2 } else { 1 };
-            Arc::new(Self {
+            let desk = Arc::new(Self {
+                off: env.get("PDF_PREVIEWS") == Some("false"),
+                ends: AtomicU64::new(0),
                 program: program.unwrap_or_else(|| "aulora".into()),
                 library: path("PDFIUM_LIBRARY").unwrap_or_else(|| LIBRARY.into()),
                 slots: (0..slots).map(|_| Arc::default()).collect(),
                 order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
                 kept: Mutex::default(),
-            })
+            });
+            desk.listen(state.hub().subscribe());
+            desk
         })
+    }
+
+    /// Lets go of everything as soon as anybody's access changes, on whichever server that
+    /// happened, or a file is deleted. That is rare, and a page is drawn again quickly.
+    fn listen(self: &Arc<Self>, mut news: Receiver<Arc<Wake>>) {
+        let desk = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                match news.recv().await {
+                    Ok(wake) if !matches!(*wake, Wake::Access(_) | Wake::Resync) => continue,
+                    Err(RecvError::Closed) => return,
+                    // Also if something was missed.
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                }
+                let Some(desk) = desk.upgrade() else { return };
+                desk.forget();
+            }
+        });
+    }
+
+    fn forget(&self) {
+        {
+            let mut kept = hold(&self.kept);
+            self.ends.fetch_add(1, Relaxed);
+            kept.clear();
+        }
+        for slot in &self.slots {
+            // One that draws right now sees the new number when it is done.
+            if let Ok(mut slot) = slot.clone().try_lock_owned()
+                && let Some(open) = slot.open.take()
+            {
+                // This waits for the process to end.
+                tokio::task::spawn_blocking(move || drop(open));
+            }
+        }
     }
 
     /// The process that has this version open, or else the one that was used longest ago.
@@ -177,8 +228,12 @@ impl Desk {
         found.map(|one| one.picture.clone())
     }
 
-    fn keep(&self, of: (Version, u32, u32), now: i64, picture: Picture) {
+    /// `ends` is the number from before access was checked.
+    fn keep(&self, of: (Version, u32, u32), ends: u64, now: i64, picture: Picture) {
         let mut kept = hold(&self.kept);
+        if self.ends.load(Relaxed) != ends {
+            return;
+        }
         kept.push_back(Kept {
             of,
             until: now + KEPT_MS,
@@ -217,6 +272,10 @@ fn rest<P: Send + 'static>(slot: &Arc<Turn<Slot<P>>>, used: u64, idle: Duration)
 /// Draws an empty page and says how that went, for `aulora doctor`.
 pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
     let desk = Desk::of(state);
+    if desk.off {
+        let why = "PDF_PREVIEWS is false, so the web and phones show no pages of a PDF";
+        return (WorkerHealth::Ok, why.into());
+    }
     if !desk.library.is_file() {
         let why = "PDFium isn't there, so the web and phones can't show pages of a PDF. Check \
                    PDFIUM_LIBRARY if it is set";
@@ -285,6 +344,16 @@ async fn check(state: &State, actor: &Actor, (file, revision): &Version) -> Resu
     }
 }
 
+/// The same after the work, which can take a while. If access has ended in the meantime,
+/// nothing of the file stays behind.
+async fn again(state: &State, actor: &Actor, of: &Version) -> Result<()> {
+    let still = check(state, actor, of).await;
+    if still.is_err() {
+        Desk::of(state).forget();
+    }
+    still
+}
+
 /// Does something with an open version, on a thread where that may take its time. The
 /// caller has checked access.
 async fn with<T: Send + 'static>(
@@ -294,9 +363,10 @@ async fn with<T: Send + 'static>(
     work: impl FnOnce(&mut Open) -> Result<T, Fault> + Send + 'static,
 ) -> Result<T> {
     let desk = Desk::of(state);
-    if !desk.library.is_file() {
+    if desk.off || !desk.library.is_file() {
         return Err(missing());
     }
+    let (own, ends) = (desk.clone(), desk.ends.load(Relaxed));
     let mut slot = desk.slot(of).await?;
     if slot.open.as_ref().is_none_or(|(open, _)| open != of) {
         // First, so that two files are never in memory for one slot.
@@ -325,8 +395,10 @@ async fn with<T: Send + 'static>(
             return Err(Fault::Ended);
         };
         let done = work(open);
-        if done.as_ref().is_err_and(|e| !matches!(e, Fault::No(_))) {
-            // Its process is gone. The next request gets a new one.
+        let gone = done.as_ref().is_err_and(|e| !matches!(e, Fault::No(_)));
+        // Its process is gone, or somebody may not read the file any more. The next request
+        // gets a new one.
+        if gone || own.ends.load(Relaxed) != ends {
             slot.open = None;
         }
         done
@@ -415,8 +487,7 @@ impl Act for api::GetPages {
         let (actor, of) = (actor(caller, 0), (self.file, self.revision));
         check(state, &actor, &of).await?;
         let sizes = with(state, &actor, &of, |open| Ok(open.sizes().to_vec())).await?;
-        // Reading the file can take a while, and access can end in the meantime.
-        check(state, &actor, &of).await?;
+        again(state, &actor, &of).await?;
         let what = format!("pages:{}:{}", of.0, of.1);
         let token = link::issue(state, caller, what, state.now())?;
         let sizes = sizes.iter().map(|size| (size.width, size.height));
@@ -432,7 +503,7 @@ impl Act for api::GetPageText {
         let (actor, of, page) = (actor(caller, 0), (self.file, self.revision), self.page);
         check(state, &actor, &of).await?;
         let found = with(state, &actor, &of, move |open| open.text(page)).await?;
-        check(state, &actor, &of).await?;
+        again(state, &actor, &of).await?;
         // A tenth of a point is far less than anybody sees, and half as long to send.
         let short = |place: &[f32; 4]| place.map(|side| (side * 10.0).round() / 10.0);
         Ok(PageText {
@@ -464,8 +535,9 @@ pub(super) async fn picture(
     // The log proves the session, for every picture anew.
     let session = ticket.session().as_str().as_bytes().to_vec();
     let actor = Actor::new(ticket.user.as_str(), session, 0);
-    check(&state, &actor, &of).await?;
     let desk = Desk::of(&state).clone();
+    let ends = desk.ends.load(Relaxed);
+    check(&state, &actor, &of).await?;
     let key = (of.clone(), page, width);
     let picture = match desk.known(&key, state.now()) {
         Some(picture) => picture,
@@ -476,9 +548,8 @@ pub(super) async fn picture(
                 encode(&pixels).map_err(|e| Fault::Io(std::io::Error::other(e)))
             });
             let picture = drawn.await?;
-            desk.keep(key, state.now(), picture.clone());
-            // Drawing can take a while, and access can end in the meantime.
-            check(&state, &actor, &of).await?;
+            again(&state, &actor, &of).await?;
+            desk.keep(key, ends, state.now(), picture.clone());
             picture
         }
     };
@@ -556,6 +627,8 @@ mod tests {
 
     fn desk(slots: usize) -> Desk {
         Desk {
+            off: false,
+            ends: AtomicU64::new(0),
             program: PathBuf::new(),
             library: PathBuf::new(),
             slots: (0..slots).map(|_| Arc::default()).collect(),
@@ -624,12 +697,41 @@ mod tests {
             bytes: vec![0; size].into(),
             mime: "image/webp",
         };
-        desk.keep(key(0), 0, picture(KEPT / 2));
-        desk.keep(key(1), 0, picture(KEPT / 2));
+        desk.keep(key(0), 0, 0, picture(KEPT / 2));
+        desk.keep(key(1), 0, 0, picture(KEPT / 2));
         assert!(desk.known(&key(0), 1).is_some() && desk.known(&key(2), 1).is_none());
-        desk.keep(key(2), 0, picture(1));
+        desk.keep(key(2), 0, 0, picture(1));
         assert!(desk.known(&key(0), 1).is_none() && desk.known(&key(1), 1).is_some());
         assert!(desk.known(&key(1), KEPT_MS).is_none());
         assert!(hold(&desk.kept).is_empty());
+    }
+
+    #[tokio::test]
+    async fn everything_goes_as_soon_as_somebody_s_access_ends() {
+        let desk = Arc::new(desk(1));
+        let key = |page| (version_of("a"), page, 640);
+        let picture = || Picture {
+            bytes: vec![0; 10].into(),
+            mime: "image/webp",
+        };
+        let (news, listener) = tokio::sync::broadcast::channel(8);
+        desk.listen(listener);
+        desk.keep(key(0), 0, 0, picture());
+        // News of something else changes nothing.
+        news.send(Arc::new(Wake::Stream("chat:a".into()))).unwrap();
+        news.send(Arc::new(Wake::Access(None))).unwrap();
+        let gone = async {
+            while desk.known(&key(0), 1).is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let gone = tokio::time::timeout(Duration::from_secs(20), gone);
+        gone.await.expect("it is still there");
+        assert_eq!(desk.ends.load(Relaxed), 1);
+        // Drawn before that and done after it.
+        desk.keep(key(1), 0, 0, picture());
+        assert!(desk.known(&key(1), 1).is_none());
+        desk.keep(key(1), 1, 0, picture());
+        assert!(desk.known(&key(1), 1).is_some());
     }
 }

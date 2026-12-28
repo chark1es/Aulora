@@ -108,7 +108,6 @@ fn verify_assets(root: &Path, inventory: &Value) -> usize {
 /// requirements, so that no record can disappear unnoticed.
 const REVIEWED: &[&str] = &[
     "DM Sans",
-    "PDFium",
     "ring native crypto",
     "PostgreSQL",
     "libfaketime",
@@ -132,7 +131,7 @@ const REVIEWED: &[&str] = &[
     "SQLite",
     "AndroidX RecyclerView",
 ];
-const PLANNED: &[&str] = &["LibreOffice", "LiveKit"];
+const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
 
 fn verify_components(inventory: &Value) -> usize {

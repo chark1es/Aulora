@@ -8,6 +8,7 @@ on:
       - "rust/backend/**"
       - "rust/crates/operator/**"
       - "rust/deploy/**"
+      - "rust/pdf-pages/pdfium.sha256"
       - ".github/workflows/rust-deploy.yml"
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - "rust/backend/src/installation.rs"
       - "rust/backend/src/main.rs"
       - "rust/backend/src/roles.rs"
+      - "rust/pdf-pages/pdfium.sha256"
       - ".github/workflows/rust-deploy.yml"
   workflow_dispatch:
 
@@ -148,6 +150,7 @@ jobs:
           echo "AULORACTL=$RUNNER_TEMP/share/auloractl" >> "$GITHUB_ENV"
       - name: Build the images
         run: |
+          rust/pdf-pages/check.sh
           build() {
             for target in server tools proxy; do
               docker build -q -f rust/deploy/Dockerfile --target "$target" \

@@ -219,3 +219,17 @@ async fn a_server_without_pdfium_says_so() {
     assert!(said.contains("PDFIUM_LIBRARY"));
     world.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_can_turn_it_off() {
+    let Some(world) = drawing(&[("PDF_PREVIEWS", "false")]).await else {
+        return;
+    };
+    let head = world.pdf(1, &simple("")).await;
+    let refused = world.pages("mira", 1, head).await.unwrap_err();
+    assert_eq!(refused.code, Code::Unavailable);
+    let (level, said) = examine_pages(&world.server.state).await;
+    assert_eq!(level, WorkerHealth::Ok);
+    assert!(said.contains("PDF_PREVIEWS"));
+    world.server.close().await;
+}

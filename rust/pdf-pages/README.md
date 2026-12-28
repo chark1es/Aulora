@@ -73,6 +73,11 @@ unpacks nothing with another checksum.
 the case that PDFium has a flaw or is one. Keep a copy of the pinned archives with our releases, so that nobody
 can take them away. Build it ourselves if the project stops, its statements are missing, or we need a setting.
 
+**Updates.** [`check.sh`](check.sh) warns once the pinned version is older than 60 days, and fails if the server's
+image has another one. The workflow that builds the server's images runs it, and so has every release workflow to.
+Who looks at security fixes, and how fast one has to reach servers, is in the
+[architecture](../../docs/rust-redesign/architecture.md#m0d-pdf-saves-23-december-2026).
+
 The app doesn't use the crate `pdfium-render`, which the architecture names: 18 functions are less than it brings
 along, and the process has to decide what is loaded before it closes itself.
 
