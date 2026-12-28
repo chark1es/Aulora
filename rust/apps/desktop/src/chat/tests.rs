@@ -554,9 +554,13 @@ fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
         fixtures::person("thea", "Thea Holm", None),
     ]);
     stage.answer("people.by_id", &both, cx);
+    // Theo's name was there first. It stays chosen when a better one comes above it, or
+    // Enter would take somebody else from one moment to the next.
     let page = stage.page(cx);
-    assert!(page.contains("Thea Holm, person, 1 of 2"), "{page}");
+    assert!(page.contains("Theo Park, person, 2 of 2"), "{page}");
     // The arrow keys and Enter belong to the list for as long as it is there.
+    stage.press("up", cx);
+    assert!(stage.page(cx).contains("Thea Holm, person, 1 of 2"));
     stage.press("down", cx);
     assert!(stage.page(cx).contains("Theo Park, person, 2 of 2"));
     stage.press("enter", cx);
