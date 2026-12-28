@@ -53,25 +53,44 @@ impl Suppressor for RnNoise {
 mod tests {
     use super::*;
 
-    #[test]
-    fn steady_noise_loses_most_of_its_energy() {
+    /// The change in energy over the third second, in dB.
+    fn change(mut sound: impl FnMut(usize) -> f32) -> f32 {
         let mut suppressor = RnNoise::default();
-        let mut seed = 1_u32;
+        let energy = |frame: &[f32]| frame.iter().map(|s| s * s).sum::<f32>();
         let (mut before, mut after) = (0.0, 0.0);
         for index in 0..300 {
-            let mut frame = [0.0; FRAME];
-            for sample in &mut frame {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                *sample = (seed >> 16) as f32 / 65_536.0 * 0.1 - 0.05;
-            }
-            let energy = |frame: &[f32]| frame.iter().map(|s| s * s).sum::<f32>();
-            let noisy = energy(&frame);
+            let mut frame: [f32; FRAME] = std::array::from_fn(|at| sound(index * FRAME + at));
+            let loud = energy(&frame);
             suppressor.process(&mut frame);
             if index >= 200 {
-                before += noisy;
+                before += loud;
                 after += energy(&frame);
             }
         }
-        assert!(after < before / 10.0, "{before} -> {after}");
+        10.0 * (after.max(1e-12) / before).log10()
+    }
+
+    // White noise would be the wrong test: this network takes only about 5 dB
+    // off it. A fan or an engine is loudest at the bottom, like this.
+    #[test]
+    fn the_hum_of_a_fan_goes_away() {
+        let (mut seed, mut low) = (1_u32, 0.0);
+        let change = change(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            low += 0.01 * ((seed >> 16) as f32 / 65_536.0 - 0.5 - low);
+            low
+        });
+        assert!(change < -20.0, "{change} dB");
+    }
+
+    #[test]
+    fn a_voice_stays() {
+        let change = change(|at| {
+            let time = at as f32 / 48_000.0;
+            let tone = |hz: f32| (std::f32::consts::TAU * (hz * time).fract()).sin();
+            let voice: f32 = (1..25).map(|k| tone(140.0 * k as f32) / k as f32).sum();
+            0.15 * voice * (0.5 + 0.5 * tone(4.0))
+        });
+        assert!(change > -3.0, "{change} dB");
     }
 }

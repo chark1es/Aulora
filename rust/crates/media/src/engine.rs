@@ -38,8 +38,8 @@ use crate::{
 /// How often levels, deadlines and retries are looked at.
 const TICK: Duration = Duration::from_millis(100);
 
-/// How long one attempt to connect may take, whatever the SDK waits for inside.
-/// The session then tries again with a new grant.
+/// How long the server may take to seat us or to give a new grant, and how long
+/// one attempt to connect may take, whatever the SDK waits for inside.
 const ATTEMPT: Duration = Duration::from_secs(20);
 
 /// The system behind the engine.
@@ -751,9 +751,25 @@ impl Driver {
                     epoch,
                     target,
                     takeover,
-                } => self.spawn(control.join(target, takeover), move |answer| {
-                    Done::Claimed(epoch, answer)
-                }),
+                } => {
+                    let control = Arc::clone(control);
+                    let mut answer = control.join(target, takeover);
+                    let answer = async move {
+                        match tokio::time::timeout(ATTEMPT, &mut answer).await {
+                            Ok(answer) => answer,
+                            Err(_) => {
+                                // A seat that still arrives is for nobody.
+                                tokio::spawn(async move {
+                                    if let Ok(late) = answer.await {
+                                        control.leave(late.call.id, late.generation).await;
+                                    }
+                                });
+                                Err(Refusal::Unreachable)
+                            }
+                        }
+                    };
+                    self.spawn(Box::pin(answer), move |answer| Done::Claimed(epoch, answer));
+                }
                 Effect::FetchGrant { epoch, call, seat } => {
                     let answer = control.grant(call, seat);
                     let answer = async move {

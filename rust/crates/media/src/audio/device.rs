@@ -169,14 +169,14 @@ mod tests {
         assert_eq!(samples.slots(), 4, "a full buffer drops instead of growing");
 
         let (mut feed, mut source) = output_buffer(8);
-        for sample in [0.2, 0.4, 0.6, 0.8] {
+        for sample in [0.25, 0.5, 0.5, 1.0] {
             feed.push(sample).unwrap();
         }
         let mut surround = [9.0; 4];
         source.fill(&mut surround, 4);
-        assert_eq!(surround, [0.2, 0.4, 0.0, 0.0]);
+        assert_eq!(surround, [0.25, 0.5, 0.0, 0.0]);
         let mut mono = [9.0; 2];
         source.fill(&mut mono, 1);
-        assert_eq!(mono, [0.7, 0.0], "an empty buffer plays silence");
+        assert_eq!(mono, [0.75, 0.0], "an empty buffer plays silence");
     }
 }
