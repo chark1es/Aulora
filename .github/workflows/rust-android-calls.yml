@@ -2,8 +2,8 @@ name: Rust Android app with calls
 
 # `phone` compiles, links and packages the app with LiveKit for real phones, looks whether
 # libwebrtc's two halves find each other, and says how large it is. `call` has an emulator call
-# someone, with the real server and LiveKit. No package is kept: only a libwebrtc without H.264
-# may be handed out.
+# someone, with the real server and LiveKit. `shared` tests what all apps do. No package is
+# kept: only a libwebrtc without H.264 may be handed out.
 #
 # rust-android.yml checks the app without LiveKit. So this is only for what calls are made of.
 on:
@@ -22,6 +22,7 @@ on:
       - "rust/apps/mobile-android/src/call.rs"
       - "rust/crates/calls/**"
       - "rust/crates/media/**"
+      - "rust/crates/screens/src/calling.rs"
       - ".github/workflows/rust-android-calls.yml"
   pull_request:
     paths:
@@ -37,6 +38,7 @@ on:
       - "rust/apps/mobile-android/src/call.rs"
       - "rust/crates/calls/**"
       - "rust/crates/media/**"
+      - "rust/crates/screens/src/calling.rs"
       - ".github/workflows/rust-android-calls.yml"
   workflow_dispatch:
 
@@ -48,6 +50,26 @@ permissions:
   contents: read
 
 jobs:
+  shared:
+    # What both phones and the desktop do about a call, with an engine that reaches nothing.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-calls-shared-v1
+      - run: cargo test --locked --no-fail-fast -p aulora-calls -p aulora-screens
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p aulora-calls -p aulora-screens --all-targets -- -D warnings
+
   phone:
     runs-on: ubuntu-24.04
     timeout-minutes: 75

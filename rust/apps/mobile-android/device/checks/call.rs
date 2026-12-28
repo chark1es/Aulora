@@ -121,10 +121,16 @@ fn leaves(phone: &Phone) -> Outcome {
     mira("leave").map(drop)
 }
 
+/// A new phone, and nobody in a call. A check that failed can have left one, and the server
+/// would keep that seat for over a minute. Mira ends it first, because this can ring.
+fn begins(phone: &Phone) -> Outcome {
+    mira("end")?;
+    signed_in(phone)
+}
+
 /// Theo calls from the phone, and Mira comes.
 pub fn calls(phone: &Phone) -> Outcome {
-    mira("leave")?;
-    signed_in(phone)?;
+    begins(phone)?;
     ensure!(!plays(phone)?, "something plays before there is a call");
     let row = phone.find_start(HER)?;
     phone.press(row.label())?;
@@ -173,12 +179,11 @@ pub fn calls(phone: &Phone) -> Outcome {
 
 /// Mira calls, and Theo answers on the card that lies over the lists.
 pub fn answers(phone: &Phone) -> Outcome {
-    mira("leave")?;
-    signed_in(phone)?;
+    begins(phone)?;
     let came = mira("enter")?;
     ensure!(
         came["created"] == true,
-        "an earlier call is still there, so nothing rings"
+        "a call is there that Mira couldn’t end, so nothing rings"
     );
     phone.find("Decline")?;
     phone.picture("call-rings")?;

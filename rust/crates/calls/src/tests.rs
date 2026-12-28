@@ -294,6 +294,30 @@ fn a_call_goes_through_the_account_from_joining_to_leaving() {
     });
 }
 
+/// The engine reads what someone wants in a thread of its own. An app that looks before that
+/// must not find a call that is over.
+#[test]
+fn whoever_asks_for_a_call_is_on_the_way_at_once() {
+    let mut stage = Stage::new();
+    let (first, joins) = (stage.number(0), JoinTarget::Call("c1".into()));
+    // The engine is slow only sometimes.
+    for _ in 0..20 {
+        let sent = stage.calls.switch(first, joins.clone(), &stage.accounts);
+        assert_eq!(sent, Ok(()));
+        let (number, view) = stage.calls.view().unwrap();
+        assert_eq!((number, view.phase), (first, Phase::Joining));
+        assert_eq!(stage.join(1), Err(Unsent::Busy(first)));
+        // Whoever changes their mind isn't on the way any more.
+        let leaves = stage.calls.send(first, Command::Leave, &stage.accounts);
+        assert_eq!(leaves, Ok(()));
+        stage.until("the end", |this| {
+            let view = this.calls.view();
+            view.is_none_or(|(_, view)| view.phase == Phase::Idle)
+                .then_some(())
+        });
+    }
+}
+
 #[test]
 fn a_call_on_one_server_is_left_before_one_on_another() {
     let mut stage = Stage::new();

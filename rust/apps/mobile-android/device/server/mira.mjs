@@ -143,10 +143,11 @@ async function speaker() {
 }
 
 let seat = null;
+const start = () => run("calls.start", { channel, kind: "voice", client: "mira-in-a-browser" });
 const does = {
   /** Starts the call of the conversation with Theo, or comes into the one that there is. */
   async enter() {
-    const entry = await run("calls.start", { channel, kind: "voice", client: "mira-in-a-browser" });
+    const entry = await start();
     if (entry.type !== "joined") throw new Error(`she can't come in: ${entry.type}`);
     seat = { call: entry.call.id, generation: entry.generation };
     const granted = await ask("calls.grant", seat);
@@ -175,6 +176,15 @@ const does = {
     });
     await run("calls.leave", old);
     return {};
+  },
+  /** Ends the conversation's call for everyone. Nothing says whether there is one, so she
+   * goes in, or starts it, which rings on the phone for a moment. */
+  async end() {
+    await does.leave();
+    const entry = await start();
+    if (entry.type !== "joined") throw new Error(`she can't come in: ${entry.type}`);
+    await run("calls.end", { call: entry.call.id });
+    return { left: !entry.created };
   },
 };
 

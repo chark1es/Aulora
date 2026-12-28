@@ -2,15 +2,25 @@
 
 use super::*;
 use crate::calling::{Act, Call, Person};
+use aulora_calls::{MakeHosts, fixtures};
 use aulora_media::settings::BackgroundEffect;
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 /// Mira's phone, on a server that has calls or doesn't, with these in the channel's call.
 fn phone(available: bool, people: &[&str]) -> Phone {
+    phone_with(None, available, people)
+}
+
+/// The same with an engine.
+fn phone_with(hosts: Option<MakeHosts>, available: bool, people: &[&str]) -> Phone {
     let mut phone = Phone::new();
     let mut general = channel("general", "voice", 0);
     general["permissions"] = json!(Permissions::ALL.bits().to_string());
     phone.hear(snapshot("workspace", workspace(&[], &[general])));
-    phone.client.with_calls(id("phone-1"), None, || {});
+    phone.client.with_calls(id("this-app"), hosts, || {});
     phone.call(Client::calls_work);
     let people = people.iter().map(|user| {
         json!({"user": user, "generation": 1, "identity": format!("seat-{user}"), "guest": null,
@@ -78,6 +88,58 @@ fn whoever_can_not_call_is_told_why() {
         // Nobody is asked for the microphone for nothing.
         assert!(!phone.client.hints().contains(&Hint::Microphone));
     }
+}
+
+/// Goes on until `find` has something. The engine has threads of its own.
+fn until<T>(phone: &mut Phone, what: &str, find: impl Fn(&mut Phone) -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        phone.call(Client::calls_work);
+        if let Some(found) = find(phone) {
+            return found;
+        }
+        sleep(Duration::from_millis(5));
+    }
+    panic!("{what} never came: {:?}", phone.client.call());
+}
+
+/// The engine reads that someone joins in a thread of its own, and the app looks before that.
+/// It must not close the screen of the call, nor forget that they want to be heard.
+#[test]
+fn whoever_joins_stays_on_the_screen_of_the_call_and_is_heard() {
+    let hosts = fixtures::hosts(fixtures::Room::default());
+    let mut phone = phone_with(Some(hosts), true, &[]);
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    phone.act(&Action::Call(phone.account, Act::Join(id("general"))));
+
+    let call = phone.client.call().expect("a call");
+    assert_eq!(call.state, Some("Joining…"));
+    assert!(call.wants_microphone);
+    assert!(view(&mut phone.client).shape.call);
+    assert!(phone.client.hints().contains(&Hint::Microphone));
+    // Everything that happens meanwhile looks at the call again.
+    phone.call(Client::calls_work);
+    assert!(view(&mut phone.client).shape.call);
+    phone.call(|client, now| client.microphone(true, now));
+
+    let start = until(&mut phone, "the wish to join", |phone| {
+        let mut starts = phone.left("calls.start");
+        (!starts.is_empty()).then(|| starts.remove(0))
+    });
+    let mut entered = fixtures::call(2, &[("mira", 4)]);
+    entered["channel"] = json!("general");
+    phone.done(
+        &start,
+        json!({"type": "joined", "call": entered, "generation": 4, "created": true}),
+    );
+    let call = until(&mut phone, "the own seat", |phone| {
+        phone.client.call().filter(|call| !call.people.is_empty())
+    });
+    assert!(!call.is_muted, "they were allowed to speak");
+    assert!(view(&mut phone.client).shape.call);
+
+    phone.act(&Action::Call(phone.account, Act::Leave));
+    assert!(!view(&mut phone.client).shape.call);
 }
 
 fn call() -> Call {
