@@ -8,6 +8,8 @@ use std::{
 };
 use toml::Value;
 
+mod test_only;
+
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key)
         .and_then(Value::as_str)
@@ -26,34 +28,46 @@ fn packages<'a>(file: &'a Value, table: &str) -> BTreeMap<(&'a str, &'a str, &'a
     result
 }
 fn main() {
-    // Only the license-drift command is accepted and paths are fixed.
+    // Only these two commands are accepted and paths are fixed.
     // nosemgrep: rust.lang.security.args.args
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert!(
-        args.is_empty() || args == ["license-drift"],
-        "usage: cargo xtask license-drift"
-    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    match args.first().map_or("license-drift", String::as_str) {
+        "license-drift" if args.len() < 2 => license_drift(root),
+        "test-only" if args.len() < 2 => {
+            let metadata = metadata(root, &[]);
+            let mut packages = metadata["packages"].as_array().unwrap().iter();
+            let gpui = packages.find(|package| package["name"] == "gpui").unwrap();
+            let manifest = Path::new(gpui["manifest_path"].as_str().unwrap());
+            println!("{}", test_only::check(root, manifest.parent().unwrap()));
+        }
+        _ => panic!("usage: cargo xtask license-drift | test-only"),
+    }
+}
+
+fn metadata(root: &Path, features: &[&str]) -> serde_json::Value {
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(["metadata", "--locked", "--format-version=1"])
+        .args(features)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn license_drift(root: &Path) {
     let read = |file: &str| {
         toml::from_str::<Value>(&fs::read_to_string(root.join(file)).unwrap())
             .unwrap_or_else(|e| panic!("{file}: {e}"))
     };
     let inventory = read("licenses/inventory.toml");
     let lock = read("Cargo.lock");
-    let metadata = |features: &[&str]| -> serde_json::Value {
-        let output = Command::new("cargo")
-            .current_dir(root)
-            .args(["metadata", "--locked", "--format-version=1"])
-            .args(features)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    };
+    let metadata = |features: &[&str]| metadata(root, features);
     let (usual, with_calls) = split(&lock, &metadata(&[]));
     let package_count = verify_packages(&inventory, &usual, &metadata(&[]), true);
     // Only the feature `calls` of the desktop brings these. The engine has reviewed them.
@@ -142,13 +156,20 @@ const REVIEWED: &[&str] = &[
     "winapi GNU import libraries",
     "SQLite",
     "AndroidX RecyclerView",
+    "Droid Sans Fallback",
+    "PDFium",
+    "Liberation Sans Regular",
+    "LibreOffice for tests",
+    "LiveKit server",
     "Firebase Cloud Messaging",
     "Google Play services",
     "Gradle and the Android Gradle Plugin",
     "Unicode emoji data",
     "gemoji",
+    "Blobatar",
 ];
-const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
+/// Parts that we want and nobody has reviewed yet. None may be in anything we distribute.
+const PLANNED: &[&str] = &[];
 const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
 
 fn verify_components(inventory: &Value) -> usize {
@@ -283,20 +304,27 @@ mod tests {
         }
     }
     #[test]
-    #[should_panic(expected = "LiveKit")]
-    fn cannot_promote_planned_component() {
+    #[should_panic(expected = "Some(true)")]
+    fn a_planned_component_is_in_nothing() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        let live = inventory["component"]
-            .as_array_mut()
+        let first = &mut inventory["component"][0];
+        first["review"] = "planned".into();
+        first
+            .as_table_mut()
             .unwrap()
-            .iter_mut()
-            .find(|r| text(r, "name") == "LiveKit")
-            .unwrap();
-        live["review"] = "reviewed".into();
-        live["included"] = true.into();
-        live.as_table_mut()
+            .insert("included".into(), true.into());
+        verify_components(&inventory);
+    }
+    #[test]
+    #[should_panic(expected = "reviewed")]
+    fn a_reviewed_component_does_not_go_back_unnoticed() {
+        let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
+        let first = &mut inventory["component"][0];
+        first["review"] = "planned".into();
+        first
+            .as_table_mut()
             .unwrap()
-            .insert("license".into(), "MIT".into());
+            .insert("included".into(), false.into());
         verify_components(&inventory);
     }
     fn verify(entries: &str) {

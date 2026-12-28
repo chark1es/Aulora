@@ -161,14 +161,17 @@ impl Bucket {
 /// The start of an object, up to the last byte that was asked for.
 fn ranged(request: &Request, bytes: &[u8]) -> (u16, Vec<u8>) {
     let range = request.headers.iter().find(|(name, _)| *name == "range");
-    let last = range.and_then(|(_, value)| value.strip_prefix("bytes=0-")?.parse::<usize>().ok());
-    match last {
+    let range = range.and_then(|(_, value)| {
+        let (from, last) = value.strip_prefix("bytes=")?.split_once('-')?;
+        Some((from.parse::<usize>().ok()?, last.parse::<usize>().ok()?))
+    });
+    match range {
         None => (200, bytes.to_vec()),
-        Some(_) if bytes.is_empty() => (416, Vec::new()),
-        Some(last) => (
-            206,
-            bytes[..bytes.len().min(last.saturating_add(1))].to_vec(),
-        ),
+        Some((from, _)) if from >= bytes.len() => (416, Vec::new()),
+        Some((from, last)) => {
+            let end = bytes.len().min(last.saturating_add(1));
+            (206, bytes[from..end].to_vec())
+        }
     }
 }
 

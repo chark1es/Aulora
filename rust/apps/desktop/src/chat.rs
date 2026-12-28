@@ -3,7 +3,6 @@
 mod emoji;
 mod find;
 mod lane;
-mod naming;
 #[cfg(test)]
 pub(crate) mod tests;
 mod viewer;
@@ -16,13 +15,16 @@ use crate::{
 };
 use aulora_api::{Id, access::ChannelKind, chat::Message};
 use aulora_conversation::{Conversation, Now, Out, Place, Say, Thread};
+use aulora_desktop_people::Model as Known;
+use aulora_feature::HostAccount as _;
+use aulora_people::{Offer, Say as Told, offers};
 use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
 };
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
+    KeyDownEvent, PromptButton, PromptLevel, SharedString, Subscription, Window, div, prelude::*,
 };
 use lane::{Lane, OpenPicture, OpenThread};
 use viewer::{Closed, Viewer};
@@ -51,6 +53,11 @@ pub struct ChatView {
     viewing: Option<Viewing>,
     /// The next frame gives the keyboard to the side, or to the picture.
     enters: bool,
+    /// What someone can do with the conversation is shown under its name.
+    options: bool,
+    /// Why one of them didn't work, and whoever says so.
+    refused: Option<SharedString>,
+    asked: Option<(Entity<Known>, Subscription)>,
     /// The message that this tab goes to, which can be in a thread.
     wanted: Option<Id>,
     _follows: [Subscription; 5],
@@ -94,6 +101,9 @@ impl ChatView {
             side: None,
             viewing: None,
             enters: false,
+            options: false,
+            refused: None,
+            asked: None,
             wanted: None,
             _follows: follows,
         }
@@ -136,6 +146,18 @@ impl ChatView {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// The thread that is open beside the messages. Nothing at all while a picture is in the
+    /// place of both.
+    pub fn within(&self) -> Option<Vec<String>> {
+        if self.viewing.is_some() {
+            return None;
+        }
+        Some(match &self.side {
+            Some(Side::Thread(root, _)) => vec![root.to_string()],
+            Some(Side::Pins(_)) | None => vec![],
+        })
     }
 
     fn open_thread(&mut self, root: Id, cx: &mut Context<Self>) {
@@ -374,6 +396,7 @@ impl ChatView {
         let title = lists.zip(channel).map(|(lists, it)| lists.title(it));
         let topic = channel.and_then(|channel| channel.topic.clone());
         let topic = topic.filter(|topic| !topic.trim().is_empty());
+        let topic = topic.or_else(|| self.main.read(cx).presence(cx));
         let can_call = channel
             .filter(|channel| channel.kind.is_direct() || channel.kind == ChannelKind::Voice);
         let call = can_call.and_then(|channel| calls::route_to(&channel.id));
@@ -410,6 +433,96 @@ impl ChatView {
                     .aria_label("Pinned messages")
                     .on_click(cx.listener(|this, _, _, cx| this.open_pins(cx))),
             )
+            .child(
+                kit::button(colors, self.id("options"), "Options", Kind::Other, true)
+                    .aria_label("Options of this conversation")
+                    .aria_expanded(self.options)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.options = !this.options;
+                        this.refused = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// What someone can do with the conversation for themselves.
+    fn offered(&self, cx: &Context<Self>) -> Option<Div> {
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        let kind = account.lists.channel(&self.channel)?.kind;
+        let now = aulora_account::now();
+        let now = account.server_time(now.ticks).unwrap_or(now.unix);
+        let colors = self.host.colors(cx);
+        let buttons = offers(account, &self.channel, now).into_iter().enumerate();
+        let buttons = buttons.map(|(at, offer)| {
+            let id = self.id(&format!("option.{at}"));
+            kit::button(colors, id, offer.label(kind), Kind::Other, true)
+                .on_click(cx.listener(move |this, _, w, cx| this.choose(offer, w, cx)))
+        });
+        let buttons: Vec<_> = buttons.collect();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .gap_2()
+                .px_6()
+                .py_2()
+                .border_b_1()
+                .border_color(kit::color(colors.border))
+                .children(buttons),
+        )
+    }
+
+    fn choose(&mut self, offer: Offer, w: &mut Window, cx: &mut Context<Self>) {
+        let account = self.people.read(cx).accounts().account(self.number);
+        let lists = account.map(|account| &account.lists);
+        let channel = lists.and_then(|lists| Some((lists, lists.channel(&self.channel)?)));
+        let Some((lists, channel)) = channel else {
+            return;
+        };
+        let question = offer.question(channel, &lists.title(channel));
+        self.options = false;
+        // The button goes, and the keyboard with it.
+        w.focus(&self.main.focus_handle(cx), cx);
+        cx.notify();
+        let Some(question) = question else {
+            return self.act(offer, cx);
+        };
+        let answers = [
+            PromptButton::cancel("Cancel"),
+            PromptButton::new(question.yes),
+        ];
+        let (title, text) = (question.title, question.text);
+        let answer = w.prompt(PromptLevel::Warning, &title, Some(text), &answers, cx);
+        cx.spawn(async move |this, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = this.update(cx, |this, cx| this.act(offer, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn act(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        let Some(access) = self.host.account(cx) else {
+            return;
+        };
+        let known = Known::of(&access, cx);
+        self.refused = None;
+        // It says so if this doesn't work.
+        let hears = cx.subscribe(&known, |this, _, told: &Told, cx| {
+            if let Told::Tell(words) = told {
+                this.refused = Some(words.clone().into());
+                cx.notify();
+            }
+        });
+        let channel = self.channel.clone();
+        known.update(cx, |known, cx| {
+            known.drive(cx, |people, accounts, now| {
+                people.act(accounts, &channel, offer, now)
+            });
+        });
+        self.asked = Some((known, hears));
+        cx.notify();
     }
 
     /// Whether newer messages can be missing, in words.
@@ -468,6 +581,11 @@ impl Render for ChatView {
             .size_full()
             .bg(kit::color(colors.chat))
             .child(self.head(cx))
+            .children(self.options.then(|| self.offered(cx)).flatten())
+            .children(self.refused.clone().map(|words| {
+                let words = kit::status(colors, self.id("refused"), words, true);
+                div().flex_none().px_6().py_1().child(words)
+            }))
             .children(note)
             .child(
                 div()

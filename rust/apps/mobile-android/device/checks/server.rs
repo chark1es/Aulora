@@ -10,12 +10,15 @@ use super::{
     accessibility::{BUTTON, audit},
     ensure,
 };
-use crate::phone::{APP, MAIN, Node, Outcome, Phone};
+use crate::{
+    android,
+    phone::{APP, MAIN, Node, Outcome, Phone},
+};
 
-const SERVER: &str = "localhost:38443";
-const PASSWORD: &str = "a-long-Fixture-passphrase-1";
+pub(super) const SERVER: &str = "localhost:38443";
+pub(super) const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 /// Someone in the workspace, and someone who isn't yet.
-const THEO: &str = "theo@example.test";
+pub(super) const THEO: &str = "theo@example.test";
 const NORA: &str = "nora@example.test";
 
 // What the fields are called.
@@ -23,20 +26,26 @@ const ADDRESS: &str = "Server address";
 const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
-const MESSAGE: &str = "Message";
+pub(super) const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
-const CHANNEL: &str = "north-ridge";
+pub(super) const CHANNEL: &str = "north-ridge";
+/// Whether she is there stands after her name.
+pub(super) const HER_ROW: &str = "Mira Solen, ";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
 const PHOTO: &str = "aulora-photo.jpg";
+/// Where `start.sh` puts it.
+const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
+/// Where the app saves it, and where it can be picked too.
+const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
 
-fn open(phone: &Phone) -> Outcome {
+pub(super) fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
         "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {MAIN}"
     ))?;
     Ok(())
 }
 
-fn field(phone: &Phone, hint: &str) -> Outcome<String> {
+pub(super) fn field(phone: &Phone, hint: &str) -> Outcome<String> {
     let found = phone.until(&format!("field “{hint}”"), 20, || {
         Ok(phone.app()?.into_iter().find(|node| node.hint == hint))
     })?;
@@ -44,7 +53,7 @@ fn field(phone: &Phone, hint: &str) -> Outcome<String> {
 }
 
 /// As after a new install.
-fn begin(phone: &Phone) -> Outcome {
+pub(super) fn begin(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.shell(&format!("pm clear {APP}"))?;
     open(phone)?;
@@ -52,32 +61,39 @@ fn begin(phone: &Phone) -> Outcome {
 }
 
 /// A title can have the same words as the button.
-fn press_button(phone: &Phone, label: &str) -> Outcome {
+pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
 }
 
-fn choose(phone: &Phone, address: &str) -> Outcome {
+/// Presses the row that begins like this. What comes after it can change any moment.
+pub(super) fn press_row(phone: &Phone, start: &str) -> Outcome {
+    phone.press_system(&format!("row “{start}…”"), |node| {
+        node.package == APP && node.clickable && node.label().starts_with(start)
+    })
+}
+
+pub(super) fn choose(phone: &Phone, address: &str) -> Outcome {
     phone.set_text(ADDRESS, address)?;
     press_button(phone, "Continue")
 }
 
-fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
+pub(super) fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
     field(phone, EMAIL)?;
     phone.set_text(EMAIL, email)?;
     phone.set_text(SECRET, password)?;
     press_button(phone, "Sign in")
 }
 
-fn authority(phone: &Phone, what: &str) -> Outcome {
+pub(super) fn authority(phone: &Phone, what: &str) -> Outcome {
     let answer = phone.shell(&format!("su 0 sh /data/local/tmp/authority.sh {what}"))?;
     ensure!(answer.trim() == "done", "authority.sh {what}: {answer}");
     Ok(())
 }
 
 /// The row of the channel, whatever waits in it.
-fn channel(phone: &Phone) -> Outcome<Node> {
+pub(super) fn channel(phone: &Phone) -> Outcome<Node> {
     phone.until("the channel", 20, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
@@ -235,9 +251,8 @@ pub fn reacts(phone: &Phone) -> Outcome {
 pub fn sends_a_photo(phone: &Phone) -> Outcome {
     // `device/server/photo.mjs` writes these into it.
     const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
-    const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
     let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
-    let original = phone.shell_bytes(&format!("cat /sdcard/Pictures/{PHOTO}"))?;
+    let original = phone.shell_bytes(&format!("cat {KEPT}"))?;
     ensure!(
         SECRETS.iter().all(|word| contains(&original, word)),
         "the photo has no place to begin with, in {} bytes",
@@ -285,6 +300,8 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
+    // The one that was picked can lie there. What is there afterwards has to be the app's.
+    phone.shell(&format!("rm -f {SAVED}"))?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
     let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
@@ -310,17 +327,14 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
 /// Android's list of the photos on the phone has this one. `start.sh` waited for that, but only
 /// the list as it is now helps.
 fn is_listed(phone: &Phone) -> Outcome {
-    const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
     phone.until("the photo in Android’s list", 30, || {
         let query = "content query --uri content://media/external/images/media \
                      --projection _display_name";
         if phone.shell(query)?.contains(PHOTO) {
             return Ok(Some(()));
         }
-        // The first is for newer versions, and the second for older ones.
-        phone.shell(&format!(
-            "content call --method scan_file --uri content://media --arg {KEPT}"
-        ))?;
+        scan(phone, KEPT)?;
+        // Older versions.
         phone.shell(&format!(
             "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{KEPT}"
         ))?;
@@ -329,52 +343,74 @@ fn is_listed(phone: &Phone) -> Outcome {
     })
 }
 
+fn scan(phone: &Phone, file: &str) -> Outcome {
+    let how = "content call --method scan_file --uri content://media";
+    phone.shell(&format!("{how} --arg {file}")).map(drop)
+}
+
 /// Picks the photo as a person does. Which app offers the files, and what stands before it,
 /// differs between versions. Their first page has the newest files, but it can stay empty
-/// although there are some. Then it goes on to all images, and into their folder.
+/// although there are some, and then the menu doesn't offer the pictures either. The folder for
+/// downloads is always there, so it goes on to a copy in that one.
 fn pick(phone: &Phone) -> Outcome {
     const PATIENCE: Duration = Duration::from_secs(8);
     let is_files = |node: &Node| node.package.contains("documentsui");
-    // A kind of file has a button of the same name on the first page, which only filters it.
-    let is_entry = |node: &Node, name: &str| {
-        is_files(node) && node.id.ends_with("/title") && node.label() == name
-    };
-    let mut opened = None;
-    let photo = phone.until("the photo in Android’s own files", 60, || {
+    // Since when the page that is open now had time to show it.
+    let mut open = None;
+    // Since when only our own app is there.
+    let mut alone = None;
+    phone.until("the photo in Android’s own files", 90, || {
         let nodes = phone.nodes(None)?;
         let find = |wanted: &dyn Fn(&Node) -> bool| nodes.iter().find(|node| wanted(node));
         if let Some(photo) = find(&|node| is_files(node) && node.label() == PHOTO) {
-            return Ok(Some(photo.clone()));
+            phone.picture("photo-picked")?;
+            return Ok(phone.tap(photo)?.then_some(()));
         }
+        let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
         // The question whether to open the files or the camera. Without a camera there can be
         // only one answer, and then some versions don't ask.
         let answer =
             find(&|node| node.package != APP && !is_files(node) && node.label() == "Files");
-        let is_open = find(&is_files).is_some();
-        let waits = is_open && opened.get_or_insert_with(Instant::now).elapsed() < PATIENCE;
-        let step = match answer {
-            Some(answer) => Some(answer),
-            None if waits || !is_open => None,
-            None => find(&|node| is_entry(node, "Pictures"))
-                .or_else(|| find(&|node| is_entry(node, "Images")))
-                .or_else(|| find(&|node| is_files(node) && node.label() == "Show roots")),
+        if answer.is_some() || find(&is_files).is_some() {
+            alone = None;
+        } else if alone.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+            // Whatever was open closed without a photo. A person would try again.
+            alone = None;
+            phone.press("Add files")?;
+        }
+        let step = if answer.is_some() {
+            answer
+        } else if find(&is_files).is_none() {
+            None
+        } else if entry("Open from").is_some() {
+            phone.shell(&format!("cp {KEPT} {SAVED}"))?;
+            // Before that, Android looks into the folder itself, and would keep the entry of
+            // the scan after the file is gone.
+            if android::since(30) {
+                scan(phone, SAVED)?;
+            }
+            open = Some(Instant::now());
+            entry("Downloads")
+        } else if open.get_or_insert_with(Instant::now).elapsed() < PATIENCE {
+            None
+        } else {
+            entry("Show roots")
         };
-        if let Some(step) = step {
-            phone.tap(step)?;
+        if let Some(step) = step
+            && phone.tap(step)?
+        {
             sleep(Duration::from_secs(1));
         }
         Ok(None)
-    })?;
-    phone.picture("photo-picked")?;
-    phone.tap(&photo)
+    })
 }
 
 /// Everything that Theo sees, in the order of the list.
-fn lists(phone: &Phone) -> Outcome {
+pub(super) fn lists(phone: &Phone) -> Outcome {
     phone.find("Trips")?;
     channel(phone)?;
-    // A name comes in a request of its own.
-    phone.find("Mira Solen")?;
+    // A name comes in a request of its own, and then whether she is there.
+    phone.find_start(HER_ROW)?;
     let rows = phone.settled()?;
     // How much is unread stands behind the name.
     let place = |label: &str| rows.iter().position(|row| row.label().starts_with(label));
@@ -439,32 +475,62 @@ pub fn signs_in(phone: &Phone) -> Outcome {
     ))
 }
 
+/// Without Wi-Fi and mobile data Android says that there is no network. The server would still be
+/// in reach, and the app would find it again within a second, so the phone refuses that too.
+fn network(phone: &Phone, is_there: bool) -> Outcome {
+    let (word, what) = if is_there {
+        ("enable", "back")
+    } else {
+        ("disable", "away")
+    };
+    let commands = [
+        format!("su 0 sh /data/local/tmp/reach.sh {what}"),
+        format!("svc wifi {word}"),
+        format!("svc data {word}"),
+    ];
+    // All of them, whatever becomes of the others, so that as much as possible comes back.
+    let [reach, wifi, data] = commands.map(|command| phone.shell(&command));
+    let answer = reach?;
+    ensure!(answer.trim() == "done", "reach.sh {what}: {answer}");
+    wifi.and(data).map(drop)
+}
+
+/// The app says so for as long as it lasts, and not only for a moment.
+fn stays_offline(phone: &Phone) -> Outcome {
+    phone.find_start("Offline. ")?;
+    for _ in 0..10 {
+        sleep(Duration::from_millis(500));
+        // It tries again meanwhile, and says that too.
+        let nodes = phone.app()?;
+        ensure!(
+            nodes.iter().any(is_away),
+            "it says nothing of the network any more, which isn’t there"
+        );
+    }
+    phone.find_start("Offline. ").map(drop)
+}
+
+fn is_away(node: &Node) -> bool {
+    let label = node.label();
+    label.starts_with("Offline") || label.starts_with("Connecting")
+}
+
 /// The person sees that nothing is current, and that it goes on by itself.
 pub fn reconnects(phone: &Phone) -> Outcome {
-    let network = |on: bool| -> Outcome {
-        let word = if on { "enable" } else { "disable" };
-        phone.shell(&format!("svc wifi {word}"))?;
-        phone.shell(&format!("svc data {word}"))?;
-        Ok(())
-    };
     signed_in(phone)?;
-    network(false)?;
-    let offline = phone.find_start("Offline. ").map(drop);
+    let offline = network(phone, false).and_then(|()| stays_offline(phone));
     // Also after a failure, because the next checks need it.
-    network(true)?;
+    let back = network(phone, true);
     offline?;
+    back?;
     phone.until("end of the word Offline", 60, || {
-        let nodes = phone.app()?;
-        let still = nodes.iter().any(|node| {
-            let label = node.label();
-            label.starts_with("Offline") || label.starts_with("Connecting")
-        });
+        let still = phone.app()?.iter().any(is_away);
         Ok((!still).then_some(()))
     })?;
     lists(phone)
 }
 
-fn signed_in(phone: &Phone) -> Outcome {
+pub(super) fn signed_in(phone: &Phone) -> Outcome {
     authority(phone, "install")?;
     begin(phone)?;
     choose(phone, SERVER)?;
@@ -478,8 +544,7 @@ fn signed_in(phone: &Phone) -> Outcome {
 pub fn explains_calls(phone: &Phone) -> Outcome {
     const WORDS: &str = "On my way";
     signed_in(phone)?;
-    let row = phone.find_start("Mira Solen")?;
-    phone.press(row.label())?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     phone.set_text(MESSAGE, WORDS)?;
     press_button(phone, "Call")?;
@@ -497,11 +562,20 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;
+    phone.press("Devices, Where you’re signed in, and what gets notices")?;
     phone.until("this phone in the list of devices", 20, || {
         let nodes = phone.app()?;
         let found = nodes.iter().any(|n| n.label().ends_with(", This phone"));
         Ok(found.then_some(()))
     })?;
+    phone.press("Back")?;
+    phone.settled()?;
+    // Whoever looks for the end of their account finds a question first.
+    phone.press("Delete account, For good, with everything that is only yours")?;
+    phone.find("Delete your account?")?;
+    phone.picture("delete-account")?;
+    press_button(phone, "Cancel")?;
+    phone.settled()?;
     // What others made is listed there too, with the words of each licence.
     phone.press("Licences, What others made that is in this app")?;
     let first = phone.find_start("androidx.activity:activity, ")?;

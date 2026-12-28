@@ -277,12 +277,24 @@ impl Shell {
             x.bg(c(colors.surface_2))
         })
     }
+    /// What this window shows of a server besides letters.
+    pub fn pictures_of(&self, server: &str, cx: &App) -> profile::Pictures {
+        let all = &self.profile.read(cx).pictures;
+        all.get(server).cloned().unwrap_or_default()
+    }
     /// Who is signed in to the server that is shown, and how they are.
     pub(super) fn face(&self, units: u16, cx: &App) -> Div {
         let colors = self.colors();
         let account = self.account(cx);
         if self.server_info(cx).account.is_none() {
             return presence(colors, "eli", units, account.presence);
+        }
+        if let Some(face) = self.pictures_of(&self.server_info(cx).id, cx).face {
+            let face = img(face)
+                .size(s(units))
+                .rounded_full()
+                .object_fit(ObjectFit::Cover);
+            return presence_of(colors, face.into_any_element(), units, account.presence);
         }
         let first = account.name.chars().next();
         let letter = first.map(|it| it.to_uppercase().to_string());
@@ -429,7 +441,16 @@ impl Shell {
             .rounded(s(2))
             .bg(c(colors.surface_2))
             .text_color(c(colors.rail_text))
-            .child(bold(server.monogram.clone()).font_family(t::DISPLAY))
+            .child(match self.pictures_of(&server.id, cx).logo {
+                Some(logo) => img(logo)
+                    .size_full()
+                    .rounded(s(2))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => bold(server.monogram.clone())
+                    .font_family(t::DISPLAY)
+                    .into_any_element(),
+            })
             .when(i == self.server, |x| {
                 x.bg(c(colors.surface_3)).text_color(c(colors.text))
             })

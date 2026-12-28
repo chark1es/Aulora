@@ -7,9 +7,8 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use aulora_account::{Chance, Do, Now, shelf, thread::Net};
+use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_screens::{
@@ -29,15 +28,16 @@ use aulora_ui_uikit::{saved::File, speech, theme, turn};
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
     NSArray, NSBundle, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
     NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
-    NSURLIsExcludedFromBackupKey,
+    NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
-    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIWindowScene,
+    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
+    UIWindowScene,
 };
 
 use crate::scene::{self, Window};
@@ -48,15 +48,21 @@ use crate::{
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
+    notices::{self, Notices},
     pick::{self, Sheet},
+    shared::{self, CHANCE, now, random, ticks},
     sound::{self, Interruptions},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
 };
 
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://testflight.apple.com/join/YUp4ugyv";
@@ -97,6 +103,7 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
     /// The same when something else needs the sound.
@@ -186,40 +193,6 @@ pub fn main() {
     UIApplication::main(None, Some(&delegate), mtm);
 }
 
-fn random<const N: usize>() -> Option<[u8; N]> {
-    let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(bytes)
-}
-
-const CHANCE: Chance = Chance {
-    unit: || {
-        random().map_or(0.5, |bytes| {
-            f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
-        })
-    },
-    bytes: random,
-};
-
-/// Milliseconds that go on while the phone sleeps. `Instant` stands still then.
-fn ticks() -> u64 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: a clock that every iOS has, and a valid place for the answer.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
-    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
-}
-
-fn now() -> Now {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
-    Now {
-        ticks: ticks(),
-        unix: unix.map_or(0, |since| since.as_millis() as i64),
-    }
-}
-
 /// iOS deletes this folder with the app, which the vault relies on.
 fn own_folder() -> PathBuf {
     folder_of(NSSearchPathDirectory::ApplicationSupportDirectory)
@@ -299,7 +272,10 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         platform: "ios".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
-    client.runs(VERSION);
+    client.version(VERSION);
+    let notices = Notices::new(folder.join("notices"));
+    without_backup(notices.folder());
+    client.use_notices(notices.kept().as_deref(), shared::zone());
     let file = File::new(folder.join("open"));
     if let Some(place) = file.read() {
         client.resume(place);
@@ -329,6 +305,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
         _power: Power::watch(power),
@@ -345,7 +322,7 @@ fn news() {
     let Some(app) = running() else { return };
     let (events, stored) = (app.net.events(), app.stores.borrow().events());
     let files = app.files.events(&app.client.borrow(), random);
-    let past = app.past.found();
+    let left = app.past.found();
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     // Whatever still has to wait sets it again.
@@ -358,8 +335,13 @@ fn news() {
         for event in stored {
             todo.extend(client.stored(event, now));
         }
-        if let Some(past) = past {
-            todo.extend(client.found_past(past.past, now));
+        if let Some(left) = left {
+            todo.extend(client.found_past(left.past, now));
+            let (more, is_done) = client.choices_from_1x(left.choices.as_deref(), now);
+            todo.extend(more);
+            if is_done {
+                app.past.took_choices();
+            }
         }
         for done in files {
             todo.extend(match done {
@@ -371,6 +353,7 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Portrait(account, picture) => client.portrait(account, picture, now),
                 Done::Unsaved(why) => {
                     client.inform(&why);
                     vec![]
@@ -381,6 +364,7 @@ fn news() {
                 }
             });
         }
+        todo.extend(app.notices.take_over(client, now));
         todo.extend(client.tick(now));
         todo
     });
@@ -456,17 +440,39 @@ pub fn typed(kind: Kind) -> String {
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
 }
 
+/// Lets the client decide something, if the app has started.
+pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
+    if let Some(app) = running() {
+        app.run(decide);
+    }
+}
+
 /// Opens a link of a message in whatever app the person uses for it.
-fn open_page(address: &str, mtm: MainThreadMarker) {
+pub fn open_page(address: &str, mtm: MainThreadMarker) {
     fn failed() {
         if let Some(mtm) = MainThreadMarker::new() {
             speech::say("No app on this phone opens that link", mtm);
         }
     }
+    open_in(address, failed, mtm);
+}
+
+/// Nobody has to have such an app, so the screen itself says it too.
+fn open_authenticator(address: &str, mtm: MainThreadMarker) {
+    fn failed() {
+        if let Some(app) = running() {
+            app.inform("No authenticator app is on this phone. Type the key into yours.");
+        }
+    }
+    open_in(address, failed, mtm);
+}
+
+/// Opens an address in whichever app takes it.
+fn open_in(address: &str, failed: fn(), mtm: MainThreadMarker) {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
         return failed();
     };
-    let opened = RcBlock::new(|opened: Bool| {
+    let opened = RcBlock::new(move |opened: Bool| {
         if !opened.as_bool() {
             failed();
         }
@@ -479,6 +485,34 @@ fn open_page(address: &str, mtm: MainThreadMarker) {
 fn copy(text: &str) {
     // SAFETY: takes any text.
     unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+}
+
+/// The same for something that nobody else may see: it stays off the person's other devices.
+fn copy_secret(text: &str) {
+    let text = NSString::from_str(text);
+    let kind = ns_string!("public.utf8-plain-text");
+    let items = NSArray::from_retained_slice(&[NSDictionary::from_slices(&[kind], &[&*text])]);
+    let yes = NSNumber::new_bool(true);
+    let board = UIPasteboard::generalPasteboard();
+    // SAFETY: a constant on every iOS, and a method of UIPasteboard with what it expects: a
+    // list of items by their kinds, and an option whose value is a Boolean.
+    unsafe {
+        let options = NSDictionary::from_slices(&[UIPasteboardOptionLocalOnly], &[&*yes]);
+        let () = msg_send![&*board, setItems: &*items, options: &*options];
+    }
+}
+
+/// Hands a text to the system, for an app that someone chooses.
+fn share(window: &Window, text: &str) {
+    let item: Retained<AnyObject> =
+        Retained::into_super(Retained::into_super(NSString::from_str(text)));
+    let items = NSArray::from_retained_slice(&[item]);
+    let new = window.window().mtm().alloc::<UIActivityViewController>();
+    // SAFETY: a text is an item that the sheet knows.
+    let sheet = unsafe {
+        UIActivityViewController::initWithActivityItems_applicationActivities(new, &items, None)
+    };
+    window.present(&sheet);
 }
 
 /// Whether the room that a hint is about is still open.
@@ -838,12 +872,14 @@ pub fn choose(room: &Room, from: pick::Origin, has: usize) {
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
     let most = MAX_ATTACHMENTS.saturating_sub(has);
-    match Sheet::new(from, room, most, window.window().mtm()) {
-        Some(sheet) => {
-            window.present(&sheet.sheet);
-            app.picking.replace(Some(sheet));
-        }
-        None => app.inform("This phone can’t show its photos here."),
+    let goal = pick::Goal::Message(room.clone());
+    app.pick(&window, from, goal, most);
+}
+
+/// Someone picked this for their profile.
+pub fn portrait(account: u64, photo: &NSItemProvider) {
+    if let Some(app) = running() {
+        app.files.take_portrait(account, pick::name(photo), photo);
     }
 }
 
@@ -1041,7 +1077,7 @@ fn visited(number: u64, address: Option<String>) {
     let ended = app.visit.take();
     app.run(|client, now| match address {
         Some(address) => client.returned(address, now),
-        None => client.act(&Action::Back, &Typed::default(), now),
+        None => client.visit_closed(now),
     });
     drop(ended);
 }
@@ -1083,6 +1119,16 @@ impl App {
             todo
         });
         file
+    }
+
+    fn pick(&self, window: &Window, from: pick::Origin, goal: pick::Goal, most: usize) {
+        match Sheet::new(from, goal, most, window.window().mtm()) {
+            Some(sheet) => {
+                window.present(&sheet.sheet);
+                self.picking.replace(Some(sheet));
+            }
+            None => self.inform("This phone can’t show its photos here."),
+        }
     }
 
     /// Looks again soon how far photos are.
@@ -1180,6 +1226,12 @@ impl App {
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
+        let alerts = self.client.borrow_mut().alerts();
+        if let Some(mtm) = MainThreadMarker::new() {
+            for alert in alerts {
+                self.notices.carry_out(alert, mtm);
+            }
+        }
         self.pause.set(wake);
     }
 
@@ -1227,7 +1279,14 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Share(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
+                | Hint::Open(_)
+                | Hint::Save { .. } => {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
@@ -1247,6 +1306,23 @@ impl App {
                 Hint::Copy(text) => {
                     copy(&text);
                     "Copied".to_owned()
+                }
+                Hint::CopySecret(text) => {
+                    copy_secret(text.expose());
+                    "Copied".to_owned()
+                }
+                Hint::Share(text) => {
+                    share(&window, text.expose());
+                    continue;
+                }
+                Hint::Authenticator(address) => {
+                    open_authenticator(address.expose(), window.window().mtm());
+                    continue;
+                }
+                Hint::Picture(account) => {
+                    let goal = pick::Goal::Portrait(account);
+                    self.pick(&window, pick::Origin::Photos, goal, 1);
+                    continue;
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());
@@ -1301,6 +1377,14 @@ impl App {
         self.run(|client, now| client.shown(shown, now));
         if shown {
             self.past.look();
+            // All of these can be others since someone last looked.
+            self.notices.comes();
+            self.run(|client, now| {
+                let mut todo = client.zone(shared::zone(), now);
+                todo.extend(self.notices.take_over(client, now));
+                todo
+            });
+            notices::look();
             self.rest.end();
             if self.rest.is_paused.take() {
                 self.run(|client, now| client.go_on(now));

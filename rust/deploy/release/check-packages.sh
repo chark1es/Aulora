@@ -100,6 +100,14 @@ debian() {
       test "$(echo "$found" | tr "~" "-")" = "$VERSION"
       test -x /usr/bin/aulora-desktop
       if ldd /usr/bin/aulora-desktop | grep "not found"; then exit 1; fi
+      # 2.x plays sound and video with the packages of the system, and starts without them.
+      case $VERSION in
+        1.*) ;;
+        *)
+          dpkg-query -W -f "\${Recommends}" aulora | grep gstreamer1.0-libav >/dev/null
+          if dpkg-query -W -f "\${Depends}" aulora | grep gstreamer; then exit 1; fi
+          ;;
+      esac
       grep -rlq "x-scheme-handler/aulora" /usr/share/applications
     ' || fail "$system: an installed 1.x package can't become this one"
   done

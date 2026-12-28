@@ -174,11 +174,21 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `VAPID_PRIVATE_KEY` 🔒 | generated | Its private half. |
 | `VAPID_SUBJECT` | the public address | Whom push services can ask about this server, as `https://` or `mailto:`. |
 | `DEVICE_RETENTION_DAYS` | 180 | After how many days without use a device gets no more notifications. 0 keeps every device. |
-| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value. |
-| `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give a push relay that runs elsewhere the same value. The bundled one doesn't serve UnifiedPush yet. |
+| `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. Without one, phones get no notifications while they sleep. `auloractl push-relay on` starts the bundled one and sets this. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
 | `AULORA_SERVER_ID` | the public address | The name of this server in a wake. Phones learn it from the server. |
+| `AULORA_PUSH_RELAY` |  | Only on Coolify: `1` starts the bundled push relay. Set `PUSH_RELAY_URL` to `http://push-relay:8790` and a `PUSH_RELAY_TOKEN` too. |
+| `APNS_KEY_ID` |  | For the bundled relay: Apple's name of the key that wakes iPhones. Only who published the app has such a key. |
+| `APNS_TEAM_ID` |  | The team at Apple that it belongs to. |
+| `APNS_KEY_P8` 🔒 |  | The key itself: the whole text of the .p8 file, with `\n` for each new line. |
+| `APNS_TOPIC` | dev.spwnd.aulora | The bundle ID of the app. |
+| `APNS_ENVIRONMENT` | production | `sandbox` for apps that were installed from Xcode. |
+| `FCM_PROJECT_ID` |  | For the bundled relay: the project at Google that wakes Android phones. |
+| `FCM_SERVICE_ACCOUNT_JSON` 🔒 |  | The whole text of the file with its service account. |
+| `PUSH_RELAY_MEMORY_LIMIT` | 256m | How much memory the bundled relay may use. |
+| `PUSH_RELAY_CPUS` | 1 | How many processors it may use. Docker refuses more than the machine has. |
 
 ## Connected accounts
 
@@ -225,8 +235,9 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_TOOLS_IMAGE` | set by the installer | The image for setup, backups and restores, by digest. |
 | `AULORA_PROXY_IMAGE` | set by the installer | The proxy's image, by digest. |
 | `AULORA_TRANSCRIBER_IMAGE` | the one of 1.x | Another image for the transcriber, by digest. It has to speak the same protocol. |
+| `AULORA_PUSH_RELAY_IMAGE` | the one of 1.x | Another image for the push relay, by digest. |
 | `COMPOSE_PROJECT_NAME` | aulora | The name of the containers and volumes. Another name is another installation. |
-| `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them. |
+| `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber`, `push-relay` and `vault`, with commas between them. |
 | `AULORA_AUTO_UPDATE` | false | `true` downloads new versions by itself. Installing one always waits for an owner. |
 | `AULORA_UPDATE_INTERVAL_SECONDS` | 21600 | How often `auloractl watch` looks for a new version. |
 | `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced. The signature is at the same address with `.sig`. |

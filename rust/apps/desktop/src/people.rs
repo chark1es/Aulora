@@ -1,13 +1,17 @@
 //! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
 //! and does the work. This turns it into what the shell shows.
 mod features;
+mod plays;
 mod transfers;
 
-pub use self::transfers::{NO_DIALOG, Picture, Saving};
+pub use self::{
+    plays::Play,
+    transfers::{NO_DIALOG, Picture, Saving},
+};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
-    read,
+    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Standing, Status, Step, Told, Trouble,
+    explain, read,
 };
 use aulora_api::{
     Id,
@@ -15,15 +19,16 @@ use aulora_api::{
 };
 use aulora_api_client::News;
 use aulora_calls::{Calls, Unsent, concerns};
-use aulora_client_chat::{Names, text::Unsendable};
+use aulora_client_chat::{Names, text::Unsendable, unread::Total};
 use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
-    Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
+    Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
-use aulora_from_1x::{Past, Places, Work};
+use aulora_from_1x::{Part, Past, Places, Work};
 use aulora_media::{control::JoinTarget, engine::Command};
+use aulora_preferences::ThemeFile;
 use aulora_storage::{
-    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
+    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
 };
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
@@ -31,7 +36,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
     path::{Path, PathBuf},
     rc::Rc,
@@ -46,6 +51,9 @@ const VERSION: &str = match option_env!("AULORA_VERSION") {
     Some(version) => version,
     None => "2.0.0",
 };
+
+/// How long the windows have between two parts of what a server sends without an end.
+pub const TURN: Duration = Duration::from_millis(5);
 
 const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
@@ -104,12 +112,18 @@ pub struct People {
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
-    /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
-    past: Option<Past>,
     /// The calls of everyone here, and the engine for the one that someone is in.
     calls: Calls,
     /// Where this app keeps what belongs to no account. Nothing is kept without it.
     folder: Option<PathBuf>,
+    /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
+    past: Option<Past>,
+    /// Those of its messages that are on their way into a draft.
+    moving: BTreeSet<String>,
+    /// The folder for copies that a player reads.
+    copies: PathBuf,
+    /// What waits in each account, from whoever knows more than its lists do.
+    waiting: BTreeMap<u64, Total>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -138,6 +152,8 @@ struct Talking {
     loads: BTreeMap<u64, transfers::Sink>,
     /// What someone saves, or has saved, by its file.
     saving: BTreeMap<Id, Saving>,
+    /// Sound and video, and how many tabs have each open.
+    plays: BTreeMap<Id, (usize, Play)>,
 }
 
 /// How the index of the search is being filled.
@@ -231,6 +247,14 @@ impl People {
         let device = device();
         let client = client(folder.as_deref());
         let own = folder.clone();
+        let copies = match &folder {
+            Some(folder) => folder.join("play"),
+            None => std::env::temp_dir(),
+        };
+        let left = copies.clone();
+        cx.background_executor()
+            .spawn(async move { aulora_player::clear(&left) })
+            .detach();
         // Fails only once the app is ending.
         let tell = move |it| drop(sender.try_send(it));
         let setup = Setup {
@@ -238,7 +262,7 @@ impl People {
             device,
             version: VERSION,
             trust: SystemTrust::new,
-            folder: folder.as_ref().map(|folder| folder.join("accounts")),
+            folder: folder.map(|folder| folder.join("accounts")),
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
@@ -246,12 +270,18 @@ impl People {
             Desk::new(setup, tell)?,
             happened,
             (client, crate::calls::engine()),
-            folder,
+            (own.clone(), copies),
             cx,
         );
         if let Some(own) = own {
             let executor = cx.background_executor();
-            let opens = executor.spawn(async move { Past::open(&own, &Places::of_this_person()) });
+            let opens = executor.spawn(async move {
+                let mut past = Past::open(&own, &Places::of_this_person())?;
+                if ThemeFile::for_this_run().is_some_and(|theme| theme.is_saved()) {
+                    past.chosen(Part::Theme)?;
+                }
+                Ok::<_, std::io::Error>(past)
+            });
             people.update(cx, |_, cx| {
                 cx.spawn(async move |this, cx| match opens.await {
                     Ok(past) => {
@@ -276,13 +306,20 @@ impl People {
     pub fn played_with(hosts: Option<aulora_calls::MakeHosts>, cx: &mut App) -> Entity<Self> {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
-        Self::with_desk(desk, happened, (client(None), hosts), None, cx)
+        let places = (None, std::env::temp_dir());
+        Self::with_desk(desk, happened, (client(None), hosts), places, cx)
     }
 
     /// What would have gone to the network and the key store.
     #[cfg(test)]
     pub fn orders(&self) -> Vec<Do> {
         self.desk.orders()
+    }
+
+    /// A server sends these without waiting for anybody.
+    #[cfg(test)]
+    pub fn bring(&self, events: Vec<aulora_account::Event>) {
+        self.desk.bring(events);
     }
 
     #[cfg(test)]
@@ -296,7 +333,7 @@ impl People {
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
         (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
-        folder: Option<PathBuf>,
+        (folder, copies): (Option<PathBuf>, PathBuf),
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
@@ -315,14 +352,29 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
-            past: None,
             calls,
             folder,
+            past: None,
+            moving: BTreeSet::new(),
+            copies,
+            waiting: BTreeMap::new(),
             backs,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        // GPUI gives this only a moment. The app waits longer before it quits by itself, so
+        // this is for what someone wrote since then, and for a system that ends the app.
+        people.update(cx, |_, cx| {
+            cx.on_app_quit(|this: &mut Self, _| this.saved()).detach();
+        });
+        // From the tray it still tells about new messages and calls.
+        people.update(cx, |people, _| {
+            people.desk.act(|accounts, _| {
+                accounts.keep_hearing(true);
+                vec![]
+            });
+        });
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while woken.recv().await.is_ok() {
@@ -372,9 +424,11 @@ impl People {
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok(happened) = happened.recv().await {
-                let handled = this.update(cx, |this, cx| this.handle(happened, cx));
-                if handled.is_err() {
-                    return;
+                match this.update(cx, |this, cx| this.handle(happened, cx)) {
+                    // One server that never stops must not take the windows of all.
+                    Ok(true) => cx.background_executor().timer(TURN).await,
+                    Ok(false) => {}
+                    Err(_) => return,
                 }
             }
         })
@@ -405,13 +459,15 @@ impl People {
             } else {
                 Presence::Offline
             };
+            let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
                 monogram: monogram(account.name()),
-                for_you: account.waiting().for_you,
-                unread: account.waiting().activity,
+                for_you: waiting.for_you,
+                unread: waiting.activity,
                 live: true,
+                member: account.lists.standing() != Standing::Outside,
                 account: Some(profile::Account {
                     name: me
                         .map_or(account.host(), |me| me.name.as_str())
@@ -426,10 +482,28 @@ impl People {
         profile
     }
 
-    fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
+    /// What waits for the person in this account. The same numbers wherever they are shown.
+    pub fn waiting(&self, account: &Account) -> Total {
+        let waiting = self.waiting.get(&account.number).copied();
+        waiting.unwrap_or_else(|| account.waiting())
+    }
+
+    /// What waits for the person in this account, from now on instead of what its lists say:
+    /// with their levels and mutes, and also what isn't a message.
+    pub fn set_waiting(&mut self, number: u64, total: Total, cx: &mut Context<Self>) {
+        let is_here = self.accounts().account(number).is_some();
+        if is_here && self.waiting.insert(number, total) != Some(total) {
+            cx.notify();
+        }
+    }
+
+    /// True if so much came at once that the windows need their turn first.
+    fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) -> bool {
         let step = self.desk.handle(happened);
+        let more = step.more;
         self.follow(step, cx);
         cx.notify();
+        more
     }
 
     /// Lets the accounts decide something, and follows what comes of it.
@@ -561,6 +635,7 @@ impl People {
                 large: BTreeMap::new(),
                 loads: BTreeMap::new(),
                 saving: BTreeMap::new(),
+                plays: BTreeMap::new(),
             };
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
@@ -621,7 +696,6 @@ impl People {
         (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
     }
 
-    /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
     /// Puts text below what is written in a slot, also of a conversation that no tab shows.
     pub fn add_text(
         &mut self,
@@ -646,6 +720,28 @@ impl People {
         cx.notify();
     }
 
+    /// This part is saved in 2.0, or somebody has a choice of 2.0 already. Until then
+    /// [`Self::past`] offers it again after each start, so save it first.
+    pub fn past_chosen(&mut self, part: Part) {
+        let chosen = self.past.as_mut().map(|past| past.chosen(part));
+        if let Some(Err(error)) = chosen {
+            record(Level::Warning, "from 1.x", error.kind().to_string());
+        }
+    }
+
+    /// How 1.x looked, if nobody has chosen anything here yet.
+    pub fn take_past_theme(&mut self) -> Option<aulora_tokens::Theme> {
+        let theme = self.past.as_ref()?.theme()?;
+        // Before it is saved. Whoever loses that sees it at once, and has it back in a moment.
+        self.past_chosen(Part::Theme);
+        Some(match theme {
+            aulora_from_1x::Theme::System => aulora_tokens::Theme::System,
+            aulora_from_1x::Theme::Dark => aulora_tokens::Theme::Dark,
+            aulora_from_1x::Theme::Light => aulora_tokens::Theme::Light,
+        })
+    }
+
+    /// Nothing before it is read, and nothing for good if that fails.
     pub fn past(&self) -> Option<&Past> {
         self.past.as_ref()
     }
@@ -660,7 +756,25 @@ impl People {
         }
     }
 
-    /// What is unsent and belongs to this account, or to anybody.
+    /// Ends once the disk has everything that was written until now, such as drafts and unsent
+    /// messages: each store has a thread of its own, which can be behind. Wait for it before
+    /// something replaces the app.
+    pub fn saved(&self) -> impl Future<Output = ()> + use<> {
+        let (sender, waits) = async_channel::unbounded::<()>();
+        for account in self.accounts().all() {
+            let sender = sender.clone();
+            // It goes after all that was asked for before, and also without a store.
+            self.desk
+                .store(account.number, |_| (), move |()| drop(sender));
+        }
+        async move {
+            // Nobody sends anything. It fails once all of them are done.
+            let _ = waits.recv().await;
+        }
+    }
+
+    /// What is unsent and belongs to this account, and then what has no owner. Without an
+    /// account, all of it.
     pub fn past_work(&self, number: Option<u64>) -> Vec<Work> {
         let Some(past) = &self.past else {
             return vec![];
@@ -669,8 +783,67 @@ impl People {
             return past.work().cloned().collect();
         };
         let account = self.accounts().account(number);
-        let work = account.map(|account| past.work_of(&account.kept.user).cloned().collect());
-        work.unwrap_or_default()
+        let Some(account) = account else {
+            return vec![];
+        };
+        let own = past.work_of(&account.kept.user);
+        let all = own.chain(past.unowned());
+        all.filter(|work| !self.moving.contains(&work.key))
+            .cloned()
+            .collect()
+    }
+
+    /// Puts a message of 1.x below what is written in a conversation. It leaves the list only
+    /// once this computer's store has the text: if the app ends before that, it is still there.
+    pub fn move_past(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: Slot,
+        work: Work,
+        cx: &mut Context<Self>,
+    ) {
+        /// How often to look, and how long in between. A draft is written soon after it changes.
+        const TRIES: usize = 20;
+        const PAUSE: Duration = Duration::from_millis(250);
+        if !self.moving.insert(work.key.clone()) {
+            // The second of two quick clicks.
+            return;
+        }
+        self.add_text(number, channel, slot.clone(), work.text.clone(), cx);
+        let channel = channel.clone();
+        cx.spawn(async move |this, cx| {
+            let mut is_there = false;
+            for _ in 0..TRIES {
+                let (sender, answer) = async_channel::bounded(1);
+                let (channel, slot) = (channel.clone(), slot.clone());
+                let text = work.text.clone();
+                let look = move |store: &mut Store| {
+                    let draft = Shelf::default().draft(store, &channel, &slot);
+                    draft.contains(&text)
+                };
+                let asks = this.update(cx, |this, _| {
+                    this.desk.store(number, look, move |found| {
+                        let _ = sender.try_send(found);
+                    });
+                });
+                // Without a store nobody answers.
+                is_there = asks.is_ok() && answer.recv().await.unwrap_or(false);
+                if is_there {
+                    break;
+                }
+                cx.background_executor().timer(PAUSE).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.moving.remove(&work.key);
+                if is_there {
+                    this.past_done(&work.key, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn past_done(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -756,19 +929,22 @@ impl People {
         });
     }
 
-    /// Sends what is written in a slot. `names` are whom and what it can name.
+    /// Sends what is written in a slot, and a reply `also` to the channel if someone wants
+    /// that. `names` are whom and what it can name.
     pub fn send(
         &mut self,
         number: u64,
         channel: &Id,
         slot: &Slot,
+        also: bool,
         names: &Names,
         cx: &mut Context<Self>,
     ) -> Result<(), Unsendable> {
         let id = self.accounts().new_id().ok_or(Unsendable::Empty)?;
+        let copy = also.then(|| self.accounts().new_id()).flatten();
         let mut sent = Ok(());
         self.with(number, channel, cx, |conversation, now| match conversation
-            .send(slot, id, None, names, now)
+            .send(slot, id, copy, names, now)
         {
             Ok(out) => out,
             Err(why) => {
@@ -949,6 +1125,7 @@ impl People {
                 by_server,
             } => {
                 self.names.remove(number);
+                self.waiting.remove(number);
                 self.talking.remove(number);
                 self.follow_calls(cx, Calls::follow_accounts);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
@@ -998,7 +1175,7 @@ impl People {
     }
 
     /// On the page for signing in if that is open, and otherwise in a notice.
-    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let alone = self.accounts().all().is_empty();
         if !alone || !self.say_there(text) {
             self.said.push(text.to_owned());
@@ -1091,18 +1268,9 @@ impl People {
         self.run(|accounts, now| accounts.network(true, now), cx);
     }
 
-    pub fn ask_sessions(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.run(|accounts, _| accounts.ask_sessions(number), cx);
-    }
-
     /// Joins the workspace, with an invite or without one.
     pub fn join(&mut self, number: u64, invite: Option<&str>, cx: &mut Context<Self>) {
         self.run(|accounts, now| accounts.join(number, invite, now), cx);
-    }
-
-    pub fn end_session(&mut self, number: u64, session: Id, cx: &mut Context<Self>) {
-        let end = |accounts: &mut Accounts, now| accounts.end_session(number, session, now);
-        self.run(end, cx);
     }
 
     /// Ask first if anything there isn't saved or sent.

@@ -183,11 +183,23 @@ pub(super) async fn live_in(db: &mut PgConnection, channel: &Id) -> Result<Optio
 /// that they can't see doesn't exist. Take it before any other lock.
 pub(super) async fn reach(ctx: &mut Ctx, id: &Id) -> Result<(Row, Member)> {
     let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
-    let call = find(ctx.db(), id).await?.ok_or_else(Error::not_found)?;
+    access::hold(ctx.db()).await?;
+    reach_as(&state, ctx.db(), &user, now, id).await
+}
+
+/// The same for a question, which can't lock anything. A command holds the policy first.
+pub(super) async fn reach_as(
+    state: &State,
+    db: &mut PgConnection,
+    user: &Id,
+    now: i64,
+    id: &Id,
+) -> Result<(Row, Member)> {
+    let call = find(&mut *db, id).await?.ok_or_else(Error::not_found)?;
     let scope = call.scope();
-    let member = access::require(ctx.db(), &user, Permission::Connect, &scope, now).await?;
+    let member = access::allowed(&mut *db, user, Permission::Connect, &scope, now).await?;
     if call.channel.is_none() && !call.over() {
-        watch::admitted(&state, ctx.db(), &call, &user, now).await?;
+        watch::admitted(state, &mut *db, &call, user, now).await?;
     }
     Ok((call, member))
 }

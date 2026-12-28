@@ -18,6 +18,11 @@ pub enum Errand {
     Open { account: u64, owner: Owner },
     /// Hand what comes back to [`Client::stored`](crate::Client::stored).
     Run { account: u64, work: Work },
+    /// The same for what this phone remembers of its notices.
+    Remember {
+        account: u64,
+        job: aulora_client_notices::Job,
+    },
     /// The server ended the session. What is stored stays, for when they are back.
     Close(u64),
     /// Someone signed out. Nothing of the account may stay.

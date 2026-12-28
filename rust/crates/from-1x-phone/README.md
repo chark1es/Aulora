@@ -29,6 +29,7 @@ All of them wait for the disk, so call them away from the main thread. `aulora-s
    seen or copied everything. A store that is too damaged for that stays as it is, because it can have messages that
    nobody has seen.
 3. **`ours` belongs to this crate alone.** Two empty files in it say what is done: `1x-is-read` and `1x-is-over`.
+   The checks of the update on both phones look for `1x-is-read`, `from-1x.json` and `migration/v1` in it.
    `1x-gone.json` has the deleted accounts that still have something here, as hashes.
 
 ## When somebody deletes their account

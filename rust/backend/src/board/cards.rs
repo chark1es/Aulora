@@ -1,6 +1,6 @@
 //! Cards: their fields, their places and their end.
 use super::{
-    Board, activity, card_changed, check_people, column_changed, distinct, files,
+    Board, activity, card_changed, check_people, column_changed, distinct, files, load_boards,
     notices::{self, Kind},
     purge::PurgeCard,
     see, texts_of, timer, viewer,
@@ -265,6 +265,34 @@ pub(crate) async fn may_see_card(
     now: i64,
 ) -> Result<()> {
     look(db, user, card, now).await.map(drop)
+}
+
+/// Those of these cards that this person may see now.
+pub(crate) async fn cards_seen(
+    db: &mut PgConnection,
+    user: &Id,
+    cards: &[Id],
+    now: i64,
+) -> Result<HashSet<Id>> {
+    let member = viewer(db, user, now).await?;
+    let found: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, board_id FROM cards WHERE id = ANY($1)")
+            .bind(texts_of(cards))
+            .fetch_all(&mut *db)
+            .await?;
+    let mut boards: Vec<String> = found.iter().map(|(_, board)| board.clone()).collect();
+    boards.sort_unstable();
+    boards.dedup();
+    let boards = load_boards(db, Some(&boards)).await?.into_iter();
+    let shown: HashSet<String> = boards
+        .filter(|board| board.shows(&member))
+        .map(|board| board.id.to_string())
+        .collect();
+    found
+        .into_iter()
+        .filter(|(_, board)| shown.contains(board))
+        .map(|(card, _)| stored_id(card))
+        .collect()
 }
 
 /// Opens a command on one card and holds its board.

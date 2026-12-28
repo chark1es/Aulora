@@ -306,7 +306,8 @@ services:
       # Only for the policy that lets browsers reach it.
       LIVEKIT_URL: ${LIVEKIT_URL:-}
     tmpfs: ["/tmp:mode=1777"]
-    volumes: ["certificates:/certs:ro"]
+    # web: the client of the versions before, for pages that are still open.
+    volumes: ["certificates:/certs:ro", "web:/kept"]
     # Only this machine, until the installer is told otherwise.
     ports:
       - "${AULORA_HTTP_BIND:-127.0.0.1:8080}:8080"
@@ -527,6 +528,31 @@ services:
     # believes only one.
     networks: [front]
 
+  # Wakes phones through Apple and Google. `auloractl push-relay on` starts it.
+  # Its keys belong to whoever published the apps, so most servers use a relay elsewhere.
+  # The program is that of 1.9.1. It would send a wake for UnifiedPush to any address, also
+  # into this network, so it doesn't get UNIFIEDPUSH_ENABLED. The next version checks the
+  # address, and then it and UNIFIEDPUSH_ALLOWED_HOSTS belong here.
+  push-relay:
+    <<: *sealed
+    image: ${AULORA_PUSH_RELAY_IMAGE:-ghcr.io/chark1es/aulora-push-relay:1.9.1@sha256:b65e7bde70a05dfaeb66a8066165746bc0ec2fd351b2107aa3fd74ba5e276c66}
+    profiles: [push-relay]
+    environment:
+      PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_KEY_P8: ${APNS_KEY_P8:-}
+      APNS_TOPIC: ${APNS_TOPIC:-dev.spwnd.aulora}
+      APNS_ENVIRONMENT: ${APNS_ENVIRONMENT:-production}
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+    pids_limit: 64
+    mem_limit: ${PUSH_RELAY_MEMORY_LIMIT:-256m}
+    cpus: ${PUSH_RELAY_CPUS:-1}
+    cpu_shares: 1024
+    # Only the server knows it. No proxy leads there.
+    networks: [front]
+
   # A key manager on the same machine. `auloractl vault setup` prepares it, and
   # `auloractl vault unseal` opens it after each restart.
   vault:
@@ -556,6 +582,7 @@ volumes:
   certificates:
   vault:
   transcriber:
+  web:
 
 networks:
   # Nothing in it reaches the Internet or can be reached from there.

@@ -2,11 +2,11 @@
 //! menus and links from outside.
 use crate::{
     Event,
-    account::AccountFeature,
-    calls::{Calling, CallsFeature, Float},
+    calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
-    motion, open,
+    motion, notices, open,
     people::{Heard, People, id_of},
+    saving::Saving,
     session,
     sign_in::SignIn,
     tray,
@@ -14,28 +14,39 @@ use crate::{
     workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
+use aulora_account::Accounts;
+use aulora_api::meetings::Meeting;
+use aulora_client_notices::Badge;
 use aulora_conversation::Say;
+use aulora_desktop_board::BoardFeature;
+use aulora_desktop_people::Model as Known;
+use aulora_drive_gpui::DriveFeature;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
     AccountRequest, CallRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand,
-    Shell, Which, Work, bind_menu_keys,
+    Shell, ThemeChosen, Which, Work, bind_menu_keys,
     diagnostics::{Level, record},
     dock_menu, features, menu_bar,
-    profile::Profile,
+    profile::{Pictures, Profile, Server},
     settings::{Saved, Settings, System},
 };
 use aulora_workspace::Link;
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, EntityId, PromptButton,
-    PromptLevel, SharedString, Window, WindowHandle,
+    AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, EntityId, Focusable,
+    PromptButton, PromptLevel, SharedString, Subscription, Window, WindowHandle,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     time::Duration,
 };
+
+/// How long the app waits for the disk, before it ends, without a word about it.
+const SLOW: Duration = Duration::from_secs(1);
+/// How much longer until somebody can end it all the same.
+const LATE: Duration = Duration::from_secs(9);
 
 pub struct Desktop {
     pub windows: Rc<Windows<Shell>>,
@@ -47,6 +58,8 @@ pub struct Desktop {
     calling: OnceCell<Entity<Calling>>,
     /// The servers that the windows show.
     servers: RefCell<Option<Profile>>,
+    /// The people of each server, for the pictures in the frame.
+    faces: RefCell<BTreeMap<SharedString, (Entity<Known>, Subscription)>>,
     /// The last window's shell after it closed to the background. It keeps
     /// the call and everything typed for the window that comes next.
     parked: RefCell<Option<Entity<Shell>>>,
@@ -63,6 +76,10 @@ pub struct Desktop {
     activation: RefCell<Option<String>>,
     /// Links that wait for a window.
     links: RefCell<Vec<Link>>,
+    /// What waits for whoever is signed in, once someone can be.
+    alerts: OnceCell<Entity<aulora_for_you::Model>>,
+    /// The number on the app's icon.
+    badge: Cell<Badge>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     tray: RefCell<Option<tray::Tray>>,
     menus: Cell<Option<MenuState>>,
@@ -73,6 +90,12 @@ pub struct Desktop {
     asking: Cell<Option<AnyWindowHandle>>,
     /// Quit was chosen without a window, and the question needs one.
     quitting: Cell<bool>,
+    /// The app only waits for the disk now, and then ends.
+    leaving: Cell<bool>,
+    /// The windows say that the app waits for the disk, and whether that is late.
+    saving: Cell<Option<bool>>,
+    /// Ends that waiting.
+    gives_up: RefCell<Option<Sender<()>>>,
     /// Whether quitting would lose anything, as of the last change without a
     /// window. The system can ask when nothing else can be read.
     loses: Cell<bool>,
@@ -90,6 +113,8 @@ struct Loss {
     /// Unsent messages, which all windows share. `crates/account` will store
     /// them, and then this goes away.
     drafts: bool,
+    /// Something of a feature is on its way to a server.
+    busy: bool,
 }
 
 /// What the reader agrees to lose. Windows close and people go on writing while
@@ -101,14 +126,26 @@ struct Stake {
     work: Vec<(EntityId, Work)>,
     /// Stands for the unsent messages, and for what a new screen has refused.
     texts: BTreeSet<u64>,
+    /// What features have on its way, in their words.
+    busy: Vec<SharedString>,
 }
 
 impl Stake {
+    /// What else to say in the question.
+    fn detail(&self) -> Option<String> {
+        let own = self.loss.detail().into_iter();
+        let all: Vec<&str> = own.chain(self.busy.iter().map(|words| &**words)).collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
+
     /// Whether whoever agreed to this has agreed to `now` as well. It can have
     /// become less.
     fn covers(&self, now: &Self) -> bool {
         let call = self.loss.call || !now.loss.call;
-        call && now.work.iter().all(|work| self.work.contains(work))
+        // The words can say how far it is, so only whether there is something counts.
+        let busy = self.loss.busy || !now.loss.busy;
+        call && busy
+            && now.work.iter().all(|work| self.work.contains(work))
             && now.texts.is_subset(&self.texts)
     }
 }
@@ -153,6 +190,7 @@ impl Loss {
             work: has.work,
             stuck: has.stuck,
             drafts: has.drafts && last,
+            busy: has.busy && last,
         }
     }
 
@@ -165,17 +203,20 @@ impl Loss {
         }
     }
 
-    /// The question, what else to say, and the answer that goes ahead.
-    /// `None` if nothing is lost.
-    fn question(
-        self,
-        ending: Ending,
-    ) -> Option<(&'static str, Option<&'static str>, &'static str)> {
-        let detail = self.detail();
-        let (question, answer) = match (self.call, ending) {
+    /// The question, and the answer that goes ahead. `None` if nothing is lost.
+    fn question(self, ending: Ending) -> Option<(&'static str, &'static str)> {
+        let only_busy = self.busy && !self.work && !self.drafts;
+        Some(match (self.call, ending) {
             _ if self == Self::default() => return None,
             (true, Ending::App) => ("Leave the call and quit Aulora?", "Leave and quit"),
             (true, _) => ("Leave the call and close Aulora?", "Leave and close"),
+            (false, Ending::App) if only_busy => {
+                ("Quit Aulora before everything has arrived?", "Quit anyway")
+            }
+            (false, _) if only_busy => (
+                "Close Aulora before everything has arrived?",
+                "Close anyway",
+            ),
             (false, Ending::App) => (
                 "Quit Aulora without saving your changes?",
                 "Discard and quit",
@@ -188,9 +229,18 @@ impl Loss {
                 "Close this window without saving your changes?",
                 "Discard and close",
             ),
-        };
-        Some((question, detail, answer))
+        })
     }
+}
+
+/// The servers that someone signed out of, or whose workspace they lost.
+fn left(before: &Profile, now: &Profile) -> Vec<SharedString> {
+    let left = |server: &&Server| {
+        let now = now.servers.iter().find(|it| it.id == server.id);
+        now.is_none_or(|now| server.member && !now.member)
+    };
+    let left = before.servers.iter().filter(left);
+    left.map(|server| server.id.clone()).collect()
 }
 
 fn show_servers(shell: &mut Shell, profile: Profile, cx: &mut gpui::Context<Shell>) {
@@ -248,6 +298,7 @@ impl Desktop {
             people: OnceCell::new(),
             calling: OnceCell::new(),
             servers: RefCell::default(),
+            faces: RefCell::default(),
             parked: RefCell::default(),
             refused: RefCell::default(),
             later: Cell::default(),
@@ -255,12 +306,17 @@ impl Desktop {
             kept: Cell::default(),
             activation: RefCell::default(),
             links: RefCell::default(),
+            alerts: OnceCell::new(),
+            badge: Cell::default(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             tray: RefCell::default(),
             menus: Cell::default(),
             menu_keys: RefCell::default(),
             asking: Cell::default(),
             quitting: Cell::default(),
+            leaving: Cell::default(),
+            saving: Cell::default(),
+            gives_up: RefCell::default(),
             loses: Cell::default(),
             events,
         });
@@ -295,12 +351,33 @@ impl Desktop {
 
     /// There is no window any more. Keeps the app running if there is a way back,
     /// and otherwise lets it end, unless a window is still opening (`waits`).
-    fn park(&self, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
+    fn park(self: &Rc<Self>, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
+        self.count_windows(cx);
+        // Only the call's own window can be left. The app ends once the call has been left.
+        let calling = self.calling.get();
+        let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
+        if !goes_on && in_call && self.windows.count() == 0 {
+            self.end(cx);
+            return true;
+        }
         if !goes_on && !waits {
-            session::agree();
+            if self.saving.get() == Some(true) {
+                self.give_up_saving();
+            }
+            // It goes on until the disk has everything.
+            return self.end(cx);
         }
         goes_on
+    }
+
+    /// Whoever calls is shown in a window, or else in a notice of the system. Only one of the
+    /// two rings, and both have to know which before the next call.
+    fn count_windows(&self, cx: &mut App) {
+        if let Some(calling) = self.calling.get().cloned() {
+            // This window is still opening or closing.
+            cx.defer(move |cx| calling.update(cx, |calling, cx| calling.look_at_windows(cx)));
+        }
     }
 
     fn keep(&self, view: Option<Entity<Shell>>, cx: &mut App) -> bool {
@@ -410,7 +487,9 @@ impl Desktop {
             let own = shell.downgrade();
             let float = cx.new(|cx| Float::new(people, calling, own, cx));
             shell.update(cx, |shell, cx| shell.set_float(Some(float.into()), cx));
+            self.count_windows(cx);
         }
+        self.cover_saving(shell, window, cx);
         let desktop = self.clone();
         window
             .subscribe(shell, cx, move |shell, _: &CloseRequested, window, cx| {
@@ -429,6 +508,10 @@ impl Desktop {
         let desktop = self.clone();
         shell.update(cx, |_, cx| {
             cx.observe_window_activation(window, move |_, window, cx| {
+                if let Some(alerts) = desktop.alerts() {
+                    // What someone sees now. This window can't be asked before it is done.
+                    cx.defer(move |cx| alerts.update(cx, |alerts, cx| alerts.look_around(cx)));
+                }
                 if !window.is_window_active() {
                     return;
                 }
@@ -463,8 +546,38 @@ impl Desktop {
         self.connect(people, cx);
     }
 
+    /// Lets the pages of the meetings join, and doors that open.
+    fn join_meetings(self: &Rc<Self>, cx: &mut App) {
+        let desktop = Rc::downgrade(self);
+        let join = move |server: &str, meeting: &Meeting, cx: &mut App| {
+            let (desktop, server, meeting) = (desktop.clone(), server.to_owned(), meeting.clone());
+            // Whoever calls this can be what it would change.
+            cx.defer(move |cx| {
+                let Some(desktop) = desktop.upgrade() else {
+                    return;
+                };
+                let account = desktop.people.get().and_then(|people| {
+                    let account = people.read(cx).account(&server)?;
+                    Some(account.number)
+                });
+                let Some((calling, number)) = desktop.calling.get().zip(account) else {
+                    return;
+                };
+                let goes = calling.update(cx, |calling, cx| calling.meet_at(number, &meeting, cx));
+                let link = calls::home().and_then(|home| Link::new(&server, home, None).ok());
+                if let Some(link) = link.filter(|_| goes) {
+                    desktop.follow(&link.to_string(), cx);
+                } else {
+                    // The question is in the corner of each window.
+                    desktop.show(cx);
+                }
+            });
+        };
+        cx.set_global(aulora_ui_connections::Join(Box::new(join)));
+    }
+
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
-        features::register(AccountFeature(people.clone()));
+        aulora_settings_desktop::register();
         features::register(WorkspaceFeature(people.clone()));
         let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));
@@ -477,8 +590,20 @@ impl Desktop {
             }
         })
         .detach();
+        let desktop = Rc::downgrade(self);
+        cx.subscribe(&calling, move |_, BackToCall(server), cx| {
+            let link = calls::home().and_then(|home| Link::new(server, home, None).ok());
+            if let Some((desktop, link)) = desktop.upgrade().zip(link) {
+                desktop.follow(&link.to_string(), cx);
+            }
+        })
+        .detach();
         let _ = self.calling.set(calling);
+        // Every section of its own, one a line.
+        features::register(BoardFeature::default());
+        features::register(DriveFeature);
         aulora_ui_connections::install();
+        self.join_meetings(cx);
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {
@@ -487,6 +612,7 @@ impl Desktop {
                 desktop.go_on(cx);
             }
         };
+        aulora_desktop_people::register(rescue.clone(), cx);
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];
@@ -519,7 +645,25 @@ impl Desktop {
             }
         })
         .detach();
-        let _ = self.people.set(people);
+        let _ = self.people.set(people.clone());
+        let alerts = notices::start(self, self.events.clone(), cx);
+        notices::follow_past(self, &people, &alerts, cx);
+        if let Some(calling) = self.calling.get() {
+            let alerts = alerts.clone();
+            calling.update(cx, |calling, cx| calling.follow_alerts(alerts, cx));
+        }
+        let looking = alerts.downgrade();
+        cx.observe(&people, move |people, cx| {
+            // An answer to the accounts themselves is told to nobody.
+            let _ = looking.update(cx, |alerts, cx| {
+                let people = people.clone();
+                if alerts.is_behind(people.read(cx).accounts()) {
+                    alerts.look(cx);
+                }
+            });
+        })
+        .detach();
+        let _ = self.alerts.set(alerts);
     }
 
     /// Shows a new window what the others show. The first one leaves the sample.
@@ -568,16 +712,30 @@ impl Desktop {
         let Some(people) = self.people.get().cloned() else {
             return;
         };
-        let profile = people.read(cx).profile();
+        let mut profile = people.read(cx).profile();
+        self.add_pictures(&people, &mut profile, cx);
         for server in &profile.servers {
             // Sends what an earlier start couldn't save, and loads nothing else.
             aulora_desktop_notes::attend(&server.id, cx);
         }
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
-            self.servers.replace(Some(profile.clone()));
+            let before = self.servers.replace(Some(profile.clone()));
+            let gone = before.map(|before| left(&before, &profile));
             // All windows share it.
             peer.update(cx, |shell, cx| show_servers(shell, profile, cx));
+            if let Some(gone) = gone.filter(|gone| !gone.is_empty()) {
+                self.windows.forget(&gone, cx);
+            }
+        }
+        // How 1.x looked. From here on it is a choice like any other.
+        if let Some(peer) = self.peer()
+            && let Some(theme) = people.update(cx, |people, _| people.take_past_theme())
+        {
+            peer.update(cx, |shell, cx| {
+                shell.restore_theme(theme, cx);
+                cx.emit(ThemeChosen(theme));
+            });
         }
         let arrived = people.update(cx, |people, _| people.take_arrived());
         for window in self.windows.handles() {
@@ -601,8 +759,48 @@ impl Desktop {
         }
     }
 
+    /// The logo of each workspace, and the picture of whoever is signed in there.
+    fn add_pictures(self: &Rc<Self>, people: &Entity<People>, profile: &mut Profile, cx: &mut App) {
+        let mut faces = self.faces.take();
+        faces.retain(|id, _| profile.servers.iter().any(|server| server.id == *id));
+        for server in &profile.servers {
+            let account = people.read(cx).account(&server.id);
+            let Some((number, me)) = account.map(|it| (it.number, it.kept.user.clone())) else {
+                continue;
+            };
+            let known = faces.get(&server.id).map(|(known, _)| known.clone());
+            // Whoever signed in again has another number.
+            let known = known.filter(|known| known.read(cx).number() == number);
+            let known = known.or_else(|| {
+                let access = aulora_feature::account(&server.id, cx)?;
+                let known = Known::of(&access, cx);
+                let desktop = Rc::downgrade(self);
+                let follows = cx.observe(&known, move |_, cx| {
+                    if let Some(desktop) = desktop.upgrade() {
+                        desktop.follow_people(cx);
+                    }
+                });
+                let view = people.entity_id();
+                known.update(cx, |known, cx| known.frame(view, me.clone(), cx));
+                faces.insert(server.id.clone(), (known.clone(), follows));
+                Some(known)
+            });
+            let Some(known) = known else { continue };
+            let known = known.read(cx);
+            let pictures = Pictures {
+                logo: known.logo(cx),
+                face: Some(known.drawing(&me)),
+            };
+            profile.pictures.insert(server.id.clone(), pictures);
+        }
+        self.faces.replace(faces);
+    }
+
     /// Puts the page for signing in over the window, or takes it away.
     fn cover(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+        if self.saving.get().is_some() {
+            return;
+        }
         let Some(people) = self.people.get() else {
             return;
         };
@@ -635,6 +833,8 @@ impl Desktop {
         }
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();
+        stake.busy = features::busy(server, cx);
+        stake.loss.busy = !stake.busy.is_empty();
         stake
     }
 
@@ -654,7 +854,7 @@ impl Desktop {
             return;
         }
         let asked = self.lost_with(&server, cx);
-        let detail = match asked.loss.detail() {
+        let detail = match asked.detail() {
             Some(lost) => format!("{lost} What Aulora has kept of {name} here is deleted."),
             None => format!("What Aulora has kept of {name} on this computer is deleted."),
         };
@@ -713,7 +913,7 @@ impl Desktop {
                 cx,
             );
         }
-        !self.ask(Some(shell), window, cx)
+        !self.ask(Some(shell), window, cx) && !self.stays_to_save(cx)
     }
 
     /// What closing this window would lose now, or else quitting.
@@ -749,7 +949,11 @@ impl Desktop {
             work.into_iter().map(move |work| (id, work))
         };
         let work: Vec<_> = shells.iter().flat_map(work).collect();
+        // It belongs to no window, and only goes with the app.
+        let ends = closing.is_none() || last && quits;
+        let busy = if ends { self.busy(cx) } else { vec![] };
         let mut loss = Loss {
+            busy: !busy.is_empty(),
             call: self.call(cx).active,
             work: !work.is_empty(),
             stuck: any(Shell::stuck, false),
@@ -761,6 +965,7 @@ impl Desktop {
         let mut stake = Stake {
             loss,
             work: if loss.work { work } else { vec![] },
+            busy,
             ..Stake::default()
         };
         for shell in &shells {
@@ -771,7 +976,7 @@ impl Desktop {
             }
         }
         // These belong to no window. They only go with the app.
-        if closing.is_none() || last && quits {
+        if ends {
             for text in &*self.refused.borrow() {
                 let mut mark = DefaultHasher::new();
                 text.hash(&mut mark);
@@ -782,29 +987,156 @@ impl Desktop {
         (ending, stake)
     }
 
-    /// The reader knows what goes with the app.
-    fn end(&self, cx: &mut App) {
-        let calling = self.calling.get();
+    /// What features still have on its way, for everyone who is signed in.
+    fn busy(&self, cx: &App) -> Vec<SharedString> {
+        let accounts = self.people.get().map(|people| people.read(cx).accounts());
+        let accounts = accounts.into_iter().flat_map(Accounts::all);
+        let servers = accounts.filter_map(id_of);
+        servers.flat_map(|id| features::busy(&id, cx)).collect()
+    }
+
+    /// The reader knows what goes with the app. True if it still waits: for the call to end, and
+    /// until the disk has what they wrote.
+    fn end(self: &Rc<Self>, cx: &mut App) -> bool {
+        let waits = self.people.get().is_some();
+        if waits && self.leaving.replace(true) {
+            return true;
+        }
+        let calling = self.calling.get().cloned();
         let left = calling
             .and_then(|calling| calling.update(cx, |calling, cx| calling.leave_for_good(cx)));
-        let Some(left) = left else {
-            session::agree();
-            return cx.quit();
-        };
-        cx.spawn(async move |cx| {
-            left.await;
-            cx.update(|cx| {
+        let desktop = self.clone();
+        let ends = move |cx: &mut App| {
+            let own = desktop.clone();
+            desktop.once_saved(cx, move |cx| {
+                if let Some(alerts) = own.alerts() {
+                    alerts.update(cx, |alerts, cx| alerts.close(cx));
+                }
                 session::agree();
                 cx.quit();
+            });
+        };
+        match left {
+            Some(left) => cx
+                .spawn(async move |cx| {
+                    left.await;
+                    cx.update(ends);
+                })
+                .detach(),
+            None => ends(cx),
+        }
+        waits
+    }
+
+    /// Calls `then` once the disk has everything that was written until now, or at once if
+    /// nobody can have written anything. Do this before anything ends the app or replaces it:
+    /// GPUI waits for only 200 ms when it quits, also for a restart. After a second the windows
+    /// say what it waits for, and after ten somebody can go on without.
+    fn once_saved(self: &Rc<Self>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+        let Some(people) = self.people.get() else {
+            return then(cx);
+        };
+        let saved = people.read(cx).saved();
+        let executor = cx.background_executor().clone();
+        let (ends, ended) = async_channel::bounded::<()>(1);
+        self.gives_up.replace(Some(ends.clone()));
+        let writes = async move {
+            saved.await;
+            let _ = ends.try_send(());
+        };
+        executor.spawn(writes).detach();
+        let desktop = self.clone();
+        let tells = cx.spawn(async move |cx| {
+            executor.timer(SLOW).await;
+            cx.update(|cx| desktop.tell_saving(false, cx));
+            executor.timer(LATE).await;
+            cx.update(|cx| desktop.tell_saving(true, cx));
+        });
+        let desktop = self.clone();
+        cx.spawn(async move |cx| {
+            let _ = ended.recv().await;
+            drop(tells);
+            cx.update(|cx| {
+                desktop.gives_up.take();
+                if desktop.saving.take().is_some() {
+                    // The app can go on after all.
+                    for window in desktop.windows.handles() {
+                        let _ = window.update(cx, |root, window, cx| {
+                            if let Ok(shell) = root.downcast::<Shell>() {
+                                shell.update(cx, |shell, cx| shell.set_cover(None, window, cx));
+                                desktop.cover(&shell, window, cx);
+                            }
+                        });
+                    }
+                }
+                then(cx);
             });
         })
         .detach();
     }
 
+    /// Says in every window that the app waits for the disk, or that this is `late`.
+    fn tell_saving(self: &Rc<Self>, late: bool, cx: &mut App) {
+        self.saving.set(Some(late));
+        let windows = self.windows.handles();
+        if windows.is_empty() {
+            if late {
+                // Nobody can be asked, so nobody waits for ever.
+                record(Level::Error, "storage", "gave up saving before the end");
+                self.give_up_saving();
+            } else {
+                // Such as after quitting from the tray. The new window says it.
+                self.show(cx);
+            }
+        }
+        for window in windows {
+            let _ = window.update(cx, |root, window, cx| {
+                if let Ok(shell) = root.downcast::<Shell>() {
+                    self.cover_saving(&shell, window, cx);
+                }
+            });
+        }
+    }
+
+    fn cover_saving(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+        let (Some(late), Some(gives_up)) = (self.saving.get(), self.gives_up.borrow().clone())
+        else {
+            return;
+        };
+        let page = cx.new(|cx| Saving::new(shell.downgrade(), late, gives_up, cx));
+        let focus = page.read(cx).focus_handle(cx);
+        let cover = Some((page.into(), focus));
+        shell.update(cx, |shell, cx| shell.set_cover(cover, window, cx));
+    }
+
+    fn give_up_saving(&self) {
+        if let Some(gives_up) = &*self.gives_up.borrow() {
+            let _ = gives_up.try_send(());
+        }
+    }
+
+    /// Whether the window stays because the app ends with it. It says so if saving takes long.
+    /// Whoever closes it once more, after it said that this may never end, doesn't wait.
+    fn stays_to_save(self: &Rc<Self>, cx: &mut App) -> bool {
+        let last = self.windows.count() <= 1;
+        // Without an account there is nothing to save.
+        let people = self.people.get().map(|people| people.read(cx));
+        let writes = people.is_some_and(|people| !people.accounts().all().is_empty());
+        let stays = last && writes && Settings::get(cx).quits_on_close();
+        if stays {
+            if self.saving.get() == Some(true) {
+                self.give_up_saving();
+            }
+            self.end(cx);
+        }
+        stays
+    }
+
     /// Quits, after asking if that would end a call or lose work.
     pub fn request_quit(self: &Rc<Self>, cx: &mut App) {
         if self.losing(None, cx).1.loss == Loss::default() {
-            return self.end(cx);
+            self.end(cx);
+            return;
         }
         let desktop = self.clone();
         // The Dock and the system ask an app that is behind others or hidden.
@@ -838,7 +1170,7 @@ impl Desktop {
         cx: &mut App,
     ) -> bool {
         let (ending, asked) = self.losing(closing, cx);
-        let Some((question, detail, leave)) = asked.loss.question(ending) else {
+        let Some((question, leave)) = asked.loss.question(ending) else {
             return false;
         };
         let handle = window.window_handle();
@@ -867,6 +1199,8 @@ impl Desktop {
         self.asking.set(Some(handle));
         // Cancel comes first, so it is the default as well as Escape.
         let answers = [PromptButton::cancel("Cancel"), PromptButton::new(leave)];
+        let detail = asked.detail();
+        let detail = detail.as_deref();
         let answer = window.prompt(PromptLevel::Warning, question, detail, &answers, cx);
         let (desktop, closing) = (self.clone(), closing.map(|shell| shell.downgrade()));
         cx.spawn(async move |cx| {
@@ -897,8 +1231,9 @@ impl Desktop {
                     let work = asked.work.into_iter();
                     let work = work.filter(|(id, _)| *id == shell.entity_id());
                     shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
-                    // The app ends with its last window.
-                    window.remove_window();
+                    if !desktop.stays_to_save(cx) {
+                        window.remove_window();
+                    }
                 }
             });
         })
@@ -1184,6 +1519,13 @@ impl Desktop {
             Event::Show => self.show(cx),
             Event::Open(url) => self.follow(&url, cx),
             Event::Quit => self.request_quit(cx),
+            Event::Notice(id) => {
+                // Also if it leads nowhere any more: someone wants to see Aulora.
+                self.show(cx);
+                if let Some(alerts) = self.alerts() {
+                    alerts.update(cx, |alerts, cx| alerts.clicked(&id, cx));
+                }
+            }
             #[cfg(target_os = "linux")]
             Event::SessionEnds => session::answer(),
             Event::ReducedMotion(reduce_motion) => {
@@ -1214,6 +1556,45 @@ impl Desktop {
         }
     }
 
+    /// What waits for everyone who is signed in here.
+    pub fn alerts(&self) -> Option<Entity<aulora_for_you::Model>> {
+        self.alerts.get().cloned()
+    }
+
+    /// The number on the app's icon. False if it is what it was.
+    pub fn set_badge(&self, badge: Badge, cx: &App) -> bool {
+        if self.badge.replace(badge) == badge {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.update(self.call(cx), badge);
+        }
+        #[cfg(target_os = "macos")]
+        let _ = cx;
+        true
+    }
+
+    /// The numbers of an account are others.
+    pub fn count(&self, account: u64, cx: &mut App) {
+        let (people, alerts) = (self.people.get().cloned(), self.alerts());
+        if let (Some(people), Some(alerts)) = (people, alerts) {
+            // The model may be changing right now.
+            cx.defer(move |cx| {
+                let total = alerts.read(cx).waiting(account, cx);
+                people.update(cx, |people, cx| people.set_waiting(account, total, cx));
+            });
+        }
+    }
+
+    /// Says why something didn't work, in the next window that comes to the front.
+    pub fn say(&self, words: &str, cx: &mut App) {
+        if let Some(people) = self.people.get().cloned() {
+            let words = words.to_owned();
+            cx.defer(move |cx| people.update(cx, |people, cx| people.say(&words, cx)));
+        }
+    }
+
     fn call_command(&self, id: &str, cx: &mut App) {
         if let Some(shell) = self.peer() {
             shell.update(cx, |shell, cx| shell.call_command(id, cx));
@@ -1240,11 +1621,14 @@ impl Desktop {
         if before == Some(state) {
             return;
         }
+        if state.call.active && !before.is_some_and(|it| it.call.active) {
+            aulora_player::pause_all(cx);
+        }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if before.map(|it| it.call) != Some(state.call)
             && let Some(tray) = &*self.tray.borrow()
         {
-            tray.update(state.call);
+            tray.update(state.call, self.badge.get());
         }
         if cfg!(target_os = "macos") {
             self.set_menus(state, cx);
@@ -1394,13 +1778,23 @@ pub(crate) mod tests {
             // The other windows and the next one have them too.
             assert_eq!(Loss::closing(last, quits, drafts), Loss::default());
         }
-        let (_, detail, _) = drafts.question(Ending::App).unwrap();
-        assert_eq!(detail, Some("Unsent messages will be lost."));
+        assert!(drafts.question(Ending::App).is_some());
+        assert_eq!(drafts.detail(), Some("Unsent messages will be lost."));
+        let busy = Loss {
+            busy: true,
+            ..Loss::default()
+        };
+        assert_eq!(Loss::closing(true, true, busy), busy);
+        for (last, quits) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(Loss::closing(last, quits, busy), Loss::default());
+        }
+        let (question, _) = busy.question(Ending::App).unwrap();
+        assert_eq!(question, "Quit Aulora before everything has arrived?");
         for ending in [Ending::Window, Ending::LastWindow, Ending::App] {
             assert_eq!(loss(false, false).question(ending), None);
-            let (question, detail, _) = loss(true, true).question(ending).unwrap();
+            let (question, _) = loss(true, true).question(ending).unwrap();
             assert!(question.starts_with("Leave the call"));
-            assert!(detail.is_some());
+            assert!(loss(true, true).detail().is_some());
         }
     }
 
@@ -1454,6 +1848,10 @@ pub(crate) mod tests {
         static MANNER: Cell<Manner> = Cell::default();
     }
 
+    thread_local! {
+        /// What the editor has on its way.
+        pub(crate) static BUSY: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
     /// A feature whose screen always has something to lose.
     struct Editor;
     impl Feature for Editor {
@@ -1466,6 +1864,9 @@ pub(crate) mod tests {
         }
         fn title(&self, _: &Route) -> Option<SharedString> {
             Some("Editor".into())
+        }
+        fn busy(&self, _: &str, _: &App) -> Option<SharedString> {
+            BUSY.get().map(Into::into)
         }
         fn open(&self, _: &Route, _: Host, cx: &mut App) -> Rc<dyn Screen> {
             let takes = MANNER.get().takes;
@@ -1592,6 +1993,7 @@ pub(crate) mod tests {
     pub(crate) fn start(cx: &mut TestAppContext) -> (Rc<Desktop>, async_channel::Receiver<Event>) {
         session::reset();
         MANNER.set(Manner::default());
+        BUSY.set(None);
         cx.update(aulora_ui_gpui::init);
         features::register(Editor);
         cx.update(|cx| {
@@ -1617,6 +2019,29 @@ pub(crate) mod tests {
     }
     fn unsent(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
         window.update(cx, |shell, _, _| shell.unsent()).unwrap()
+    }
+
+    #[test]
+    fn a_server_that_someone_left_or_lost_is_named_once() {
+        let profile = |servers: &[(&'static str, bool)]| {
+            let sample = Profile::default().servers.remove(0);
+            let servers = servers.iter().map(|(id, member)| Server {
+                id: (*id).into(),
+                member: *member,
+                ..sample.clone()
+            });
+            let mut profile = Profile::nobody();
+            profile.servers = servers.collect();
+            profile
+        };
+        let both = profile(&[("a", true), ("b", true)]);
+        let lost = profile(&[("a", true), ("b", false)]);
+        let none: [SharedString; 0] = [];
+        assert_eq!(left(&both, &both), none);
+        assert_eq!(left(&both, &lost), ["b"]);
+        assert_eq!(left(&lost, &lost), none);
+        assert_eq!(left(&lost, &both), none);
+        assert_eq!(left(&lost, &profile(&[])), ["a", "b"]);
     }
 
     /// Each window can go alone, but not both on the strength of that.

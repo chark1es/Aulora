@@ -1,6 +1,10 @@
 //! The two files, read with care: a damaged entry costs only itself, and a file that can't be
 //! read says so.
-use std::{fs, io::Read as _, path::Path};
+use std::{
+    fs,
+    io::{self, Read as _},
+    path::Path,
+};
 
 use aulora_api::Id;
 use aulora_api_client::Origin;
@@ -96,12 +100,11 @@ pub enum Found<T> {
 }
 
 fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
-    let Ok(file) = fs::File::open(path) else {
-        return if path.exists() {
-            Found::Unreadable
-        } else {
-            Found::Nothing
-        };
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Nothing,
+        // Such as without the right to look into the folder.
+        Err(_) => return Found::Unreadable,
     };
     let mut bytes = vec![];
     match file.take(most + 1).read_to_end(&mut bytes) {
@@ -112,7 +115,12 @@ fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
 
 /// 1.x writes `<name>.new` in full and then moves it. An iPhone removes the old one first, so
 /// for a moment only the new one is there.
-fn file<T>(folder: &Path, name: &str, most: u64, read: impl Fn(&Value) -> Option<T>) -> Found<T> {
+pub(crate) fn file<T>(
+    folder: &Path,
+    name: &str,
+    most: u64,
+    read: impl Fn(&Value) -> Option<T>,
+) -> Found<T> {
     let mut unreadable = false;
     for name in [name.to_owned(), format!("{name}.new")] {
         match bytes(&folder.join(name), most) {
@@ -134,7 +142,7 @@ fn file<T>(folder: &Path, name: &str, most: u64, read: impl Fn(&Value) -> Option
     }
 }
 
-fn is(value: &Value, format: &str) -> bool {
+pub(crate) fn is(value: &Value, format: &str) -> bool {
     value["format"] == format && value["version"] == 1
 }
 
