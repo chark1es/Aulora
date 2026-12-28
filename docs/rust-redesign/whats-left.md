@@ -81,7 +81,7 @@ Until 3b exists, a link where two people save at the same moment stops pushing a
 says why. The replaced Drive version is recorded by name, but its contents aren't
 fetched, and Drive usually deletes old versions after 30 days. So **don't connect
 sync to anyone's real files before 3b is done.** Other known gaps are in
-[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slice-3a) and in
+[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-and-3b) and in
 [the sync README](../../rust/files/sync/README.md).
 
 ## What to do next
