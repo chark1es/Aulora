@@ -117,6 +117,8 @@ pub fn page(shell: Shell, place: Place, stage: Part, moderate: Part) -> AnyView 
                 </p>
             </Show>
             <div class:beside=move || beside.with(Option::is_some)>
+                // Under its button, where a narrow screen shows it without scrolling.
+                {move || beside.get().map(|id| untrack(|| (desk.facts.text)(id)))}
                 {move || match shown.get() {
                     Shown::Stopped => {
                         view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
@@ -133,7 +135,6 @@ pub fn page(shell: Shell, place: Place, stage: Part, moderate: Part) -> AnyView 
                     }
                     Shown::Loading => view! { <p role="status">"Loading…"</p> }.into_any(),
                 }}
-                {move || beside.get().map(|id| untrack(|| (desk.facts.text)(id)))}
             </div>
             <Show when=move || desk.off().is_some() && (!is_stopped() || admin())>
                 <p>{move || sentence()} " " <Show when=admin>{administration()}</Show></p>

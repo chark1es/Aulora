@@ -225,19 +225,26 @@ pub fn along(shell: Shell, id: Id) -> AnyView {
     let address = Route::Transcript(id.clone()).to_string();
     let sheet = Sheet::open(shell, id, false);
     let list = NodeRef::<html::Div>::new();
-    let follows = StoredValue::new(true);
+    // Whether it follows, and where it stood last.
+    let follows = StoredValue::new((true, 0));
     on_change(move || {
         sheet.reading.track();
         let Some(list) = list.get() else { return };
-        if follows.get_value() {
+        if follows.get_value().0 {
             // The new lines are drawn by then.
             request_animation_frame(move || list.set_scroll_top(list.scroll_height()));
         }
     });
     let look = move |_| {
         if let Some(list) = list.get_untracked() {
-            let below = list.scroll_height() - list.scroll_top() - list.client_height();
-            follows.set_value(below <= NEAR);
+            let top = list.scroll_top();
+            let below = list.scroll_height() - top - list.client_height();
+            // New lines can be there before this hears of the last step to the end. Only
+            // somebody who reads goes back.
+            follows.update_value(|(follows, last)| {
+                *follows = below <= NEAR || (*follows && top >= *last);
+                *last = top;
+            });
         }
     };
     let state = move || {
