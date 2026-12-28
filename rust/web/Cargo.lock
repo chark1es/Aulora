@@ -348,6 +348,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web-call"
+version = "2.0.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "aulora-web-call-trial"
+version = "2.0.0"
+dependencies = [
+ "aulora-web-call",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "aulora-web-chat"
 version = "2.0.0"
 dependencies = [
