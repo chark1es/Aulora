@@ -43,11 +43,15 @@ Don't let Compose start the server between steps 4 and 6. A server that starts o
 makes it unusable for the import.
 
 **If it stops,** run the same command again. It continues after the last committed batch, or with the
-file that it was copying. Each start reads the whole export once before it goes on.
+file that it was copying. Each start checks the whole export again before it goes on, which can take
+minutes.
 
-**How long it takes** depends on the stored files. The import reads each of them three times and writes
-it once, and verification reads the export and the bucket again. It says how far it is after every 100
-files. A file is never held in memory as a whole, however large it is.
+**How long it takes** depends on the stored files. The import reads each of them four times and writes
+it once, and verification reads the export and the bucket again. Every five seconds it prints how many
+bytes are done, how many there are and the speed, when the current file is done. A file is never held in
+memory as a whole, however large it is. The workflow
+[Rust import](../../.github/workflows/rust-import.yml) measures speed and memory with 2 GiB of synthetic
+files, and a storage on the same disk.
 
 **To go back before step 7,** stop the new server, drop its database and
 [unfreeze the old one](bridge-export.md#operator-procedure). What was written on the new server while
@@ -149,7 +153,8 @@ impl Import for Reactions {
 - **Rows that take long** can have a transaction of their own, with `const BATCH: usize = 1`.
 - **Pictures and files.** `files` has made an attachment for each before you come. A profile names its
   picture by `avatarStorageId`, a card its files by their IDs. Name `("files", "members")` or
-  `("files", "files")` in `AFTER` if you check that they are there.
+  `("files", "files")` in `AFTER` if you check that they are there. `files` also writes `profiles.avatar`,
+  so insert a profile with `ON CONFLICT (user_id) DO UPDATE`.
 - **Work that was planned** in 1.x, such as opening a scheduled call, comes back from your own records
   once the server runs. An importer can't queue it.
 - If something should be compared as a whole, implement `Check` and add it with `.import_check`.
@@ -164,7 +169,7 @@ which files, profile pictures, the logo and the largest upload.
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
-| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
+| people | Bios in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
 | meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
