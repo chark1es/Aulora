@@ -9,7 +9,8 @@ library of Debian. This offer is for them. Aulora's own programs have another li
 this offer doesn't cover them.
 
 packages.txt beside this file names each package in this image, its exact version, and where
-its source is. We took all of them as their distributions made them, and changed none.
+its source is. We took all of them as their distributions made them, and changed none. The page
+of each version of Aulora on GitHub also has these sources, as aulora-sources-1.tar and so on.
 
 If you can't get a source there, we send it to you: for at least three years after we last
 gave out the image that you have, and for as long as we offer support for it, we give anyone
@@ -21,5 +22,6 @@ Write to: [ADDRESS OF THE OWNER]
 Say which image you have, and its version. `docker image inspect` shows it as
 org.opencontainers.image.version.
 
-The texts of these licences are in the folder common/ beside this file. They come without any
-warranty, as they say themselves.
+The texts of these licences are in the folder common/ beside this file, and packages.txt says
+where that of every other licence is. These parts come without any warranty, as their licences
+say.

@@ -98,20 +98,22 @@ RUN node /parts.mjs /client && node /budget.mjs /client --warn && node /pack.mjs
 FROM scratch AS web
 COPY --from=web-files /out/ /
 
-# What each image contains of a system: every package with its version and the place of its
-# source, the texts of the GNU licences, and our offer to send the source. Whoever adds a
-# package to an image does it in its stage `-base`, so that it is on the list.
+# What each image contains of a system: every package with its version, its licence and the place
+# of its source, and our offer to send the source. The build stops if a licence that has to be
+# given along isn't there. Whoever adds a package to an image does it in its stage `-base`, so
+# that it is on the list.
 FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python
 FROM python AS packages
 COPY deploy/release/sources.py /
+COPY deploy/licenses/alpine /alpine
 COPY deploy/licenses/source-offer.txt /out/
 RUN mkdir /out/common && cd /usr/share/common-licenses \
-  && cp -L GPL-1 GPL-2 GPL-3 LGPL-2 LGPL-2.1 LGPL-3 /out/common/ && chmod -R a+rX /out
+  && cp -L GPL-1 GPL-2 GPL-3 LGPL-2 LGPL-2.1 LGPL-3 Apache-2.0 MPL-2.0 /out/common/ && chmod -R a+rX /out
 
 # No shell, no package manager, and an account without rights.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS server-base
 FROM packages AS server-list
-RUN --mount=type=bind,from=server-base,target=/image python3 -B /sources.py aulora-server /image /out
+RUN --mount=type=bind,from=server-base,target=/image python3 -B /sources.py aulora-server /image /alpine /out
 FROM scratch AS server-packages
 COPY --from=server-list /out/ /
 FROM server-base AS server
@@ -126,7 +128,7 @@ ENTRYPOINT ["/aulora"]
 # The same program next to pg_dump and pg_restore of the bundled Postgres.
 FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools-base
 FROM packages AS tools-list
-RUN --mount=type=bind,from=tools-base,target=/image python3 -B /sources.py aulora-tools /image /out
+RUN --mount=type=bind,from=tools-base,target=/image python3 -B /sources.py aulora-tools /image /alpine /out
 FROM scratch AS tools-packages
 COPY --from=tools-list /out/ /
 FROM tools-base AS tools
@@ -141,7 +143,7 @@ CMD ["help"]
 
 FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy-base
 FROM packages AS proxy-list
-RUN --mount=type=bind,from=proxy-base,target=/image python3 -B /sources.py aulora-proxy /image /out
+RUN --mount=type=bind,from=proxy-base,target=/image python3 -B /sources.py aulora-proxy /image /alpine /out
 FROM scratch AS proxy-packages
 COPY --from=proxy-list /out/ /
 FROM proxy-base AS proxy
@@ -162,7 +164,7 @@ CMD []
 # Wakes phones through Apple and Google. It has no package but Node, and writes nothing.
 FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS push-base
 FROM packages AS push-list
-RUN --mount=type=bind,from=push-base,target=/image python3 -B /sources.py aulora-push /image /out
+RUN --mount=type=bind,from=push-base,target=/image python3 -B /sources.py aulora-push /image /alpine /out
 FROM scratch AS push-packages
 COPY --from=push-list /out/ /
 FROM push-base AS push
@@ -189,7 +191,7 @@ COPY deploy/speech-requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.txt \
   && pip check && python -c "import onnx_asr, huggingface_hub, numpy"
 FROM packages AS speech-list
-RUN --mount=type=bind,from=speech-base,target=/image python3 -B /sources.py aulora-speech /image /out
+RUN --mount=type=bind,from=speech-base,target=/image python3 -B /sources.py aulora-speech /image /alpine /out
 FROM scratch AS speech-packages
 COPY --from=speech-list /out/ /
 FROM speech-base AS speech

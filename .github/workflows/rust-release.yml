@@ -142,6 +142,8 @@ jobs:
               --output "type=local,dest=$RUNNER_TEMP/packages/$target" rust
             mkdir -p "$RUNNER_TEMP/inventory"
             cp "$RUNNER_TEMP/packages/$target/packages.txt" "$RUNNER_TEMP/inventory/aulora-$target-$ARCH-packages.txt"
+            mkdir -p "$RUNNER_TEMP/lists"
+            cp "$RUNNER_TEMP/packages/$target/packages.json" "$RUNNER_TEMP/lists/$target-$ARCH.json"
           done
           ls -lh "$RUNNER_TEMP/images"
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -169,6 +171,39 @@ jobs:
           name: inventory-${{ matrix.arch }}
           path: ${{ runner.temp }}/inventory
           if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lists-${{ matrix.arch }}
+          path: ${{ runner.temp }}/lists
+          if-no-files-found: error
+          retention-days: 3
+
+  sources:
+    # A copy of the source of everything in the images that is under the GPL or LGPL. The places
+    # belong to others, and we owe it for longer than they may keep it.
+    needs: [plan, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: lists-*, merge-multiple: true, path: "${{ runner.temp }}/lists" }
+      - name: Get them
+        env:
+          # A final version needs all of them. A preview says which are missing.
+          STRICT: ${{ needs.plan.outputs.prerelease == 'false' && '--strict' || '' }}
+        run: |
+          python3 -B rust/deploy/release/collect.py archive "$RUNNER_TEMP/lists" "$RUNNER_TEMP/sources" ${STRICT:+"$STRICT"}
+          ls -lh "$RUNNER_TEMP/sources"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources
+          path: ${{ runner.temp }}/sources
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 3
 
   programs:
@@ -309,7 +344,7 @@ jobs:
       signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}
 
   assemble:
-    needs: [plan, images, programs, inventory, desktop, android, ios]
+    needs: [plan, images, sources, programs, inventory, desktop, android, ios]
     # Those that aren't ready are skipped. One that failed stops everything.
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
@@ -330,6 +365,8 @@ jobs:
         with: { pattern: program-*, merge-multiple: true, path: "${{ runner.temp }}/in/programs" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: inventory-*, merge-multiple: true, path: "${{ runner.temp }}/in/inventory" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: sources, path: "${{ runner.temp }}/in/sources" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: part-*, path: "${{ runner.temp }}/downloaded" }
       - name: Put everything together

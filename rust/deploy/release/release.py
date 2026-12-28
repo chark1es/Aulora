@@ -697,6 +697,11 @@ def assemble(given, out, facts, parts):
         raise Refused(f"the inventory lacks {', '.join(sorted(missing))}")
     for path in listed:
         shutil.copyfile(path, out / path.name)
+    archives = sorted(path.name for path in (given / "sources").iterdir())
+    if archives[:1] != ["aulora-sources-1.tar"] or archives[-1] != "aulora-sources.txt":
+        raise Refused(f"the sources of the images are missing: {archives}")
+    for name in archives:
+        shutil.copyfile(given / "sources" / name, out / name)
     absent = []
     for name, part in parts.items():
         if not part["ready"]:
@@ -771,8 +776,9 @@ def front(facts, absent):
         "## Licences",
         "",
         "`aulora-…-licenses.txt` has those of the parts inside of our programs, and `aulora-…-packages.txt` the "
-        "packages of the system in each image, with the place of their source. `aulora-source-offer.txt` says how "
-        "to get that source from us.",
+        "packages of the system in each image. The sources of those under the GPL or LGPL are in "
+        "`aulora-sources-….tar`, and `aulora-sources.txt` says what is where. `aulora-source-offer.txt` is our offer "
+        "to send them.",
     ]
     return "\n".join(lines) + "\n"
 

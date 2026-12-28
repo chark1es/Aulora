@@ -391,7 +391,7 @@ class Files(unittest.TestCase):
 
     def given(self, version, parts):
         given = self.place / "in"
-        for folder in ("programs", "inventory", "images", "parts"):
+        for folder in ("programs", "inventory", "images", "parts", "sources"):
             (given / folder).mkdir(parents=True)
         for name in release.PROGRAMS:
             (given / "programs" / name).write_text(name)
@@ -401,6 +401,8 @@ class Files(unittest.TestCase):
                   for end in (".spdx.json", "-packages.txt")]
         for name in names:
             (given / "inventory" / name).write_text("{}")
+        for name in ("aulora-sources-1.tar", "aulora-sources.txt"):
+            (given / "sources" / name).write_text(name)
         digests = {image: "sha256:" + "ab" * 32 for image in release.IMAGES}
         (given / "images/digests.json").write_text(json.dumps(digests))
         for name, part in parts.items():
