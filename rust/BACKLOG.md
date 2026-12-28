@@ -233,26 +233,25 @@ Then `MAX_FILE` can be 2 GB for what nothing opens, and an operator's lower uplo
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
-The [sync engine](files/sync/README.md) has run only against its fake, and the
-[Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What
-Google itself [still has to show](files/sync/google/README.md#owed-live) needs the
-owner's accounts.
+**Only a test with real accounts closes these.** The [sync engine](files/sync/README.md) has run only against its
+fake, and the [Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What Google itself
+[still has to show](files/sync/google/README.md#owed-live) needs the owner's accounts.
 
-- **Pins on busy files.** By the measured 6 to 11 a day, a busy file uses up 120 of its places in
-  11 to 20 such days, and [keeps the last 60](files/sync/README.md#what-a-busy-file-costs-in-pins)
-  for what Aulora itself displaces. The next long run of `ordinary.rs` has to say how long those
-  last.
-- Two links to one Drive file count pins apart, so both can take the 180th.
-- A head that every read hides can be pinned and captured, then imported again.
-  Its bytes are then in the log twice, on a branch nobody needs.
-- The adapter does not combine redundant reads, and holds a chunk in memory twice.
-- Linking an existing Aulora file and approval of a workspace link by a manager are not
-  built.
-- The simulations drive no supplied bytes and no disconnect. Those have only their
-  named cases.
-- Each proof reads a link's whole observation ledger. An observation also makes a
-  log commit that began before it start again, which has not been measured on a
-  busy file.
+**Pins on busy files.** By the measured 6 to 11 a day, a busy file uses up 120 of its places in 11 to 20 such days, and
+[keeps the last 60](files/sync/README.md#what-a-busy-file-costs-in-pins) for what Aulora itself displaces. The next long
+run of `ordinary.rs` has to say how long those last.
+
+**Left as they are.** None of these loses a version or shows one to somebody who may not read it:
+
+- A head that every read hides can be pinned and captured, then imported again. Its bytes are then in the log twice, on a
+  branch nobody needs.
+- The adapter does not combine redundant reads, and holds a chunk in memory twice. That costs requests and memory.
+- The simulations drive no supplied bytes and no disconnect. Those have only their named cases.
+- Each proof reads a link's whole observation ledger, which only grows. An observation also makes a log commit that began
+  before it start again. Neither has been measured on a file that is busy for months.
+
+**Later, not for 2.0:** putting a file that began in Aulora into Google Drive and keeping it linked. Today a link begins
+with a file that is picked there.
 
 ## Checkpoint B harness problems
 

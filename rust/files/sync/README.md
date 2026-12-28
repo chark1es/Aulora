@@ -10,8 +10,9 @@ changed: the conflicted copy, notices, reviews and delivery. The rules are [the 
 **This is not an M0d pass, and nothing here has run against Google.** The
 [Google adapter](google/README.md) has met a fake of its HTTP API only. The engine's
 own tests use the [deterministic fake](tests/common/fake/mod.rs)
-instead, built from the behaviour the gate document records and leaves open. There is
-no OAuth and no UI.
+instead, built from the behaviour the gate document records and leaves open. Connecting an
+account, jobs and commands are the server's ([`backend/src/files`](../../backend/src/files/drive.rs)),
+and the screens are the clients'.
 
 [gate]: ../../../docs/rust-redesign/drive-sync-gate.md
 [plan]: ../../../docs/rust-redesign/architecture.md#two-way-drive-sync
@@ -669,15 +670,17 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
   fake counts it as a stale write that the engine has to notice.
 - Linking only imports a picked file as a new Aulora file. Files the app creates,
   and linking an existing Aulora file, need `files.create` or a later decision.
-- Private and workspace links and a manager's approval are not modelled. A disconnect does not revoke the token at Google: the connection service
-  does that.
+- Who manages the workspace, and whether a file is in a channel, the server says
+  (`Host::agrees`, `Host::manages`). A disconnect does not revoke the token at Google: the
+  connection service does that.
 - An author who cannot be matched to a member is only ever replaced by the holder.
   The two never learn of each other.
 - Whole files are held in memory, several copies at a time.
 - Many links, many workers and Drive quotas per project are not load-tested.
   One worker takes one job at a time.
 - The ledger is read whole for each proof, and grows without bound.
-- Two links to one Drive file can each count 179 pins and both ask for one.
+- Two links to one Drive file can each count 179 pins and both ask for one. That takes one more
+  of the 20 places that Aulora leaves free, as somebody's own pin at that moment would.
 - A revision whose every head read is stale can be pinned although it is the head.
   Nothing is lost, and the pin was not needed. The next pull then imports it as
   well, so its bytes are in the log twice.
