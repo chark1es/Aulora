@@ -208,7 +208,18 @@ pub fn writes(phone: &Phone) -> Outcome {
     phone.picture("search")?;
     phone.press(found.label())?;
     said(phone, "Mira Solen", FIRST)?;
-    field(phone, MESSAGE).map(drop)
+    field(phone, MESSAGE)?;
+
+    // It offers the same words again, and a tap puts them into the field.
+    phone.press("Back")?;
+    phone.set_text(SEARCH, "")?;
+    phone.press("october")?;
+    phone.until("the earlier words in the field", 10, || {
+        Ok((field(phone, SEARCH)? == "october").then_some(()))
+    })?;
+    phone
+        .find_start(&format!("Mira Solen · {CHANNEL}, {FIRST}, "))
+        .map(drop)
 }
 
 /// One emoji out of all, found by its name.
