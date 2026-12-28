@@ -1160,13 +1160,17 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
 
 /// A text of which two versions wait for a decision, with the current one on screen.
 fn open_conflict(cx: &mut TestAppContext) -> Stage {
+    open_conflict_of("blue tiles", cx)
+}
+
+fn open_conflict_of(current: &str, cx: &mut TestAppContext) -> Stage {
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
     let opened = json!({"file": file(3), "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});
     stage.answer("files.open", &opened, cx);
     stage.answer("files.conflicts", &waiting(), cx);
-    stage.answer("files/view", &version(3, "blue tiles"), cx);
+    stage.answer("files/view", &version(3, current), cx);
     press_on(&stage, "Decide between versions (1)", cx);
     says(&mut stage, "Version 2 waits beside version 3", cx);
     stage
@@ -1213,6 +1217,113 @@ fn nobody_decides_over_a_version_that_they_have_not_seen(cx: &mut TestAppContext
     stage.answer("files/resolve", &saved, cx);
     says(&mut stage, "Done.", cx);
     assert!(!stage.page(cx).contains("waits beside version"));
+}
+
+/// The versions of a text by their numbers.
+fn versions<'a>(all: &'a [(i64, &'a str)]) -> impl Fn(&Value) -> Value + 'a {
+    move |asked| {
+        let own = all.iter().find(|(at, _)| asked["revision"] == *at);
+        let (at, text) = own.unwrap_or_else(|| panic!("nobody has {asked}"));
+        version(*at, text)
+    }
+}
+
+/// Mira has changed the first line, and somebody else the third and the end.
+#[gpui::test]
+fn one_version_is_made_of_two_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = open_conflict_of("Blue tiles\nslate\nwood\nend", cx);
+    press_on(&stage, "Compare both side by side", cx);
+    assert_eq!(stage.focused(cx), "Both versions side by side");
+    let all = [
+        (1, "blue tiles\nslate\nwood\nend"),
+        (2, "blue tiles\nslate\noak\nend\nnew"),
+    ];
+    stage.answer_each("files/view", versions(&all), cx);
+    says(&mut stage, "Change 1 of 3, Line 1.", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Only the current version has changed this."));
+    assert!(page.contains("Current: “Blue tiles”. Other: “blue tiles”. The current one is taken."));
+    // Everybody's own changes are chosen already, so nothing is lost by just saving.
+    assert!(page.contains("Everything is chosen. Both versions stay in the history."));
+    stage.press("down", cx);
+    says(&mut stage, "Change 2 of 3, Line 3.", cx);
+    assert!(stage.page(cx).contains("The other one is taken."));
+    stage.press("left", cx);
+    says(&mut stage, "Other: “oak”. The current one is taken.", cx);
+    stage.press("down down", cx);
+    says(&mut stage, "Change 3 of 3, After line 4.", cx);
+    press_on(&stage, "Save one version made of both", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("files/resolve").is_some()
+    });
+    let sent = stage.question("files/resolve").unwrap().clone();
+    assert_eq!((&sent["head"], &sent["tip"]), (&json!(3), &json!(2)));
+    let step = json!({"start": 25, "end": 25, "seen": "", "new": "\nnew"});
+    assert_eq!(
+        sent["decision"],
+        json!({"kind": "edited", "side": "current",
+            "edits": {"kind": "text", "steps": [step]}})
+    );
+    let saved = json!({"revision": 4, "head": 4, "conflict": null, "fork": null});
+    stage.answer("files/resolve", &saved, cx);
+    says(&mut stage, "Done.", cx);
+    assert!(!stage.page(cx).contains("Both versions side by side"));
+}
+
+/// While somebody chooses, another version comes. It isn't written over, and what was chosen
+/// stays where both still say the same.
+#[gpui::test]
+fn a_version_that_comes_meanwhile_is_compared_too(cx: &mut TestAppContext) {
+    let mut stage = open_conflict_of("a\nblue\nz", cx);
+    press_on(&stage, "Compare both side by side", cx);
+    let all = [
+        (1, "a\nred\nz"),
+        (2, "a\ngreen\nz"),
+        (4, "a\nblue\nz\nlast"),
+    ];
+    stage.answer_each("files/view", versions(&all), cx);
+    says(
+        &mut stage,
+        "Both versions have changed this. Choose one.",
+        cx,
+    );
+    says(&mut stage, "One change has no choice yet.", cx);
+    stage.press("right", cx);
+    says(&mut stage, "The other one is taken.", cx);
+
+    let news = json!({"file": file(4), "conflicts": waiting()});
+    stage.snapshot("file:lake", 2, news, cx);
+    says(&mut stage, "Somebody has saved since you opened this.", cx);
+    // Saving is off, so Tab passes it by.
+    press_on(&stage, "Compare the newest ones", cx);
+    assert!(stage.question("files/resolve").is_none());
+    stage.answer_each("files/view", versions(&all), cx);
+    says(&mut stage, "Change 1 of 2, Line 2.", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("Other: “green”. The other one is taken.")
+    );
+    press_on(&stage, "Save one version made of both", cx);
+    stage.wait("the decision", cx, |this, _| {
+        this.question("files/resolve").is_some()
+    });
+    let sent = stage.question("files/resolve").unwrap().clone();
+    let step = json!({"start": 2, "end": 7, "seen": "blue\n", "new": "green\n"});
+    assert_eq!(sent["head"], json!(4));
+    assert_eq!(sent["decision"]["edits"]["steps"], json!([step]));
+
+    // The server didn't take it. Nothing that was chosen is gone, and Escape leads back.
+    refuse(&mut stage, "files/resolve", Code::Conflict, cx);
+    says(&mut stage, "Not like this.", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("Other: “green”. The other one is taken.")
+    );
+    tab_until(&stage, "Both versions side by side", cx);
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Both versions side by side"));
 }
 
 #[gpui::test]
