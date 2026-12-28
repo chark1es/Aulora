@@ -51,5 +51,9 @@ bind! { ImageView => "android.widget.ImageView",
     methods {
         fn set_adjust_view_bounds(adjust: jboolean),
         fn set_image_bitmap(picture: Bitmap),
+        fn set_scale_type(how: ScaleType),
     },
+}
+bind! { ScaleType => "android.widget.ImageView$ScaleType",
+    fields { static center_crop { name = "CENTER_CROP", sig = ScaleType, get = center_crop } },
 }

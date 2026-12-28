@@ -92,8 +92,18 @@ an upload while the app is closed. It goes on at the next start.
 3. One background thread sends the requests, holds the live connections and writes the sealed file. It is
    `thread` in `aulora-account`, and [`net`](src/net/mod.rs) adds Android's key store and its judgement of
    certificates.
-4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs): a form or a list. A new
-   form needs no Android code.
+4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs). A new form or list needs
+   no Android code:
+
+   | In `Shape` | Drawn by |
+   | --- | --- |
+   | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
+   | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
+   | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
+   | `room`, `emojis` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs) |
+
+   A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
+   change builds a new screen, which takes the focus and the keyboard away.
 
 Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.
 With more than one, every list has a button to switch. That lasts as long as the app's process.
