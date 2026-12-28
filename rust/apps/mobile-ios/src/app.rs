@@ -37,7 +37,7 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
-    emojis::Shown,
+    emojis::Grid,
     files::{Done, Files, Purpose},
     keychain::{Keychain, StoreSecrets},
     look::Look,
@@ -598,11 +598,11 @@ fn later() {
 // Emojis.
 
 /// What the picker shows, if one is open.
-pub fn emojis() -> Option<Shown> {
+pub fn emojis() -> Option<Grid> {
     let app = running()?;
     let client = app.client.borrow();
     let picker = client.picker()?;
-    Some(Shown {
+    Some(Grid {
         rows: picker.rows().to_vec(),
         emojis: picker.cells().to_vec(),
         sections: picker.sections(),
