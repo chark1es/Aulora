@@ -113,7 +113,8 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
         "notificationDeliveryClaims",
         Behind("nobody is notified twice"),
     ),
-    ("presence", Behind("it starts again when people connect")),
+    // Only what people chose. The rest starts again when they connect.
+    ("presence", Parts(&["people"])),
     // Calls and meetings.
     ("calls", Behind("every call has ended")),
     ("callParticipants", Behind("every call has ended")),
@@ -293,7 +294,11 @@ mod tests {
         // These have nothing left to do.
         for (feature, table) in &plan.missing {
             assert!(
-                !["identity", "access", "chat", "bots", "import"].contains(feature),
+                ![
+                    "identity", "access", "admin", "board", "bots", "chat", "github", "import",
+                    "meetings", "notes", "people",
+                ]
+                .contains(feature),
                 "{table}"
             );
         }

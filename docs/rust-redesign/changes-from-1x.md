@@ -293,9 +293,8 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| A UnifiedPush address could use HTTP or lead into the local network. | It must be a public https address. | People with a push server at home or without a certificate | Give the push server a public name and a certificate |
+| A UnifiedPush address could use HTTP or lead into the local network. The last 1.x release already asks for a list. | It must be a public https address, or its host is in `UNIFIEDPUSH_ALLOWED_HOSTS`. | People with a push server at home or without a certificate | Set the same list for the server and the relay |
 | Wakes for phones carried the IDs of the channel and the message. | They carry a random ID, and `-` instead of the channel. | Operators of a relay of their own, if it reads these fields | Nothing for the bundled relay |
-| `VAPID_*`, `PUSH_RELAY_*` and `DEVICE_RETENTION_DAYS` could be changed in the app. | They are read from the environment. | Owners who had changed them in the app | Copy the values to the environment |
 
 ### Who is woken
 
@@ -304,9 +303,11 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | An open app held back every push, also in a hidden tab. | Only a device that someone is using does. | People who left a tab open. Their phone is woken now. | Nothing |
 | Invisible people were woken while they used the app. | They aren't, like everyone else. | People who are invisible | Nothing |
 | A `#channel` mention also woke people who couldn't read the message. | They have to be able to read it when it is delivered. | Members of a mentioned channel without access to the other one | Nothing |
+| Every reply in a thread woke everyone who had joined the channel. | The same, except for people who unfollowed the thread. They are woken only if the reply names them or their role, and then follow it again. | Nobody, until they unfollow a thread | Nothing |
 | Someone who was named in a public channel that they hadn't joined wasn't woken. | They are, if they can read it. | People who are mentioned there | Nothing |
 | `@everyone` asked for `ViewChannel`. | It asks for `ReadHistory`, like all messages. | People who see a channel and can't read it | Nothing |
 | A push to a browser about a call waited for up to four weeks. | It ends with the ringing, after 60 seconds. | People whose browser was closed | Nothing |
+| Nobody was woken about a call that they had missed. | They are, unless they declined it. | People who are called | Nothing |
 | Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
 | A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
 | Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |

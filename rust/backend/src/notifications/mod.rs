@@ -1,6 +1,8 @@
 //! Waking people's devices when something happens. See the README beside this
 //! file for how other features send a notice.
 mod devices;
+mod hooks;
+mod import;
 mod meetings;
 mod preferences;
 mod push;
@@ -9,7 +11,7 @@ mod spread;
 mod tests;
 mod wakes;
 
-#[allow(unused_imports)] // For chat, calls, meetings, the board and bots.
+#[allow(unused_imports)] // For the board.
 pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
 use crate::{Cleanup, Ctx, Module, Result};
@@ -27,6 +29,10 @@ pub fn module() -> Module {
         .job::<spread::Sweep>()
         .cleanup::<Personal>()
         .watch_meetings::<meetings::Reminders>()
+        .message_hook::<hooks::Messages>()
+        .watch_calls::<hooks::Rings>()
+        .import::<import::Preferences>()
+        .import::<import::Devices>()
         .command::<api::SetLevel>()
         .command::<api::SetMute>()
         .command::<api::SetBroadcasts>()

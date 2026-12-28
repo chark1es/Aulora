@@ -35,7 +35,6 @@ const LONGEST_PAUSE_MS: i64 = 60 * 60 * 1000;
 /// devices are woken, so it does no harm to name someone who can't see it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) struct Audience {
     /// Named by hand or through a role, or it is only for them.
     pub people: Vec<Id>,
@@ -50,10 +49,12 @@ pub(crate) struct Audience {
     pub everyone: bool,
     /// Only those who are connected.
     pub here: bool,
+    /// The thread that it happened in. Of those who unfollowed it, only the
+    /// `people` hear of it.
+    pub thread: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) struct Notice {
     pub kind: NoticeKind,
     /// The message, call, meeting or card.
@@ -89,7 +90,6 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
 /// Wakes the devices of these people soon after the transaction commits, and
 /// never if it doesn't. It takes no lock and works out nobody yet, so it is
 /// cheap. Without any push settings it does nothing.
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     let state = ctx.state.clone();
     if Push::load(&state, ctx.db()).await?.is_off() {
@@ -139,7 +139,6 @@ pub(crate) async fn told_since(
 /// Takes back what these messages, calls, meetings or cards announced, for
 /// everyone or only for some. Wakes that haven't left aren't sent, and a device
 /// that was woken learns from `GetWake` that there is nothing to show.
-#[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id]>) -> Result<()> {
     let subjects: Vec<&str> = subjects.iter().map(Id::as_str).collect();
     match people {
@@ -226,16 +225,12 @@ impl Job for Deliver {
 
     async fn run(self, run: &Run) -> Result<()> {
         write_page(run, &self.notice).await?;
-        let push = {
-            let mut db = run.state.pool().acquire().await?;
-            Arc::new(Push::load(&run.state, &mut db).await?)
-        };
         for _ in 0..ROUNDS {
-            let batch = claim(run, &self.notice, &push).await?;
+            let batch = claim(run, &self.notice).await?;
             if batch.found == 0 {
                 break;
             }
-            send(run, &push, batch.wakes).await?;
+            send(run, batch).await?;
         }
         self.go_on(run).await
     }
@@ -303,18 +298,23 @@ struct Batch {
     /// How many were due, also those that turned out to be unwanted.
     found: usize,
     wakes: Vec<Claimed>,
+    /// The settings of this moment. They can change while the server runs, so
+    /// every batch reads them again.
+    push: Arc<Push>,
 }
 
 type Due = (String, String, String, String, String, Option<String>, i32);
 
 /// Takes the wakes that are due, and decides for each person at this moment
 /// whether they may see it and want to hear of it.
-async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
+async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     let mut ctx = run.begin().await?;
     let now = ctx.now;
+    let push = Arc::new(Push::load(&run.state, ctx.db()).await?);
     let nothing = Batch {
         found: 0,
         wakes: Vec::new(),
+        push: push.clone(),
     };
     let Some(notice) = open(ctx.db(), id, now).await? else {
         return Ok(nothing);
@@ -379,7 +379,7 @@ async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
     .execute(ctx.db())
     .await?;
     ctx.commit().await?;
-    Ok(Batch { found, wakes })
+    Ok(Batch { found, wakes, push })
 }
 
 fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
@@ -394,10 +394,10 @@ fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
 }
 
 /// Holds no transaction, because the other side may take its time.
-async fn send(run: &Run, push: &Arc<Push>, wakes: Vec<Claimed>) -> Result<()> {
+async fn send(run: &Run, batch: Batch) -> Result<()> {
     let mut sending = JoinSet::new();
-    for claimed in wakes {
-        let (state, push) = (run.state.clone(), push.clone());
+    for claimed in batch.wakes {
+        let (state, push) = (run.state.clone(), batch.push.clone());
         sending.spawn(async move {
             let outcome = push.send(&state, &claimed.wake).await;
             (claimed, outcome)

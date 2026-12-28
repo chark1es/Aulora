@@ -38,6 +38,7 @@ pub(crate) fn is_public(ip: IpAddr) -> bool {
                 || (a == 100 && (64..128).contains(&b))
                 || (a == 192 && b == 0 && c == 0)
                 || is_metadata(IpAddr::V4(ip))
+                || (a == 192 && b == 88 && c == 99)
                 || (a == 198 && (18..20).contains(&b)))
         }
         IpAddr::V6(ip) => {
@@ -47,10 +48,11 @@ pub(crate) fn is_public(ip: IpAddr) -> bool {
                 return is_public(IpAddr::V4((ip.to_bits() as u32).into()));
             }
             // Only 2000::/3 is handed out. In it, 2001::/23 is for protocols,
-            // 2001:db8::/32 for documents, and 2002::/16 wraps IPv4 addresses.
+            // 2001:db8::/32 and 3fff::/20 for documents, and 2002::/16 wraps IPv4.
             part[0] & 0xe000 == 0x2000
                 && !(part[0] == 0x2001 && (part[1] < 0x200 || part[1] == 0xdb8))
                 && part[0] != 0x2002
+                && !(part[0] == 0x3fff && part[1] < 0x1000)
         }
     }
 }
@@ -234,6 +236,7 @@ mod tests {
             "172.16.0.1",
             "192.0.0.8",
             "192.0.2.1",
+            "192.88.99.1",
             "192.168.1.1",
             "198.18.0.1",
             "224.0.0.1",
@@ -246,6 +249,7 @@ mod tests {
             "2001::1",
             "2001:db8::1",
             "2002:a00:1::1",
+            "3fff::1",
             "fd00::1",
             "fe80::1",
             "ff02::1",

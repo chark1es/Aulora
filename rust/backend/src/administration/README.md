@@ -20,7 +20,7 @@ Everything here is for owners. Changing a variable also needs a recent confirmat
 | Who | What |
 | --- | --- |
 | files | They ask `limits(state, db)` for the largest upload and `hold_quota(db)` for the quota. |
-| people | `push_relay(&environment(state, db).await?, origin)` for every wake, and tell clients its `server`. Add `devices` to `COUNTED`. |
+| people | They read `push_relay(&environment(state, db).await?, origin)` for every wake, and tell clients its `server`. |
 | calls | They read `TURN_URLS`, `TURN_TTL_SECONDS` and `AULORA_CALL_ALONE_TIMEOUT_SECONDS` from `environment(state, db)`. |
 | any | `changed(ctx, "overview")` after something that the overview shows. |
 

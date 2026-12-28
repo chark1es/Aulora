@@ -49,20 +49,7 @@ macro_rules! stubs {
 stubs! {
     Storage = "files", "_storage";
     ServerFiles = "files", "server";
-    Profiles = "people", "members";
     Files = "files", "files";
-    UserNotes = "people", "userNotes";
-    Devices = "people", "devices";
-    Preferences = "people", "notificationPrefs";
-    Boards = "board", "kanbanBoards";
-    Cards = "board", "kanbanCards";
-    Comments = "board", "kanbanComments";
-    BoardActivity = "board", "kanbanActivity";
-    BoardGithub = "github", "kanbanGithub";
-    Folders = "notes", "noteFolders";
-    Pages = "notes", "notePages";
-    Revisions = "notes", "noteRevisions";
-    Tags = "notes", "noteTags";
 }
 
 /// Every feature of the server, with a stand-in for each importer that is
@@ -143,6 +130,8 @@ impl World {
                 ("GITHUB_CLIENT_ID", "synthetic"),
                 ("GITHUB_CLIENT_SECRET", "synthetic"),
                 ("AUDIT_LOG_RETENTION_DAYS", "90"),
+                // Two browsers of the export were woken with it.
+                ("VAPID_PUBLIC_KEY", "synthetic"),
             ]),
             ..Settings::new(crate::support::ORIGIN)
         };
@@ -234,6 +223,7 @@ impl World {
                 // Counts on after a batch that was undone.
                 "card_files" => "- 'place'",
                 "license" => "- 'key_sealed'",
+                "devices" => "- 'address'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

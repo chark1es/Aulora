@@ -43,6 +43,8 @@ picture within a day.
 
 ## Importing from 1.x
 
+[`import.rs`](import.rs) does this.
+
 | 1.x | 2.0 |
 | --- | --- |
 | `members.bioCiphertext`, `avatarStorageId` | `profiles`. The envelope moves as it is. |

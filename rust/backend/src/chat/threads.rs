@@ -19,7 +19,8 @@ use aulora_api::{
         ThreadView, Threads,
     },
 };
-use std::collections::HashMap;
+use sqlx::PgConnection;
+use std::collections::{HashMap, HashSet};
 
 const PAGE: usize = 50;
 
@@ -188,4 +189,22 @@ impl Handle for FollowThread {
         told(ctx, &user, "threads", None);
         Ok(())
     }
+}
+
+/// Those of these people who chose not to follow a thread. Whoever has nothing
+/// to do with it isn't among them.
+pub(crate) async fn unfollowed(
+    db: &mut PgConnection,
+    thread: &Id,
+    people: &[String],
+) -> Result<HashSet<String>> {
+    let users: Vec<String> = sqlx::query_scalar(
+        "SELECT user_id FROM thread_participants
+         WHERE thread_id = $1 AND user_id = ANY($2) AND NOT following",
+    )
+    .bind(thread.as_str())
+    .bind(people)
+    .fetch_all(db)
+    .await?;
+    Ok(users.into_iter().collect())
 }

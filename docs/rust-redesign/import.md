@@ -24,6 +24,8 @@ thrown away.
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
    | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
    | `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
+   | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
+   | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
    After step 4, `auloractl import --old-env <the old .env>` can do this for you. It lists by name what is
@@ -162,13 +164,12 @@ settings and owners, members, roles, overrides, categories, channels, conversati
 permissions, bans, invites, the audit log, the key registry, messages, threads, reactions, read marks,
 scheduled calls, guest links, transcripts and their settings, bots with their code and tokens, webhooks,
 boards with their cards, comments and activity, notes with their folders, tags and revisions, who had
-connected GitHub, the commercial license with its reports, and the server's other settings with the storage
-limits.
+connected GitHub, the commercial license with its reports, the server's other settings with the storage
+limits, bios and avatars, private notes, devices, notification preferences, and the statuses that people
+chose.
 
 | Feature | Still has to import |
 | --- | --- |
-| files | `_storage`, `files` (the board only notes which are its own), the logo in `server` |
-| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
 counts its rows. A table that isn't in `tables.rs` stops the import.

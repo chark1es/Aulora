@@ -1,5 +1,5 @@
-//! One small workspace with something of everything that identity and access
-//! import, and some rows that other features will.
+//! One small workspace with something of everything that identity, access and
+//! people import, and some rows that other features will.
 use crate::export::{ACCOUNT, Export, FROZEN, Root, TWO_FACTOR, USER};
 use crate::support::KEY;
 use serde_json::{Value, json};
@@ -615,6 +615,116 @@ fn license(export: &mut Export, root: &Root) {
     );
 }
 
+/// What people say about themselves and others, and what wakes them.
+fn personal(export: &mut Export, root: &Root) {
+    let bio = root.seal("1", "member.bio", "", "Climbs mountains");
+    export.change("members", "m2", |row| {
+        row["bioCiphertext"] = bio.clone().into();
+        row["avatarStorageId"] = "object1".into();
+    });
+    export.change("members", "m4", |row| {
+        row["bioCiphertext"] = bio.clone().into();
+    });
+    for (id, author, about) in [
+        ("un1", "mira", "theo"),
+        ("un2", "theo", "bot_b1"),
+        ("un3", "deleted", "mira"),
+        ("un4", "mira", "deleted"),
+    ] {
+        let record = format!("{}:{author}:{about}", author.len());
+        let row = json!({
+            "authorId": author, "targetUserId": about, "updatedAt": 11.0,
+            "bodyCiphertext": root.seal("2", "userNote", &record, &format!("About {about}")),
+        });
+        export.row("userNotes", id, row);
+    }
+    let text = |text: &str| root.seal("2", "presence.status", "", text);
+    for (id, user, status, manual, custom) in [
+        ("ps1", "mira", "dnd", Some(true), Some(text("In a cave"))),
+        ("ps2", "sam", "offline", Some(true), None),
+        ("ps3", "owner", "online", Some(false), Some(text("Hiring"))),
+        ("ps4", "theo", "idle", None, None),
+        ("ps5", "deleted", "dnd", Some(true), None),
+    ] {
+        let mut row = json!({
+            "userId": user, "status": status, "lastHeartbeat": 12.0, "lastOnlineAt": 12.0,
+        });
+        if let Some(manual) = manual {
+            row["manual"] = manual.into();
+        }
+        if let Some(custom) = custom {
+            row["customStatusCiphertext"] = custom.into();
+        }
+        export.row("presence", id, row);
+    }
+    let browser = json!({
+        "endpoint": "https://push.example.test/shared",
+        "keys": {"p256dh": "synthetic", "auth": "synthetic"},
+    })
+    .to_string();
+    for (id, user, platform, token, seen) in [
+        // Mira signed in on Sam's browser later.
+        ("dv1", "sam", "web", Some(browser.as_str()), 20.0),
+        ("dv2", "mira", "web", Some(browser.as_str()), 30.0),
+        ("dv3", "mira", "ios", Some("apns-token"), 25.0),
+        (
+            "dv4",
+            "theo",
+            "unifiedpush",
+            Some("http://ntfy.home:8080/up"),
+            26.0,
+        ),
+        ("dv5", "theo", "desktop", None, 27.0),
+        // 1.x never woke one that only called itself mobile.
+        ("dv6", "theo", "mobile", Some("fcm-token"), 28.0),
+        ("dv7", "deleted", "ios", Some("apns-gone"), 29.0),
+    ] {
+        let mut row = json!({"userId": user, "platform": platform, "lastSeen": seen});
+        if let Some(token) = token {
+            row["pushToken"] = token.into();
+        }
+        export.row("devices", id, row);
+    }
+    let far = (FROZEN + 100 * 365 * 86_400_000) as f64;
+    for (id, user, channel, fields) in [
+        (
+            "np1",
+            "mira",
+            None,
+            json!({"level": "mentions", "suppressMassMentions": true}),
+        ),
+        // The button that mutes a channel.
+        (
+            "np2",
+            "mira",
+            Some("c2"),
+            json!({"level": "nothing", "muteUntil": far}),
+        ),
+        (
+            "np3",
+            "sam",
+            Some("c1"),
+            json!({"level": "nothing", "muteUntil": (FROZEN + 90_000_000) as f64}),
+        ),
+        (
+            "np4",
+            "sam",
+            Some("deleted-channel"),
+            json!({"level": "all"}),
+        ),
+        ("np5", "deleted", None, json!({"level": "all"})),
+    ] {
+        let mut row = json!({"userId": user, "scope": "server"});
+        if let Some(channel) = channel {
+            row["scope"] = "channel".into();
+            row["channelId"] = channel.into();
+        }
+        let fields = fields.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("notificationPrefs", id, row);
+    }
+}
+
 /// Content of other features, under both key versions.
 fn conversation(export: &mut Export, root: &Root) {
     for (id, version) in [("msg1", "1"), ("msg2", "2")] {
@@ -935,6 +1045,7 @@ pub fn workspace() -> Export {
     invitations(&mut export);
     settings(&mut export, &root);
     license(&mut export, &root);
+    personal(&mut export, &root);
     conversation(&mut export, &root);
     meetings(&mut export, &root);
     programs(&mut export, &root);

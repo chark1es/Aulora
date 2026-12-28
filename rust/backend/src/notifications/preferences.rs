@@ -17,7 +17,7 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 
 const PAGE: usize = 500;
-const FOREVER: i64 = i64::MAX;
+pub(super) const FOREVER: i64 = i64::MAX;
 
 fn level_name(level: Level) -> &'static str {
     match level {

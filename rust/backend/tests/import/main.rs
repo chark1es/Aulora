@@ -11,6 +11,7 @@ mod export;
 mod github;
 mod license;
 mod meetings;
+mod people;
 mod resume;
 mod rows;
 mod scale;

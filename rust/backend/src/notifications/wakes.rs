@@ -4,6 +4,7 @@ use crate::{
     Answer, Error, Result, View,
     access::{self, Permission, Scope},
     board,
+    chat::unfollowed,
     people::{Standing, standings},
     stored_id,
 };
@@ -198,6 +199,11 @@ pub(super) async fn wanted(
         .collect();
     let standings = standings(db, &users, now).await?;
     let mut wishes = wishes(db, &users, &places).await?;
+    let to = &notice.audience;
+    let left = match &to.thread {
+        Some(thread) => unfollowed(db, thread, &users).await?,
+        None => HashSet::new(),
+    };
     let mut wanted = HashSet::new();
     for (name, reached) in people {
         let user = stored_id(name.clone())?;
@@ -206,6 +212,7 @@ pub(super) async fn wanted(
         let place = reached.place.as_ref().and_then(|id| own.places.get(id));
         let reason = reached.reason.wire(notice.kind);
         let silent = notice.withdrawn.contains(name)
+            || (left.contains(name) && !to.people.contains(&user))
             || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)
             || (standing.dnd && own.dnd.silences(reason));

@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 const PAGE: usize = 100;
 const MAX_SEARCH: usize = 100;
 
-fn bio_context() -> Context {
+pub(super) fn bio_context() -> Context {
     Context::new(scope::MEMBER_BIO)
 }
 
