@@ -67,7 +67,7 @@ Where the tests are:
 | **PowerPoint:** order, text and geometry | Proved: `engines`, `tests/deck.rs`; `window` as for Slides |
 | Everything that isn't touched stays byte for byte, and only the parts change that have to | Proved: `engines`, `untouched_entries_keep_every_byte_and_attribute`; `oracle`, `compare.py` on every edit |
 | A result that no longer holds is dropped, and none is kept that is stale | Proved: `random_cell_edits_drop_exactly_the_dependents_and_reverse`; `oracle`, LibreOffice works every edit out again |
-| Lists on other sheets, small charts and newer rules follow a renamed or shifted sheet | Proved: `what_stands_beside_the_cells_of_another_sheet_goes_along` ◦ |
+| Lists on other sheets, small charts and newer rules follow a renamed or shifted sheet | Proved: `what_stands_beside_the_cells_of_another_sheet_goes_along` |
 | An unsafe edit is refused with a reason | Proved: signed, protected, tracked, locked, merged, and markup that reads two ways |
 | What the app offers less than the engine can | **Missing in the app:** bold and the like for a part of a line, sizes, colours, fonts and number formats, widths and heights, and merging cells |
 | Undo | **Missing** for Word, Excel, PowerPoint and CSV. The engine can take steps back, but the app has no button. A version before can be made current again |
