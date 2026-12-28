@@ -15,6 +15,8 @@ case "${command//--profile backups /}" in
   'image inspect --format {{.Id}} engine:pinned') echo sha256:target ;;
   'compose ps -a -q convex-backend') if [ "$MISSING_ENGINE" != true ]; then echo engine-container; fi ;;
   'compose ps -q backup') if [ "$BACKUPS" = true ]; then echo backup-container; fi ;;
+  'compose --profile push-relay ps -q push-relay' | 'compose --profile turn ps -q coturn')
+    if [ "$RELAYS" = true ]; then echo relay-container; fi ;;
   'inspect --format {{.Image}} engine-container') echo "$RUNNING_IMAGE" ;;
 esac
 if [[ "$*" == 'compose run --rm setup' && "$FAIL_HEALTH" == setup ]]; then exit 1; fi

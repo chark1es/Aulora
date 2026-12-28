@@ -791,6 +791,10 @@ services:
       - "--denied-peer-ip=::1"
       - "--denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
       - "--denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      # Two relayed members reach each other at the external address below, which
+      # coturn turns into its own address in the Docker network. Allow that one
+      # address, or the rules above refuse every call where both are relayed.
+      - "--allowed-peer-ip=$$(hostname -i | cut -d' ' -f1 | grep . || echo 127.0.0.1)"
       - "--external-ip=$$(detect-external-ip)"
     ports:
       - "3478:3478/udp"

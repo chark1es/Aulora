@@ -207,6 +207,20 @@ if [ "${with_backups}" = 1 ]; then
   trap - EXIT
 fi
 
+# Two more optional services, only where they run. Compose recreates them if this
+# release changed their image or settings, and otherwise leaves them alone.
+if [ -n "$("${compose[@]}" --profile push-relay ps -q push-relay)" ]; then
+  echo "==> Updating the push relay"
+  if [ "${use_registry}" = 0 ]; then
+    "${compose[@]}" --profile push-relay build push-relay
+  fi
+  "${compose[@]}" --profile push-relay up -d --no-deps push-relay
+fi
+if [ -n "$("${compose[@]}" --profile turn ps -q coturn)" ]; then
+  echo "==> Updating the call relay"
+  "${compose[@]}" --profile turn up -d --no-deps coturn
+fi
+
 # Never advertise a completed deployment until both healthchecks pass.
 "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend web
 

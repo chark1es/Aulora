@@ -50,6 +50,7 @@ async function deploy({
   failPull = false,
   releaseTag = false,
   backups = false,
+  relays = false,
   args = [],
 } = {}) {
   const { root, dockerDir, bin } = await scratchCheckout();
@@ -78,6 +79,7 @@ async function deploy({
       NO_COMPOSE: String(noCompose),
       FAIL_PULL: String(failPull),
       BACKUPS: String(backups),
+      RELAYS: String(relays),
       COMPOSE_CONFIG: config,
       ...(composeVersion ? { COMPOSE_VERSION: composeVersion } : {}),
     },
@@ -246,6 +248,22 @@ it("starts the old backup runner again when setup fails", async () => {
   expect(f.result.status).not.toBe(0);
   expect(f.calls.at(-1)).toBe("compose --profile backups start backup");
   expect(f.stamp).toBe("0.1.0\n");
+});
+
+it("updates the push relay and the call relay where they run", async () => {
+  const push = "compose --profile push-relay up -d --no-deps push-relay";
+  const call = "compose --profile turn up -d --no-deps coturn";
+  const build = "compose --profile push-relay build push-relay";
+  for (const releaseTag of [true, false]) {
+    const f = await deploy({ releaseTag, relays: true });
+    expect(f.result.status).toBe(0);
+    expect(f.calls.indexOf(push)).toBeGreaterThan(f.calls.indexOf("compose run --rm setup"));
+    expect(f.calls).toContain(call);
+    expect(f.calls.includes(build)).toBe(!releaseTag);
+  }
+  const without = await deploy();
+  expect(without.calls).not.toContain(push);
+  expect(without.calls).not.toContain(call);
 });
 
 it("starts no backup runner unless one runs or the profile is given", async () => {

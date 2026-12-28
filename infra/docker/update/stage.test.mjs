@@ -69,6 +69,8 @@ function fixture(options = {}) {
       if (args[0] === "image") return imageId;
       if (args[0] === "inspect") return options.engineChanged ? "sha256:old-engine" : imageId;
       if (args[1] === "ps" && args.includes("backup")) return options.backups ? "runner" : "";
+      if (args[1] === "ps" && (args.includes("push-relay") || args.includes("coturn")))
+        return options.relays ? "relay" : "";
       if (args[1] === "ps") return options.missingEngine ? "" : "engine-container";
       if (
         args.includes("--wait") &&
@@ -304,6 +306,28 @@ describe("published images", () => {
     await other.updater.restart();
     expect(other.updater.ready()).toBeNull();
     expect(lines(other)).not.toContain(recreate);
+  });
+
+  it("updates the push relay and the call relay where they run", async () => {
+    const relays = [
+      "compose --profile push-relay up -d --no-deps push-relay",
+      "compose --profile turn up -d --no-deps coturn",
+    ];
+    for (const options of [{ releaseTag: true }, {}]) {
+      const f = fixture({ ...options, relays: true });
+      await f.updater.download();
+      await f.updater.restart();
+      const lines = f.calls.map(([, args]) => args.join(" "));
+      for (const line of relays) expect(lines).toContain(line);
+      expect(lines.includes("compose --profile push-relay build push-relay")).toBe(
+        options.releaseTag !== true,
+      );
+    }
+    const without = fixture({ releaseTag: true });
+    await without.updater.download();
+    await without.updater.restart();
+    const lines = without.calls.map(([, args]) => args.join(" "));
+    for (const line of relays) expect(lines).not.toContain(line);
   });
 
   it("starts the old backup runner again when setup fails", async () => {

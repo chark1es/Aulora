@@ -78,6 +78,14 @@ export function createStagedUpdater({
   const backups = ["--profile", "backups"];
   const runsBackups = async () =>
     (await compose(dockerDir, ...backups, "ps", "-q", "backup")).trim() !== "";
+  // Other optional services, only where they run. Compose recreates one if this
+  // release changed its image or settings, and pulls what is missing.
+  async function updateOptional(profile, service, build) {
+    const optional = ["--profile", profile];
+    if ((await compose(dockerDir, ...optional, "ps", "-q", service)).trim() === "") return;
+    if (build) await compose(dockerDir, ...optional, "build", service);
+    await compose(dockerDir, ...optional, "up", "-d", "--no-deps", service);
+  }
   const fingerprint = () => createHash("sha256").update(readFileSync(envFile)).digest("hex");
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
   const write = (path, value) =>
@@ -291,6 +299,8 @@ export function createStagedUpdater({
         await recreate("backup", backups);
         stoppedBackups = false;
       }
+      await updateOptional("push-relay", "push-relay", prepared.imageTag !== null);
+      await updateOptional("turn", "coturn", false);
       // Both services have healthchecks. Failure retains the ready marker and old stamp.
       await compose(
         dockerDir,

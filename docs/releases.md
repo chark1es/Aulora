@@ -588,3 +588,16 @@ Clients register the URLs that pushes go to, so servers treat them as untrusted.
   Endpoints that browsers hand out meet this. Convex can't look names up, so a public name that
   points to a private address isn't noticed. The request then still fails, unless that service has
   a valid certificate for the name.
+
+## Bundled call relay
+
+With the coturn service of release 1.9.0 or 1.9.1, a direct call fails if **both** members need the
+relay. They reach each other at the relay's external address. coturn turns that into its own address
+in the Docker network, which the ranges added in 1.9.0 refuse. The Compose files now allow that one
+address. Calls where only one member needs the relay were not affected. Streams through LiveKit
+never use this relay.
+
+`deploy.sh` and the staged updater now also update a running push relay and call relay. Up to
+release 1.9.1 no update reached them. A server that takes this release with the updater of 1.9.1
+needs `docker compose --profile turn up -d --no-deps coturn` and
+`docker compose --profile push-relay up -d --no-deps push-relay` once, where these run.
