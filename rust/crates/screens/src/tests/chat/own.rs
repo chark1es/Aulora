@@ -205,12 +205,12 @@ fn the_session_can_end_before_the_answer_to_a_deletion() {
     };
     phone.call(|client, now| client.handle(closed, now));
     assert!(phone.client.has(account));
-    let wakes = phone.out.iter().filter_map(|one| match one {
+    let mut wakes = phone.out.iter().filter_map(|one| match one {
         Do::Wake { timer, after } => Some((*timer, *after)),
         _ => None,
     });
     let is_live = |(timer, _): &(Timer, u64)| matches!(timer, Timer::Live(_));
-    let (timer, after) = wakes.filter(is_live).next_back().unwrap();
+    let (timer, after) = wakes.rfind(is_live).unwrap();
     phone.ticks += after;
     phone.out.clear();
     phone.call(|client, now| client.handle(Event::Woke(timer), now));
