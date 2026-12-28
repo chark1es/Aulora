@@ -177,8 +177,12 @@ test("an invite lets someone in, and removal shuts the door", async ({
 }) => {
   const page = await owner.open("/admin/invites");
   await view(page).getByRole("button", { name: "Make an invite" }).click();
-  const link = await view(page).locator("code").textContent();
+  const shown = page.getByRole("dialog");
+  const link = await shown.locator("pre").innerText();
   expect(link).toMatch(/\/invite\/[0-9a-f]{48}$/);
+  // It is there once.
+  await shown.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText(link)).toHaveCount(0);
 
   await owner.run("access.update_settings", { inviteOnly: true });
   const context = await browser.newContext(contextOptions);

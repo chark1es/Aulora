@@ -21,10 +21,16 @@ const limits = [
   ["Guest page, Wasm", /^guest\./, 60_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
-  ["Later: people and invites", /^part-people\./, 33_000],
+  // A person's page also says why they have each right, bans for a chosen time with a
+  // reason, and removes a lost second factor.
+  ["Later: people and invites", /^part-people\./, 37_000],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
-  ["Later: administration", /^part-admin\./, 73_000],
+  ["Later: administration", /^part-admin\./, 47_000],
+  ["Later: invites, bans and the log", /^part-comings\./, 45_000],
+  ["Later: the server, for its owners", /^part-server\./, 51_500],
+  ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
+  ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
   ["Later: calls", /^part-calls\./, 40_000],
@@ -43,6 +49,10 @@ const waits = {
   card: ["One card, by its link", ["board", "card"], 750_000],
   // Its stage and the engine follow whoever joins.
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
+  comings: ["Invites, bans and the log", ["comings"], USUAL],
+  server: ["The server, for its owners", ["server"], USUAL],
+  bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
+  bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
 };
 

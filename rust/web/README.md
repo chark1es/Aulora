@@ -195,11 +195,27 @@ the message that quotes it.
 
 ## Administration
 
-[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
-workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
-works and what is on it. It asks again after every event of the stream `administration`, and says from when it
-is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
-changed in the desktop app so far.
+[`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
+about the workspace. [One of them](features/workspace/src/features.rs) switches boards, notes and the like on, and
+says what the server lacks for each. A new server leads there from the page about mail. Four more parts are
+loaded only when somebody opens a page of theirs. One has invites, bans and the audit log. The others are:
+
+- [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
+  backups, updates and the license.
+- [`features/bots`](features/bots/src/lib.rs): webhooks, bots with their code, variables, rights and logs, and
+  tokens for AI clients. One bot is a part of its own, because its editor and logs weigh more than all the
+  lists. An AI client can write a revision and never deploy it, so
+  [one dialog](features/bots/src/approve.rs) shows a person every line that differs from what runs now, and
+  what the bot may do.
+
+The [audit log](features/workspace/src/log.rs) says in words what happened and what changed. On a person's page
+[one dialog](features/workspace/src/why.rs) shows what they may do, and which role or exception decides it.
+
+The words, who may do what, and the checks before a request are in
+[`aulora-client-settings`](../crates/client-settings/README.md), which has nothing of the web in it.
+[`asked.rs`](features/workspace/src/asked.rs) is what the pages have in common: it asks again after an event,
+says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
+else changes the same text meanwhile, both stand there, and the person chooses.
 
 ## Budget
 
@@ -213,9 +229,13 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
-| Later: people and invites | 33 kB (now 22 kB) |
+| Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
-| Later: administration | 73 kB (now 69 kB) |
+| Later: administration | 47 kB (now 43 kB) |
+| Later: invites, bans and the audit log | 45 kB (now 36 kB) |
+| Later: the server, for its owners | 51.5 kB (now 49 kB) |
+| Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
+| Later: one bot | 65.5 kB (now 62 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
@@ -239,10 +259,11 @@ what someone waits for who opens a page first: the first screen, its part, and w
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
-[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
-administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
+administration, and more. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
-connection. If it can't be loaded, its page says so and offers another try.
+connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
+loaded, its page says so and offers another try.
 
 Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
 four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a
