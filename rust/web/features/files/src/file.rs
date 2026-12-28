@@ -86,8 +86,16 @@ impl Page {
         page
     }
 
+    /// Tells only of a change, because the page is drawn again after it: a button that is
+    /// being pressed does nothing then, and the focus is lost.
+    fn set_gone(self, gone: bool) {
+        if self.gone.get_untracked() != gone {
+            self.gone.set(gone);
+        }
+    }
+
     fn close(self) {
-        self.gone.set(true);
+        self.set_gone(true);
         self.opened.set(None);
         self.conflicts.set(vec![]);
     }
@@ -124,7 +132,7 @@ impl Page {
         }
         match found {
             Ok(opened) => {
-                self.gone.set(false);
+                self.set_gone(false);
                 self.problem.set(None);
                 self.opened.set(Some(opened));
                 if let Some(conflicts) = conflicts {

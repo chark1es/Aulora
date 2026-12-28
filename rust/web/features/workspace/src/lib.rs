@@ -14,6 +14,7 @@ mod join;
 mod log;
 mod model;
 mod naming;
+mod paint;
 mod people;
 mod permissions;
 mod picker;
@@ -27,6 +28,7 @@ pub use face::{emblem, face};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
+pub use paint::paint;
 pub use people::{People, Presence};
 pub use picker::{NewConversation, PeoplePicker};
 pub use portrait::portrait;
@@ -54,7 +56,6 @@ fn day_end(day: &str) -> Option<i64> {
 /// Once, after `aulora_web_identity::begin`.
 pub fn begin(shell: Shell) {
     model::begin(shell);
-    face::begin(shell);
 }
 
 /// Above every view.

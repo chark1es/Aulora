@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-aulora-client-avatars.workspace = true
+aulora-web-theme.workspace = true
 js-sys.workspace = true
 leptos.workspace = true
 wasm-bindgen.workspace = true
@@ -26,9 +26,6 @@ features = [
     "HtmlInputElement",
     "HtmlSelectElement",
     "HtmlTextAreaElement",
-    "IntersectionObserver",
-    "IntersectionObserverEntry",
-    "IntersectionObserverInit",
     "KeyboardEvent",
     "ResizeObserver",
     "ResizeObserverEntry",

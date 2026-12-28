@@ -1,7 +1,7 @@
 // Files on messages and cards: sending, seeing and saving them.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { composer, expect, row, stage, test, view, write } from "./people.mjs";
+import { asSaved, composer, expect, row, stage, test, view, write } from "./people.mjs";
 import { png } from "./pictures.mjs";
 
 const picture = (name = "lake.png") => ({ name, mimeType: "image/png", buffer: png(1200, 800) });
@@ -37,7 +37,7 @@ test("a picture and a text are sent, seen, opened and saved", async ({
   }
   const files = row(theirs, "From the lake").getByRole("list", { name: "Files" });
   const file = await saved(theirs, files.getByRole("button", { name: "Save notes & more.txt" }));
-  expect([file.name, file.body.toString()]).toEqual(["notes & more.txt", "Bring tar"]);
+  expect([file.name, file.body.toString()]).toEqual([asSaved("notes & more.txt"), "Bring tar"]);
   await files.getByRole("button", { name: "Open lake.png" }).click();
   const large = theirs.getByRole("dialog").getByRole("img", { name: "lake.png" });
   await expect.poll(() => large.evaluate((one) => one.naturalWidth)).toBe(1200);
@@ -87,6 +87,10 @@ test("files are dropped and pasted, and removed before they are sent", async ({
           type === "drop"
             ? new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })
             : new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data });
+        // Firefox gives an event that a script makes an empty clipboard instead.
+        if (type === "paste" && event.clipboardData !== data) {
+          Object.defineProperty(event, "clipboardData", { value: data });
+        }
         document.querySelector(selector).dispatchEvent(event);
         return event.defaultPrevented;
       },
@@ -103,6 +107,33 @@ test("files are dropped and pasted, and removed before they are sent", async ({
   await expect(files).toContainText("pasted.txt");
   // Beside its place, a file doesn't open instead of the client.
   expect(await give("nav", "drop", "missed.txt")).toBe(true);
+});
+
+test("a picture from the clipboard is pasted with the keys", async ({
+  owner,
+  newChannel,
+  browserName,
+}) => {
+  test.skip(browserName === "webkit", "Nobody has tried yet whether its clipboard takes pictures here.");
+  const id = await newChannel("clipboard");
+  if (browserName === "chromium") {
+    await owner.context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  const page = await owner.open(`/chat/${id}`);
+  // A page may copy only after a click. What comes back is the browser's own event.
+  await composer(page).evaluate((field, bytes) => {
+    const copy = () => {
+      const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+      const done = navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      window.copied = done.then(() => "copied", String);
+    };
+    field.addEventListener("click", copy, { once: true });
+  }, [...png(40, 30)]);
+  await composer(page).click();
+  expect(await page.evaluate(() => window.copied)).toBe("copied");
+  await composer(page).press("ControlOrMeta+v");
+  await expect(tray(page).getByText("Ready")).toHaveCount(1);
+  await expect(composer(page)).toHaveValue("");
 });
 
 const PLACE = "61.2181N 149.9003W";

@@ -344,6 +344,11 @@ test("a webhook has its name, also after it is deleted", async ({ owner, newChan
     });
     expect(answer.ok()).toBe(true);
   };
+  await post("The bridge is open");
+  await expect(row(page, "The bridge is open")).toBeVisible();
+  // What was there before isn't spoken, so the channel has to be read first.
+  const unread = async () => (await owner.ask("chat.unread", { channels: [channel] }))[0].unread;
+  await expect.poll(unread).toBe(0);
   await post("The bridge is out");
   const message = row(page, "The bridge is out");
   // Beside the name it says what it is, because anyone can choose one like a member's.

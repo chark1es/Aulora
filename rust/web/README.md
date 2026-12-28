@@ -121,6 +121,23 @@ The server's rights decide what is offered. When it takes a channel away, the op
 messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
 the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
+## Other servers
+
+The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
+and addresses in this browser, taken over once from 1.x. The page never asks another server for anything. `Options`
+also has `rail_end`, a place at the end of the rail for something like the controls of a call.
+
+## Icons and tips
+
+[`aulora_web_ui::icons`](crates/theme/src/icons.rs) names every icon, and `icon(icons::HASH)` draws one in the size
+and color of the text beside it. Most are the desktop's files, and the rest are in [`crates/theme/icons`](crates/theme/icons/shield.svg).
+The page has all of them in one hidden drawing, so an icon costs a view only its name. A new one is a file and a line
+in that list.
+
+Screen readers skip icons. A button that shows only one is an `IconButton`, whose label is read out and is its tip. Any
+other control gets a tip with `data-tip`, besides its own label. `empty(icon, text)` stands in for a list without
+anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by the name of the feature.
+
 ## Signing in
 
 [`aulora-api-client`](../crates/api-client/README.md) decides each step.
@@ -221,9 +238,11 @@ else changes the same text meanwhile, both stand there, and the person chooses.
 
 [`face` and `emblem`](features/workspace/src/face.rs) draw somebody's picture and the logo of the workspace, wherever a
 name stands. Without an uploaded one there is the picture that belongs to the account, drawn by
-[`aulora-client-avatars`](../crates/client-avatars/README.md) as in 1.x. [`Avatar`](crates/ui/src/avatar.rs) has its
-size from the first moment. An uploaded picture is loaded once it is nearly on screen, and stays with the page: an
-address of the server ends after five minutes. If it can't be loaded, the generated one stands there.
+[`aulora-client-avatars`](../crates/client-avatars/README.md) as in 1.x. The first screen has only the
+[place for it](crates/ui/src/avatar.rs), in its size from the first moment. What stands in it is
+[drawn by a part](features/workspace/src/paint.rs) that is the first to load. An uploaded picture is loaded once it is
+nearly on screen, and stays with the page: an address of the server ends after five minutes. If it can't be loaded,
+the generated one stands there.
 
 [`portrait.rs`](features/workspace/src/portrait.rs) chooses one's own picture and the logo. Nothing goes up that says
 where it was taken.
@@ -240,10 +259,11 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Guest page, Wasm | 60 kB (now 52 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
-| Later: people and invites | 33 kB (now 22 kB) |
-| Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 65 kB (was 52 kB without the server and bots) |
-| Later: invites, bans and the audit log | 45 kB (not measured yet) |
+| Later: people and invites | 37 kB (now 35 kB) |
+| Later: pictures of people and the logo | 30 kB (not measured yet) |
+| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
+| Later: administration | 47 kB (now 43 kB) |
+| Later: invites, bans and the audit log | 45 kB (now 36 kB) |
 | Later: the server, for its owners | 51.5 kB (now 49 kB) |
 | Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
@@ -252,8 +272,14 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: lists of files | 60 kB (not measured yet) |
-| Later: one file | 60 kB (not measured yet) |
+| Later: showing attachments | 30 kB (now 25 kB) |
+| Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
+| Later: lists of files | 30 kB (now 24 kB) |
+| Later: one file | 35 kB (now 29 kB) |
+| Later: calls | 40 kB (now 36 kB) |
+| With the first call: its engine | 38 kB (now 35 kB) |
+| With the first call: its stage | 18 kB (now 15 kB) |
+| Later: what calls and their stage share | 62 kB (now 60 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -262,6 +288,7 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
 | One card, by its link, with its board | 750 kB (now 715 kB) |
+| A call, by its link, with its stage and engine | 750 kB |
 | Any other page | 700 kB (now at most 631 kB, for a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
@@ -280,6 +307,23 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
+
+## Browsers
+
+The client needs **Safari 16, Chrome or Edge 108, or Firefox 102**. [`boot.js`](crates/bundle/src/boot.js) looks before it
+loads anything, and says so in words. By MDN's compatibility data of 17 December 2026, these decide:
+
+| What | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| Wasm under a policy without `unsafe-eval` | 16 | 97 | 102 |
+| `AbortSignal.timeout` | 16 | 103, complete in 124 | 100 |
+| `dvh`, for the height of the page | 15.4 | 108 | 101 |
+| Web Locks, one tab at a time in the store | 15.4 | 69 | 96 |
+| `inert` | 15.5 | 102 | 112, but hidden views can't be reached before that either |
+| References in Wasm | 15.1 | 96 | 79 |
+
+Older ones than Safari 17, Chrome 114 and Firefox 125 draw tips below dialogs. CI runs only current engines, so nobody has
+tried the oldest ones.
 
 ## When the client fails
 
@@ -325,7 +369,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
-| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
+| [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |

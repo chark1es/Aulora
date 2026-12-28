@@ -1,9 +1,12 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
+use aulora_web_calls::{Engine, Open};
 use aulora_web_shell::{Draw, Loading, Part, View};
+use aulora_web_ui::{Paint, Painter};
 use leptos::{
     prelude::*,
+    task::spawn_local,
     wasm_split::{SplitLoaderError, wasm_split},
 };
 
@@ -36,14 +39,7 @@ part!(
     RECOVERY,
     feature!(aulora_web_identity::Recovery)
 );
-part!(
-    settings,
-    draw_preferences,
-    PREFERENCES,
-    feature!(aulora_web_identity::Preferences {
-        picture: aulora_web_workspace::portrait,
-    })
-);
+part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()
@@ -60,6 +56,52 @@ part!(
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
+/// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    groups: &[],
+    picture: PORTRAIT,
+};
+part!(settings, draw_portrait, PORTRAIT, |shell, _| {
+    aulora_web_workspace::portrait(shell)
+});
+part!(calls, draw_calls, CALLS, |shell, _| {
+    aulora_web_calls::everywhere(shell)
+});
+pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
+part!(calls, draw_call, CALL, feature!(CALL_PAGE));
+part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
+
+/// Sound and pictures, for whoever joins a call. It draws nothing.
+#[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_engine() -> Result<Open, SplitLoaderError> {
+    Ok(aulora_web_calls::engine())
+}
+/// The stage follows it, and is there when somebody opens the page of the call.
+pub const CALL_ENGINE: Engine = || {
+    Box::pin(async {
+        let open = call_engine().await.ok();
+        spawn_local(async {
+            // If it fails, the page asks again and says so.
+            let _ = STAGE().await;
+        });
+        open
+    })
+};
+/// The pictures of people and of the workspace. All that they take is here: finding
+/// the uploaded ones, and drawing one for whoever has none.
+#[wasm_split(faces, wasm_split_path = leptos::wasm_split, fallible)]
+fn paint_faces() -> Result<Paint, SplitLoaderError> {
+    let paint: Paint = aulora_web_workspace::paint;
+    Ok(paint)
+}
+pub const PAINTER: Painter = || Box::pin(async { paint_faces().await.ok() });
+/// The same, to load it before anybody needs it.
+pub const FACES: Part = || {
+    Box::pin(async {
+        let nothing: Draw = |_, _| ().into_any();
+        paint_faces().await.ok().map(|_| nothing)
+    })
+};
 pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {
     pages: ADMIN,
     server: SERVER,

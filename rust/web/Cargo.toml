@@ -16,6 +16,7 @@ aulora-api-client = { path = "../crates/api-client" }
 # The browser has its own tables of letters.
 aulora-client-avatars = { path = "../crates/client-avatars", default-features = false }
 aulora-client-board = { path = "../crates/client-board" }
+aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-clean = { path = "../crates/client-clean" }
 aulora-client-files = { path = "../crates/client-files" }
 aulora-client-notes = { path = "../crates/client-notes" }
@@ -27,6 +28,7 @@ aulora-storage = { path = "../crates/storage", default-features = false }
 aulora-tokens = { path = "../crates/tokens" }
 aulora-web-attachments = { path = "features/attachments" }
 aulora-web-board = { path = "features/board" }
+aulora-web-calls = { path = "features/calls" }
 aulora-web-bots = { path = "features/bots" }
 aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }

@@ -124,3 +124,25 @@ test("the list of people has a picture for everybody", async ({ owner, member })
     await second.locator(".avatar").innerHTML(),
   );
 });
+
+test.describe("without a service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a picture has its place before the part that draws it is here", async ({
+    owner,
+    member,
+  }) => {
+    const theo = await member("Theo Park");
+    await stage(owner.context, "lose", { file: "part-faces" });
+    const page = await owner.open(`/people/${theo.user}`);
+    await expect(heading(page)).toHaveText("Theo Park");
+    await expect(face(page)).toBeAttached();
+    const before = await face(page).boundingBox();
+    expect([before.width, before.height]).toEqual([64, 64]);
+    await expect(face(page).locator("svg")).toHaveCount(0);
+    // Nobody has to try again by hand.
+    await stage(owner.context, "lose");
+    await expect(face(page).locator("svg path").first()).toBeAttached({ timeout: 30_000 });
+    expect(await face(page).boundingBox()).toEqual(before);
+  });
+});
