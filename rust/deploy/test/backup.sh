@@ -229,6 +229,23 @@ given_up=$(newest)
 [ "$(result)" = 'succeeded 0' ] || { result; fail 'one lost file makes every backup incomplete for good'; }
 trial "$given_up" || { cat "$work/report"; fail 'a check still misses it'; }
 
+step 'and one that turns up again counts again'
+forgotten() { sql "SELECT count(*) FROM objects_given_up"; }
+[ "$(forgotten)" = 1 ]
+object -f -T "$work/two" "$(url files/two)"
+ctl backup
+[ "$(result)" = 'succeeded 0' ]
+[ "$(forgotten)" = 0 ] || fail 'nobody noticed that it is there'
+sleep 1
+object -f -X DELETE "$(url files/two)"
+ctl backup
+[ "$(result)" = 'succeeded 1' ] || { result; fail 'nobody hears that it is gone once more'; }
+object -f -T "$work/two" "$(url files/two)"
+sleep 1
+ctl backup
+before=$(newest)
+[ "$(result)" = 'succeeded 0' ]
+
 step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
   -e MINIO_ROOT_USER=elsewhere -e MINIO_ROOT_PASSWORD=elsewhere-secret \
@@ -261,7 +278,7 @@ only() {
 # The two from before an update lost a file, and stay as long as one could go back to them.
 mapfile -t pinned < <(in_backups 'cd /backup/runs && ls -d */pinned' | cut -d/ -f1)
 [ "${#pinned[@]}" = 2 ] || { printf '%s\n' "${pinned[@]}"; fail 'nothing keeps the backup of an update'; }
-only "${pinned[@]}" "$given_up" "$name"
+only "${pinned[@]}" "$before" "$name"
 operator backup pin
 sleep 1
 ctl backup

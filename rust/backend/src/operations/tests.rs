@@ -595,12 +595,17 @@ async fn the_backup_role_reads_everything_and_writes_only_its_history() {
     };
     let backup = database::Connection::from_env(&place.env, "AULORA_BACKUP_DATABASE_URL");
     let backup = backup.unwrap().pool().await.unwrap();
-    for sql in ["SELECT * FROM factors", "SELECT * FROM _sqlx_migrations"] {
+    for sql in [
+        "SELECT * FROM factors",
+        "SELECT * FROM _sqlx_migrations",
+        "DELETE FROM objects_given_up",
+    ] {
         sqlx::raw_sql(sql).execute(&backup).await.expect(sql);
     }
     for sql in [
         "UPDATE installation SET held_since = NULL",
         "DELETE FROM backup_runs",
+        "INSERT INTO objects_given_up VALUES ('x', 0)",
         "INSERT INTO users VALUES ('x', 0)",
         "DELETE FROM factors",
     ] {
@@ -1054,8 +1059,13 @@ async fn a_restore_finds_every_file_and_key_by_itself() {
         let lost = ["files/1".to_owned()];
         backup::give_up(pool, &lost, server.now()).await.unwrap();
         let found = backup::references(&mut db).await.unwrap();
-        assert_eq!(found.keys().collect::<Vec<_>>(), ["files/2"]);
+        assert!(found["files/1"].given_up && !found["files/2"].given_up);
     }
+    // And if it comes back, somebody hears when it goes once more.
+    let back = ["files/1".to_owned()];
+    backup::take_back(pool, &back).await.unwrap();
+    let found = backup::references(&mut db).await.unwrap();
+    assert!(!found["files/1"].given_up);
     drop(db);
     server.close().await;
 }

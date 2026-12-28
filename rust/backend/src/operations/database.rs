@@ -280,6 +280,9 @@ impl Accounts {
         if let Some(backup) = &self.backup {
             let sql = "GRANT SELECT, INSERT, UPDATE ON backup_runs TO %I";
             quoted(&owner, sql, &[&backup.user]).await?;
+            // Only a backup reads every file, so only it sees that one is there again.
+            let sql = "GRANT SELECT, DELETE ON objects_given_up TO %I";
+            quoted(&owner, sql, &[&backup.user]).await?;
         }
         server.close().await;
         owner.close().await;

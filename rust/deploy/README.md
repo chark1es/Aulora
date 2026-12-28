@@ -43,7 +43,8 @@ Images are pinned by digest. A signed release names those of our own.
 
 **Database roles.** `aulora_owner` owns the tables and only `setup` and one-off commands use it.
 `aulora_server` serves and can't change tables, triggers or the grants that protect second factors.
-`aulora_backup` reads everything and writes only the history of backups. The server refuses to start
+`aulora_backup` reads everything and writes only the history of backups and
+which lost files are there again. The server refuses to start
 if it owns its tables, or if the database has other migrations than its own.
 
 ## TLS and addresses
@@ -230,7 +231,8 @@ auloractl go-live
   file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
   and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
   incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
-  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again.
+  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again. If the file
+  turns up later, the next backup notices it, and it counts like any other.
 - **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
   With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
