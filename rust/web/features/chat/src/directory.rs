@@ -11,13 +11,15 @@ use aulora_web_workspace::{NewChannel, NewConversation, workspace};
 use leptos::prelude::*;
 use std::cell::Cell;
 
+type Draw = fn(Id) -> AnyView;
+
 thread_local! {
-    static UNDER: Cell<Option<fn(Id) -> AnyView>> = const { Cell::new(None) };
+    static UNDER: Cell<Option<Draw>> = const { Cell::new(None) };
 }
 
 /// Draws something below each channel in the list, such as who is in its call. Call it
 /// once, before anything is drawn.
-pub fn under_channels(draw: fn(Id) -> AnyView) {
+pub fn under_channels(draw: Draw) {
     UNDER.set(Some(draw));
 }
 
