@@ -362,6 +362,22 @@ fn known(key: &str) -> Result<&'static Variable> {
         .ok_or_else(|| Error::invalid("That setting can't be changed here."))
 }
 
+/// Whether an owner can save a value for this variable.
+pub(crate) fn can_be_saved(key: &str) -> bool {
+    known(key).is_ok()
+}
+
+/// What people can sign in with now: whether passwords work, and the issuer of
+/// each provider. An import from 1.x compares it with the old server.
+pub(crate) async fn offered(
+    state: &State,
+    db: &mut PgConnection,
+) -> Result<(bool, BTreeMap<&'static str, String>)> {
+    let settings = load(state, db).await?;
+    let providers = settings.providers().map(|p| (p.id, p.issuer)).collect();
+    Ok((settings.local(), providers))
+}
+
 /// Applies an owner's changes together. Refused if nobody could sign in then.
 pub(super) async fn change(
     Shared(state): Shared<State>,
