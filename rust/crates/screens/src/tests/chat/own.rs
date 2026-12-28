@@ -305,6 +305,26 @@ fn a_change_from_elsewhere_needs_a_choice() {
 }
 
 #[test]
+fn a_refusal_goes_with_the_words_that_it_was_about() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Profile);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Hello"));
+    phone.type_in(1, "Mine");
+    let save = phone.page().buttons[0].action.clone();
+    phone.act(&save);
+    phone.refuse("people.set_bio", Code::Invalid);
+    assert_eq!(status(&mut phone.client), "Not like this.");
+    let page = phone.page();
+    let discard = page
+        .buttons
+        .iter()
+        .find(|one| one.label == "Discard changes");
+    phone.act(&discard.unwrap().action);
+    assert_eq!(status(&mut phone.client), "");
+}
+
+#[test]
 fn a_new_password_closes_its_form_and_is_never_kept() {
     let mut phone = Phone::at_home();
     phone.open(Own::Security);
