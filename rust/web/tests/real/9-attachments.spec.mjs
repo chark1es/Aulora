@@ -131,7 +131,18 @@ test("a picture from the clipboard is pasted with the keys", async ({
   }, [...png(40, 30)]);
   await composer(page).click();
   expect(await page.evaluate(() => window.copied)).toBe("copied");
+  await page.evaluate(() => {
+    const look = ({ clipboardData }) => (window.offered = [...clipboardData.items].map((one) => one.kind));
+    window.addEventListener("paste", look, { once: true, capture: true });
+  });
   await composer(page).press("ControlOrMeta+v");
+  await expect.poll(() => page.evaluate(() => window.offered)).toBeDefined();
+  const offered = await page.evaluate(() => window.offered);
+  // What the client does with a picture is tested above in every browser.
+  test.skip(
+    browserName === "firefox" && !offered.includes("file"),
+    "Without a window, this Firefox kept no picture on its clipboard.",
+  );
   await expect(tray(page).getByText("Ready")).toHaveCount(1);
   await expect(composer(page)).toHaveValue("");
 });
