@@ -12,8 +12,8 @@ use aulora_client_chat::{
     typing::line,
 };
 use aulora_web_shell::Draft;
-use aulora_web_ui::{Composer, Show};
-use aulora_web_workspace::{Naming, Suggestions, chat_stream, workspace};
+use aulora_web_ui::{Composer, IconButton, Show, icons};
+use aulora_web_workspace::{EmojiPicker, Naming, Suggestions, chat_stream, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
 
@@ -127,6 +127,9 @@ pub fn Writer(
         known.into(),
         Callback::new(move |_| ask_readers()),
     );
+
+    let picking = RwSignal::new(false);
+    let has_channels = move || known.with(|names| !names.channels.is_empty());
 
     // Typing.
     let announcer = StoredValue::new(Announcer::default());
@@ -264,6 +267,37 @@ pub fn Writer(
                             node
                             assist=naming.assist()
                         />
+                        <div
+                            class="tools"
+                            role="group"
+                            aria-label="Add to the text"
+                            // The text keeps the focus, and a phone its keyboard.
+                            on:mousedown=move |event| event.prevent_default()
+                        >
+                            <IconButton
+                                icon=icons::SMILE
+                                label="Add an emoji"
+                                on_click=Callback::new(move |()| picking.set(true))
+                                dialog=true
+                            />
+                            <IconButton
+                                icon=icons::CODE
+                                label="Code block"
+                                on_click=Callback::new(move |()| naming.code())
+                            />
+                            <IconButton
+                                icon=icons::AT
+                                label="Mention someone"
+                                on_click=Callback::new(move |()| naming.name('@'))
+                            />
+                            <Show when=has_channels>
+                                <IconButton
+                                    icon=icons::HASH
+                                    label="Mention a channel"
+                                    on_click=Callback::new(move |()| naming.name('#'))
+                                />
+                            </Show>
+                        </div>
                         <Show when=move || thread_id().is_some()>
                             <label class="toggle">
                                 <input
@@ -283,6 +317,10 @@ pub fn Writer(
                 {move || problem.get().or_else(over)}
             </p>
         </div>
+        <EmojiPicker
+            open=picking
+            on_choose=Callback::new(move |emoji: String| naming.insert(&emoji))
+        />
     }
 }
 

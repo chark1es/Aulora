@@ -65,6 +65,16 @@ part!(jump, draw_jump, JUMP, |shell, _| {
 part!(here, draw_here, HERE, |shell, _| {
     aulora_web_chat::here(shell)
 });
+part!(emoji, draw_emoji, EMOJI, |shell, _| {
+    aulora_web_workspace::emoji_picker(shell)
+});
+part!(emoji, begin_emoji, EMOJI_LIST, |shell, _| {
+    aulora_web_workspace::emoji_list(shell)
+});
+pub const EMOJIS: aulora_web_workspace::EmojiParts = aulora_web_workspace::EmojiParts {
+    picker: EMOJI,
+    list: EMOJI_LIST,
+};
 pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
     jump: JUMP,
     here: HERE,

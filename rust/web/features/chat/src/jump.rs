@@ -72,7 +72,7 @@ pub(crate) fn begin() {
 pub fn above(shell: Shell) -> AnyView {
     let open = opened();
     let wanted = Memo::new(move |before: Option<&bool>| before == Some(&true) || open.get());
-    (move || wanted.get().then(|| piece(shell, parts().jump, "quiet"))).into_any()
+    (move || wanted.get().then(|| piece(shell, parts().jump, "told"))).into_any()
 }
 
 #[derive(Clone, PartialEq)]

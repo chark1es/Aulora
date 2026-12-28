@@ -16,6 +16,7 @@ aulora-api-client = { path = "../crates/api-client" }
 aulora-client-board = { path = "../crates/client-board" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }
+aulora-client-emoji = { path = "../crates/client-emoji" }
 aulora-chat = { path = "../crates/chat" }
 # With the browser's own tables of letters: see `BrowserUnicode`.
 aulora-storage = { path = "../crates/storage", default-features = false }

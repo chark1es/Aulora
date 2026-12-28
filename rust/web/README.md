@@ -162,6 +162,12 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   so a channel shows before the server answers. Older pages come from the store first.
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
+- **Emojis.** [`aulora-client-emoji`](../crates/client-emoji/README.md) has the list. The
+  [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
+  picker, types a `:code:`, or in the background. What stays in the first screen is
+  [`emojis()`](features/workspace/src/emoji.rs): the ones used last, for reactions, and what finds a code in a
+  text. A new use needs only `<EmojiPicker open on_choose />`. Two different skin tones for two people can't be
+  chosen yet.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
   second. Each hit is read from the server before it is shown.
 
@@ -215,6 +221,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
+| Later: emojis, of which the list is 31 kB | 60 kB (not measured yet) |
 | Later: administration | 73 kB (now 69 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |

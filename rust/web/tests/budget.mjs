@@ -26,6 +26,8 @@ const limits = [
   ["Later: settings", /^part-settings\./, 48_000],
   ["Later: going somewhere by name", /^part-jump\./, 40_000],
   ["Later: who is here", /^part-here\./, 40_000],
+  // The list alone is 31 kB.
+  ["Later: emojis", /^part-emoji\./, 60_000],
   ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],

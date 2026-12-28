@@ -220,6 +220,9 @@ fn reactions(room: Room, message: RwSignal<Message>) -> impl IntoView {
                     let on = !one.with_untracked(|one| one.as_ref().is_some_and(|one| one.1));
                     let message = message.with_untracked(|m| m.id.clone());
                     let emoji = emoji.clone();
+                    if on {
+                        aulora_web_workspace::emojis().used(&emoji);
+                    }
                     run(room.shell, React { message, emoji, on }, |()| {});
                 }
             >

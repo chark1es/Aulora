@@ -4,6 +4,8 @@
 #![cfg(target_family = "wasm")]
 mod admin;
 mod channels;
+mod emoji;
+mod emoji_picker;
 mod join;
 mod model;
 mod naming;
@@ -15,6 +17,8 @@ mod server;
 mod text;
 pub use admin::Admin;
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
+pub use emoji::{EmojiParts, EmojiPicker, emojis};
+pub use emoji_picker::{emoji_list, emoji_picker};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
@@ -27,8 +31,9 @@ use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
 
 /// Once, after `aulora_web_identity::begin`.
-pub fn begin(shell: Shell) {
+pub fn begin(shell: Shell, emojis: EmojiParts) {
     model::begin(shell);
+    emoji::begin(shell, emojis);
 }
 
 /// Above every view.

@@ -63,7 +63,7 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   await mine.getByRole("button", { name: "Save" }).click();
   await expect(row(theirs, "Meet at eight")).toContainText("(edited)");
 
-  await choose(theirs, "Meet at eight", "👍");
+  await choose(theirs, "Meet at eight", "thumbs up");
   const chip = row(mine, "Meet at eight").getByRole("button", { name: /^👍/ });
   await expect(chip).toHaveAttribute("aria-pressed", "false");
   await expect(chip).toContainText("1");
@@ -165,6 +165,106 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(row(theirs, "Look,")).toBeVisible();
   // Reading it takes the number away. Channels of other tests can be unread.
   await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
+});
+
+test("an emoji is found by its code, by its name and by keys", async ({ owner, newChannel }) => {
+  const id = await newChannel("emojis");
+  const page = await owner.open(`/chat/${id}`);
+  const field = composer(page);
+  const names = view(page).getByRole("listbox", { name: "Suggestions" });
+  await field.pressSequentially("Well :tad");
+  // The list is loaded with the first code.
+  await expect(names.getByRole("option", { name: /:tada:/ })).toHaveAttribute("aria-selected", "true");
+  await field.press("Enter");
+  await expect(field).toHaveValue("Well 🎉");
+  await field.pressSequentially(" :smile");
+  await expect(names).toBeVisible();
+  await field.press("Escape");
+  await expect(names).toHaveCount(0);
+  await field.press(":");
+  await expect(field).toHaveValue("Well 🎉 😄");
+  await expect(names).toHaveCount(0);
+  // A face stays what it is, and so does code.
+  await field.pressSequentially(" `:x:` :-P");
+  await expect(names).toHaveCount(0);
+  await field.press("Enter");
+  await expect(row(page, "Well 🎉 😄 :x: :-P")).toBeVisible();
+
+  const picker = page.getByRole("dialog", { name: "Choose an emoji" });
+  const search = picker.getByRole("combobox", { name: "Search emojis" });
+  const marked = picker.getByRole("gridcell", { selected: true });
+  const open = view(page).getByRole("button", { name: "Add an emoji" });
+  await field.fill("Up ! now");
+  await field.evaluate((area) => area.setSelectionRange(3, 4));
+  await open.click();
+  await search.fill("rocket");
+  await expect(marked).toHaveAccessibleName("rocket");
+  await expect(picker.getByRole("status")).toHaveText(/ found$/);
+  await search.press("Enter");
+  await expect(picker).toHaveCount(0);
+  // It takes the place of what was selected, and one goes on writing behind it.
+  await expect(field).toHaveValue("Up 🚀 now");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("!");
+  await expect(field).toHaveValue("Up 🚀! now");
+
+  await open.click();
+  await search.press("ArrowDown");
+  // The last one that was used comes first.
+  await expect(marked).toHaveAccessibleName("rocket");
+  await search.press("ArrowRight");
+  await expect(marked).toHaveAccessibleName("grinning face with smiling eyes");
+  await search.press("Control+End");
+  await expect(marked).toBeInViewport();
+  await search.press("Control+Home");
+  await expect(marked).toHaveAccessibleName("rocket");
+  await picker.getByRole("button", { name: "Flags" }).click();
+  await expect(picker.getByRole("gridcell", { name: "chequered flag" })).toBeInViewport();
+  await picker.getByRole("button", { name: "dark skin tone", exact: true }).click();
+  await search.fill("thumbs up");
+  await picker.getByRole("gridcell", { name: "thumbs up, dark skin tone" }).click();
+  await expect(field).toHaveValue("Up 🚀!👍🏿 now");
+  await field.press("Enter");
+
+  await row(page, "Up 🚀!").getByRole("button", { name: /^Actions for/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Message" });
+  await expect(dialog.getByRole("button", { name: "thumbs up, dark skin tone" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Another emoji" }).click();
+  await search.fill("eyes");
+  await expect(marked).toHaveAccessibleName("eyes");
+  await search.press("Enter");
+  const chip = row(page, "Up 🚀!").getByRole("button", { name: /^👀/ });
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+});
+
+test("buttons write a mention, a channel and a block of code", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  await member("Theo Park");
+  const id = await newChannel("buttons");
+  const page = await owner.open(`/chat/${id}`);
+  const field = composer(page);
+  const button = (name) => view(page).getByRole("button", { name });
+  const names = view(page).getByRole("listbox", { name: "Suggestions" });
+  await field.fill("Ask");
+  await button("Mention someone").click();
+  await expect(field).toHaveValue("Ask @");
+  await expect(names).toBeVisible();
+  await field.pressSequentially("theo p");
+  await names.getByRole("option", { name: /Theo Park/ }).first().click();
+  await expect(field).toHaveValue("Ask @Theo Park ");
+  await button("Mention a channel").click();
+  await expect(field).toHaveValue("Ask @Theo Park #");
+  await expect(names).toBeVisible();
+  await field.fill("let tea = 2;");
+  await field.press("ControlOrMeta+a");
+  await button("Code block").click();
+  await expect(field).toHaveValue("```\nlet tea = 2;\n```");
+  await expect(field).toBeFocused();
+  await field.press("Enter");
+  await expect(row(page, "let tea = 2;").locator("pre")).toBeVisible();
 });
 
 test("blanks at the end are neither sent nor saved", async ({ owner, member, newChannel }) => {

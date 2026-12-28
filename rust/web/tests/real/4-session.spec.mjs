@@ -109,7 +109,7 @@ test("another account in the same browser sends nothing of the first", async ({
   await expect(page.getByText(/^Reconnecting/)).toBeVisible();
   // One waits in the outbox, and the other only in the page.
   await write(page, "Theo waits");
-  await choose(page, "Who is there?", "👍");
+  await choose(page, "Who is there?", "thumbs up");
   await become(theo, nora);
   await stage(owner.context, "outage", { on: false });
 

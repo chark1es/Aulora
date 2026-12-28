@@ -8,14 +8,12 @@ use aulora_api::{
 use aulora_client_chat::text;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField, once_drawn};
-use aulora_web_workspace::copy;
+use aulora_web_ui::{Confirm, Dialog, IconButton, Show, TextArea, icons, once_drawn};
+use aulora_web_workspace::{EmojiPicker, copy, emojis};
 use leptos::{prelude::*, task::spawn_local};
 
-const EMOJIS: [&str; 24] = [
-    "👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀", "✅", "❌", "🔥", "👏", "🚀", "🤔", "💯", "😄",
-    "😍", "😅", "🙌", "💡", "⚠️", "👋", "🤝", "☕",
-];
+/// How many emojis are offered before the picker.
+const QUICK: usize = 8;
 
 /// The dialogs of one view. A copy refers to the same ones.
 #[derive(Clone, Copy)]
@@ -79,7 +77,30 @@ pub fn ActionDialogs(
             run(shell, React { message, emoji, on }, |()| {});
         }
     };
-    let other = RwSignal::new(String::new());
+    let picking = RwSignal::new(false);
+    // Read each time the dialog opens.
+    let quick = move || {
+        let recent = emojis().recent();
+        let button = |(emoji, name): (&str, &str)| {
+            let (emoji, name) = (emoji.to_owned(), name.to_owned());
+            let text = emoji.clone();
+            view! {
+                <button
+                    class="emoji"
+                    type="button"
+                    data-tip=name.clone()
+                    aria-label=name
+                    on:click=move |_| {
+                        emojis().used(&emoji);
+                        react(emoji.clone());
+                    }
+                >
+                    {text}
+                </button>
+            }
+        };
+        recent.quick(QUICK).into_iter().map(button).collect_view()
+    };
     let words = move || message.with(|m| m.as_ref().and_then(|m| m.body.clone()));
     let is_pinned = move || message.with(|m| m.as_ref().is_some_and(|m| m.pinned_at.is_some()));
     let link = move || {
@@ -121,33 +142,17 @@ pub fn ActionDialogs(
         <Dialog open=choosing title="Message">
             <Show when=move || may(|r, m| r.react(m).is_ok())>
                 <div class="emojis" role="group" aria-label="Add a reaction">
-                    {EMOJIS
-                        .map(|emoji| {
-                            view! {
-                                <button
-                                    class="emoji"
-                                    type="button"
-                                    on:click=move |_| react(emoji.to_owned())
-                                >
-                                    {emoji}
-                                </button>
-                            }
+                    {quick}
+                    <IconButton
+                        icon=icons::ADD_REACTION
+                        label="Another emoji"
+                        on_click=Callback::new(move |()| {
+                            choosing.set(false);
+                            picking.set(true);
                         })
-                        .collect_view()}
+                        dialog=true
+                    />
                 </div>
-                <form
-                    class="inline"
-                    on:submit=move |event| {
-                        event.prevent_default();
-                        react(other.get_untracked().trim().to_owned());
-                        other.set(String::new());
-                    }
-                >
-                    <TextField label="Another emoji" value=other />
-                    <button class="button" type="submit">
-                        "React"
-                    </button>
-                </form>
             </Show>
             <div class="stack">
                 <Show when=move || room.rights(|r| r.send().is_ok()) == Some(true)>
@@ -250,6 +255,7 @@ pub fn ActionDialogs(
                 </Show>
             </div>
         </Dialog>
+        <EmojiPicker open=picking on_choose=Callback::new(react) />
         <Dialog open=editing title="Edit message">
             <form on:submit=save>
                 <TextArea label="Text" value=edited />
