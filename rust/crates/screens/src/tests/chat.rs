@@ -2,6 +2,7 @@
 
 mod alerts;
 mod calling;
+mod camera;
 mod channels;
 mod files;
 mod lists;

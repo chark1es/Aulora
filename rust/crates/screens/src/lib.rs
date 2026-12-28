@@ -11,6 +11,7 @@ pub mod apart;
 pub mod asking;
 mod before;
 pub mod calling;
+pub mod camera;
 pub mod channels;
 pub mod chat;
 pub mod chores;
@@ -127,6 +128,8 @@ enum Pane {
     Call(u64),
     /// Before the call of this channel.
     Before(Id),
+    /// Before a camera that shows what someone had hidden.
+    Reveal,
     /// What someone chose for calls on this phone.
     Tuning,
     /// What others made that is in the app.
@@ -159,6 +162,7 @@ impl Pane {
             | Self::Search
             | Self::Pins(_)
             | Self::Before(_)
+            | Self::Reveal
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
@@ -658,6 +662,7 @@ impl Client {
         self.is_shown = shown;
         if !shown {
             self.unsee();
+            self.close_camera();
         }
         self.follow_notice();
         let mut out = vec![];
@@ -1040,6 +1045,7 @@ impl Client {
         match pane {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Reveal => return Some(self.reveal_view(account)),
             Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
             Pane::Pins(room) => return self.pins_view(room, notice),
@@ -1055,6 +1061,7 @@ impl Client {
             | Pane::People(_)
             | Pane::Channels(_)
             | Pane::Before(_)
+            | Pane::Reveal
             | Pane::Tuning
             | Pane::Pins(_)
             | Pane::Threads
