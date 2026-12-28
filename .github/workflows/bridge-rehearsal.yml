@@ -1,10 +1,16 @@
 name: Bridge rehearsal
 
 # Moves a disposable 1.9.1 server through the whole bridge procedure on the real
-# Compose stack. Started by hand only. See docs/rust-redesign/bridge-rehearsal.md.
+# Compose stack, and on into a 2.0 server. Started by hand only. See
+# docs/rust-redesign/bridge-rehearsal.md.
 
 on:
   workflow_dispatch:
+    inputs:
+      next:
+        description: Branch, tag or commit of 2.0 to import into
+        default: main
+        required: true
 
 permissions:
   contents: read
@@ -16,16 +22,47 @@ concurrency:
 env:
   REHEARSAL_DIR: /srv/aulora-bridge-rehearsal
   REHEARSAL_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}.git
+  REHEARSAL_NEXT_REF: ${{ inputs.next }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  # Beside steps 1 to 9, because it takes long and needs nothing from them.
+  build:
+    name: Build 2.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the images and auloractl
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          for step in build pack; do
+            sudo env "REHEARSAL_DIR=$REHEARSAL_DIR" "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" \
+              "REHEARSAL_NEXT_REF=$REHEARSAL_NEXT_REF" scripts/ci/bridge-rehearsal.sh "$step"
+          done
+          ls -lh "$REHEARSAL_DIR/next.tar.gz"
+          df -h /
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bridge-rehearsal-next
+          path: ${{ env.REHEARSAL_DIR }}/next.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
   rehearse:
     name: Rehearse on 1.9.1
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      # Step 10 waits for the other job.
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,7 +72,7 @@ jobs:
           node-version: 22.23.4
       - name: Prepare the runner
         run: |
-          # Two stacks and their builds need the space of the Android SDK.
+          # Three stacks and the builds of one need the space of the Android SDK.
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet
           df -h /
           free -h
@@ -45,7 +82,7 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           sudo env "PATH=$PATH" "REHEARSAL_DIR=$REHEARSAL_DIR" \
-            "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" \
+            "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" "REHEARSAL_NEXT_REF=$REHEARSAL_NEXT_REF" \
             "$GITHUB_WORKSPACE/scripts/ci/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log"
           SCRIPT
           chmod +x "$RUNNER_TEMP/rehearse"
@@ -66,10 +103,39 @@ jobs:
       - name: 8. Export
         run: '"$RUNNER_TEMP/rehearse" export'
       - name: 9. Verify a copy
+        id: verify
         run: '"$RUNNER_TEMP/rehearse" verify'
-      - name: 10. Restore into an empty 1.x server
+      # Not `needs`: the frozen server of steps 1 to 9 exists on this machine only.
+      - name: 10. Wait for 2.0 from the other job
+        timeout-minutes: 90
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.name == "Build 2.0") | .conclusion // ""'
+          }
+          until conclusion="$(result)" && [ -n "$conclusion" ]; do sleep 20; done
+          echo "Build 2.0: $conclusion"
+          [ "$conclusion" = success ]
+      - uses: actions/download-artifact@v8
+        with:
+          name: bridge-rehearsal-next
+          path: ${{ runner.temp }}/next
+      - name: Load the images of 2.0
+        run: |
+          sudo mv "$RUNNER_TEMP/next/next.tar.gz" "$REHEARSAL_DIR/next.tar.gz"
+          "$RUNNER_TEMP/rehearse" unpack
+      - name: 11. Import into 2.0
+        run: '"$RUNNER_TEMP/rehearse" import'
+      - name: 12. Use 2.0 as the same people
+        run: '"$RUNNER_TEMP/rehearse" moved'
+      # The way back has to work whatever 2.0 did, and the run stays red.
+      - name: 13. Restore into an empty 1.x server
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         run: '"$RUNNER_TEMP/rehearse" restore'
-      - name: 11. Unfreeze the original
+      - name: 14. Unfreeze the original
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         run: '"$RUNNER_TEMP/rehearse" unfreeze'
       - name: Collect the logs
         if: always()
