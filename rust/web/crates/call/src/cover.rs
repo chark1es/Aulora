@@ -113,7 +113,9 @@ pub fn picture(address: &str) -> Result<Blob, JsValue> {
 async fn pixels(address: &str) -> Result<ImageData, JsValue> {
     let file = picture(address)?;
     let fails = |what: &'static str| {
-        let (kind, size) = (file.type_(), file.size());
+        // A whole number: what writes the others is as large as the rest of this part, and the
+        // page for guests has it nowhere else.
+        let (kind, size) = (file.type_(), file.size() as u64);
         move |error: JsValue| -> JsValue {
             let why = reason(&error);
             format!("a picture of {kind} with {size} bytes, {what}: {why}").into()

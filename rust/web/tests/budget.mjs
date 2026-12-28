@@ -31,7 +31,7 @@ const limits = [
   ["When chosen: the noise network", /^quiet\..*\.wasm$/, 175_000],
   // Its weights alone are 191 kB. About 3 % above what it measures.
   ["When chosen: what finds a person", /^cover\..*\.wasm$/, 211_000],
-  ["When chosen: what covers a room", /^part-cover\./, 7_530],
+  ["When chosen: what covers a room", /^part-cover\./, 7_900],
   // The steps are shared with the apps. There one can also claim a server that nobody owns.
   // What somebody waits for has its own limit: see "Sign-in" below.
   ["Later: sign-in", /^part-sign_in\./, 25_700],
