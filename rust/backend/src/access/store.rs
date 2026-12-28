@@ -26,7 +26,7 @@ use std::{
 const POLICY: i64 = 0x6163_6365_7373;
 
 /// Policy can't change until this transaction ends.
-async fn hold(db: &mut PgConnection) -> Result<()> {
+pub(crate) async fn hold(db: &mut PgConnection) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(POLICY)
         .execute(db)
@@ -459,6 +459,21 @@ pub(crate) async fn require(
 ) -> Result<Member> {
     hold(db).await?;
     allowed(db, user, permission, scope, now).await
+}
+
+/// For what every member may do, whatever their roles say. With `active`, not in a
+/// timeout. It takes no lock.
+pub(crate) async fn member(
+    db: &mut PgConnection,
+    user: &Id,
+    active: bool,
+    now: i64,
+) -> Result<Member> {
+    let member = look(db, user, &Scope::Workspace, now).await?;
+    if active {
+        participates(&member, now)?;
+    }
+    Ok(member)
 }
 
 /// For what only owners may do.

@@ -1,0 +1,86 @@
+# Attachments
+
+Uploaded files: what messages and cards carry, profile pictures and the workspace's logo. The wire
+types and every address are in [`aulora_api::attachments`](../../../crates/api/src/attachments.rs).
+Files with a history are in [`files`](../files/README.md), and use this for their uploads.
+
+## An upload
+
+1. `attachments.start` checks the place, the name and the size, and makes a row in the state `open`.
+2. `PUT /v2/attachments/{id}/{variant}/{index}` brings one part of 4 MiB, in any order and as often as
+   needed. The server seals it before it leaves for the bucket. `attachments.progress` says what has
+   arrived, so an upload goes on after an interruption.
+3. `attachments.finish` checks that every part is there and settles the type from the first bytes.
+
+Nobody but the uploader sees it until a feature attaches it. The limits are `UPLOAD_MAX_BYTES` (25 MB
+without it), `UPLOAD_RATE_LIMIT` and `UPLOAD_RATE_WINDOW_MS`, as in 1.x. The storage is `S3_ENDPOINT_URL`,
+`S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`.
+
+## A download
+
+The addresses in an `Attachment` hold a sealed ticket for one file, one person and one session. They
+end after five minutes and with the session. Access is checked when the ticket is made, when it is
+used, and before each part of 4 MiB. One part that was already on its way can still arrive after
+someone loses access.
+
+The server serves one range per request. Only pictures, sound and video whose bytes are what they say
+are shown in a page. Everything else, SVG and HTML included, is sent as bytes to save, and no response
+may run a script.
+
+## Use it from another feature
+
+Call these after your own checks. Each works in your transaction.
+
+| Call | For |
+| --- | --- |
+| `attach(db, user, holder, place, ids, now)` | A message or a card takes files. Checks that the user may add files there. |
+| `release(db, holder, only, now)` | It lets go of some of them or of all. You check that the caller may. |
+| `held(db, holder)` | The files of one holder, in order. |
+| `copy(ctx, ids)` | Forwarding: new attachments of the caller's own, with the same stored bytes. Attach them next. |
+| `describe(state, db, reader, ids, now)` | What one reader sees, with addresses. For a stream's `hydrate`. |
+| `take(state, user, id, max)` | All bytes of the caller's own upload, for a feature that stores them itself. Not in a transaction. |
+| `max_bytes`, `set_max_bytes` | The limit an owner sets. Administration checks that an owner asks. |
+
+A `Holder` is your feature's name and the ID of your row. A file stays in the place where it was
+attached first, and whoever reads that place reads the file.
+
+- **Chat.** Implement its `MessageHook` with `ATTACHMENTS = true` here. On `Posted`, call `attach` with
+  the author, `Place::Channel` and the message as the holder. On `Deleted`, call `release` for each
+  message. A client describes the files with `attachments.get`.
+- **The board and profiles** keep a table of their own of what they show. So they don't use `attach`,
+  and [`places.rs`](places.rs) has a function for each question of the uploads, which now has the
+  answer for "nobody": `finished`, `shown`, `deleted` and `released`. Each names the function of
+  theirs to call. The branch for `Place::Board` in `check` needs `may_upload` and `may_download`.
+  Until then no upload for a board starts. What a card or a profile shows is asked about once a day.
+- **Pictures of people** also need a command here, like `attachments.setLogo`: the caller's own image
+  for `Place::Profile`, up to 4 MB, and then `people::set_avatar`.
+- **The logo** is finished: `attachments.setLogo`, and `GET /v2/workspace/logo` for anybody.
+
+**Backups.** A feature that puts objects into the bucket has a view `stored_objects_<feature>` with
+`key`, `sha256` and `bytes` of the sealed object. A restore checks every object in these views. Here
+that is `stored_objects_attachments`.
+
+## What goes away
+
+[`sweep.rs`](sweep.rs) runs every 15 minutes. It deletes uploads that paused for a day and files that
+nothing has held for a day. Their bytes stay for `BACKUP_RETENTION` days (7 without it) and one more, so
+that no backup names an object that is gone. Objects are deleted only under the shared advisory lock
+`hashtextextended('aulora.backup', 0)`, which a backup holds alone.
+
+An account that is deleted takes its unused uploads with it. What it shared stays, as in 1.x.
+
+## Decisions
+
+- **Parts of 4 MiB, each an object of its own.** The seal covers a whole object, so this is what makes
+  ranges and resumed uploads possible without holding a file in memory.
+- **A row before its object.** No object is ever stored that no row knows of. A key is random and never
+  used twice, and a store that already has the key refuses the write.
+- **Locks.** The policy first, then attachments by ID, then objects.
+
+## For the importer
+
+Every row of 1.x fits, with its ID and time. Each stored file of 1.x becomes one part:
+`attachment_objects.record` is what its seal is bound to, the ID of the original upload, and that ID
+with `:thumb` for a preview. `size` is the length before sealing, `bytes` and `sha256` are those of the
+sealed object. Names keep the scopes of 1.x, so they aren't sealed again. Give every imported file its
+row in `attachment_uses` and leave `idle_since` empty, or the sweep takes it for an unused upload.

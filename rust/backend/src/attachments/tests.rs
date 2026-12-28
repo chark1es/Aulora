@@ -1,0 +1,813 @@
+//! Uploads, downloads and what other features do with them, on a real server with a
+//! store in memory.
+#[path = "../../tests/bucket/mod.rs"]
+pub(crate) mod bucket;
+#[path = "../../tests/support/mod.rs"]
+pub(crate) mod support;
+
+use super::*;
+use crate::{Caller, execute, modules, query, run_next};
+use aulora_api::{
+    Code, Command, Query,
+    attachments::{
+        Attachment, Discard, Finish, Get, GetLimits, GetProgress, PART, Start, Started, Variant,
+        part,
+    },
+};
+use bucket::{Bucket, Fault};
+use serde_json::json;
+use std::sync::Arc;
+use support::{Fixture, call, server_with};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
+const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
+
+pub(crate) fn id(name: &str) -> Id {
+    Id::new(name).unwrap()
+}
+
+pub(crate) fn code<T: std::fmt::Debug>(result: Result<T>) -> Code {
+    result.unwrap_err().code()
+}
+
+pub(crate) struct World {
+    pub server: Fixture,
+    pub bucket: Arc<Bucket>,
+    pub http: reqwest::Client,
+}
+
+/// `owner`, `mira`, `theo` and `vera` are members. `open` is a public channel, and
+/// `secret` a private one with Mira and Theo in it. `stranger` is no member.
+pub(crate) async fn world() -> Option<World> {
+    world_with(&[]).await
+}
+
+pub(crate) async fn world_with(env: &[(&str, &str)]) -> Option<World> {
+    let bucket = Arc::new(Bucket::default());
+    let server = server_with(modules(), |settings| {
+        bucket.install(settings);
+        for (name, value) in env {
+            settings.env = settings.env.with(name, value);
+        }
+    })
+    .await?;
+    for name in ["owner", "mira", "theo", "vera", "stranger"] {
+        server.sign_in(name).await;
+    }
+    let everyone = access::Permissions::of(&[
+        access::Permission::ViewChannel,
+        access::Permission::ReadHistory,
+        access::Permission::SendMessages,
+        access::Permission::AttachFiles,
+    ]);
+    let sql = format!(
+        "UPDATE workspace SET id = 'w', claimed_at = 1;
+         INSERT INTO roles (id, name, position, permissions)
+            VALUES ('everyone', 'everyone', 0, {});
+         INSERT INTO members (user_id, owner, joined_at) VALUES
+            ('owner', true, 1), ('mira', false, 2), ('theo', false, 3), ('vera', false, 4);
+         INSERT INTO channels (id, kind, name, private, created_at) VALUES
+            ('open', 'text', '', false, 1), ('secret', 'text', '', true, 1);
+         INSERT INTO channel_members VALUES ('secret', 'mira', 1), ('secret', 'theo', 1);",
+        everyone.bits()
+    );
+    let world = World {
+        server,
+        bucket,
+        http: reqwest::Client::new(),
+    };
+    world.sql(&sql).await;
+    Some(world)
+}
+
+/// An answer to a download.
+pub(crate) struct Got {
+    pub status: u16,
+    pub headers: reqwest::header::HeaderMap,
+    pub body: Vec<u8>,
+}
+
+impl World {
+    pub(crate) async fn sql(&self, text: &str) {
+        sqlx::raw_sql(text)
+            .execute(self.server.state.pool())
+            .await
+            .unwrap();
+    }
+
+    pub(crate) async fn count(&self, text: &str) -> i64 {
+        sqlx::query_scalar(text)
+            .fetch_one(self.server.state.pool())
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn run<C: Command>(&self, user: &str, command: C) -> Result<C::Output> {
+        let (caller, _) = self.server.sign_in(user).await;
+        self.run_as(&caller, &format!("op-{}", rand::random::<u64>()), &command)
+            .await
+    }
+
+    pub(crate) async fn run_as<C: Command>(
+        &self,
+        caller: &Caller,
+        op: &str,
+        command: &C,
+    ) -> Result<C::Output> {
+        let call = call(op, self.server.now(), command);
+        let output = execute(&self.server.state, caller, &call).await?;
+        Ok(serde_json::from_value(output)?)
+    }
+
+    pub(crate) async fn ask<Q: Query>(&self, caller: &Caller, question: Q) -> Result<Q::Output> {
+        let args = serde_json::to_value(question)?;
+        let output = query(&self.server.state, caller, Q::NAME, args).await?;
+        Ok(serde_json::from_value(output)?)
+    }
+
+    pub(crate) async fn put(&self, token: &str, path: &str, bytes: &[u8]) -> u16 {
+        let url = format!("http://{}{path}", self.server.address);
+        let sent = self.http.put(url).bearer_auth(token).body(bytes.to_vec());
+        sent.send().await.unwrap().status().as_u16()
+    }
+
+    pub(crate) async fn get(&self, path: &str, range: Option<&str>) -> Got {
+        let mut asked = self
+            .http
+            .get(format!("http://{}{path}", self.server.address));
+        if let Some(range) = range {
+            asked = asked.header("range", range);
+        }
+        let answer = asked.send().await.unwrap();
+        Got {
+            status: answer.status().as_u16(),
+            headers: answer.headers().clone(),
+            body: answer.bytes().await.map(|b| b.to_vec()).unwrap_or_default(),
+        }
+    }
+
+    pub(crate) async fn start(
+        &self,
+        user: &str,
+        place: Place,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<Started> {
+        let start = Start {
+            place,
+            name: "Report é.png".into(),
+            mime: mime.into(),
+            size: bytes.len() as u64,
+            dimensions: Some("2x2".into()),
+            blurhash: None,
+            thumbnail_size: None,
+        };
+        self.run(user, start).await
+    }
+
+    /// A finished upload.
+    pub(crate) async fn upload(&self, user: &str, place: Place, mime: &str, bytes: &[u8]) -> Id {
+        let started = self.start(user, place, mime, bytes).await.unwrap();
+        let (_, token) = self.server.sign_in(user).await;
+        for (index, bytes) in bytes.chunks(PART as usize).enumerate() {
+            let path = part(&started.id, Variant::Original, index as u32);
+            assert_eq!(self.put(&token, &path, bytes).await, 204);
+        }
+        self.run(user, Finish { id: started.id }).await.unwrap()
+    }
+
+    /// As a feature does it, inside its own command.
+    pub(crate) async fn attach(
+        &self,
+        user: &str,
+        holder: &str,
+        place: Place,
+        ids: &[Id],
+    ) -> Result<()> {
+        let (caller, _) = self.server.sign_in(user).await;
+        let mut ctx = Ctx::begin(&self.server.state, None).await?;
+        let (user, now) = (caller.user, ctx.now);
+        attach(ctx.db(), &user, held_by(holder), &place, ids, now).await?;
+        ctx.commit().await
+    }
+
+    pub(crate) async fn release(&self, holder: &str) {
+        let mut ctx = Ctx::begin(&self.server.state, None).await.unwrap();
+        let now = ctx.now;
+        release(ctx.db(), held_by(holder), None, now).await.unwrap();
+        ctx.commit().await.unwrap();
+    }
+
+    pub(crate) async fn see(&self, user: &str, file: &Id) -> Option<Attachment> {
+        let (caller, _) = self.server.sign_in(user).await;
+        let ids = vec![file.clone()];
+        self.ask(&caller, Get { ids }).await.unwrap().pop()
+    }
+
+    pub(crate) async fn sweep(&self) {
+        self.sql(
+            "UPDATE jobs SET run_at = 0 WHERE kind = 'attachments.sweep';
+             DELETE FROM jobs WHERE kind <> 'attachments.sweep'",
+        )
+        .await;
+        assert!(run_next(&self.server.state).await.unwrap());
+        assert_eq!(
+            self.count("SELECT count(*) FROM jobs WHERE error IS NOT NULL")
+                .await,
+            0
+        );
+    }
+}
+
+fn held_by(id: &str) -> Holder<'_> {
+    Holder {
+        feature: "chat",
+        id,
+    }
+}
+
+fn channel(name: &str) -> Place {
+    Place::Channel(id(name))
+}
+
+/// Bytes that differ from part to part.
+fn long(length: usize) -> Vec<u8> {
+    let mut bytes: Vec<u8> = (0..length).map(|i| (i / 1000 % 251) as u8).collect();
+    bytes[..PNG.len()].copy_from_slice(PNG);
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_in_sealed_and_comes_out_whole() {
+    let Some(world) = world().await else { return };
+    let bytes = long(2 * PART as usize + 100);
+    let file = world.upload("mira", Place::Own, "image/png", &bytes).await;
+    // Three objects, none of which holds anything readable.
+    let keys = world.bucket.keys();
+    assert_eq!(keys.len(), 3);
+    for key in &keys {
+        let stored = world.bucket.object(key).unwrap();
+        assert!(!stored.windows(9).any(|w| w == b"synthetic"));
+    }
+    let row: String = sqlx::query_scalar("SELECT name || mime || dimensions FROM attachments")
+        .fetch_one(world.server.state.pool())
+        .await
+        .unwrap();
+    assert!(!row.contains("Report") && !row.contains("image/png") && !row.contains("2x2"));
+
+    let seen = world.see("mira", &file).await.unwrap();
+    assert_eq!(seen.name.as_deref(), Some("Report é.png"));
+    assert_eq!(seen.mime.as_deref(), Some("image/png"));
+    assert_eq!(seen.size, bytes.len() as u64);
+    let got = world.get(&seen.url, None).await;
+    assert_eq!((got.status, got.body == bytes), (200, true));
+    assert_eq!(got.headers["content-type"], "image/png");
+    assert_eq!(got.headers["cache-control"], "private, no-store");
+    assert_eq!(got.headers["x-content-type-options"], "nosniff");
+
+    // Across the seam between two parts.
+    let (from, to) = (PART as usize - 5, PART as usize + 4);
+    let got = world
+        .get(&seen.url, Some(&format!("bytes={from}-{to}")))
+        .await;
+    assert_eq!((got.status, got.body), (206, bytes[from..=to].to_vec()));
+    assert_eq!(
+        got.headers["content-range"],
+        format!("bytes {from}-{to}/{}", bytes.len()).as_str()
+    );
+    // Only the parts that hold it are fetched.
+    let before = world.bucket.count("GET");
+    let got = world.get(&seen.url, Some("bytes=-10")).await;
+    assert_eq!(got.body, bytes[bytes.len() - 10..]);
+    assert_eq!(world.bucket.count("GET"), before + 1);
+    let got = world.get(&seen.url, Some("bytes=999999999-")).await;
+    assert_eq!(got.status, 416);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_upload_goes_on_where_it_stopped() {
+    let Some(world) = world().await else { return };
+    let bytes = long(PART as usize + 10);
+    let (first, second) = bytes.split_at(PART as usize);
+    let upload = world
+        .start("mira", Place::Own, "image/png", &bytes)
+        .await
+        .unwrap();
+    assert_eq!((upload.parts, upload.part_size), (2, PART));
+    let (caller, token) = world.server.sign_in("mira").await;
+    let path = |index| part(&upload.id, Variant::Original, index);
+    // The store got the first try, and the answer was lost.
+    world.bucket.fault("PUT", Fault::Lost);
+    assert_eq!(world.put(&token, &path(0), first).await, 503);
+    let progress = GetProgress {
+        id: upload.id.clone(),
+    };
+    let seen = world.ask(&caller, progress.clone()).await.unwrap();
+    assert_eq!((seen.finished, seen.original), (false, vec![]));
+    let finish = Finish {
+        id: upload.id.clone(),
+    };
+    assert_eq!(
+        code(world.run("mira", finish.clone()).await),
+        Code::Conflict
+    );
+    // Parts come in any order, twice, and only with the right length.
+    assert_eq!(world.put(&token, &path(1), second).await, 204);
+    assert_eq!(world.put(&token, &path(0), first).await, 204);
+    assert_eq!(world.put(&token, &path(0), first).await, 204);
+    assert_eq!(world.put(&token, &path(1), first).await, 400);
+    assert_eq!(world.put(&token, &path(2), second).await, 404);
+    let seen = world.ask(&caller, progress).await.unwrap();
+    assert_eq!(seen.original, [0, 1]);
+    // A repeated operation gets the first answer, and another one the same.
+    for op in ["one", "one", "two"] {
+        let done = world.run_as(&caller, op, &finish).await.unwrap();
+        assert_eq!(done, upload.id);
+    }
+    assert_eq!(world.put(&token, &path(0), first).await, 409);
+    let seen = world.see("mira", &upload.id).await.unwrap();
+    assert_eq!(world.get(&seen.url, None).await.body, bytes);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn size_type_and_place_are_checked_by_the_server() {
+    let Some(world) = world_with(&[("UPLOAD_MAX_BYTES", "1000")]).await else {
+        return;
+    };
+    let (caller, token) = world.server.sign_in("mira").await;
+    let limits = world.ask(&caller, GetLimits {}).await.unwrap();
+    assert_eq!(limits.max_bytes, 1000);
+    let too_large = world
+        .start("mira", Place::Own, "image/png", &[0; 1001])
+        .await;
+    assert_eq!(code(too_large), Code::Invalid);
+    // An owner's limit wins over the server's.
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    set_max_bytes(ctx.db(), Some(2000)).await.unwrap();
+    assert!(set_max_bytes(ctx.db(), Some(10)).await.is_err());
+    ctx.commit().await.unwrap();
+    world
+        .start("mira", Place::Own, "image/png", &[0; 1001])
+        .await
+        .unwrap();
+
+    // A page that says it is a picture is only ever saved.
+    let page = b"<script>alert(1)</script>";
+    let file = world.upload("mira", Place::Own, "image/png", page).await;
+    let seen = world.see("mira", &file).await.unwrap();
+    assert_eq!(seen.mime.as_deref(), Some("application/octet-stream"));
+    let got = world.get(&seen.url, None).await;
+    assert_eq!(got.headers["content-type"], "application/octet-stream");
+    assert!(
+        got.headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+
+    // Not into a channel one isn't in, and nobody else's upload.
+    let hidden = world
+        .start("vera", channel("secret"), "image/png", PNG)
+        .await;
+    assert_eq!(code(hidden), Code::NotFound);
+    assert!(
+        world
+            .start("stranger", Place::Own, "image/png", PNG)
+            .await
+            .is_err()
+    );
+    let theirs = world
+        .start("theo", Place::Own, "image/png", PNG)
+        .await
+        .unwrap();
+    let path = part(&theirs.id, Variant::Original, 0);
+    assert_eq!(world.put(&token, &path, PNG).await, 404);
+    assert_eq!(world.put("token-nobody", &path, PNG).await, 401);
+    let finish = Finish {
+        id: theirs.id.clone(),
+    };
+    assert_eq!(code(world.run("mira", finish).await), Code::NotFound);
+    let discard = Discard { id: theirs.id };
+    assert_eq!(code(world.run("mira", discard).await), Code::NotFound);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_right_or_in_a_timeout_nothing_is_uploaded() {
+    let Some(world) = world().await else { return };
+    let upload = world
+        .start("mira", channel("open"), "image/png", PNG)
+        .await
+        .unwrap();
+    let (_, token) = world.server.sign_in("mira").await;
+    let path = part(&upload.id, Variant::Original, 0);
+    world
+        .sql("UPDATE members SET timeout_until = 9000000000000 WHERE user_id = 'mira'")
+        .await;
+    assert_eq!(world.put(&token, &path, PNG).await, 403);
+    assert_eq!(
+        code(world.start("mira", Place::Own, "image/png", PNG).await),
+        Code::Denied
+    );
+    world
+        .sql("UPDATE members SET timeout_until = NULL WHERE user_id = 'mira'")
+        .await;
+    assert_eq!(world.put(&token, &path, PNG).await, 204);
+    let without = access::Permissions::of(&[access::Permission::ViewChannel]).bits();
+    world
+        .sql(&format!("UPDATE roles SET permissions = {without}"))
+        .await;
+    let finish = Finish { id: upload.id };
+    assert_eq!(code(world.run("mira", finish).await), Code::Denied);
+    assert_eq!(
+        code(world.start("mira", Place::Own, "image/png", PNG).await),
+        Code::Denied
+    );
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_read_by_whoever_reads_its_channel() {
+    let Some(world) = world().await else { return };
+    let file = world.upload("mira", Place::Own, "image/png", PNG).await;
+    assert!(
+        world.see("theo", &file).await.is_none(),
+        "nobody has it yet"
+    );
+    world
+        .attach("mira", "m1", channel("secret"), std::slice::from_ref(&file))
+        .await
+        .unwrap();
+    let theirs = world.see("theo", &file).await.unwrap();
+    assert_eq!(world.get(&theirs.url, None).await.body, PNG);
+    for outside in ["vera", "owner", "stranger"] {
+        let (caller, _) = world.server.sign_in(outside).await;
+        let ids = vec![file.clone()];
+        let seen = world.ask(&caller, Get { ids }).await;
+        assert!(seen.is_err() || seen.unwrap().is_empty(), "{outside}");
+    }
+    // A member of the channel uses it there again, and nowhere else.
+    let same = std::slice::from_ref(&file);
+    world
+        .attach("theo", "m2", channel("secret"), same)
+        .await
+        .unwrap();
+    let moved = world.attach("theo", "m3", channel("open"), same).await;
+    assert_eq!(code(moved), Code::Invalid);
+    let moved = world.attach("mira", "m3", channel("open"), same).await;
+    assert_eq!(code(moved), Code::Invalid);
+
+    // Out of the channel, the address from before ends too.
+    world
+        .sql("DELETE FROM channel_members WHERE user_id = 'theo'")
+        .await;
+    assert_eq!(world.get(&theirs.url, None).await.status, 404);
+    assert!(world.see("theo", &file).await.is_none());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_ends_with_its_time_its_session_and_its_account() {
+    let Some(world) = world().await else { return };
+    let file = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let url = async || world.see("mira", &file).await.unwrap().url;
+    let first = url().await;
+    assert_eq!(world.get(&first, None).await.status, 200);
+    world.server.advance(link::LASTS_MS);
+    assert_eq!(world.get(&first, None).await.status, 403);
+    for end in [
+        "UPDATE sessions SET revoked_at = 1",
+        "UPDATE users SET disabled_at = 1 WHERE id = 'mira'",
+    ] {
+        let url = url().await;
+        assert_eq!(world.get(&url, None).await.status, 200);
+        world.sql(end).await;
+        assert_eq!(world.get(&url, None).await.status, 403, "{end}");
+        world.sql("UPDATE users SET disabled_at = NULL").await;
+    }
+    // A token can't be made up or changed, and names nothing.
+    let url = url().await;
+    let (path, token) = url.rsplit_once('/').unwrap();
+    assert!(!token.contains(file.as_str()));
+    let mut changed = token.to_owned().into_bytes();
+    let last = changed.len() - 2;
+    changed[last] = if changed[last] == b'A' { b'B' } else { b'A' };
+    let changed = String::from_utf8(changed).unwrap();
+    for bad in [changed.as_str(), "x", "a.b"] {
+        assert_eq!(world.get(&format!("{path}/{bad}"), None).await.status, 403);
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_or_missing_part_is_never_given_out() {
+    let Some(world) = world().await else { return };
+    let bytes = long(PART as usize + 10);
+    let file = world.upload("mira", Place::Own, "image/png", &bytes).await;
+    let url = world.see("mira", &file).await.unwrap().url;
+    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM attachment_parts ORDER BY idx")
+        .fetch_all(world.server.state.pool())
+        .await
+        .unwrap();
+    let second = world.bucket.object(&keys[1]).unwrap();
+    // The first part in the place of the second.
+    world
+        .bucket
+        .change(&keys[1], world.bucket.object(&keys[0]).unwrap());
+    let got = world.get(&url, None).await;
+    assert!(got.body.len() < bytes.len(), "the connection breaks off");
+    let mut altered = second.clone();
+    let last = altered.len() - 1;
+    altered[last] ^= 1;
+    world.bucket.change(&keys[1], altered);
+    assert!(world.get(&url, Some("bytes=-5")).await.body.is_empty());
+    world.bucket.change(&keys[1], second);
+    // One failure of the store is tried again.
+    world.bucket.fault("GET", Fault::Down);
+    assert_eq!(world.get(&url, None).await.body, bytes);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_nothing_holds_goes_and_its_bytes_wait_for_the_backups() {
+    let Some(world) = world_with(&[("BACKUP_RETENTION", "2")]).await else {
+        return;
+    };
+    let kept = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let own = std::slice::from_ref(&kept);
+    world
+        .attach("mira", "m1", channel("open"), own)
+        .await
+        .unwrap();
+    let unused = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let abandoned = world
+        .start("mira", Place::Own, "image/png", PNG)
+        .await
+        .unwrap();
+    // A copy shares the bytes and lives on its own.
+    let (caller, _) = world.server.sign_in("theo").await;
+    let mut ctx = Ctx::begin(&world.server.state, Some(caller)).await.unwrap();
+    let copies = copy(&mut ctx, own).await.unwrap();
+    let (theo, now, there) = (id("theo"), ctx.now, channel("secret"));
+    attach(ctx.db(), &theo, held_by("m9"), &there, &copies, now)
+        .await
+        .unwrap();
+    assert_eq!(held(ctx.db(), held_by("m9")).await.unwrap(), copies);
+    ctx.commit().await.unwrap();
+    assert_eq!(world.bucket.keys().len(), 2);
+
+    world.server.advance(DAY - HOUR);
+    world.sweep().await;
+    assert_eq!(world.count("SELECT count(*) FROM attachments").await, 4);
+    world.server.advance(HOUR);
+    world.sweep().await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM attachments ORDER BY id")
+        .fetch_all(world.server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 2);
+    assert!(!left.contains(&unused.to_string()) && !left.contains(&abandoned.id.to_string()));
+    assert_eq!(world.bucket.keys().len(), 2, "a backup may still name it");
+    world.server.advance(3 * DAY);
+    // Not while a backup runs, either.
+    let mut backup = world.server.state.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('aulora.backup', 0))")
+        .execute(&mut *backup)
+        .await
+        .unwrap();
+    world.sweep().await;
+    assert_eq!(world.bucket.keys().len(), 2);
+    sqlx::query("SELECT pg_advisory_unlock(hashtextextended('aulora.backup', 0))")
+        .execute(&mut *backup)
+        .await
+        .unwrap();
+    // The store refuses once. The next sweep does it.
+    world.bucket.fault("DELETE", Fault::Refused);
+    world
+        .sql("UPDATE jobs SET run_at = 0 WHERE kind = 'attachments.sweep'")
+        .await;
+    assert!(run_next(&world.server.state).await.unwrap());
+    assert_eq!(world.bucket.keys().len(), 2);
+    world.sql("UPDATE jobs SET error = NULL").await;
+    world.sweep().await;
+    assert_eq!(world.bucket.keys().len(), 1);
+
+    // The message goes. The copy still has the bytes.
+    world.release("m1").await;
+    world.server.advance(DAY);
+    world.sweep().await;
+    world.server.advance(4 * DAY);
+    world.sweep().await;
+    let seen = world.see("theo", &copies[0]).await.unwrap();
+    assert_eq!(world.get(&seen.url, None).await.body, PNG);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backups_find_every_object_and_its_digest() {
+    use sha2::{Digest, Sha256};
+    let Some(world) = world().await else { return };
+    let file = world
+        .upload("mira", Place::Own, "image/png", &long(PART as usize + 1))
+        .await;
+    let rows: Vec<(String, Vec<u8>, i64)> =
+        sqlx::query_as("SELECT key, sha256, bytes FROM stored_objects_attachments ORDER BY key")
+            .fetch_all(world.server.state.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (key, sha256, bytes) in rows {
+        let object = world.bucket.object(&key).unwrap();
+        assert_eq!(sha256, Sha256::digest(&object).to_vec());
+        assert_eq!(bytes, object.len() as i64);
+    }
+    world.run("mira", Discard { id: file }).await.unwrap();
+    assert_eq!(
+        world
+            .count("SELECT count(*) FROM stored_objects_attachments")
+            .await,
+        0
+    );
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_commands_for_one_file_keep_one_answer() {
+    let Some(world) = world().await else { return };
+    let file = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let ids = std::slice::from_ref(&file);
+    // Into two channels at once: one wins, and the other says so.
+    let (a, b) = tokio::join!(
+        world.attach("mira", "m1", channel("open"), ids),
+        world.attach("mira", "m2", channel("secret"), ids),
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    assert_eq!(world.count("SELECT count(*) FROM attachment_uses").await, 1);
+    let used = world.run("mira", Discard { id: file.clone() }).await;
+    assert_eq!(code(used), Code::Conflict);
+
+    // A part that arrives while its session ends isn't kept.
+    let upload = world
+        .start("mira", Place::Own, "image/png", PNG)
+        .await
+        .unwrap();
+    let (_, token) = world.server.sign_in("mira").await;
+    world.sql("UPDATE sessions SET revoked_at = 1").await;
+    let path = part(&upload.id, Variant::Original, 0);
+    assert_eq!(world.put(&token, &path, PNG).await, 401);
+    assert_eq!(
+        world.count("SELECT count(*) FROM attachment_parts").await,
+        1
+    );
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_is_a_small_picture_beside_the_file() {
+    let Some(world) = world().await else { return };
+    let start = |size| Start {
+        place: Place::Own,
+        name: "a.mp4".into(),
+        mime: "video/mp4".into(),
+        size: 12,
+        dimensions: None,
+        blurhash: Some("LEHV6nWB2yk8".into()),
+        thumbnail_size: Some(size),
+    };
+    let huge = world.run("mira", start(api::MAX_THUMBNAIL + 1)).await;
+    assert_eq!(code(huge), Code::Invalid);
+    let upload = world.run("mira", start(PNG.len() as u64)).await.unwrap();
+    let (_, token) = world.server.sign_in("mira").await;
+    let path = part(&upload.id, Variant::Original, 0);
+    assert_eq!(world.put(&token, &path, b"\0\0\0\x18ftypisom").await, 204);
+    let path = part(&upload.id, Variant::Thumbnail, 0);
+    let page = vec![b'<'; PNG.len()];
+    assert_eq!(world.put(&token, &path, &page).await, 400);
+    let finish = Finish {
+        id: upload.id.clone(),
+    };
+    assert_eq!(
+        code(world.run("mira", finish.clone()).await),
+        Code::Conflict
+    );
+    assert_eq!(world.put(&token, &path, PNG).await, 204);
+    world.run("mira", finish).await.unwrap();
+    let seen = world.see("mira", &upload.id).await.unwrap();
+    assert_eq!(seen.blurhash.as_deref(), Some("LEHV6nWB2yk8"));
+    let got = world.get(&seen.thumbnail_url.unwrap(), None).await;
+    assert_eq!(got.headers["content-type"], "image/png");
+    assert_eq!(got.body, PNG);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_logo_is_for_everybody_and_a_profile_picture_for_members() {
+    let Some(world) = world().await else { return };
+    let path = api::LOGO;
+    assert_eq!(world.get(path, None).await.status, 404);
+    let denied = world
+        .start("mira", Place::Workspace, "image/png", PNG)
+        .await;
+    assert_eq!(code(denied), Code::Denied);
+    let logo = world
+        .upload("owner", Place::Workspace, "image/png", PNG)
+        .await;
+    let set = |file: &Id| SetLogo {
+        attachment: Some(file.clone()),
+    };
+    assert_eq!(code(world.run("mira", set(&logo)).await), Code::Denied);
+    let page = world
+        .upload("owner", Place::Workspace, "text/html", b"<p>")
+        .await;
+    assert_eq!(code(world.run("owner", set(&page)).await), Code::Invalid);
+    assert_eq!(world.get(path, None).await.status, 404, "nothing half done");
+    world.run("owner", set(&logo)).await.unwrap();
+    let got = world.get(path, None).await;
+    assert_eq!((got.status, got.body), (200, PNG.to_vec()));
+    world
+        .run("owner", SetLogo { attachment: None })
+        .await
+        .unwrap();
+    assert_eq!(world.get(path, None).await.status, 404);
+
+    let face = world.upload("mira", Place::Profile, "image/png", PNG).await;
+    world
+        .attach("mira", "mira", Place::Profile, std::slice::from_ref(&face))
+        .await
+        .unwrap();
+    assert!(world.see("vera", &face).await.is_some());
+    let stolen = world
+        .attach("vera", "vera", Place::Profile, std::slice::from_ref(&face))
+        .await;
+    assert_eq!(code(stolen), Code::Invalid);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_of_1x_opens_as_it_is() {
+    let Some(world) = world().await else { return };
+    let state = &world.server.state;
+    let context = aulora_crypto::Context::file("kg2upload");
+    let sealed = state.keys().seal_bytes(&context, PNG).unwrap();
+    let name = store::seal(state, store::NAME, "old.png").unwrap();
+    let mime = store::seal(state, store::MIME, "image/png").unwrap();
+    let sha256 = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&sealed).to_vec()
+    };
+    let mut ctx = Ctx::begin(state, None).await.unwrap();
+    sqlx::query(
+        "INSERT INTO attachments (id, uploader, place, place_id, state, size, name, mime, created_at)
+         VALUES ('jd7old', 'mira', 'channel', 'open', 'ready', $1, $2, $3, 5)",
+    )
+    .bind(PNG.len() as i64)
+    .bind(name)
+    .bind(mime)
+    .execute(ctx.db())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO attachment_objects VALUES ('a/old', 'kg2upload', $1, 'stored', $2, $3, 5)",
+    )
+    .bind(PNG.len() as i64)
+    .bind(sha256)
+    .bind(sealed.len() as i64)
+    .execute(ctx.db())
+    .await
+    .unwrap();
+    ctx.commit().await.unwrap();
+    world
+        .sql("INSERT INTO attachment_parts VALUES ('jd7old', 'original', 0, 'a/old')")
+        .await;
+    world.bucket.change("a/old", sealed);
+    let seen = world.see("theo", &id("jd7old")).await.unwrap();
+    assert_eq!(
+        (seen.name.as_deref(), seen.created_at),
+        (Some("old.png"), 5)
+    );
+    assert_eq!(world.get(&seen.url, None).await.body, PNG);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_storage_an_upload_is_refused_at_once() {
+    let Some(server) = server_with(modules(), |_| {}).await else {
+        return;
+    };
+    let (caller, _) = server.sign_in("owner").await;
+    sqlx::raw_sql(
+        "UPDATE workspace SET id = 'w', claimed_at = 1;
+         INSERT INTO members (user_id, owner, joined_at) VALUES ('owner', true, 1)",
+    )
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    let start = json!({"place": {"kind": "own"}, "name": "a", "mime": "a/b", "size": 1});
+    let start: Start = serde_json::from_value(start).unwrap();
+    let refused = execute(&server.state, &caller, &call("op", server.now(), &start)).await;
+    assert_eq!(code(refused), Code::Unavailable);
+    server.close().await;
+}
