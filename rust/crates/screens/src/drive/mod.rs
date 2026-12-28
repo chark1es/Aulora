@@ -19,6 +19,7 @@ use aulora_api::{
     documents::TextKind,
     files::{File, FilePlace, Format, Shelf},
 };
+use aulora_client_connections::day::Offset;
 use aulora_client_files::{
     pages::MISSING,
     shelf::{Badge as Mark, Entry, badge},
@@ -92,6 +93,8 @@ pub enum Pane {
     /// A Google document, and everything in one row of a table of it.
     Doc(Id),
     DocRow(Id, usize, usize),
+    /// Whether this link of a file is to end.
+    Ending(Id, Id),
 }
 
 /// A list of files. The server has no folders.
@@ -156,6 +159,7 @@ impl Pane {
                 | Self::Handing(_)
                 | Self::Transfer(_)
                 | Self::Linking(_)
+                | Self::Ending(..)
         )
     }
 
@@ -182,7 +186,8 @@ impl Pane {
             | Self::Name(id)
             | Self::Sharing(id)
             | Self::Versions(id)
-            | Self::Version(id, _) => Some(id),
+            | Self::Version(id, _)
+            | Self::Ending(id, _) => Some(id),
             Self::Home
             | Self::List(_)
             | Self::Question(_)
@@ -784,7 +789,11 @@ impl Client {
             Pane::Home => home(own, numbers, desk),
             Pane::List(place) => shelf(own, numbers, desk, place),
             Pane::File(file) => opened(own, numbers, desk, file),
-            Pane::About(file) => about::view(own, numbers, desk, file),
+            Pane::About(file) => {
+                let offset: Offset<'_> = &self.zone.offset;
+                let when = (crate::people::time(own, now), offset);
+                about::view(own, numbers, desk, file, when)
+            }
             Pane::Row(file, table, row) => {
                 let sheet = desk.drive().file(file);
                 let state = sheet.and_then(|sheet| state(desk, sheet));
@@ -808,6 +817,7 @@ impl Client {
             Pane::Google => google::view(own, numbers, desk),
             Pane::Linking(file) => google::linking(own, numbers, desk, file),
             Pane::Doc(doc) => google::doc(own, numbers, desk, doc),
+            Pane::Ending(file, link) => google::ending(account, desk, (file, link)),
             Pane::DocRow(doc, table, row) => {
                 let what = (desk.doc_reading(doc), google::doc_state(desk, doc));
                 whole_row(own, numbers, (doc, *table, *row), what)
@@ -982,6 +992,17 @@ impl Client {
         out
     }
 
+    /// Closes the screens that have nothing to show any more.
+    fn close_gone(&mut self, account: u64) {
+        let desk = self.sections.drive.of_mut(account);
+        for gone in desk.map(Desk::closing).unwrap_or_default() {
+            self.panes.cut_in(
+                &account,
+                |pane| matches!(pane, crate::Pane::Drive(pane) if gone.fits(pane)),
+            );
+        }
+    }
+
     /// Opens what the screens of every account need, and closes the rest.
     pub(crate) fn follow_drive(&mut self, now: Now) -> Vec<Do> {
         let mut out = vec![];
@@ -994,14 +1015,7 @@ impl Client {
                 self.panes
                     .cut_in(&account, |pane| matches!(pane, crate::Pane::Drive(_)));
             }
-            if let Some(desk) = self.sections.drive.of_mut(account) {
-                for gone in desk.closing() {
-                    self.panes.cut_in(
-                        &account,
-                        |pane| matches!(pane, crate::Pane::Drive(pane) if gone.fits(pane)),
-                    );
-                }
-            }
+            self.close_gone(account);
             let mut wanted = Wanted::default();
             let open = self.panes.open(&account);
             for pane in open {
@@ -1021,6 +1035,8 @@ impl Client {
             let outcome = desk.follow(&mut self.accounts, wanted, now);
             let people = desk.people();
             out.extend(self.take(outcome));
+            // It can have found questions about something that isn't there any more.
+            self.close_gone(account);
             if !people.is_empty() {
                 out.extend(self.accounts.ask_names(account, people));
             }

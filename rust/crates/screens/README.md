@@ -368,7 +368,7 @@ nothing in them, so every file says that the desktop app does that.
   Connecting, picking and disconnecting go through the browser, on the page for connected accounts. A file is linked only
   after its terms and what is known of its history were shown together. A document is only read here, as a whole.
 - **A linked file** says in its details how the link stands and what someone can do. Only the desktop app takes a missing
-  version, and decides between two that wait.
+  version, and decides between two that wait. A link ends after a question that says what is still open. Going back keeps it.
 
 ## Meetings
 

@@ -2,6 +2,7 @@
 
 use aulora_account::Account;
 use aulora_api::{Id, files::File};
+use aulora_client_connections::day::Offset;
 use aulora_client_files::{rights::Rights, viewer::Viewer};
 use aulora_drive::{Fresh, Sheet};
 
@@ -24,7 +25,14 @@ fn can_stay(sheet: &Sheet) -> bool {
     )
 }
 
-pub(super) fn view(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> View {
+/// `when` is the time now, and how far the phone's clocks are ahead.
+pub(super) fn view(
+    account: &Account,
+    numbers: &mut Numbers,
+    desk: &Desk,
+    id: &Id,
+    when: (i64, Offset<'_>),
+) -> View {
     let drive = desk.drive();
     let sheet = drive.file(id);
     let fresh = sheet.map_or(&Fresh::Loading, |sheet| sheet.fresh());
@@ -32,7 +40,7 @@ pub(super) fn view(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &I
     let file = sheet.and_then(|sheet| sheet.file());
     let file = file.filter(|_| !fresh.is_gone());
     if let (Some(sheet), Some(file)) = (sheet, file) {
-        rows(account, desk, (sheet, file), &mut list);
+        rows(account, desk, (sheet, file), when, &mut list);
     }
     let title = file.map_or_else(|| "File".to_owned(), name);
     let mut view = listing(title, None, list);
@@ -58,7 +66,13 @@ pub(super) fn state(desk: &Desk, id: &Id) -> Option<String> {
     Some(words.to_owned())
 }
 
-fn rows(account: &Account, desk: &Desk, (sheet, file): (&Sheet, &File), list: &mut List<'_>) {
+fn rows(
+    account: &Account,
+    desk: &Desk,
+    (sheet, file): (&Sheet, &File),
+    when: (i64, Offset<'_>),
+    list: &mut List<'_>,
+) {
     let number = account.number;
     let user = &account.kept.user;
     list.row("sort", sort(file), weight(file));
@@ -75,7 +89,8 @@ fn rows(account: &Account, desk: &Desk, (sheet, file): (&Sheet, &File), list: &m
     } else {
         copies(number, desk, (sheet, file), list);
     }
-    google::links(account, sheet, file, list);
+    let is_online = desk.drive().is_online();
+    google::links(account, (sheet, file), is_online, when, list);
     moving::offer_version(account, file, list);
     changing::offer(account, file, list);
     moving::offer(account, desk, list);

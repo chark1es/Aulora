@@ -8,8 +8,9 @@ use aulora_api::{
     connections::State,
     files::{DriveLink, File, FilePlace, GoogleFile, LinkStep, Picked, PickedUse},
 };
+use aulora_client_connections::day::{Offset, clock, local};
 use aulora_client_files::{
-    link::{Offer, Standing, depth, gap_offers, offers, standing, waits_for_holder},
+    link::{END, Offer, Standing, asks_holder, depth, ends, gap_offers, offers, standing, turn},
     words::clean,
 };
 use aulora_drive::{Doc, Fresh, Google, Sheet};
@@ -23,14 +24,12 @@ use crate::{
     asking::{Ask, Choice, Pick},
     rows::List,
     services,
-    view::{Action, Spot, View},
+    view::{Action, Button, Shape, Spot, View},
 };
 
 const NO_ANSWER: &str = "Google Drive doesn’t answer for this file right now.";
 /// A picture can say where it was taken, and nobody has looked at a copy yet.
 const COPIES: &str = "A copy goes to My files. From there you can move it to a channel.";
-const HOLDER: &str = "Other people can use this file now. The person whose Google account it is linked with has to \
-                      agree to them first.";
 const ON_DESKTOP: &str = "If you have the missing version, upload it in the desktop app.";
 const PICK_AGAIN: &str = "Pick it in Google Drive again to open it";
 
@@ -53,6 +52,10 @@ pub enum Does {
     Read(Id),
     /// Decides something about this link of a file.
     Decide(Id, Id, LinkStep),
+    /// Asks whether this link of a file is to end, with what is open on it now.
+    AskToEnd(Id, Id),
+    /// Yes, with what stood on the screen.
+    End(Id, Id, LinkStep),
     /// Fetches a copy of a document again.
     Refresh(Id),
 }
@@ -413,8 +416,15 @@ pub(super) fn warn(number: u64, sheet: &Sheet, file: &File, list: &mut List<'_>)
     }
 }
 
-/// How the file stands with Google Drive, and what someone can do about it.
-pub(super) fn links(account: &Account, sheet: &Sheet, file: &File, list: &mut List<'_>) {
+/// How the file stands with Google Drive, and what someone can do about it. `when` is the time now,
+/// and how far the phone's clocks are ahead.
+pub(super) fn links(
+    account: &Account,
+    (sheet, file): (&Sheet, &File),
+    is_online: bool,
+    when: (i64, Offset<'_>),
+    list: &mut List<'_>,
+) {
     let copy = sheet.copy_of();
     if sheet.links().next().is_some() || copy.is_some() {
         list.heading("Google Drive");
@@ -425,7 +435,12 @@ pub(super) fn links(account: &Account, sheet: &Sheet, file: &File, list: &mut Li
             list.row(&format!("link {id}"), "", words);
             continue;
         };
-        one_link(account, (id, link), file, list);
+        one_link(account, (id, link), file, when, list);
+        // Who may do that is for the server to say. It is asked first what is still open.
+        if is_online && ends(link).is_some() {
+            let ask = does(account.number, Does::AskToEnd(file.id.clone(), id.clone()));
+            list.tap(&format!("link {id} end"), END, "", ask, "Open");
+        }
     }
     let Some(copy) = copy else { return };
     let words = "A copy of a Google document, fetched";
@@ -441,14 +456,37 @@ pub(super) fn links(account: &Account, sheet: &Sheet, file: &File, list: &mut Li
     }
 }
 
-fn one_link(account: &Account, (id, link): (&Id, &DriveLink), file: &File, list: &mut List<'_>) {
+/// A day and a time, or only the time if that was today.
+fn moment(at: i64, (now, offset): (i64, Offset<'_>)) -> String {
+    let ((day, minutes), (today, _)) = (local(at, offset), local(now, offset));
+    if day == today {
+        clock(minutes)
+    } else {
+        format!("{}, {}", day.short(today), clock(minutes))
+    }
+}
+
+fn one_link(
+    account: &Account,
+    (id, link): (&Id, &DriveLink),
+    file: &File,
+    when: (i64, Offset<'_>),
+    list: &mut List<'_>,
+) {
     let key = |what: &str| format!("link {id} {what}");
     list.row(&key("stands"), "", standing_words(link));
+    if let Some(since) = link.waiting_since {
+        list.row(&key("waits"), "", turn(&moment(since, when)));
+    }
     for (at, words) in link.reasons.iter().chain(&link.notices).enumerate() {
         list.row(&key(&format!("reason {at}")), "", words.as_str());
     }
-    if waits_for_holder(link) {
-        list.row(&key("holder"), "", HOLDER);
+    if let Some(why) = asks_holder(link) {
+        let words = match &link.holder {
+            Some(holder) => format!("{why} Ask {}.", account.lists.called(holder)),
+            None => why.to_owned(),
+        };
+        list.row(&key("holder"), "", words);
     }
     // An ended link says nothing true about Drive any more.
     if standing(link) != Standing::Stopped {
@@ -534,8 +572,9 @@ fn offered(
                 "It is missing from the history here from then on.".to_owned(),
             )),
         ),
-        // Only together with the bytes, which come from the desktop app.
-        LinkStep::Supply { .. } => return,
+        // The first only together with the bytes, which come from the desktop app, and the second
+        // has a question of its own.
+        LinkStep::Supply { .. } | LinkStep::End { .. } => return,
     };
     let then = Does::Decide(file.id.clone(), link.clone(), step);
     let then = match question {
@@ -543,6 +582,51 @@ fn offered(
         None => does(number, then),
     };
     list.tap(key, label, "", then, "Open");
+}
+
+/// What ends with a link, as it stands now. Whoever goes back keeps it.
+pub(super) fn ending(account: u64, desk: &Desk, (file, link): (&Id, &Id)) -> View {
+    let asked = link_of(desk, file, link).and_then(ends);
+    let is_ending = desk.is_ending(link);
+    let is_online = desk.drive().is_online();
+    let mut buttons = vec![];
+    let mut text = None;
+    if let Some(asked) = asked {
+        if !is_ending {
+            if is_online {
+                // With what this very text says: the server refuses if more is open by then.
+                let yes = Does::End(file.clone(), link.clone(), asked.step());
+                buttons.push(Button::danger(does(account, yes), asked.end));
+            }
+            buttons.push(Button::other(Action::Back, asked.keep));
+        }
+        text = Some(asked.text.join("\n\n"));
+    }
+    let status = if is_ending {
+        Some("Ending the link…")
+    } else if !is_online {
+        Some("You’re offline. A link can only end with a connection.")
+    } else {
+        None
+    };
+    View {
+        shape: Shape {
+            title: "End the link to Google Drive?".to_owned(),
+            text,
+            buttons,
+            goes_back: true,
+            ..Shape::default()
+        },
+        status: status.map(str::to_owned),
+        busy: is_ending,
+        rows: vec![],
+    }
+}
+
+/// How it stands, as far as that is known.
+fn link_of<'a>(desk: &'a Desk, file: &Id, link: &Id) -> Option<&'a DriveLink> {
+    let mut links = desk.drive().file(file)?.links();
+    links.find(|(id, _)| *id == link)?.1
 }
 
 impl Client {
@@ -610,6 +694,22 @@ impl Client {
                 self.with_desk(account, |desk, accounts| {
                     let doing = changing::Doing::Other;
                     desk.begin(accounts, file, doing, now, |drive, now| {
+                        drive.decide_link(file, link, step, now)
+                    })
+                })
+            }
+            Does::AskToEnd(file, link) => {
+                let shown = Pane::Ending(file.clone(), link.clone());
+                self.panes.push(account, crate::Pane::Drive(shown));
+                self.with_files(account, now, |drive, now| {
+                    drive.look_at_link(file, link, now)
+                })
+            }
+            Does::End(file, link, step) => {
+                let deed = Deed::End(link.clone());
+                let step = step.clone();
+                self.with_desk(account, |desk, accounts| {
+                    desk.deed(accounts, deed, now, |drive, now| {
                         drive.decide_link(file, link, step, now)
                     })
                 })

@@ -8,6 +8,7 @@ use aulora_api::{
     files::{File, Person, Shelf},
 };
 use aulora_client_files::{
+    link::{HAS_ENDED, ends},
     pages::MOST_BYTES,
     viewer::{Can, Pdf, Viewer},
     words::clean,
@@ -156,6 +157,8 @@ pub(super) struct Wanted {
     /// The file that someone reads the terms for.
     pub linking: Option<String>,
     pub docs: Vec<Id>,
+    /// Links that someone is asked about, each with its file.
+    pub endings: Vec<(Id, Id)>,
 }
 
 /// Screens that have nothing to show any more.
@@ -166,6 +169,8 @@ pub(super) enum Gone {
     Question(u64),
     Telling(u64),
     Doc(Id),
+    /// The question about this link of a file.
+    Ending(Id),
     Handing(u64),
 }
 
@@ -177,6 +182,7 @@ impl Gone {
             Self::Question(act) => *pane == Pane::Question(*act),
             Self::Telling(group) => *pane == Pane::Telling(*group),
             Self::Doc(doc) => matches!(pane, Pane::Doc(own) | Pane::DocRow(own, ..) if own == doc),
+            Self::Ending(link) => matches!(pane, Pane::Ending(_, own) if own == link),
             Self::Handing(load) => *pane == Pane::Handing(*load),
         }
     }
@@ -189,6 +195,8 @@ pub(super) enum Deed {
     Add(String),
     Link(String),
     Remove(Id),
+    /// Ends this link.
+    End(Id),
 }
 
 impl Deed {
@@ -199,6 +207,7 @@ impl Deed {
             Self::Add(name) => Some(format!("{name} is among your Google documents now.")),
             Self::Link(name) => Some(format!("{name} is linked with Google Drive now.")),
             Self::Remove(_) => None,
+            Self::End(_) => Some(HAS_ENDED.to_owned()),
         }
     }
 }
@@ -315,6 +324,12 @@ impl Desk {
         // Every ID is there only once, whatever it names.
         let own = self.readings.get_mut(file);
         own.or_else(|| self.docs.get_mut(file))
+    }
+
+    /// Someone has said yes, and the server hasn't answered yet.
+    pub fn is_ending(&self, link: &Id) -> bool {
+        let mut deeds = self.deeds.values();
+        deeds.any(|deed| matches!(deed, Deed::End(own) if own == link))
     }
 
     pub fn doc_reading(&self, doc: &Id) -> Option<&Reading> {
@@ -522,7 +537,12 @@ impl Desk {
                 match (result, deed) {
                     (Err(why), _) => out.tells.push(why),
                     (Ok(()), Some(Deed::Remove(doc))) => self.gone.push(Gone::Doc(doc)),
-                    (Ok(()), deed) => out.tells.extend(deed.and_then(|deed| deed.words())),
+                    (Ok(()), deed) => {
+                        out.tells.extend(deed.as_ref().and_then(Deed::words));
+                        if let Some(Deed::End(link)) = deed {
+                            self.gone.push(Gone::Ending(link));
+                        }
+                    }
                 }
             }
             Say::Acted { act, result } => {
@@ -632,6 +652,19 @@ impl Desk {
                 out.join(self.call(accounts, now, |drive, now| drive.ask_terms(&pick, now)));
             }
         }
+        // Somebody else has ended it, or this person may not any more. Nothing is left to be asked.
+        let over = self.wanted.endings.iter().filter(|(file, link)| {
+            let sheet = self.runner.drive().file(file);
+            let Some(sheet) = sheet.filter(|own| own.file().is_some()) else {
+                return false;
+            };
+            let known = sheet.links().find(|(own, _)| *own == link);
+            let may_end =
+                known.is_some_and(|(_, known)| known.is_none_or(|own| ends(own).is_some()));
+            !may_end && !self.is_ending(link)
+        });
+        let over: Vec<Id> = over.map(|(_, link)| link.clone()).collect();
+        self.gone.extend(over.into_iter().map(Gone::Ending));
         let docs = self.wanted.docs.clone();
         for doc in docs.iter().filter(|own| !old.docs.contains(own)) {
             self.docs.insert(doc.clone(), Reading::default());
@@ -1202,6 +1235,16 @@ impl Desk {
                 }
             }
         }
+        // Whom to ask about a link.
+        let open = self.wanted.files.iter().filter_map(|file| drive.file(file));
+        for holder in open
+            .flat_map(|sheet| sheet.links())
+            .filter_map(|(_, link)| link?.holder.as_ref())
+        {
+            if !all.contains(holder) {
+                all.push(holder.clone());
+            }
+        }
         for file in &self.wanted.versions {
             let versions = drive.file(file).and_then(|sheet| sheet.versions());
             for version in versions.into_iter().flat_map(|own| own.latest_first()) {
@@ -1443,6 +1486,7 @@ impl Pane {
             Self::Question(act) => wanted.questions.push(*act),
             Self::Telling(group) => wanted.tellings.push(*group),
             Self::Google => wanted.is_google = true,
+            Self::Ending(file, link) => wanted.endings.push((file.clone(), link.clone())),
             Self::Linking(file) => {
                 wanted.is_google = true;
                 wanted.linking = Some(file.clone());

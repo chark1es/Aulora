@@ -18,6 +18,7 @@ const HISTORY: &str = "/v2/files/drive/history";
 const LINK: &str = "/v2/files/drive/link";
 const IMPORT: &str = "/v2/files/drive/import";
 const ADD: &str = "/v2/files/google/add";
+const OPEN: &str = "/v2/query/files.open";
 const LOOK: &str = "/v2/files/google/open";
 const WHOLE: &str = "/v2/files/google/view";
 const STANDS: &str = "/v2/files/drive/status";
@@ -82,7 +83,7 @@ impl Phone {
         let mut answer = opened(&plan);
         answer["links"] = json!(["l1"]);
         this.google(Act::Open(Of::File(id("plan"))));
-        assert!(this.answer("/v2/query/files.open", answer));
+        assert!(this.answer(OPEN, answer));
         assert!(this.answer(STANDS, state.clone()));
         this
     }
@@ -300,6 +301,97 @@ fn a_missing_version_is_given_up_only_after_a_question() {
     assert_eq!(phone.body(DECIDE), json!({"link": "l1", "step": step}));
 }
 
+/// One that this person may end, with what is open on it.
+fn ends(open: &Value) -> Value {
+    let mut state = link("active", &[]);
+    state["ending"] = open.clone();
+    state
+}
+
+#[test]
+fn a_link_ends_only_after_a_question_with_what_is_open_then() {
+    const YES: &str = "End the link";
+    // The server says who may, and says nothing to the others.
+    let mut phone = Phone::linked(&link("active", &[]));
+    phone.press("Details");
+    assert!(!phone.has("End the link…"));
+
+    let mut phone = Phone::linked(&ends(&json!({})));
+    phone.press("Details");
+    phone.press("End the link…");
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.title, "End the link to Google Drive?");
+    assert!(shape.text.unwrap().contains("Both files stay as they are"));
+    // Going back keeps it.
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "plan.txt");
+    assert!(phone.body_of(DECIDE).is_none());
+
+    // More is open by the time that someone asks, and the question says so.
+    phone.press("End the link…");
+    assert!(phone.answer(STANDS, ends(&json!({"unsent": true}))));
+    let shape = view(&mut phone.client).shape;
+    assert!(shape.text.unwrap().contains("isn’t in Google Drive yet"));
+    let labels: Vec<String> = shape.buttons.into_iter().map(|own| own.label).collect();
+    assert_eq!(labels, ["End it all the same", "Wait"]);
+    phone.press("End it all the same");
+    let step = &phone.body(DECIDE)["step"];
+    assert_eq!(
+        (&step["do"], &step["seen"]["unsent"]),
+        (&json!("end"), &json!(true))
+    );
+    assert_eq!(status(&mut phone.client), "Ending the link…");
+    assert_eq!(view(&mut phone.client).shape.buttons.len(), 0);
+
+    // The server refuses, because more has come since. The question stays.
+    let failure = serde_json::to_value(own::failure(Code::Unavailable)).unwrap();
+    assert!(phone.reply(DECIDE, 503, &failure));
+    assert_eq!(phone.title(), "End the link to Google Drive?");
+    assert_eq!(status(&mut phone.client), "Not like this.");
+    assert!(phone.answer(STANDS, ends(&json!({}))));
+    phone.press(YES);
+    let step = &phone.body(DECIDE)["step"];
+    assert_eq!(step["seen"]["unsent"], json!(false));
+    assert!(phone.answer(DECIDE, Value::Null));
+    assert_eq!(phone.title(), "plan.txt");
+    let words = status(&mut phone.client);
+    assert!(
+        words.starts_with("The link to Google Drive has ended."),
+        "{words}"
+    );
+}
+
+#[test]
+fn the_question_closes_if_somebody_else_has_ended_the_link() {
+    let mut phone = Phone::linked(&ends(&json!({})));
+    phone.press("Details");
+    phone.press("End the link…");
+    phone.tell(
+        "user:mira",
+        "file_notice",
+        json!({"id": "n1", "file": "plan"}),
+    );
+    phone.pass(1_000);
+    let plan = file("plan.txt", "text", "mira");
+    assert!(phone.answer(OPEN, opened(&plan)));
+    assert_eq!(phone.title(), "plan.txt");
+    assert!(phone.body_of(DECIDE).is_none());
+}
+
+#[test]
+fn a_link_says_whom_to_ask_and_since_when_a_version_waits() {
+    let mut state = link("stopped", &["the file's audience changed: review it"]);
+    state["holder"] = json!("theo");
+    state["waitingSince"] = json!(NOW.unix);
+    let mut phone = Phone::linked(&state);
+    phone.press("Details");
+    let details = phone.details();
+    let one = |start: &str| details.iter().find(|own| own.starts_with(start));
+    let asks = one("Other people can use this file now.").unwrap();
+    assert!(asks.contains(" Ask "), "{asks}");
+    assert!(one("A version of this file has waited since ").is_some());
+}
+
 #[test]
 fn a_notice_about_a_file_leads_to_it() {
     let mut phone = Phone::noticing(true, None);
@@ -307,7 +399,7 @@ fn a_notice_about_a_file_leads_to_it() {
     let notice = "chat.example.org/mira/file:n1";
     phone.call(|client, now| client.tapped(notice, Some(place), now));
     let opened_one = opened(&file("plan.txt", "text", "mira"));
-    assert!(phone.answer("/v2/query/files.open", opened_one));
+    assert!(phone.answer(OPEN, opened_one));
     assert_eq!(phone.title(), "plan.txt");
 }
 
