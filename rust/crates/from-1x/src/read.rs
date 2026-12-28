@@ -13,9 +13,9 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 /// Longer than any list of workspaces.
-const MOST_WORKSPACES: u64 = 1024 * 1024;
+pub(crate) const MOST_WORKSPACES: u64 = 1024 * 1024;
 /// 1.x kept its unsent messages where a web page may keep 5 to 10 MB.
-const MOST_WORK: u64 = 32 * 1024 * 1024;
+pub(crate) const MOST_WORK: u64 = 32 * 1024 * 1024;
 
 /// A workspace that somebody had in 1.x.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,7 +129,7 @@ pub enum Found<T> {
     Unreadable,
 }
 
-fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
+pub(crate) fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Nothing,
@@ -177,7 +177,7 @@ pub(crate) fn is(value: &Value, format: &str) -> bool {
 }
 
 /// 1.x wrote no slash at the end, and no query.
-fn has_path(address: &str) -> bool {
+pub(crate) fn has_path(address: &str) -> bool {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
     rest.split_once('/')
         .is_some_and(|(_, path)| !path.is_empty())

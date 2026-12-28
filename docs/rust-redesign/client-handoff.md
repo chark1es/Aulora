@@ -34,14 +34,16 @@ missing, read `<name>.new`. If neither parses, say in words what the person can 
 since then can still be in it.
 
 **In 2.0** [`aulora-from-1x`](../../rust/crates/from-1x/README.md) reads both files, for all native apps, and changes
-neither. The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in
-also put into their conversation, where the person sends them.
+neither, except when somebody deletes their account: then that account's part goes. The desktop names the workspaces on
+its first page. Unsent messages can be copied there, and after signing in also put into their conversation, where the
+person sends them.
 
 **Whoever skipped 1.9.2** has none of these files. Phones read the older store of 1.x themselves, once. The desktop
 doesn't: the updater of 1.x always goes through 1.9.2, so this only happens to somebody who installs 2.0 by hand over an
 older app. Its workspaces and unsent messages are then only in the old web view's store. So:
 
-- 2.0 and its installers delete nothing of it. Only the Windows uninstaller does, if somebody ticks the box for it.
+- 2.0 and its installers delete nothing of it, not even after somebody deletes an account in 2.0. Only the Windows
+  uninstaller does, if somebody ticks the box for it.
 - The first page of the app says that there was an earlier one, that it may have unsent messages, and how to get them:
   install 1.9.2 over 2.0, open it once, and install 2.0 again. 2.0 looks for the files at every start.
 - The [download page](releasing-2.md#where-servers-and-apps-look) says before that to update to 1.9.2 first.
