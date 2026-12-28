@@ -69,6 +69,14 @@ form { display: grid; gap: 0.75rem; }
 form > .button { justify-self: start; }
 .inline { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
 .rights { display: grid; gap: 0.25rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; }
+.code {
+  margin: 0; padding: 0.5rem 0.75rem; overflow-x: auto; border: 1px solid var(--border); border-radius: 0.375rem;
+  background: var(--surface-2); color: var(--text); font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
+  font-size: 0.875rem;
+}
+pre.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.code { width: 100%; resize: vertical; border-color: var(--control); white-space: pre; tab-size: 2; }
+.log { max-height: 24rem; overflow-y: auto; }
 
 dialog {
   width: min(32rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 0;
@@ -102,6 +110,8 @@ dialog::backdrop { background: var(--scrim); }
 }
 .problem { color: var(--danger); font-size: 0.875rem; }
 
+.workspace { display: flex; align-items: center; gap: 0.75rem; min-height: 3rem; overflow-wrap: anywhere; }
+.logo { flex: none; border-radius: 30%; object-fit: cover; background: var(--surface-3); }
 .starting { min-height: 100%; display: grid; place-content: center; gap: 0.5rem; padding: 1rem; text-align: center; }
 /* Shown by the page itself, because its scripts may be what is missing. */
 .late { visibility: hidden; animation: late 0s 10s forwards; }

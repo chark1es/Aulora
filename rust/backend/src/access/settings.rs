@@ -4,6 +4,7 @@ use crate::{Answer, Ctx, Error, Handle, Result, View, connections};
 use aulora_api::{
     Code, Id,
     access::{Addon, GetSettings, SetAddon, Settings, UpdateSettings, UpdateWorkspace},
+    identity::Welcome,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -51,6 +52,21 @@ pub(crate) async fn for_legacy(db: &mut PgConnection) -> Result<Front> {
         icon_seed,
         signup: settings.signup_enabled,
         invite_only: settings.invite_only,
+    })
+}
+
+/// For the page for signing in.
+pub(crate) async fn welcome(db: &mut PgConnection) -> Result<Welcome> {
+    let (name, description, icon_seed, logo) = sqlx::query_as::<_, (String, String, String, bool)>(
+        "SELECT name, description, icon_seed, logo IS NOT NULL FROM workspace",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(Welcome {
+        name,
+        description,
+        icon_seed,
+        logo,
     })
 }
 
