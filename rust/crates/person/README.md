@@ -29,6 +29,6 @@ if pace.is_too_slow() { /* the camera goes off, with a word on why */ }
 ## Its data
 
 `src/weights.bin` is written by [`convert.py`](data/convert.py) from the file that 1.x ships, and
-`tests/pictures` by [`record.py`](data/record.py) with MediaPipe itself. The pictures are paintings in the
-public domain and a drawing. The licence is in [`licenses`](licenses/SELFIE_SEGMENTER.txt), and has to be in every
+`tests/pictures` by [`record.py`](data/record.py) with MediaPipe itself. The pictures are [paintings in
+the public domain](tests/pictures/README.md) and a drawing. The licence is in [`licenses`](licenses/SELFIE_SEGMENTER.txt), and has to be in every
 client that has the crate.
