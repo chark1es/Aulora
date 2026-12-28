@@ -6,10 +6,12 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
-    calls::{Granted, SeatState, Silence},
+    calls::{Granted, Relay, SeatState, Silence},
     guests::*,
     meetings::{CancelMeeting, JoinMeeting, MeetingEntry, Meetings},
 };
+use aulora_backend::Env;
+use aulora_crypto::{Context, scope};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -148,6 +150,73 @@ async fn a_guest_knocks_waits_and_comes_in() {
         hall.post(path::GRANT, &guest.token, &json!({})).await.0,
         404
     );
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_signs_in_to_the_relay_that_an_owner_set() {
+    // Only the secret is the deployment's: an owner can't set that one.
+    let hall = Hall::build(Vec::new, |env: &Env| {
+        env.with("TURN_SECRET", "fixture-not-secret")
+    });
+    let Some(hall) = hall.await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    let (call, _, _) = hall.arrive(&mira, "voice").await;
+    let link = hall.link(&mira, |_| {}).await;
+    let guest = Guest::new("Sam Smith");
+    hall.receive(&mira, &call, &link, &guest).await;
+    let relay: Option<Relay> = guest.send(&hall, path::RELAY, json!({})).await;
+    assert!(relay.is_none());
+
+    let state = &hall.server.state;
+    for (key, value) in [
+        ("TURN_URLS", "turns:own.example"),
+        ("TURN_TTL_SECONDS", "900"),
+    ] {
+        let context = Context::new(scope::ENV_OVERRIDE).record(key);
+        let sealed = state.keys().seal_string(&context, value).unwrap();
+        sqlx::query(
+            "INSERT INTO instance_overrides (key, sealed, updated_at, updated_by)
+             VALUES ($1, $2, 1, 'mira')",
+        )
+        .bind(key)
+        .bind(sealed)
+        .execute(state.pool())
+        .await
+        .unwrap();
+    }
+    let relay: Option<Relay> = guest.send(&hall, path::RELAY, json!({})).await;
+    let relay = relay.unwrap();
+    assert_eq!(relay.urls, ["turns:own.example"]);
+    assert_eq!(relay.ttl_seconds, 900);
+    assert!(relay.username.contains("guest:"), "{}", relay.username);
+    hall.close().await;
+}
+
+/// Someone may have typed something private into the wrong field.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_route_for_guests_repeats_what_it_could_not_read() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let sent = "typed-typed-typed";
+    for path in [
+        path::PREVIEW,
+        path::KNOCK,
+        path::WATCH,
+        path::MEDIA,
+        path::OPT_OUT,
+    ] {
+        let (status, answer) = hall.post(path, "", &json!(sent)).await;
+        assert_eq!(
+            (status, &answer["code"]),
+            (400, &json!("invalid")),
+            "{path}"
+        );
+        assert!(!answer.to_string().contains(sent), "{path}: {answer}");
+    }
     hall.close().await;
 }
 

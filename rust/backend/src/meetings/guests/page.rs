@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     Address, Ctx, Error, Result, State, access, administration, calls,
+    http::Body,
     hub::Wake,
     limit,
     meetings::{STREAM, door, one_line, store as meetings, transcripts},
@@ -159,7 +160,7 @@ async fn slow_down(state: &State, from: &Address, what: &str, per_minute: u32) -
 async fn preview(
     Shared(state): Shared<State>,
     from: Address,
-    Json(wire): Json<LinkCode>,
+    Body(wire): Body<LinkCode>,
 ) -> Result<Private<Preview>> {
     slow_down(&state, &from, "preview", 60).await?;
     let (mut tx, now) = moment(&state).await?;
@@ -178,7 +179,7 @@ async fn knock(
     Shared(state): Shared<State>,
     from: Address,
     headers: HeaderMap,
-    Json(wire): Json<Knock>,
+    Body(wire): Body<Knock>,
 ) -> Result<Private<()>> {
     slow_down(&state, &from, "knock", 60).await?;
     let secret = token(&headers)?;
@@ -374,7 +375,7 @@ fn concerns(wake: &Wake) -> bool {
 async fn watch(
     Shared(state): Shared<State>,
     headers: HeaderMap,
-    Json(wire): Json<Watch>,
+    Body(wire): Body<Watch>,
 ) -> Result<Private<GuestView>> {
     let token = token(&headers)?;
     // Before the first look, so that nothing falls in between.
@@ -417,7 +418,7 @@ async fn relay(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priva
 async fn media(
     Shared(state): Shared<State>,
     headers: HeaderMap,
-    Json(wire): Json<GuestMedia>,
+    Body(wire): Body<GuestMedia>,
 ) -> Result<Private<SeatState>> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
@@ -454,7 +455,7 @@ async fn ticket(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Priv
 async fn opt_out(
     Shared(state): Shared<State>,
     headers: HeaderMap,
-    Json(wire): Json<GuestOptOut>,
+    Body(wire): Body<GuestOptOut>,
 ) -> Result<Private<()>> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
