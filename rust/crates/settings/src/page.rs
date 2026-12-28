@@ -19,9 +19,8 @@ use aulora_api::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Field,
+    Field, May, Rights, Why,
     asks::{Need, many, one, one_about, ways},
-    may::{May, Rights, Why},
 };
 
 /// The stream about bots, for those who manage them.

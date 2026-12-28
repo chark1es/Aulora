@@ -1166,6 +1166,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-settings",
  "serde",
  "serde_json",
 ]

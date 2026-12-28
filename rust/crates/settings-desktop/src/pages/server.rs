@@ -2,14 +2,17 @@
 
 use aulora_api::{
     administration::{
-        CheckNow, Count, Environment, GetDeadJobs, GetEnvironment, GetOverview, KeyHealth, Level,
-        Overview, Place, RetryJobs,
+        CheckNow, Count, Environment, GetDeadJobs, GetEnvironment, GetOverview, Level, Overview,
+        Place, RetryJobs,
     },
     identity::{GetMailSettings, GetSignInSettings, Source},
     licensing::{GetLicense, GetUsage, LicenseState, RemoveKey},
     operations::{Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase},
 };
-use aulora_settings::{Field, Page, Settings, Why, words};
+use aulora_settings::{
+    Field, Page, Settings, Why,
+    words::{self, size},
+};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -27,19 +30,6 @@ fn count(count: Count) -> String {
         // Counted in the background, up to half an hour ago.
         format!("about {}", count.value)
     }
-}
-
-/// Bytes as people compare them, unlike a limit, which is never rounded.
-fn size(bytes: i64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["bytes", "KiB", "MiB", "GiB"] {
-        if size < 1024. {
-            let digits = usize::from(unit != "bytes" && size < 10.);
-            return format!("{size:.digits$} {unit}");
-        }
-        size /= 1024.;
-    }
-    format!("{size:.1} TiB")
 }
 
 pub fn overview(view: &mut View, form: &mut Form) {
@@ -178,11 +168,7 @@ fn jobs(view: &mut View, form: &mut Form, found: &Overview) {
 fn keys(form: &mut Form, found: &Overview) {
     form.section("Encryption keys");
     for key in &found.keys {
-        let health = match key.health {
-            KeyHealth::Ready => "Works",
-            KeyHealth::Unproven => "Nothing has shown yet that it is the right one",
-            KeyHealth::Blocked => "Can’t be used",
-        };
+        let health = words::key(key.health);
         let mut detail = vec![format!("From {}", key.provider), health.to_owned()];
         if !key.active {
             detail.push(match key.unused_since {
