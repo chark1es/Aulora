@@ -555,7 +555,7 @@ pub fn report() -> [(&'static str, u64); 2] {
     #[cfg(all(feature = "calls", target_os = "android"))]
     let turn = crate::camera::turn();
     #[cfg(not(all(feature = "calls", target_os = "android")))]
-    let turn = 0;
+    let turn = 0_u8;
     [("call", is_held().into()), ("camera_turn", turn.into())]
 }
 
