@@ -2,7 +2,7 @@
 use crate::Result;
 use aulora_api::{
     Id,
-    calendar::{Answer, Draft, Guest, When},
+    calendar::{Answer, Draft, Guest, MAX_NOTE, When},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ pub(super) fn instant(when: &When, calendar: &TimeZone) -> Option<i64> {
 }
 
 /// `{"date"}` or `{"dateTime", "timeZone"}`. `fallback` is the calendar's zone.
-fn when(value: &Value, fallback: &str) -> Option<When> {
+pub(super) fn when(value: &Value, fallback: &str) -> Option<When> {
     if let Some(date) = value["date"].as_str() {
         date.parse::<Date>().ok()?;
         return Some(When::Day { date: date.into() });
@@ -101,9 +101,25 @@ fn guest(value: &Value) -> Option<Guest> {
             Some("accepted") => Answer::Accepted,
             _ => Answer::NeedsAction,
         },
+        note: value["comment"]
+            .as_str()
+            .filter(|note| !note.trim().is_empty())
+            .map(|note| note.chars().take(MAX_NOTE).collect()),
         own: value["self"] == true,
         organizer: value["organizer"] == true,
     })
+}
+
+/// The first ones, and always the person themselves, who can answer.
+fn guests(value: &Value) -> Vec<Guest> {
+    let all = value["attendees"].as_array().into_iter().flatten();
+    let mut all = all.filter_map(guest);
+    let mut found: Vec<Guest> = all.by_ref().take(MAX_GUESTS).collect();
+    if let Some(own) = all.find(|guest| guest.own) {
+        found.pop();
+        found.push(own);
+    }
+    found
 }
 
 /// `None` for something that isn't an event as documented.
@@ -127,7 +143,6 @@ pub(super) fn entry(value: &Value, calendar_zone: &str) -> Option<Entry> {
     let end = when(&value["end"], calendar_zone)?;
     let text = |name: &str| value[name].as_str().map(str::to_owned);
     let lines = value["recurrence"].as_array().into_iter().flatten();
-    let guests = value["attendees"].as_array().into_iter().flatten();
     let meeting = value["extendedProperties"]["private"][MEETING].as_str();
     let stored = Stored {
         title: text("summary"),
@@ -140,7 +155,7 @@ pub(super) fn entry(value: &Value, calendar_zone: &str) -> Option<Entry> {
             url.starts_with("https://www.google.com/")
                 || url.starts_with("https://calendar.google.com/")
         }),
-        guests: guests.filter_map(guest).take(MAX_GUESTS).collect(),
+        guests: guests(value),
         tentative: value["status"] == "tentative",
         private: matches!(
             value["visibility"].as_str(),
@@ -166,7 +181,7 @@ pub(super) fn entry(value: &Value, calendar_zone: &str) -> Option<Entry> {
     })))
 }
 
-fn moment(when: &When, patch: bool) -> Result<Value> {
+pub(super) fn moment(when: &When, patch: bool) -> Result<Value> {
     let mut value = match when {
         When::Day { date } => json!({"date": date}),
         When::Time { at, zone } => {

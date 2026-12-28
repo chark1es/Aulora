@@ -4,6 +4,7 @@ mod app;
 #[path = "../bucket/mod.rs"]
 mod bucket;
 mod calendar;
+mod calendar_more;
 mod chat;
 mod github;
 mod google;
@@ -13,6 +14,7 @@ mod meetings;
 mod net;
 mod notices;
 mod octo;
+mod repeats;
 #[path = "../support/mod.rs"]
 mod support;
 mod world;

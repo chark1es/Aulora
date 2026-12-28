@@ -192,7 +192,11 @@ impl Look {
             return row;
         }
         let (again, gone) = (letter.op.clone(), letter.op.clone());
-        let copies = !matches!(letter.wish, Wish::Delete { .. });
+        let copies = match &letter.wish {
+            Wish::Delete { .. } => false,
+            Wish::Respond { note, .. } => !note.is_empty(),
+            _ => true,
+        };
         let copy = copies.then(|| {
             let (model, wish) = (model.clone(), letter.wish.clone());
             self.button(

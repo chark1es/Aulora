@@ -11,16 +11,17 @@ use aulora_api::{
 use aulora_backend::run_next;
 use serde_json::{Value, json};
 
-const MIRA: &str = "g-mira";
-const MAIN: &str = "mira@example.com";
-const TEAM: &str = "team@group.calendar.example";
+pub const MIRA: &str = "g-mira";
+pub const MAIN: &str = "mira@example.com";
+pub const TEAM: &str = "team@group.calendar.example";
+pub const BOSS: &str = "busy@example.com";
 
-fn at(text: &str) -> i64 {
+pub fn at(text: &str) -> i64 {
     let time: jiff::Timestamp = text.parse().unwrap();
     time.as_millisecond()
 }
 
-fn hour(title: &str, start: &str) -> Value {
+pub fn hour(title: &str, start: &str) -> Value {
     let start: jiff::Timestamp = start.parse().unwrap();
     let end = jiff::Timestamp::from_second(start.as_second() + 3600).unwrap();
     json!({
@@ -44,11 +45,7 @@ async fn prepared() -> Option<(World, Person)> {
         };
         google.calendar(MAIN, &[MIRA], entry("Mira", "owner", true));
         google.calendar(TEAM, &[MIRA, "g-theo"], entry("Team", "reader", false));
-        google.calendar(
-            "busy@example.com",
-            &[MIRA],
-            entry("Boss", "freeBusyReader", false),
-        );
+        google.calendar(BOSS, &[MIRA], entry("Boss", "freeBusyReader", false));
         google.put(MAIN, "plan1", hour("Planning", "2027-01-18T09:00:00Z"));
         google.put(TEAM, "team1", hour("Team lunch", "2027-01-19T11:00:00Z"));
         // Long over, and not read.
@@ -58,7 +55,7 @@ async fn prepared() -> Option<(World, Person)> {
     Some((world, mira))
 }
 
-async fn world(access: Access) -> Option<(World, Person)> {
+pub async fn world(access: Access) -> Option<(World, Person)> {
     let (world, mira) = prepared().await?;
     world
         .connect(&mira, Service::GoogleCalendar, access, MIRA)
@@ -70,12 +67,12 @@ async fn world(access: Access) -> Option<(World, Person)> {
 async fn calendars(world: &World, person: &Person) -> Vec<Calendar> {
     world.query(person, &Calendars {}).await.read()
 }
-async fn calendar(world: &World, person: &Person, name: &str) -> Calendar {
+pub async fn calendar(world: &World, person: &Person, name: &str) -> Calendar {
     let list = calendars(world, person).await;
     list.into_iter().find(|one| one.name == name).unwrap()
 }
 /// Everything in the second half of January.
-async fn events(world: &World, person: &Person) -> Vec<Event> {
+pub async fn events(world: &World, person: &Person) -> Vec<Event> {
     let range = Events {
         from: at("2027-01-15T00:00:00Z"),
         to: at("2027-02-01T00:00:00Z"),
@@ -83,7 +80,7 @@ async fn events(world: &World, person: &Person) -> Vec<Event> {
     let list: EventList = world.query(person, &range).await.read();
     list.events
 }
-fn titles(events: &[Event]) -> Vec<&str> {
+pub fn titles(events: &[Event]) -> Vec<&str> {
     let titles = events.iter();
     titles
         .map(|event| event.title.as_deref().unwrap_or("-"))
@@ -91,7 +88,7 @@ fn titles(events: &[Event]) -> Vec<&str> {
 }
 
 /// Brings the changes that Google has.
-async fn refresh(world: &World, person: &Person) {
+pub async fn refresh(world: &World, person: &Person) {
     world.command(person, &Refresh {}).await.ok();
     world.drain().await;
     // The bucket for refreshing fills again.
@@ -108,12 +105,7 @@ async fn calendars_and_events_are_read_for_their_owner_alone() {
     assert!(list[0].primary && list[0].role == Role::Owner && list[0].selected);
     assert_eq!(list[0].color.as_deref(), Some("#0088aa"));
     let busy = calendar(&world, &mira, "Boss").await;
-    assert_eq!((busy.role, busy.selected), (Role::FreeBusy, false));
-    let select = Select {
-        calendar: busy.id,
-        selected: true,
-    };
-    world.command(&mira, &select).await.refused("invalid");
+    assert_eq!((busy.role, busy.selected), (Role::FreeBusy, true));
 
     let found = events(&world, &mira).await;
     assert_eq!(titles(&found), ["Planning", "Team lunch"]);
@@ -669,7 +661,7 @@ async fn losing_a_calendar_or_the_grant_hides_its_events() {
     world.server.close().await;
 }
 
-fn draft(title: &str, start: &str) -> Draft {
+pub fn draft(title: &str, start: &str) -> Draft {
     let time = |at| When::Time {
         at,
         zone: "Europe/Berlin".into(),
@@ -683,7 +675,7 @@ fn draft(title: &str, start: &str) -> Draft {
     }
 }
 
-async fn written(world: &World, person: &Person, id: &Id) -> Written {
+pub async fn written(world: &World, person: &Person, id: &Id) -> Written {
     let query = GetWrite { id: id.clone() };
     world.query(person, &query).await.read()
 }
@@ -762,6 +754,8 @@ async fn a_change_happens_once_whatever_gets_lost() {
         version: event.version.clone(),
         draft: draft("Review, longer", "2027-01-20T10:00:00Z"),
         notify: true,
+        reach: Reach::One,
+        at: None,
     };
     let change: Write = world.command(&mira, &update).await.read();
     world.drain().await;
@@ -778,6 +772,8 @@ async fn a_change_happens_once_whatever_gets_lost() {
         event: event.event,
         version: event.version,
         notify: false,
+        reach: Reach::One,
+        at: None,
     };
     let change: Write = world.command(&mira, &delete).await.read();
     world.drain().await;
@@ -804,6 +800,8 @@ async fn nobody_overwrites_what_they_have_not_seen() {
         version: version.into(),
         draft: draft("Mine", "2027-01-20T10:00:00Z"),
         notify: false,
+        reach: Reach::One,
+        at: None,
     };
     // Changed at Google, and Aulora hasn't heard of it yet.
     {
@@ -826,7 +824,7 @@ async fn nobody_overwrites_what_they_have_not_seen() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn events_of_others_and_series_are_left_alone() {
+async fn events_of_others_are_left_alone() {
     let Some((world, mira)) = world(Access::Write).await else {
         return;
     };
@@ -857,8 +855,8 @@ async fn events_of_others_and_series_are_left_alone() {
             .find(|event| event.title.as_deref() == Some(title));
         event.unwrap().editable
     };
-    assert!(editable("Open"));
-    for title in ["Invited", "Weekly", "Focus"] {
+    assert!(editable("Open") && editable("Weekly"));
+    for title in ["Invited", "Focus"] {
         assert!(!editable(title), "{title}");
     }
     let guest = found.iter().find(|event| event.event == "guest").unwrap();
@@ -869,6 +867,8 @@ async fn events_of_others_and_series_are_left_alone() {
         event: guest.event.clone(),
         version: guest.version.clone(),
         notify: false,
+        reach: Reach::One,
+        at: None,
     };
     world.command(&mira, &delete).await.refused("denied");
     world.server.close().await;
