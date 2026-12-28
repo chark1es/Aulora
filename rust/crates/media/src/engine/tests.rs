@@ -554,6 +554,54 @@ fn a_call_from_joining_to_leaving() {
 }
 
 #[test]
+fn what_someone_chooses_while_joining_counts() {
+    limited(Clock::Paused, || async {
+        // The server hasn't answered the first command when the second one comes.
+        let join = || Command::Join(JoinTarget::Call("c1".into()));
+        let connected = |view: &CallView| view.phase == Phase::Connected;
+
+        let mut rig = Rig::new(plain());
+        rig.engine.send(join());
+        rig.engine.send(Command::Mute(true));
+        rig.engine.send(join());
+        let view = rig.until("coming in muted", connected).await;
+        assert!(view.media.muted && !view.transmitting);
+
+        // It was for that call only.
+        rig.engine.send(Command::Leave);
+        rig.until("leaving", |view| view.phase == Phase::Idle).await;
+        rig.engine.send(join());
+        let view = rig.until("coming again", connected).await;
+        assert!(!view.media.muted);
+
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        rig.engine.send(join());
+        rig.engine.send(Command::Mute(false));
+        let view = rig.until("coming in heard", connected).await;
+        assert!(!view.media.muted);
+
+        let mut rig = Rig::new(plain());
+        rig.engine.send(join());
+        rig.engine.send(Command::Deafen(true));
+        let view = rig.until("coming in deafened", connected).await;
+        assert!(view.media.muted && view.media.deafened);
+
+        // Turning the sound on again doesn't turn the microphone on.
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        rig.engine.send(join());
+        rig.engine.send(Command::Deafen(false));
+        let view = rig.until("coming in muted", connected).await;
+        assert!(view.media.muted && !view.media.deafened);
+    });
+}
+
+#[test]
 fn push_to_talk_and_mute_gate_what_is_sent() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(Settings {
