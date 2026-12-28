@@ -2,8 +2,9 @@
 # Shows on simulators what the real checks stand on:
 #   1. An app that is only signed ad hoc has a keychain, with entitlements in the program.
 #   2. Apple's test runner runs a check that is written in Rust, and the check can fail.
-#   3. The app itself passes every check.
+#   3. The app itself opens, and passes every check.
 #   ./prove.sh <iOS version>...     such as 18.5 26.2
+# Every log and a picture of the app go to $AULORA_EVIDENCE, if that is set.
 set -euo pipefail
 
 if [[ "$(uname -s)/$(uname -m)" != Darwin/arm64 ]]; then
@@ -22,6 +23,9 @@ export CARGO_TARGET_DIR
 built=$CARGO_TARGET_DIR/$triple/debug/examples
 platform=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
 work=$(mktemp -d)
+evidence=${AULORA_EVIDENCE:-$work/evidence}
+mkdir -p "$evidence"
+runs=0
 said=()
 
 # The keys of an Info.plist: <file> <type> <identifier> <executable>
@@ -92,6 +96,9 @@ describe_run() {
 		<key>TestHostBundleIdentifier</key><string>dev.spwnd.aulora.checks.xctrunner</string>
 		<key>TestBundlePath</key><string>__TESTHOST__/PlugIns/Checks.xctest</string>
 		<key>UITargetAppPath</key><string>$2</string>
+		<key>PreferredScreenCaptureFormat</key><string>screenshots</string>
+		<key>SystemAttachmentLifetime</key><string>deleteOnSuccess</string>
+		<key>UserAttachmentLifetime</key><string>deleteOnSuccess</string>
 		<key>EnvironmentVariables</key>
 		<dict>
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
@@ -116,12 +123,16 @@ run_checks() {
   local only=()
   [[ -z "${5:-}" ]] || only=("-only-testing:Checks/AuloraChecks/$5")
   local result=$1/result.xcresult summary=$1/summary.json
+  runs=$((runs + 1))
+  local log=$evidence/$version-run-$runs.log
   rm -rf "$result" "$summary"
   passed=0 failed=0
   describe_run "$1" "$3" "$4"
   xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
     -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
-    ${only[@]+"${only[@]}"} 2>&1 | tail -n 120 || true
+    ${only[@]+"${only[@]}"} > "$log" 2>&1 || echo "xcodebuild ended with $?"
+  # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
+  grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
     cat "$summary"
     passed=$(plutil -extract passedTests raw -o - "$summary" || echo 0)
@@ -155,6 +166,30 @@ passes() {
   [[ "$passed/$failed" == "$count/0" ]]
 }
 
+# <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.
+opens() {
+  local id program pid alive=1 name=$evidence/$version-app
+  id=$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")
+  program=$(plutil -extract CFBundleExecutable raw -o - "$2/Info.plist")
+  xcrun simctl install "$1" "$2" || return 1
+  pid=$(xcrun simctl launch --stdout="$name.out" --stderr="$name.err" "$1" "$id") || return 1
+  pid=${pid##* }
+  sleep 10
+  # The simulator's programs are the Mac's own.
+  if kill -0 "$pid"; then alive=0; fi
+  xcrun simctl io "$1" screenshot "$name.png" || true
+  cat "$name.out" "$name.err" || true
+  if [[ "$alive" != 0 ]]; then
+    echo "The app has ended by itself."
+    # macOS takes a moment to write it.
+    sleep 10
+    find ~/Library/Logs/DiagnosticReports -name "$program*" -mmin -5 -exec cp {} "$evidence" \; || true
+    head -c 6000 "$evidence/$program"* || true
+  fi
+  xcrun simctl terminate "$1" "$id" || true
+  return "$alive"
+}
+
 # <simulator> <app>. A second start reads what the first one wrote.
 keeps() {
   local first second
@@ -184,6 +219,7 @@ for version in "$@"; do
   xcrun simctl bootstatus "$phone" -b
   step "the keychain keeps a sign-in" keeps "$phone" "$work/Probe.app"
   step "the runner runs a Rust check, which can fail" can_fail "$work/checks" "$phone" "$work/Probe.app"
+  step "the app opens and goes on" opens "$phone" "$app"
   step "the app passes every check" \
     passes "$work/checks" "$phone" "$app" "Enter the address of your workspace’s server."
   xcrun simctl shutdown "$phone"
