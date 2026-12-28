@@ -4,7 +4,7 @@ mod find;
 mod lane;
 mod naming;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod viewer;
 
 pub use self::find::FindView;

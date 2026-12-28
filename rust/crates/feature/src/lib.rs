@@ -457,14 +457,6 @@ impl Access {
         let (Some(id), Some(args)) = (id, args) else {
             return Task::ready(Err(UNKEPT.into()));
         };
-        if self.workspace(cx).is_none() {
-            return Task::ready(Err(GONE.into()));
-        }
-        let (sender, stored) = bounded(1);
-        let number = self.number;
-        self.hub.update(cx, |hub, _| {
-            hub.written.insert(id.clone(), (number, sender));
-        });
         let posting = Posting {
             id: id.clone(),
             stream: stream.to_owned(),
@@ -472,11 +464,26 @@ impl Access {
             args,
             draft,
         };
+        let stored = self.order(posting, cx);
+        cx.spawn(async move |_| stored.await.map(|()| id))
+    }
+
+    /// The same for a command that a shared crate has put together already, with an ID from
+    /// [`Accounts::new_id`].
+    pub fn order(&self, posting: Posting, cx: &mut App) -> Task<Result<(), String>> {
+        if self.workspace(cx).is_none() {
+            return Task::ready(Err(GONE.into()));
+        }
+        let (sender, stored) = bounded(1);
+        let number = self.number;
+        self.hub.update(cx, |hub, _| {
+            hub.written.insert(posting.id.clone(), (number, sender));
+        });
         let backend = self.backend(cx);
         backend.order(number, Order::Post(posting), cx);
         cx.spawn(async move |_| {
             let stored = stored.recv().await;
-            stored.unwrap_or_else(|_| Err(GONE.into())).map(|()| id)
+            stored.unwrap_or_else(|_| Err(GONE.into()))
         })
     }
 
