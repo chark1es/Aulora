@@ -324,6 +324,12 @@ impl SignIn {
         Some(Effect::Open { page, visit })
     }
 
+    /// Whether this address is the way back from the visit that is waited for.
+    pub fn is_way_back(&self, address: &str) -> bool {
+        let visit = self.visit.as_ref();
+        visit.is_some_and(|visit| visit.returned(address).is_some())
+    }
+
     /// The system opened `address` in the app, or the page began at it. Anyone can make
     /// it do that, so an address that isn't the way back from this visit changes
     /// nothing.

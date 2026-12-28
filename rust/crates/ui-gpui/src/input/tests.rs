@@ -154,6 +154,7 @@ fn a_line_break_costs_only_itself() {
     let (mut view, input) = draft("map ");
     view.update(|w, cx| {
         input.update(cx, |f, cx| {
+            f.rows = 1;
             // Return as text does nothing in one line.
             f.replace_text_in_range(None, "\n", w, cx);
             assert_eq!(f.content, "map ");
@@ -164,4 +165,126 @@ fn a_line_break_costs_only_itself() {
             assert_eq!(f.marked_text_range(w, cx), Some(11..15));
         })
     });
+}
+
+fn size_of(view: &VisualTestContext, input: &Entity<TextInput>) -> (usize, f32) {
+    input.read_with(view, |field, _| {
+        let lines = field.last_layout.as_ref().unwrap().lines.len();
+        let height = field.viewport.unwrap().size.height / field.line_height;
+        (lines, height)
+    })
+}
+
+#[test]
+fn a_composer_grows_with_its_text_and_then_scrolls() {
+    let (mut view, input) = draft("one");
+    let one = size_of(&view, &input);
+    assert_eq!(one.0, 1);
+    keys(&mut view, "shift-enter t w o");
+    assert_eq!(state(&view, &input).0, "one\ntwo");
+    let (lines, height) = size_of(&view, &input);
+    assert_eq!((lines, height.round()), (2, 2.));
+    // Long words break too, so nothing runs out of the view.
+    let long = "path/".repeat(200);
+    view.update(|w, cx| input.update(cx, |f, cx| f.replace_text_in_range(None, &long, w, cx)));
+    view.run_until_parked();
+    assert!(size_of(&view, &input).0 > 3);
+    input.read_with(&view, |field, _| {
+        let room = field.viewport.unwrap().size.width;
+        let shaped = field.last_layout.as_ref().unwrap();
+        assert!(shaped.lines.iter().all(|(_, line)| line.width() <= room));
+    });
+    for _ in 0..COMPOSER_ROWS {
+        keys(&mut view, "shift-enter x");
+    }
+    let (lines, height) = size_of(&view, &input);
+    assert!(lines > COMPOSER_ROWS);
+    assert_eq!(height.round(), COMPOSER_ROWS as f32);
+    // The caret is in view at both ends.
+    let caret_shows = |view: &VisualTestContext| {
+        input.read_with(view, |field, _| {
+            let visual = field.last_layout.as_ref().unwrap().visual();
+            let top = field.text_y + field.line_height * visual.at(field.caret()) as f32;
+            let viewport = field.viewport.unwrap();
+            let near = px(1.);
+            top >= viewport.top() - near && top + field.line_height <= viewport.bottom() + near
+        })
+    };
+    assert!(caret_shows(&view));
+    keys(&mut view, "ctrl-a left");
+    assert!(caret_shows(&view));
+    input.read_with(&view, |field, _| assert_eq!(field.scroll, px(0.)));
+    // All of it goes at once, and so does the room.
+    keys(&mut view, "ctrl-a backspace");
+    assert_eq!(size_of(&view, &input), one);
+}
+
+#[test]
+fn up_and_down_keep_their_column_across_a_shorter_line() {
+    let (mut view, input) = draft("abcdef\nx\nabcdef");
+    for (key, range) in [
+        ("up", 8..8),
+        ("up", 6..6),
+        // Above the first line is the start, as below the last one is the end.
+        ("up", 0..0),
+        ("down", 8..8),
+        ("down", 15..15),
+        ("down", 15..15),
+        ("shift-up", 8..15),
+        ("shift-up", 6..15),
+    ] {
+        keys(&mut view, key);
+        assert_eq!(state(&view, &input).1, range, "{key}");
+    }
+}
+
+#[test]
+fn the_wheel_moves_the_lines_and_a_key_brings_the_caret_back() {
+    let (mut view, input) = draft(&"line\n".repeat(20));
+    let at = input.read_with(&view, |field, _| field.viewport.unwrap().center());
+    let scroll = |view: &VisualTestContext| input.read_with(view, |field, _| field.scroll);
+    let bottom = scroll(&view);
+    assert!(bottom > px(0.));
+    view.simulate_event(ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(60.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    assert_eq!(scroll(&view), bottom - px(60.));
+    keys(&mut view, "x");
+    assert_eq!(scroll(&view), bottom);
+}
+
+#[test]
+fn a_password_shows_and_gives_away_only_its_length() {
+    let (mut view, input) = draft("");
+    view.update(|_, cx| input.update(cx, |f, cx| f.hide(true, cx)));
+    view.run_until_parked();
+    let clipboard = |view: &mut VisualTestContext| {
+        view.update(|_, cx| cx.read_from_clipboard().and_then(|it| it.text()))
+    };
+    let item = ClipboardItem::new_string("mine".into());
+    view.update(|_, cx| cx.write_to_clipboard(item));
+    keys(&mut view, "t w o space w ctrl-a ctrl-c");
+    assert_eq!(clipboard(&mut view).as_deref(), Some("mine"));
+    keys(&mut view, "ctrl-x");
+    assert_eq!(state(&view, &input), ("two w".into(), 0..5));
+    // No words to find, and nothing that Undo could show.
+    keys(&mut view, "end ctrl-left");
+    assert_eq!(state(&view, &input).1, 0..0);
+    keys(&mut view, "ctrl-z");
+    assert_eq!(state(&view, &input).0, "two w");
+    let page = crate::tests::tree(&mut view).to_string();
+    assert!(!page.contains("two w") && page.contains(&shape::DOT.repeat(5)));
+    assert!(page.contains("PasswordInput"));
+    view.update(|w, cx| {
+        input.update(cx, |f, cx| {
+            assert_eq!(f.text_for_range(0..5, &mut None, w, cx), None);
+            f.hide(false, cx);
+        })
+    });
+    view.run_until_parked();
+    let page = crate::tests::tree(&mut view).to_string();
+    assert!(page.contains("two w"));
 }

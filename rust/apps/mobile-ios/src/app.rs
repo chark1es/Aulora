@@ -1,150 +1,1053 @@
-//! Process entry, the scene, and the one shared chat state.
-use std::cell::RefCell;
+//! The app while its process lives, on the main thread. It passes what happened to the
+//! client of `aulora-screens`, carries out what that decides, and has the scene draw what it
+//! describes. iOS can take the window away and give another one, and nothing is lost,
+//! because all of it is here.
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use aulora_chat::Chat;
-use objc2::rc::Retained;
-use objc2::runtime::NSObjectProtocol;
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, NSString};
+use aulora_account::{Chance, Do, Now, shelf, thread::Net};
+use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_screens::{
+    Client, Place,
+    chat::{Board, Hint, Room, Said},
+    files::File as Shown,
+    pictures::Key,
+    stores::Stores,
+    view::{Action, Kind, Open, Typed},
+};
+use aulora_storage::VaultKeys;
+use aulora_ui_uikit::{saved::File, speech, turn};
+use block2::RcBlock;
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::{AnyObject, Bool};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
+    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
+    NSURLIsExcludedFromBackupKey,
+};
 use objc2_ui_kit::{
-    UIApplication, UIApplicationDelegate, UINavigationBarAppearance, UINavigationController,
-    UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
-    UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
+    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIWindowScene,
 };
 
-use crate::{chat::ChatController, directory::DirectoryController, session, theme::color};
+use crate::scene::{self, Window};
+use crate::{
+    files::{Done, Files, Purpose},
+    keychain::{Keychain, StoreSecrets},
+    look::Look,
+    network::{Network, Path as Way, Power, is_saving},
+    pick::{self, Sheet},
+    trust::AppleTrust,
+    vault::Vault,
+    visit::Visit,
+};
+
+/// The version that a server's minimum is compared with.
+pub const VERSION: &str = "2.0.0";
+
+const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
+    was sent. If your organization has its own certificate authority, install its profile in \
+    Settings, turn it on under General, About, Certificate Trust Settings, then try again.";
 
 thread_local! {
-    /// Lives on the main thread, outside the scene, so drafts survive iOS
-    /// disconnecting a backgrounded scene. `session` keeps a copy on disk.
-    static CHAT: RefCell<Chat> = RefCell::new(Chat::default());
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` on the shared state. UIKit can call back synchronously, so never
-/// call UIKit from inside `f`.
-pub fn with_chat<T>(f: impl FnOnce(&mut Chat) -> T) -> T {
-    CHAT.with_borrow_mut(f)
+pub struct App {
+    /// Never borrowed across a call to UIKit.
+    client: RefCell<Client>,
+    net: Net,
+    /// Nothing here waits for them. They have threads of their own.
+    stores: RefCell<Stores<VaultKeys<StoreSecrets>>>,
+    /// The same, for files in messages.
+    files: Files,
+    /// The sheet in which someone picks files holds what hears from it only weakly.
+    picking: RefCell<Option<Sheet>>,
+    /// Somebody will look soon how far photos are, or load pictures.
+    watches: Cell<bool>,
+    fetches: Cell<bool>,
+    rest: Rest,
+    pause: Pause,
+    /// Where the lists of messages have to go.
+    moves: RefCell<Vec<Hint>>,
+    /// The conversation in front is asked to look at its list soon.
+    soon: Cell<bool>,
+    window: RefCell<Option<Rc<Window>>>,
+    /// The sheet for signing in with a provider, with its number.
+    visit: RefCell<Option<(u64, Visit)>>,
+    visits: Cell<u64>,
+    /// Where someone is, for the next run, and what the file has of it.
+    file: File,
+    written: RefCell<Option<Place>>,
+    /// Tells about the network for as long as the process lives.
+    _network: Option<Network>,
+    /// The same for Low Power Mode.
+    _power: Power,
+    /// Whether the network costs something. It does until iOS has said otherwise.
+    metered: Cell<bool>,
 }
 
-/// Makes `index` the selected conversation if it isn't already.
-pub fn select(index: usize) -> bool {
-    with_chat(|chat| {
-        if chat.selected() == Some(index) {
-            return true;
+/// When the client wants to be called although nothing happened.
+#[derive(Default)]
+struct Pause {
+    at: Cell<Option<u64>>,
+    /// Only the last one counts. The others can't be stopped.
+    number: Cell<u64>,
+}
+
+impl Pause {
+    fn set(&self, at: Option<u64>) {
+        if self.at.replace(at) == at {
+            return;
         }
-        chat.back();
-        chat.open(index)
-    })
+        let number = self.number.get() + 1;
+        self.number.set(number);
+        if let Some(at) = at {
+            turn::pause(at.saturating_sub(ticks()), number, over);
+        }
+    }
 }
 
-pub fn run() {
+/// What goes on for a while after someone has left the app, so that files get where they go.
+struct Rest {
+    /// iOS lets the app run until this ends, or until it runs out.
+    task: Cell<Option<UIBackgroundTaskIdentifier>>,
+    /// The time ran out, so the client has stopped everything.
+    is_paused: Cell<bool>,
+}
+
+impl Rest {
+    fn begin(&self, mtm: MainThreadMarker) {
+        if self.task.get().is_some() {
+            return;
+        }
+        let expires = RcBlock::new(expired);
+        let app = UIApplication::sharedApplication(mtm);
+        let name = NSString::from_str("Files in messages");
+        let task = app.beginBackgroundTaskWithName_expirationHandler(Some(&name), Some(&expires));
+        // SAFETY: a constant on every iOS.
+        let none = unsafe { UIBackgroundTaskInvalid };
+        self.task.set(Some(task).filter(|task| *task != none));
+    }
+
+    /// Says that iOS can stop the app now. Without that it would end it.
+    fn end(&self) {
+        if let (Some(task), Some(mtm)) = (self.task.take(), MainThreadMarker::new()) {
+            UIApplication::sharedApplication(mtm).endBackgroundTask(task);
+        }
+    }
+}
+
+/// The time is almost over. Everything is written down, and [`Hint::Rested`] ends the rest.
+fn expired() {
+    let Some(app) = running() else { return };
+    app.rest.is_paused.set(true);
+    app.run(|client, now| client.pause(now));
+    if app.window.borrow().is_none() {
+        // Nobody asks for hints then.
+        app.rest.end();
+    }
+}
+
+/// A pause is over.
+fn over(number: u64) {
+    let Some(app) = running() else { return };
+    if app.pause.number.get() == number {
+        news();
+    }
+}
+
+pub fn main() {
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
-    // Info.plist names the scene delegate, so register the class before UIKit
+    // Info.plist names the scene's delegate, so the class has to be there before UIKit
     // looks it up.
-    let _ = SceneDelegate::class();
-    let delegate = NSString::from_class(AppDelegate::class());
+    scene::register();
+    let delegate = NSString::from_class(scene::AppDelegate::class());
     UIApplication::main(None, Some(&delegate), mtm);
 }
 
-define_class!(
-    // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
-    #[unsafe(super(UIResponder))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "AuloraAppDelegate"]
-    struct AppDelegate;
-
-    unsafe impl NSObjectProtocol for AppDelegate {}
-    unsafe impl UIApplicationDelegate for AppDelegate {}
-);
-
-#[derive(Default)]
-struct SceneIvars {
-    /// Never hold a borrow across a UIKit call.
-    window: RefCell<Option<Retained<UIWindow>>>,
+fn random<const N: usize>() -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes)
 }
 
-define_class!(
-    // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
-    #[unsafe(super(UIResponder))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "AuloraSceneDelegate"]
-    #[ivars = SceneIvars]
-    struct SceneDelegate;
+const CHANCE: Chance = Chance {
+    unit: || {
+        random().map_or(0.5, |bytes| {
+            f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
+        })
+    },
+    bytes: random,
+};
 
-    impl SceneDelegate {
-        // UIKit creates this object, so the ivars are set in `init`.
-        #[unsafe(method_id(init))]
-        fn init(this: objc2::rc::Allocated<Self>) -> Retained<Self> {
-            let this = this.set_ivars(SceneIvars::default());
-            // SAFETY: UIResponder's designated initializer.
-            unsafe { objc2::msg_send![super(this), init] }
-        }
-    }
-
-    unsafe impl NSObjectProtocol for SceneDelegate {}
-
-    unsafe impl UISceneDelegate for SceneDelegate {
-        #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connect(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
-            if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
-                session::restore();
-                let window = window(scene, self.mtm());
-                self.ivars().window.replace(Some(window));
-            }
-        }
-
-        #[unsafe(method(sceneDidEnterBackground:))]
-        fn entered_background(&self, _: &UIScene) {
-            let window = self.ivars().window.borrow().clone();
-            let chat = window
-                .and_then(|window| window.rootViewController())
-                .and_then(|root| root.downcast::<UINavigationController>().ok())
-                .and_then(|navigation| navigation.topViewController())
-                .and_then(|top| top.downcast::<ChatController>().ok());
-            if let Some(chat) = chat {
-                chat.capture_composition();
-            }
-            session::save();
-        }
-    }
-
-    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
-);
-
-/// A navigation stack with the Ember Loam bar.
-pub fn navigation(
-    root: &UIViewController,
-    mtm: MainThreadMarker,
-) -> Retained<UINavigationController> {
-    let navigation = UINavigationController::initWithRootViewController(mtm.alloc(), root);
-    let appearance = UINavigationBarAppearance::new(mtm);
-    appearance.configureWithOpaqueBackground();
-    appearance.setBackgroundColor(Some(&color(|p| p.rail)));
-    let bar = navigation.navigationBar();
-    bar.setStandardAppearance(&appearance);
-    bar.setCompactAppearance(Some(&appearance));
-    bar.setScrollEdgeAppearance(Some(&appearance));
-    navigation
+/// Milliseconds that go on while the phone sleeps. `Instant` stands still then.
+fn ticks() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a clock that every iOS has, and a valid place for the answer.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
 }
 
-fn window(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<UIWindow> {
-    let directory = DirectoryController::new(mtm);
-    let navigation = navigation(&directory, mtm);
+fn now() -> Now {
+    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
+    Now {
+        ticks: ticks(),
+        unix: unix.map_or(0, |since| since.as_millis() as i64),
+    }
+}
 
-    // Return to the open conversation when iOS reconnects the scene.
-    if let Some(index) = with_chat(|chat| chat.selected()) {
-        let stack: [Retained<UIViewController>; 2] = [
-            Retained::into_super(Retained::into_super(directory)),
-            Retained::into_super(ChatController::new(index, String::new(), None, mtm)),
-        ];
-        navigation.setViewControllers_animated(&NSArray::from_retained_slice(&stack), false);
+/// iOS deletes this folder with the app, which the vault relies on.
+fn own_folder() -> PathBuf {
+    let folders = NSSearchPathForDirectoriesInDomains(
+        NSSearchPathDirectory::ApplicationSupportDirectory,
+        NSSearchPathDomainMask::UserDomainMask,
+        true,
+    );
+    let folder = folders.firstObject().map(|path| path.to_string());
+    folder.map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// Messages can be loaded again, and their keys never leave this phone. So a backup has no use
+/// for them.
+fn without_backup(folder: &Path) {
+    if std::fs::create_dir_all(folder).is_err() {
+        return;
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+    let yes = NSNumber::new_bool(true);
+    // SAFETY: a constant on every iOS, with the kind of value that it expects. If it fails, the
+    // backup is only larger than it has to be.
+    let _ = unsafe { url.setResourceValue_forKey_error(Some(&yes), NSURLIsExcludedFromBackupKey) };
+}
+
+/// The app, if it has started.
+pub fn running() -> Option<Rc<App>> {
+    APP.with_borrow(Clone::clone)
+}
+
+/// The app, which starts with its first window.
+pub fn start(mtm: MainThreadMarker) -> Rc<App> {
+    if let Some(app) = running() {
+        return app;
+    }
+    let folder = own_folder();
+    let mark = folder.join("signed-in");
+    let net = Net::start(
+        VERSION,
+        format!("Aulora/{VERSION} (iOS)"),
+        move || Vault::new(Keychain, mark),
+        AppleTrust::new,
+        || {
+            turn::wake(news);
+            true
+        },
+    )
+    // Without this thread the app can do nothing, so a crash that iOS reports is better.
+    .expect("the network's thread starts");
+    let messages = folder.join("stores");
+    without_backup(&messages);
+    let files = folder.join("files");
+    without_backup(&files);
+    let files = Files::start(&files, messages.clone(), news);
+    let place = shelf::Place::new(messages, || VaultKeys(StoreSecrets));
+    let stores = Stores::new(Some(place), || {
+        turn::wake(news);
+        true
+    });
+    let device = Device {
+        // iOS only tells the kind of device. People see it in the list of their sessions.
+        name: UIDevice::currentDevice(mtm).model().to_string(),
+        platform: "ios".into(),
+    };
+    let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let file = File::new(folder.join("open"));
+    if let Some(place) = file.read() {
+        client.resume(place);
+    }
+    let app = Rc::new(App {
+        client: RefCell::new(client),
+        net,
+        stores: RefCell::new(stores),
+        files,
+        picking: RefCell::new(None),
+        watches: Cell::new(false),
+        fetches: Cell::new(false),
+        rest: Rest {
+            task: Cell::new(None),
+            is_paused: Cell::new(false),
+        },
+        pause: Pause::default(),
+        moves: RefCell::default(),
+        soon: Cell::new(false),
+        window: RefCell::new(None),
+        visit: RefCell::new(None),
+        visits: Cell::new(0),
+        file,
+        written: RefCell::new(None),
+        _network: Network::watch(network),
+        _power: Power::watch(power),
+        metered: Cell::new(true),
+    });
+    APP.set(Some(app.clone()));
+    app.carry_out(first);
+    app
+}
+
+/// The network, a store or a file has something to say, or a pause is over.
+fn news() {
+    let Some(app) = running() else { return };
+    let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    let files = app.files.events(&app.client.borrow(), random);
+    // UIKit hears of these once the client is done.
+    let mut after = Vec::new();
+    // Whatever still has to wait sets it again.
+    app.pause.at.set(None);
+    app.run(|client, now| {
+        let mut todo = Vec::new();
+        for event in events {
+            todo.extend(client.handle(event, now));
+        }
+        for event in stored {
+            todo.extend(client.stored(event, now));
+        }
+        for done in files {
+            todo.extend(match done {
+                Done::Picked(account, file, picked) => client.picked(account, file, picked, now),
+                Done::Asks(account, file, picked) => {
+                    client.ask_about(account, file, picked);
+                    vec![]
+                }
+                Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
+                Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
+                Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Unsaved(why) => {
+                    client.inform(&why);
+                    vec![]
+                }
+                done => {
+                    after.push(done);
+                    vec![]
+                }
+            });
+        }
+        todo.extend(client.tick(now));
+        todo
+    });
+    for done in after {
+        match done {
+            Done::Large(look, picture) => {
+                if let Some(look) = look.load() {
+                    look.loaded(picture);
+                }
+            }
+            Done::Ready(path, name) => app.share(path, &name),
+            _ => {}
+        }
+    }
+}
+
+/// The network came, went, or is another one.
+fn network(way: Way) {
+    if let Some(app) = running() {
+        app.metered.set(way.metered);
+        if way.there {
+            // What failed can work now.
+            app.files.small().borrow_mut().try_again();
+        }
+        app.run(|client, now| client.network(way.there, now));
+        app.tell_limits();
+    }
+}
+
+/// Low Power Mode was turned on or off.
+fn power() {
+    if let Some(app) = running() {
+        app.tell_limits();
+    }
+}
+
+/// Draws again what couldn't be drawn during a transition.
+pub fn draw() {
+    if let Some(app) = running() {
+        app.draw();
+    }
+}
+
+/// UIKit went back by itself.
+pub fn settled(workspace: u64, screens: usize) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.settle(workspace, screens);
+            Vec::new()
+        });
+    }
+}
+
+/// Someone tapped something. `typed` is what the fields of its form hold.
+pub fn act(action: &Action, typed: &Typed) {
+    if let Some(app) = running() {
+        // Whoever can tap doesn't look at the sheet any more.
+        app.end_visit();
+        app.run(|client, now| client.act(action, typed, now));
+    }
+}
+
+/// What was typed before, for a field that may show it again.
+pub fn typed(kind: Kind) -> String {
+    let app = running();
+    app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
+}
+
+/// Opens a link of a message in whatever app the person uses for it.
+fn open_page(address: &str, mtm: MainThreadMarker) {
+    fn failed() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            speech::say("No app on this phone opens that link", mtm);
+        }
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
+        return failed();
+    };
+    let opened = RcBlock::new(|opened: Bool| {
+        if !opened.as_bool() {
+            failed();
+        }
+    });
+    let app = UIApplication::sharedApplication(mtm);
+    // SAFETY: there are no options. UIKit copies the block, and calls it on the main thread.
+    unsafe { app.openURL_options_completionHandler(&url, &NSDictionary::new(), Some(&opened)) };
+}
+
+fn copy(text: &str) {
+    // SAFETY: takes any text.
+    unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+}
+
+/// Whether the room that a hint is about is still open.
+fn is_open(open: &Open, hint: &Hint) -> bool {
+    let (Hint::Show(room, _) | Hint::End(room) | Hint::Write(room) | Hint::Ask(room, _)) = hint
+    else {
+        return false;
+    };
+    let mut screens = open.stack.iter().flat_map(|(_, screens)| screens);
+    screens.any(|view| view.shape.room.as_ref() == Some(room))
+}
+
+// What a conversation asks and says.
+
+/// Where the list of this room has to go now.
+pub fn moves(room: &Room) -> Vec<Hint> {
+    let Some(app) = running() else { return vec![] };
+    let mut own = Vec::new();
+    app.moves.borrow_mut().retain(|hint| {
+        let is_own =
+            matches!(hint, Hint::Show(of, _) | Hint::End(of) | Hint::Write(of) | Hint::Ask(of, _) if of == room);
+        if is_own {
+            own.push(hint.clone());
+        }
+        !is_own
+    });
+    own
+}
+
+pub fn board(room: &Room) -> Option<Board> {
+    running()?.client.borrow_mut().board(room, now())
+}
+
+/// One row of a room.
+pub fn said(room: &Room, at: usize) -> Option<Said> {
+    running()?.client.borrow().said(room, at)
+}
+
+pub fn write(room: &Room, text: String) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.write(room, text, now));
+    }
+}
+
+/// The field got this text from the client itself. Nothing is drawn, because that is going on.
+pub fn wrote(room: &Room, text: String) {
+    if let Some(app) = running() {
+        let todo = app.client.borrow_mut().write(room, text, now());
+        app.carry_out(todo);
+    }
+}
+
+pub fn send(room: &Room) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.send(room, now));
+    }
+}
+
+/// Where the caret is in the field, or nothing if someone has selected something or left it.
+pub fn caret(room: &Room, caret: Option<usize>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.caret(room, caret, now));
+    }
+}
+
+/// Takes one of the names that are offered.
+pub fn complete(room: &Room, at: usize) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.complete(room, at, now));
+    }
+}
+
+/// What the search of this workspace looks for.
+pub fn searched() -> String {
+    let app = running();
+    app.map_or_else(String::new, |app| app.client.borrow().searched().into())
+}
+
+/// The field of the search has this text now. UIKit also says so when nothing has changed.
+pub fn search(words: &str) {
+    if searched() == words {
+        return;
+    }
+    if let Some(app) = running() {
+        app.run(|client, now| client.search(words, now));
+    }
+}
+
+/// Gives up a reply or an edit.
+pub fn cancel(room: &Room) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.cancel(room, now));
+    }
+}
+
+/// The end of this row is the last in view.
+pub fn look(room: &Room, last: Option<i64>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.look(room, last, now));
+    }
+}
+
+pub fn wants_look(room: &Room) -> bool {
+    running().is_some_and(|app| app.client.borrow().wants_look(room))
+}
+
+pub fn has_newer(room: &Room) -> bool {
+    running().is_some_and(|app| app.client.borrow().has_newer(room))
+}
+
+/// Loads more where someone is near one end of the list, if there is any.
+pub fn near(room: &Room, start: bool, end: bool) {
+    let Some(app) = running() else { return };
+    let (start, end) = {
+        let client = app.client.borrow();
+        (
+            start && client.has_older(room),
+            end && client.has_newer(room),
+        )
+    };
+    if !start && !end {
+        return;
+    }
+    app.run(|client, now| {
+        let mut todo = Vec::new();
+        if start {
+            todo.extend(client.near_start(room, now));
+        }
+        if end {
+            todo.extend(client.near_end(room, now));
+        }
+        todo
+    });
+}
+
+pub fn reading(room: &Room) -> Option<(i64, f32)> {
+    running()?.client.borrow().reading(room)
+}
+
+pub fn leave_reading(room: &Room, top: Option<(i64, f32)>) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().leave_reading(room, top);
+    }
+}
+
+/// Has the conversation in front look at its list, once UIKit is done with what it does now.
+pub fn soon() {
+    if let Some(app) = running()
+        && !app.soon.replace(true)
+    {
+        turn::wake(later);
+    }
+}
+
+fn later() {
+    let Some(app) = running() else { return };
+    app.soon.set(false);
+    let window = app.window.borrow().clone();
+    if let Some(talk) = window.and_then(|window| window.talk()) {
+        talk.later();
+    }
+}
+
+// Files in messages.
+
+/// Someone wants to add files to what they write here. `has` is how many it has already.
+pub fn choose(room: &Room, from: pick::Origin, has: usize) {
+    let Some(app) = running() else { return };
+    if from == pick::Origin::Camera && pick::is_camera_off() {
+        app.inform("Aulora may not use the camera. You can allow it in Settings.");
+        return;
+    }
+    app.run(|client, now| client.choosing(room.account, now));
+    let window = app.window.borrow().clone();
+    let Some(window) = window else { return };
+    let most = MAX_ATTACHMENTS.saturating_sub(has);
+    match Sheet::new(from, room, most, window.window().mtm()) {
+        Some(sheet) => {
+            window.present(&sheet.sheet);
+            app.picking.replace(Some(sheet));
+        }
+        None => app.inform("This phone can’t show its photos here."),
+    }
+}
+
+/// Someone took this photo.
+pub fn shot(room: &Room, shot: Retained<UIImage>) {
+    let Some(app) = running() else { return };
+    let name = "Photo";
+    if let Some(file) = app.attach(room, name) {
+        app.files
+            .take_shot((room.account, file), name.to_owned(), shot);
+    }
+}
+
+/// Someone picked or pasted these.
+pub fn photos(room: &Room, photos: Vec<Retained<NSItemProvider>>) {
+    let Some(app) = running() else { return };
+    for photo in photos {
+        let name = pick::name(&photo);
+        let Some(file) = app.attach(room, &name) else {
+            break;
+        };
+        app.files.take_photo((room.account, file), name, &photo);
+    }
+    app.watch();
+}
+
+pub fn documents(room: &Room, paths: Vec<PathBuf>) {
+    let Some(app) = running() else { return };
+    let mut paths = paths.into_iter();
+    for path in paths.by_ref() {
+        let name = path.file_name().map(|name| name.to_string_lossy());
+        let name = name.map_or_else(|| "File".into(), |name| name.into_owned());
+        let Some(file) = app.attach(room, &name) else {
+            let _ = fs::remove_file(path);
+            break;
+        };
+        app.files.take_document((room.account, file), name, path);
+    }
+    // There is no place for the rest, which only these copies are of.
+    for path in paths {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Looks how far photos are that iOS gets ready.
+fn watch(_: u64) {
+    let Some(app) = running() else { return };
+    app.watches.set(false);
+    let (news, waits) = app.files.progress();
+    if !news.is_empty() {
+        app.run(|client, _| {
+            for ((account, file), fetched) in news {
+                client.fetching(account, file, fetched);
+            }
+            vec![]
+        });
+    }
+    if waits {
+        app.watch();
+    }
+}
+
+/// Someone doesn't want this file in the message.
+pub fn take_out(account: u64, file: u64) {
+    if let Some(app) = running() {
+        app.files.drop_pick((account, file));
+        app.run(|client, now| client.take_out(account, file, now));
+    }
+}
+
+/// Someone sends it although it may say where it was taken.
+pub fn send_anyway(account: u64, file: u64) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.send_anyway(account, file, now));
+    }
+}
+
+pub fn try_again(account: u64, file: u64) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.try_again(account, file, now));
+    }
+}
+
+/// A picture among the messages.
+pub enum Preview {
+    Here(Retained<UIImage>),
+    Coming,
+    /// There is none, or not now.
+    Nothing,
+}
+
+/// The longest side of a picture among the messages, in pixels.
+const SMALL: i32 = 800;
+
+pub fn preview(account: u64, file: &Shown) -> Preview {
+    let (Some(app), Some(variant)) = (running(), file.preview) else {
+        return Preview::Nothing;
+    };
+    let key = Key {
+        account,
+        file: file.id.clone(),
+        variant,
+        side: SMALL,
+    };
+    if let Some(image) = app.files.picture(&key) {
+        return Preview::Here(image);
+    }
+    if app.files.small().borrow().has_failed(&key) {
+        return Preview::Nothing;
+    }
+    // The list asks while it lays out its rows, and may not change then.
+    if !app.fetches.replace(true) {
+        turn::wake(fetch);
+    }
+    Preview::Coming
+}
+
+/// Loads the pictures that the list has asked for.
+fn fetch() {
+    let Some(app) = running() else { return };
+    app.fetches.set(false);
+    let wanted = app.files.small().borrow().wanted();
+    if wanted.is_empty() {
+        return;
+    }
+    app.run(|client, now| {
+        let mut todo = Vec::new();
+        for key in wanted {
+            let purpose = Purpose::Small(key.side.unsigned_abs());
+            let (load, out) = app.load(client, key.account, &key.file, key.variant, purpose, now);
+            app.files.small().borrow_mut().begun(&key, load);
+            todo.extend(out);
+        }
+        todo
+    });
+}
+
+/// Loads the picture that this screen is for, and gives it the number of that. Nothing is
+/// drawn, because that is going on.
+pub fn look_at(look: &Look, account: u64, file: &Id) -> Option<u64> {
+    let app = running()?;
+    let purpose = Purpose::Large(Weak::new(look));
+    let (load, todo) = {
+        let mut client = app.client.borrow_mut();
+        app.load(
+            &mut client,
+            account,
+            file,
+            Variant::Original,
+            purpose,
+            now(),
+        )
+    };
+    app.carry_out(todo);
+    load
+}
+
+/// Its screen is gone.
+pub fn look_away(account: u64, load: u64) {
+    if let Some(app) = running() {
+        app.files.drop_load((account, load));
+        app.client.borrow_mut().stop(account, load);
+    }
+}
+
+/// The sheet of a visit has closed, with the address that it ended at if someone got so far.
+fn visited(number: u64, address: Option<String>) {
+    let Some(app) = running() else { return };
+    let current = app.visit.borrow().as_ref().map(|(own, _)| *own);
+    // It can belong to an earlier attempt, and then says nothing about this one.
+    if current != Some(number) {
+        return;
+    }
+    let ended = app.visit.take();
+    app.run(|client, now| match address {
+        Some(address) => client.returned(address, now),
+        None => client.act(&Action::Back, &Typed::default(), now),
+    });
+    drop(ended);
+}
+
+impl App {
+    /// Lets the client decide, does what it says, and draws the outcome.
+    fn run(&self, decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
+        let todo = decide(&mut self.client.borrow_mut(), now());
+        self.carry_out(todo);
+        self.draw();
+        self.write_place();
     }
 
-    let window = UIWindow::initWithWindowScene(mtm.alloc(), scene);
-    window.setBackgroundColor(Some(&color(|p| p.bg)));
-    // SAFETY: any color is a valid tint.
-    unsafe { window.setTintColor(Some(&color(|p| p.accent))) };
-    window.setRootViewController(Some(&navigation));
-    window.makeKeyAndVisible();
-    window
+    /// iOS can end the app at any time and doesn't say so.
+    fn write_place(&self) {
+        let place = self.client.borrow().place();
+        if place.is_none() || *self.written.borrow() == place {
+            return;
+        }
+        // If it fails, the next run begins at the start.
+        if self.file.write(&place).is_ok() {
+            self.written.replace(place);
+        }
+    }
+
+    fn inform(&self, text: &str) {
+        self.run(|client, _| {
+            client.inform(text);
+            vec![]
+        });
+    }
+
+    /// Shows a file above the field. Nothing if there is no place for it, which is said.
+    fn attach(&self, room: &Room, name: &str) -> Option<u64> {
+        let mut file = None;
+        self.run(|client, now| {
+            let (number, todo) = client.attach(room, name.to_owned(), now);
+            file = number;
+            todo
+        });
+        file
+    }
+
+    /// Looks again soon how far photos are.
+    fn watch(&self) {
+        const OFTEN: u64 = 500;
+        if !self.watches.replace(true) {
+            turn::pause(OFTEN, 0, watch);
+        }
+    }
+
+    fn load(
+        &self,
+        client: &mut Client,
+        account: u64,
+        file: &Id,
+        variant: Variant,
+        purpose: Purpose,
+        now: Now,
+    ) -> (Option<u64>, Vec<Do>) {
+        let owner = client.owner(account).map(str::to_owned);
+        let Some(owner) = owner else {
+            return (None, vec![]);
+        };
+        let (load, todo) = client.load(account, file, variant, now);
+        if let Some(load) = load {
+            self.files.collect((account, load), owner, purpose);
+        }
+        (load, todo)
+    }
+
+    /// Someone wants to have a file of a message. The sheet for that comes once it is here.
+    fn save(&self, account: u64, file: &Id, name: String) {
+        self.run(|client, now| {
+            client.inform("Loading the file…");
+            let purpose = Purpose::Save(name);
+            let (_, todo) = self.load(client, account, file, Variant::Original, purpose, now);
+            todo
+        });
+    }
+
+    /// Lets someone decide where a file goes: to their photos, to Files, or to another app.
+    fn share(&self, path: PathBuf, name: &str) {
+        let window = self.window.borrow().clone();
+        // In a folder of its own it can have its name, which the client has made safe.
+        let folder = path.with_extension("named");
+        let named = folder.join(name);
+        let moved = fs::create_dir_all(&folder).and_then(|()| fs::rename(&path, &named));
+        let url = NSURL::from_file_path(&named).filter(|_| moved.is_ok());
+        let (Some(window), Some(url)) = (window, url) else {
+            self.files.forget(path);
+            self.files.forget(named);
+            return self.inform("Couldn’t save the file. This phone may have no room for it.");
+        };
+        self.inform("The file is here.");
+        let done = RcBlock::new(
+            move |_: *mut UIActivityType, _: Bool, _: *mut NSArray, _: *mut NSError| {
+                if let Some(app) = running() {
+                    app.files.forget(named.clone());
+                }
+            },
+        );
+        let item: Retained<AnyObject> = Retained::into_super(Retained::into_super(url));
+        let items = NSArray::from_retained_slice(&[item]);
+        let new = window.window().mtm().alloc::<UIActivityViewController>();
+        // SAFETY: a URL is an item that the sheet knows. The block is valid, and UIKit copies
+        // it and calls it on the main thread, once for each thing that someone did.
+        let sheet = unsafe {
+            let sheet = UIActivityViewController::initWithActivityItems_applicationActivities(
+                new, &items, None,
+            );
+            sheet.setCompletionWithItemsHandler(RcBlock::as_ptr(&done));
+            sheet
+        };
+        window.present(&sheet);
+    }
+
+    fn carry_out(&self, todo: Vec<Do>) {
+        for one in todo {
+            match one {
+                Do::Browse(page) => self.browse(&page),
+                order => self.net.order(order),
+            }
+        }
+        let (errands, chores, wake, is_busy) = {
+            let mut client = self.client.borrow_mut();
+            let (errands, chores) = (client.errands(), client.chores());
+            (errands, chores, client.wake(), client.is_busy())
+        };
+        for chore in chores {
+            self.files.carry_out(chore);
+        }
+        if !is_busy && !self.rest.is_paused.get() {
+            self.rest.end();
+        }
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
+        self.pause.set(wake);
+    }
+
+    fn browse(&self, page: &str) {
+        self.end_visit();
+        let number = self.visits.get() + 1;
+        self.visits.set(number);
+        let window = self.window.borrow().clone();
+        let visit = window.and_then(|window| {
+            let done = move |address| visited(number, address);
+            Visit::open(page, window.window(), done)
+        });
+        match visit {
+            Some(visit) => {
+                self.visit.replace(Some((number, visit)));
+            }
+            None => {
+                let todo = self.client.borrow_mut().no_browser();
+                self.carry_out(todo);
+            }
+        }
+    }
+
+    fn end_visit(&self) {
+        // Taken first, so that nothing it still says counts.
+        let visit = self.visit.take();
+        if let Some((_, visit)) = visit {
+            visit.cancel();
+        }
+    }
+
+    fn draw(&self) {
+        let open = self.client.borrow_mut().open();
+        let window = self.window.borrow().clone();
+        // Until the sign-ins are here, which takes an instant, the window stays empty.
+        let (Some(open), Some(window)) = (open, window) else {
+            return;
+        };
+        let hints = self.client.borrow_mut().hints();
+        // Nothing stays in memory of whoever has signed out.
+        let client = self.client.borrow();
+        let mut small = self.files.small().borrow_mut();
+        small.retain(|account| client.has(account));
+        drop((small, client));
+        let mut after = Vec::new();
+        for hint in hints {
+            match hint {
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                    after.push(hint);
+                }
+                Hint::Rested => self.rest.end(),
+                to => self.moves.borrow_mut().push(to),
+            }
+        }
+        // Nobody goes anywhere in a room that has closed meanwhile.
+        self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
+        window.draw(open, |account| self.client.borrow().has(account));
+        for hint in after {
+            let text = match hint {
+                Hint::Copy(text) => {
+                    copy(&text);
+                    "Copied".to_owned()
+                }
+                Hint::Open(address) => {
+                    open_page(&address, window.window().mtm());
+                    continue;
+                }
+                Hint::Save {
+                    account,
+                    file,
+                    name,
+                    ..
+                } => {
+                    self.save(account, &file, name);
+                    continue;
+                }
+                Hint::Say(text) => text,
+                _ => continue,
+            };
+            speech::say(&text, window.window().mtm());
+        }
+    }
+
+    /// The app has a window, which shows everything as it was.
+    pub fn connect(&self, scene: &UIWindowScene, mtm: MainThreadMarker) {
+        let window = Rc::new(Window::new(scene, mtm));
+        self.window.replace(Some(window));
+        self.draw();
+    }
+
+    pub fn disconnect(&self) {
+        self.end_visit();
+        drop(self.window.take());
+    }
+
+    pub fn shown(&self, shown: bool) {
+        if !shown {
+            let window = self.window.borrow().clone();
+            if let Some(window) = window {
+                window.leave();
+                if let Some(typed) = window.typed() {
+                    self.client.borrow_mut().remember(&typed);
+                }
+            }
+        }
+        self.run(|client, now| client.shown(shown, now));
+        if shown {
+            self.rest.end();
+            if self.rest.is_paused.take() {
+                self.run(|client, now| client.go_on(now));
+            }
+            self.tell_limits();
+        } else if self.client.borrow().is_busy()
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            self.rest.begin(mtm);
+        }
+    }
+
+    /// The search fills its index in the background only if the phone can spare it.
+    fn tell_limits(&self) {
+        let (metered, saving) = (self.metered.get(), is_saving());
+        self.run(|client, now| client.limits(metered, saving, now));
+    }
 }

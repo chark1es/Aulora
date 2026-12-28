@@ -19,7 +19,7 @@ PAGES = {"index.html": "/", "guest.html": "/call/guest"}
 AGAIN = {"If-Modified-Since": "Fri, 31 Dec 2100 00:00:00 GMT"}
 TYPES = {
     ".wasm": "application/wasm", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf",
-    ".svg": "image/svg+xml",
+    ".svg": "image/svg+xml", ".png": "image/png",
 }
 # What a browser says that it can unpack, and which copy it then gets. The proxy may only
 # send what was asked for, so the last ones get the file as it is.

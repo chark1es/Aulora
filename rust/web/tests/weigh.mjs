@@ -2,6 +2,7 @@
 // that exist many times for different types. It needs a file with names.
 // usage: weigh.mjs <title> <file.wasm>
 //        weigh.mjs --size <title> <file.wasm>, for one row with what is sent
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, constants } from "node:zlib";
 
@@ -90,6 +91,16 @@ if (onlySize) {
   const body = Buffer.concat(sent);
   console.log(`| ${title} | ${body.length} | ${brotliCompressSync(body).length} |`);
   process.exit();
+}
+
+// The parts still have the compiler's own names.
+if ([...names.values()].some((name) => name.startsWith("_R"))) {
+  const input = [...names.values()].join("\n");
+  const options = { input, encoding: "utf8", maxBuffer: 1 << 30 };
+  const readable = execFileSync("c++filt", ["--format=rust"], options).split("\n");
+  [...names.keys()].forEach((index, at) => {
+    names.set(index, readable[at].replace(/\[[0-9a-f]+\]/g, ""));
+  });
 }
 
 /** Without hashes and compiler counters. */

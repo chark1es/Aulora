@@ -12,7 +12,7 @@ pub(crate) struct Edit {
     index: usize,
     /// The whole body the edit started from. Saving over any other is refused.
     before: SharedString,
-    /// The fields shape a single line, so an inline quote gets its own.
+    /// An inline quote is one line, and has a field of its own.
     quote: Option<Entity<input::TextInput>>,
     text: Entity<input::TextInput>,
     _subscriptions: Vec<Subscription>,
@@ -28,11 +28,11 @@ pub(crate) struct Unfinished {
 }
 
 impl Unfinished {
-    /// The composer writes one line, and a reply adds one quoted line above.
+    /// A reply adds one quoted line above what was written.
     fn new(index: usize, body: &str) -> Self {
         let (quote, text) = match body.split_once('\n') {
-            Some((quote, text)) => (Some(quote.to_owned().into()), text),
-            None => (None, body),
+            Some((quote, text)) if quote.starts_with("> ") => (Some(quote.to_owned().into()), text),
+            _ => (None, body),
         };
         Self {
             index,
@@ -62,6 +62,7 @@ impl Edit {
             field.update(cx, |f, cx| {
                 f.id = view_id(tab, "composer.edit.quote");
                 f.placeholder = "Quote".into();
+                f.rows = 1;
                 f.restore(text, cx);
             });
             field

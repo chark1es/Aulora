@@ -134,14 +134,28 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo fmt --all --check
-      - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      - name: Lint everything, and fail at the end if there was any remark
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          # With `-D warnings`, a remark would keep whatever builds on that crate from being
+          # looked at, and each of them would take a round of its own.
+          set -o pipefail
+          cargo clippy --workspace --all-targets --locked --keep-going 2>&1 | tee "$RUNNER_TEMP/clippy.txt"
+          if grep -E '^warning: .+ generated [0-9]+ warning' "$RUNNER_TEMP/clippy.txt"; then
+            echo '::error::Clippy has remarks'
+            exit 1
+          fi
       - name: Check dependency inventory
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo xtask license-drift
       - name: Check license policy
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo deny check licenses
+      - name: Check that the apps show the licences of what is in them
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: licenses/notices.py --check
       - name: Test the workspace against Postgres
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         env:
@@ -243,21 +257,29 @@ jobs:
       - name: Check mobile targets and client dependencies
         if: runner.os == 'Linux'
         run: |
-          rustup target add aarch64-apple-ios-sim aarch64-linux-android
-          check_phone() {
+          rustup target add aarch64-apple-ios-sim
+          check_dependencies() {
             local tree
             tree=$(cargo tree --locked -p "$1" --target "$2" -e normal,build --prefix none)
             if grep -E '^(gpui|aulora-ui-gpui|aulora-server|aulora-import) ' <<<"$tree"; then
               echo "Unexpected desktop or backend dependency in $1"
               return 1
             fi
-            cargo clippy --locked -p "$1" --target "$2" -- -D warnings
           }
-          check_phone aulora-mobile-ios aarch64-apple-ios-sim
-          check_phone aulora-mobile-android aarch64-linux-android
+          check_dependencies aulora-mobile-ios aarch64-apple-ios-sim
+          # The app itself has C code of its libraries, which needs Apple's compiler. The Mac
+          # lints that below.
+          cargo clippy --locked -p aulora-ui-uikit --target aarch64-apple-ios-sim -- -D warnings
+          # rust-android.yml lints this one for both of its targets. It has the NDK,
+          # which the C parts of its cryptography need.
+          check_dependencies aulora-mobile-android aarch64-linux-android
       - name: Package the iPhone simulator preview
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
-        run: apps/mobile-ios/simulator.sh --package
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          cargo clippy --locked -p aulora-mobile-ios --lib --bins --examples --target aarch64-apple-ios-sim -- -D warnings
+          apps/mobile-ios/simulator.sh --package
+          AULORA_DEMO=1 apps/mobile-ios/simulator.sh --package
       - run: cargo build --workspace --all-targets --locked
       - name: Compile generated Android callbacks against the SDK
         if: runner.os == 'Linux'

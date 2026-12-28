@@ -14,6 +14,13 @@ and drawn in one frame, the task that applies them runs at high priority, and a
 frame's work no longer grows with the conversation. None of this has been timed.
 The measurements above still decide whether it is enough.
 
+## Desktop client (slices 6 and later)
+
+- **Jump offers only people one has a conversation with.** For anyone else it would have to ask the server
+  who there is, and to begin a conversation.
+- **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
+  (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
+
 ## Desktop shell (M1)
 
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3
@@ -23,15 +30,13 @@ The measurements above still decide whether it is enough.
   Settings only lists them. Matching physical keys (I-15) needs scancodes that
   GPUI 0.3 doesn't pass on. So on Linux, Shift with a digit reaches a server only
   on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
-- **Servers** can only be added to the end of a running shell's profile. Removing
-  or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
-- **Logging out on Linux** ends Aulora without a question, so unsent messages,
-  unfinished forms and message edits are lost. Asking needs the desktop portal or
-  the session manager's own protocol, which GPUI 0.3 doesn't speak. It comes with
-  accounts, before anyone uses a real one. On macOS Aulora cancels the logout and
-  asks. Windows waits for the answer and shows the reason.
+- **Logging out on Linux** asks through the desktop portal, which GNOME and KDE have.
+  A desktop without its `Inhibit` part ends Aulora without a question, and unsaved
+  work is lost there. Nobody has tried it on a real desktop yet, so check it at
+  Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
+  answer and shows the reason.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.

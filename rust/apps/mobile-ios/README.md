@@ -1,6 +1,73 @@
 # Aulora for iOS
 
-The first piece of the Rust iOS app: a conversation list and a chat, in native
+The app for 2.0, by the plan in [ios-client.md](../../../docs/rust-redesign/ios-client.md). It adds a workspace
+by its address, signs in, and shows workspaces, channels, conversations, threads and signed-in devices. It
+searches messages, sends and shows files, and names what others made that is in it.
+
+[`aulora-screens`](../../crates/screens/README.md) decides what is shown and what a tap means, for Android too.
+What is here draws that and carries it out, on the foundation of
+[`aulora-ui-uikit`](../../crates/ui-uikit/README.md):
+
+| File | Job |
+| --- | --- |
+| [`app.rs`](src/app.rs) | Runs the client on the main thread, and carries out what it wants. It outlives the window |
+| [`scene.rs`](src/scene.rs) | What iOS reports about the window, and which stacks and screens are in it |
+| [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
+| [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
+| [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
+| [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
+| [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
+| [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
+| [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
+| [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes, whether it costs something, and about Low Power Mode |
+| [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
+| [`keychain.rs`](src/keychain.rs) | The keychain: the sign-ins, and a key for each account's messages. All of it stays on this phone |
+| [`trust.rs`](src/trust.rs) | iOS judges every server's certificate, also with an authority that somebody installed |
+
+Each account has a stack of its own. The list of workspaces is another one, and so is adding a workspace,
+which lies on everything. UIKit goes back by itself, and the client hears how many screens are left. While a
+screen slides, nothing is put on its stack. The app looks again when the slide is over.
+
+A field belongs to whoever types. While a form is open, the app changes the words around the fields and the
+buttons, and never a field. Text goes to the client only with a tap, or when the app is put away, and the
+client keeps no password.
+
+Where someone is goes to a small file each time it changes, by addresses and IDs. The next start opens the same
+screens again.
+
+The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
+[`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.
+
+## Files in messages
+
+- **Choosing.** Photos and documents come from the system's own sheets, which run outside of the app. It needs no
+  permission, and sees only what someone picks. A photo that is only in iCloud shows how far it is.
+- **HEIC photos become JPEG**, because not every browser can show them. The others keep their pixels. Pick a photo
+  through Files to send the original.
+- **Where a photo or a film was taken** never leaves the phone by accident. `aulora-client-clean` takes the place and the
+  camera out of the copy, whatever kind of file it is and wherever it comes from. If it can't, the file waits above the
+  field, and someone decides.
+- **Copies** lie beside the accounts' stores in folders that backups leave out. `Helper` of `aulora-screens` says when
+  they go.
+- **Pictures can come from anyone.** ImageIO reads the head first, and nothing with more than 100 million pixels is
+  drawn. A picture is only ever drawn in the size that is needed, away from the main thread.
+- **Leaving the app.** What is on its way goes on for as long as iOS allows. Then the client writes everything down,
+  and goes on when someone comes back.
+- **Saving** opens the system's sheet, which offers Photos, Files and other apps.
+
+- **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
+- **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
+
+- **Films** from the photo library go as they are, without the place. Newer iPhones film in HEVC, which not every
+  browser can play.
+
+Not there yet: PDFs in the app, and a stand-in for a picture
+that is still loading.
+
+# The demo
+
+It stays until the app itself shows conversations, because its checks for typing are worth keeping. Open it
+with `AULORA_DEMO=1 ./simulator.sh`. It is a conversation list and a chat, in native
 UIKit through [objc2](https://docs.rs/objc2). It runs offline on the sample
 conversations in [`aulora-chat`](../../crates/chat/src/lib.rs). There is no account or network,
 and messages you send reach nobody. Drafts, pending replies, recent sent messages and
@@ -35,7 +102,7 @@ Colors follow the system's light or dark setting, including while the app is ope
 
 ## Run it in the simulator
 
-You need an Apple silicon Mac, Xcode with an iOS 16 or later simulator, and
+You need an Apple silicon Mac, Xcode with an iOS 18 or later simulator, and
 rustup.
 
 ```sh
@@ -48,11 +115,12 @@ The app is signed ad hoc, so it needs no Apple account, certificate or profile. 
 bundle ID is `dev.spwnd.aulora.rust-preview`, so it installs beside the released
 app and never replaces it. Device builds and store signing aren't set up.
 
-To type-check without a Mac, run this from `rust/`:
+To type-check what the screens stand on without a Mac, run this from `rust/`. The app itself needs one,
+because its libraries for TLS have C code:
 
 ```sh
 rustup target add aarch64-apple-ios-sim
-cargo clippy --locked -p aulora-mobile-ios --target aarch64-apple-ios-sim -- -D warnings
+cargo clippy --locked -p aulora-ui-uikit --target aarch64-apple-ios-sim -- -D warnings
 ```
 
 On other systems the binary only prints a pointer to this file, which keeps
@@ -62,14 +130,14 @@ On other systems the binary only prints a pointer to this file, which keeps
 
 | File | Job |
 | --- | --- |
-| `src/app.rs` | App and scene delegates, the window, and the one shared `Chat` |
-| `src/session.rs` | Restoring the saved session at launch, and saving it in the background |
-| `src/directory.rs` | The conversation list, its previews and search, and closing a chat once back finishes |
-| `src/chat.rs` | Messages, replies, moving between matches, the composer, sending and drafts |
-| `src/copy.rs` | A message's long-press menu and VoiceOver actions, and copying |
-| `src/edit.rs` | The sheet that edits a message you sent |
-| `src/header.rs` | Each screen's title and its "Offline" cue |
-| `src/theme.rs` | Light and dark Ember Loam colors, and Dynamic Type text |
+| `demo/app.rs` | App and scene delegates, the window, and the one shared `Chat` |
+| `demo/session.rs` | Restoring the saved session at launch, and saving it in the background |
+| `demo/directory.rs` | The conversation list, its previews and search, and closing a chat once back finishes |
+| `demo/chat.rs` | Messages, replies, moving between matches, the composer, sending and drafts |
+| `demo/copy.rs` | A message's long-press menu and VoiceOver actions, and copying |
+| `demo/edit.rs` | The sheet that edits a message you sent |
+| `demo/header.rs` | Each screen's title and its "Offline" cue |
+| [`ui-uikit/src/theme.rs`](../../crates/ui-uikit/src/theme.rs) | Light and dark Ember Loam colors, and Dynamic Type text |
 
 - **Drafts** are saved on every committed edit and again before going back.
   Text an input method is still composing stays in the editor until it's

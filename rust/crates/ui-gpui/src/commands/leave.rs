@@ -94,6 +94,14 @@ impl Shell {
             .collect()
     }
 
+    /// The part of [`Self::work`] that is on one server.
+    pub fn work_on(&self, id: &str, cx: &App) -> Vec<Work> {
+        let slot = self.server_index(id, cx);
+        let mut work = self.work(Which::All, cx);
+        work.retain(|work| Some(work.server) == slot);
+        work
+    }
+
     /// Someone has agreed to lose this work. The window that it is in closes, and
     /// the next one must not bring it back.
     pub fn let_go(&mut self, work: impl IntoIterator<Item = Work>) {
@@ -117,12 +125,23 @@ impl Shell {
 
     /// Changes with what [`Self::unsent`] is about.
     pub fn unsent_mark(&self) -> u64 {
+        self.mark_unsent(|_| true).unwrap_or_default()
+    }
+
+    /// The same for one server. `None` if nothing is unsent there.
+    pub fn unsent_on(&self, id: &str, cx: &App) -> Option<u64> {
+        let slot = self.server_index(id, cx)?;
+        self.mark_unsent(|server| server == slot)
+    }
+
+    fn mark_unsent(&self, on: impl Fn(usize) -> bool) -> Option<u64> {
         let drafts = self.views.drafts.iter();
-        let mut drafts: Vec<_> = drafts.filter(|it| !it.1.trim().is_empty()).collect();
+        let unsent = drafts.filter(|((server, _), text)| on(*server) && !text.trim().is_empty());
+        let mut drafts: Vec<_> = unsent.collect();
         drafts.sort_by_key(|((server, route), _)| (*server, route.0));
         let mut mark = DefaultHasher::new();
         drafts.hash(&mut mark);
-        mark.finish()
+        (!drafts.is_empty()).then(|| mark.finish())
     }
 
     /// Whether a message is written and not sent, on any server. Windows share

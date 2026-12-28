@@ -409,6 +409,7 @@ crates = [
   { name = "objc2-encode", version = "4.1.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33", license = "MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "objc2-foundation", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "0ee638a5da3799329310ad4cfa62fbf045d5f56e3ef5ba4149e7452dcf89d5a8", license = "MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "objc2-foundation", version = "0.3.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272", license = "MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "objc2-image-io", version = "0.3.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea", license = "Zlib OR Apache-2.0 OR MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "objc2-io-surface", version = "0.3.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d", license = "Zlib OR Apache-2.0 OR MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "objc2-metal", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "dd0cba1276f6023976a406a14ffa85e1fdd19df6b0f737b063b95f6c8c7aadd6", license = "MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "objc2-metal", version = "0.3.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794", license = "Zlib OR Apache-2.0 OR MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -537,6 +538,8 @@ crates = [
   { name = "rustls", version = "0.23.48", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8", license = "Apache-2.0 OR ISC OR MIT", notices = "LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "rustls-native-certs", version = "0.8.5", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4", license = "Apache-2.0 OR ISC OR MIT", notices = "LICENSE, LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "rustls-pki-types", version = "1.16.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "rustls-platform-verifier", version = "0.7.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "rustls-platform-verifier-android", version = "0.2.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "rustls-webpki", version = "0.103.17", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5", license = "ISC", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "rustversion", version = "1.0.23", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "rusty-fork", version = "0.3.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -710,6 +713,7 @@ crates = [
   { name = "wayland-sys", version = "0.31.11", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be", license = "MIT", notices = "LICENSE.txt", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "web-sys", version = "0.3.107", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "web-time", version = "1.1.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "webpki-root-certs", version = "1.0.12", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585", license = "CDLA-Permissive-2.0", notices = "LICENSE", obligations = "Retain the license text if shared. Only a browser build would have it", review = "policy-checked" },
   { name = "weezl", version = "0.1.12", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "wgpu", version = "31.0.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "317ad7329421c30fe5a69a906f730dc07af8a20df6341d9289fcff9af7a9b4cf", license = "MIT OR Apache-2.0", notices = "LICENSE.APACHE, LICENSE.MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "wgpu-core", version = "31.0.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "6db6d9be1e22e62742c9471baaa551f6a24accc60ae49deb1c57e43555072827", license = "MIT OR Apache-2.0", notices = "LICENSE.APACHE, LICENSE.MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -1184,7 +1188,37 @@ name = "AndroidX RecyclerView"
 source = "https://maven.google.com/web/index.html#androidx.recyclerview:recyclerview:1.4.0"
 version = "1.4.0"
 license = "Apache-2.0"
-notices = "AndroidX and Kotlin license texts. Artifacts and checksums are in apps/mobile-android/androidx.lock."
-obligations = "Android app only. Includes its dependencies core and core-ktx 1.13.0, customview 1.0.0, customview-poolingcontainer 1.0.0, collection 1.4.2, annotation 1.8.1, annotation-experimental 1.4.0, Kotlin stdlib 1.8.22 and JetBrains annotations 13.0, all Apache-2.0. Retain license and attribution."
+notices = "AndroidX and Kotlin license texts. Every artifact and its checksum is in apps/mobile-android/packaging/gradle/verification-metadata.xml."
+obligations = "Android app only. Includes its AndroidX dependencies, Kotlin stdlib and JetBrains annotations, all Apache-2.0. Retain license and attribution."
 review = "reviewed"
 included = true
+
+[[component]]
+name = "Firebase Cloud Messaging"
+source = "https://maven.google.com/web/index.html#com.google.firebase:firebase-messaging:26.0.3"
+version = "26.0.3"
+license = "Apache-2.0 AND BSD-3-Clause"
+notices = "The licence texts of Firebase, AndroidX, Kotlin, kotlinx, Okio and javax.inject, and third_party_licenses.txt from each Google archive."
+obligations = "Android app only. Includes the other Firebase libraries and Google's data transport, AndroidX DataStore with its copy of protobuf (BSD-3-Clause), kotlinx coroutines, two runtime parts of Kotlin's own plugins, Okio, javax.inject, and Google's listenablefuture and error-prone annotations. Show the licence texts in the app."
+review = "reviewed"
+included = true
+
+[[component]]
+name = "Google Play services"
+source = "https://developers.google.com/android/guides/setup"
+version = "base 18.9.0, basement 18.10.0, cloud-messaging 17.4.0, stats 17.0.2, tasks 18.4.1"
+license = "LicenseRef-Android-SDK"
+notices = "https://developer.android.com/studio/terms.html, and third_party_licenses.txt from each archive."
+obligations = "Android app only, for Firebase Cloud Messaging as D11 allows. Proprietary, in binary form. Firebase's iid-interop 17.1.0 and measurement-connector 19.0.0 have the same terms. Use them only for Android apps, don't change them, and show their third-party notices."
+review = "reviewed"
+included = true
+
+[[component]]
+name = "Gradle and the Android Gradle Plugin"
+source = "https://services.gradle.org/distributions/gradle-9.4.1-bin.zip and https://maven.google.com/web/index.html#com.android.tools.build:gradle:9.2.1"
+version = "9.4.1 and 9.2.1"
+license = "Apache-2.0"
+notices = "LICENSE and NOTICE in the Gradle distribution"
+obligations = "Build tools for the Android packages only. They bring about 230 libraries of their own, such as gRPC, netty and protobuf for the plugin's test tools. Nothing of them is in the app."
+review = "reviewed"
+included = false

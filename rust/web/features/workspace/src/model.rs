@@ -11,7 +11,7 @@ use aulora_api::{
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
-use aulora_web_identity::account;
+use aulora_web_identity::{account, moment};
 use aulora_web_shell::{Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
@@ -241,6 +241,26 @@ impl Workspace {
             .or(person.flatten())
             .or_else(own)
             .unwrap_or_else(|| if known { "Former member" } else { "…" }.to_owned())
+    }
+
+    /// Those of these people's names that more than one of them has. Tracks them.
+    pub fn shared_names(&self, people: &[Id]) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        let names = people.iter().map(|id| self.name(id));
+        names.filter(|name| !seen.insert(name.clone())).collect()
+    }
+
+    /// The name where one person is chosen. For a shared one, it says since when
+    /// they are here: nothing else that everyone may see tells them apart.
+    pub fn told_apart(&self, user: &Id, shared: &BTreeSet<String>) -> String {
+        let name = self.name(user);
+        let joined = self
+            .members
+            .with(|members| Some(members.get(user)?.as_ref()?.joined_at));
+        match joined.filter(|_| shared.contains(&name)) {
+            Some(at) => format!("{name} (here since {})", moment(at)),
+            None => name,
+        }
     }
 
     /// The name for something that is said once and can't be corrected. It
@@ -640,7 +660,7 @@ impl Workspace {
                     .collect()
             });
             self.shell
-                .retain(&streams.iter().map(String::as_str).collect());
+                .retain("chat:", &streams.iter().map(String::as_str).collect());
         }
     }
 

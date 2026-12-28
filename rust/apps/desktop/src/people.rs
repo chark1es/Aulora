@@ -1,0 +1,897 @@
+//! Everyone who is signed in, as one model that all windows share. `aulora-account` decides
+//! and does the work. This turns it into what the shell shows.
+mod transfers;
+
+pub use self::transfers::{NO_DIALOG, Picture, Saving};
+use crate::{spare, trust::SystemTrust};
+use aulora_account::{
+    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
+    read,
+};
+use aulora_api::{
+    Id,
+    identity::{Device, GetMe, Me},
+};
+use aulora_api_client::News;
+use aulora_client_chat::{Names, text::Unsendable};
+use aulora_conversation::{
+    Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
+};
+use aulora_storage::{
+    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
+};
+use aulora_ui_gpui::{
+    diagnostics::{Level, record},
+    profile::{self, Presence, Profile, Server},
+};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+/// What a server's minimum is compared with.
+const VERSION: &str = "2.0.0";
+
+const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
+const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
+    you quit Aulora.";
+const UNTOLD: &str = "You’re signed out on this computer, but the server couldn’t be told. End the \
+    session from another device.";
+
+/// The key store of this computer. Tests leave it alone, and see one that isn't there.
+struct KeyStore;
+
+impl KeyStore {
+    fn there() -> Result<SystemVault, KeyError> {
+        if cfg!(test) {
+            Err(KeyError::Unavailable("a test has none".into()))
+        } else {
+            Ok(SystemVault)
+        }
+    }
+}
+
+impl SecretVault for KeyStore {
+    fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
+        Self::there()?.read(name)
+    }
+    fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
+        Self::there()?.write(name, secret)
+    }
+    fn delete(&self, name: &str) -> Result<(), KeyError> {
+        Self::there()?.delete(name)
+    }
+}
+
+const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
+    opened. It stays there, and until it can be opened again nothing new is kept.";
+
+/// How long the app is left alone before it fills the index of the search. What someone
+/// looks at comes first after a start.
+const SETTLE: Duration = Duration::from_secs(10);
+/// Between two looks for what is new in it, and at whether the computer can spare it.
+const AGAIN: Duration = Duration::from_secs(60);
+
+pub struct People {
+    desk: Desk<VaultKeys<KeyStore>>,
+    /// Who the accounts are, once their servers said so.
+    names: BTreeMap<u64, Me>,
+    /// Questions for that, by ticket.
+    asked: BTreeMap<u64, u64>,
+    /// The window in which someone adds a server, while others are there.
+    adding: Option<WindowId>,
+    /// Windows that show Aulora although nobody is signed in, such as for Diagnostics.
+    lifted: Vec<WindowId>,
+    /// The window that someone has just signed in from, and that server's ID.
+    arrived: Option<(WindowId, SharedString)>,
+    /// To say once.
+    said: Vec<String>,
+    /// This computer has data and battery to spare. Not known at first.
+    spare: bool,
+    talking: BTreeMap<u64, Talking>,
+    /// What came of work on a store, in its order.
+    backs: async_channel::Sender<(u64, Vec<Back>)>,
+}
+
+/// The open conversations of one account.
+struct Talking {
+    talks: Talks,
+    /// Lives beside the store, and only the store's thread uses it.
+    drawer: Arc<Mutex<Drawer>>,
+    /// How many tabs show each.
+    views: BTreeMap<Id, usize>,
+    /// The same for threads, by channel and first message.
+    threads: BTreeMap<(Id, Id), usize>,
+    wake: Option<Task<()>>,
+    /// What someone looks for. Every tab with the results shows the same ones.
+    phrase: SharedString,
+    /// How many tabs show the results.
+    searches: usize,
+    /// Nothing while the index rests.
+    ahead: Option<Ahead>,
+    /// Those of messages that are open.
+    pictures: BTreeMap<Id, Picture>,
+    /// Those in full size, and how many tabs show each.
+    large: BTreeMap<Id, (usize, Picture)>,
+    /// Where each download goes.
+    loads: BTreeMap<u64, transfers::Sink>,
+    /// What someone saves, or has saved, by its file.
+    saving: BTreeMap<Id, Saving>,
+}
+
+/// How the index of the search is being filled.
+#[derive(PartialEq)]
+struct Ahead {
+    slow: bool,
+    /// Those that it was given, each with the time of its last message.
+    channels: Vec<(Id, Option<i64>)>,
+}
+
+/// Something for the tabs that show a conversation of this account.
+pub struct Heard {
+    pub number: u64,
+    pub say: Say,
+}
+impl EventEmitter<Heard> for People {}
+
+/// Names the account in links, layouts and the column. It says nothing about whose it is.
+pub fn id_of(account: &Account) -> Option<SharedString> {
+    let owner = Owner::new(account.kept.origin.as_str(), account.kept.user.as_str()).ok()?;
+    Some(owner.storage_name().into())
+}
+
+/// The first letters of the first two words, or else the first two letters.
+fn monogram(name: &str) -> SharedString {
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let mut words = words.filter(|word| !word.is_empty());
+    let letters: String = match (words.next(), words.next()) {
+        (Some(first), Some(second)) => first
+            .chars()
+            .take(1)
+            .chain(second.chars().take(1))
+            .collect(),
+        (Some(only), None) => only.chars().take(2).collect(),
+        _ => String::new(),
+    };
+    letters.to_uppercase().into()
+}
+
+fn device() -> Device {
+    let (platform, model) = if cfg!(target_os = "macos") {
+        ("macos", "Mac")
+    } else if cfg!(target_os = "windows") {
+        ("windows", "Windows computer")
+    } else {
+        ("linux", "Linux computer")
+    };
+    // Only this person sees it, in the list of their own devices.
+    let name = if cfg!(target_os = "windows") {
+        std::env::var("COMPUTERNAME").ok()
+    } else {
+        std::fs::read_to_string("/etc/hostname").ok()
+    };
+    let name = name.map(|name| name.trim().chars().take(64).collect::<String>());
+    Device {
+        name: name.filter(|name| !name.is_empty()).unwrap_or(model.into()),
+        platform: platform.into(),
+    }
+}
+
+impl People {
+    /// Nothing is kept without a `folder`.
+    pub fn start(folder: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
+        let (sender, happened) = async_channel::unbounded();
+        let device = device();
+        // Fails only once the app is ending.
+        let tell = move |it| drop(sender.try_send(it));
+        let setup = Setup {
+            agent: format!("Aulora/{VERSION} ({})", device.platform),
+            device,
+            version: VERSION,
+            trust: SystemTrust::new,
+            folder: folder.map(|folder| folder.join("accounts")),
+            keys: || VaultKeys(KeyStore),
+            vault: KeyStore,
+        };
+        Ok(Self::with_desk(Desk::new(setup, tell)?, happened, cx))
+    }
+
+    /// A test plays the network, the key store and the server.
+    #[cfg(test)]
+    pub fn played(cx: &mut App) -> Entity<Self> {
+        let (sender, happened) = async_channel::unbounded();
+        let desk = Desk::played(move |it| drop(sender.try_send(it)));
+        Self::with_desk(desk, happened, cx)
+    }
+
+    /// What would have gone to the network and the key store.
+    #[cfg(test)]
+    pub fn orders(&self) -> Vec<Do> {
+        self.desk.orders()
+    }
+
+    #[cfg(test)]
+    pub fn hear_of(&mut self, event: aulora_account::Event, cx: &mut Context<Self>) {
+        let step = self.desk.hear_of(event);
+        self.follow(step, cx);
+        cx.notify();
+    }
+
+    fn with_desk(
+        desk: Desk<VaultKeys<KeyStore>>,
+        happened: async_channel::Receiver<Happened>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let (backs, came) = async_channel::unbounded();
+        let people = cx.new(|_| Self {
+            desk,
+            names: BTreeMap::new(),
+            asked: BTreeMap::new(),
+            adding: None,
+            lifted: vec![],
+            arrived: None,
+            said: vec![],
+            spare: false,
+            talking: BTreeMap::new(),
+            backs,
+        });
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok((number, backs)) = came.recv().await {
+                let taken = this.update(cx, |this, cx| {
+                    this.talk(number, cx, |talks, accounts, now| {
+                        talks.back(accounts, backs, now)
+                    });
+                    cx.notify();
+                });
+                if taken.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            let mut pause = SETTLE;
+            loop {
+                cx.background_executor().timer(pause).await;
+                pause = AGAIN;
+                let asks = cx.background_executor().spawn(async { spare::is_spare() });
+                let spare = asks.await;
+                let looked = this.update(cx, |this, cx| {
+                    this.spare = spare;
+                    let numbers: Vec<_> = this.talking.keys().copied().collect();
+                    for number in numbers {
+                        this.look_ahead(number, cx);
+                    }
+                });
+                if looked.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok(happened) = happened.recv().await {
+                let handled = this.update(cx, |this, cx| this.handle(happened, cx));
+                if handled.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        people
+    }
+
+    pub fn accounts(&self) -> &Accounts {
+        self.desk.accounts()
+    }
+
+    /// The account that a server of the shell stands for.
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        let mut all = self.accounts().all().iter();
+        all.find(|account| id_of(account).is_some_and(|own| own == id))
+    }
+
+    pub fn me(&self, number: u64) -> Option<&Me> {
+        self.names.get(&number)
+    }
+
+    /// What the shell's frame shows.
+    pub fn profile(&self) -> Profile {
+        let server = |account: &Account| {
+            let me = self.names.get(&account.number);
+            let presence = if account.is_online() {
+                Presence::Online
+            } else {
+                Presence::Offline
+            };
+            Some(Server {
+                id: id_of(account)?,
+                name: account.name().to_owned().into(),
+                monogram: monogram(account.name()),
+                for_you: account.waiting().for_you,
+                unread: account.waiting().activity,
+                live: true,
+                account: Some(profile::Account {
+                    name: me
+                        .map_or(account.host(), |me| me.name.as_str())
+                        .to_owned()
+                        .into(),
+                    presence,
+                }),
+            })
+        };
+        let mut profile = Profile::nobody();
+        profile.servers = self.accounts().all().iter().filter_map(server).collect();
+        profile
+    }
+
+    fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
+        let step = self.desk.handle(happened);
+        self.follow(step, cx);
+        cx.notify();
+    }
+
+    /// Lets the accounts decide something, and follows what comes of it.
+    pub fn run(
+        &mut self,
+        decide: impl FnOnce(&mut Accounts, Now) -> Vec<Do>,
+        cx: &mut Context<Self>,
+    ) {
+        let step = self.desk.act(decide);
+        self.follow(step, cx);
+        cx.notify();
+    }
+
+    pub fn act(&mut self, act: Act<'_>, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.act(act, now), cx);
+    }
+
+    /// Lets the conversations of an account do something, and does what comes of it.
+    fn talk(
+        &mut self,
+        number: u64,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Talks, &mut Accounts, Now) -> aulora_conversation::Step,
+    ) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let (did, dos) = self.desk.ask(|accounts, now| {
+            let mut step = call(&mut talking.talks, accounts, now);
+            let dos = std::mem::take(&mut step.dos);
+            (step, dos)
+        });
+        // This app copies nothing, so it has nothing to delete for `frees`.
+        let aulora_conversation::Step {
+            jobs,
+            says,
+            wake,
+            reads,
+            parts,
+            ..
+        } = did;
+        // A view tells what it shows after each frame. Most often that changes nothing, and
+        // then nothing may draw again.
+        if !jobs.is_empty() || !says.is_empty() {
+            cx.notify();
+        }
+        if !jobs.is_empty() {
+            let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
+            self.desk.store(
+                number,
+                move |store| {
+                    // If one job broke off, the others are still good.
+                    let mut drawer = drawer.lock().unwrap_or_else(PoisonError::into_inner);
+                    let jobs = jobs.into_iter();
+                    jobs.flat_map(|job| drawer.run(store, job))
+                        .collect::<Vec<_>>()
+                },
+                move |came| {
+                    if !came.is_empty() {
+                        let _ = backs.try_send((number, came));
+                    }
+                },
+            );
+        }
+        talking.wake = wake.map(|after| {
+            cx.spawn(async move |this, cx| {
+                let pause = Duration::from_millis(after);
+                cx.background_executor().timer(pause).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.talk(number, cx, Talks::tick);
+                    cx.notify();
+                });
+            })
+        });
+        for say in says {
+            cx.emit(Heard { number, say });
+        }
+        self.read_files(number, reads, cx);
+        self.take_parts(number, parts, cx);
+        self.follow(dos, cx);
+    }
+
+    /// Everyone who is signed in can talk.
+    fn begin_talking(&mut self, cx: &mut Context<Self>) {
+        let all = self.accounts().all().iter();
+        let all: Vec<_> = all.map(|it| (it.number, it.kept.user.clone())).collect();
+        self.talking
+            .retain(|number, _| all.iter().any(|(here, _)| here == number));
+        for (number, me) in all {
+            if self.talking.contains_key(&number) {
+                continue;
+            }
+            let (talks, first) = Talks::new(number, me);
+            let talking = Talking {
+                talks,
+                drawer: Arc::default(),
+                views: BTreeMap::new(),
+                threads: BTreeMap::new(),
+                wake: None,
+                phrase: SharedString::default(),
+                searches: 0,
+                ahead: None,
+                pictures: BTreeMap::new(),
+                large: BTreeMap::new(),
+                loads: BTreeMap::new(),
+                saving: BTreeMap::new(),
+            };
+            self.talking.insert(number, talking);
+            self.talk(number, cx, |_, _, _| first);
+        }
+    }
+
+    pub fn conversation(&self, number: u64, channel: &Id) -> Option<&Conversation> {
+        self.talking.get(&number)?.talks.get(channel)
+    }
+
+    /// Stands for the messages of an account that the server doesn't have. Nothing if it has
+    /// all of them.
+    pub fn unsent_mark(&self, number: u64) -> Option<u64> {
+        let unsent = self.talking.get(&number)?.talks.unsent();
+        let mut mark = DefaultHasher::new();
+        for one in unsent {
+            one.id.hash(&mut mark);
+        }
+        (!unsent.is_empty()).then(|| mark.finish())
+    }
+
+    /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
+    pub fn open(&mut self, number: u64, channel: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let views = talking.views.entry(channel.clone()).or_default();
+        *views += 1;
+        if *views == 1 {
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.open(accounts, channel, now)
+            });
+        }
+    }
+
+    pub fn close(&mut self, number: u64, channel: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let Some(views) = talking.views.get_mut(channel) else {
+            return;
+        };
+        *views -= 1;
+        if *views == 0 {
+            talking.views.remove(channel);
+            let files = talking.shown_files(channel);
+            self.forget_pictures(number, &files, cx);
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.close(accounts, channel, now)
+            });
+        }
+    }
+
+    /// A tab shows this thread of an open conversation.
+    pub fn open_thread(&mut self, number: u64, channel: &Id, root: &Id, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            let key = (channel.clone(), root.clone());
+            *talking.threads.entry(key).or_default() += 1;
+            // It also loads one again that another tab has open, which costs one question.
+            self.with(number, channel, cx, |talk, now| {
+                talk.open_thread(root.clone(), now)
+            });
+        }
+    }
+
+    pub fn close_thread(&mut self, number: u64, channel: &Id, root: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let key = (channel.clone(), root.clone());
+        let Some(tabs) = talking.threads.get_mut(&key) else {
+            return;
+        };
+        *tabs -= 1;
+        if *tabs == 0 {
+            talking.threads.remove(&key);
+            self.with(number, channel, cx, |talk, now| {
+                talk.close_thread(root);
+                // An empty answer would also stop what is timed.
+                talk.tick(now)
+            });
+        }
+    }
+
+    /// Lets a tab use its conversation.
+    pub fn with(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Conversation, Clock) -> Out,
+    ) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.with(accounts, channel, now, call)
+        });
+    }
+
+    /// Sends what is written in a slot. `names` are whom and what it can name.
+    pub fn send(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: &Slot,
+        names: &Names,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Unsendable> {
+        let id = self.accounts().new_id().ok_or(Unsendable::Empty)?;
+        let mut sent = Ok(());
+        self.with(number, channel, cx, |conversation, now| match conversation
+            .send(slot, id, None, names, now)
+        {
+            Ok(out) => out,
+            Err(why) => {
+                sent = Err(why);
+                conversation.tick(now)
+            }
+        });
+        sent
+    }
+
+    /// Tries a message again that the server refused.
+    pub fn retry(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
+        if let Some(id) = self.accounts().new_id() {
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.retry(accounts, failed, id, now)
+            });
+        }
+    }
+
+    /// Gives up a message that the server refused.
+    pub fn discard(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.discard(accounts, failed, now)
+        });
+    }
+
+    /// Fills the index of the search. While someone searches that is quick, whatever it costs.
+    /// Otherwise it is slow, and only if this computer has data and battery to spare.
+    fn look_ahead(&mut self, number: u64, cx: &mut Context<Self>) {
+        let account = self.accounts().account(number);
+        let online = account.filter(|account| account.is_online());
+        let channels = online.map(Account::readable).unwrap_or_default();
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let slow = talking.searches == 0 || talking.phrase.is_empty();
+        if channels.is_empty() || slow && !self.spare {
+            if talking.ahead.take().is_some() {
+                self.talk(number, cx, |talks, accounts, now| talks.rest(accounts, now));
+            }
+            return;
+        }
+        let next = Some(Ahead {
+            slow,
+            channels: channels.clone(),
+        });
+        if talking.ahead != next {
+            talking.ahead = next;
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.read_ahead(accounts, channels, slow, now)
+            });
+        }
+    }
+
+    /// A tab shows what came of the search. Call [`Self::close_search`] when it is gone.
+    pub fn open_search(&mut self, number: u64, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.searches += 1;
+            self.look_ahead(number, cx);
+        }
+    }
+
+    /// What was found stays, for whoever comes back from a result.
+    pub fn close_search(&mut self, number: u64, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.searches = talking.searches.saturating_sub(1);
+            self.look_ahead(number, cx);
+        }
+    }
+
+    /// Looks for messages with all of these words, in everything that this person may read.
+    pub fn look_for(&mut self, number: u64, words: &str, cx: &mut Context<Self>) {
+        let account = self.accounts().account(number);
+        let channels = account.map(Account::readable).unwrap_or_default();
+        let channels = channels.into_iter().map(|(id, _)| id).collect();
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        talking.phrase = words.trim().to_owned().into();
+        self.talk(number, cx, |talks, _, now| {
+            talks.look_for(words, channels, now)
+        });
+        self.look_ahead(number, cx);
+    }
+
+    pub fn more_results(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, _, now| talks.more_results(now));
+    }
+
+    /// What someone looks for in this account, and what came of it.
+    pub fn found(&self, number: u64) -> Option<(&SharedString, &Search)> {
+        let talking = self.talking.get(&number)?;
+        Some((&talking.phrase, talking.talks.search()))
+    }
+
+    /// How many conversations the search knows in full, and how many there are.
+    pub fn searched(&self, number: u64) -> (usize, usize) {
+        let talking = self.talking.get(&number);
+        talking.map_or((0, 0), |talking| talking.talks.searched())
+    }
+
+    /// Finds out what these people are called.
+    pub fn meet(&mut self, number: u64, people: Vec<Id>, cx: &mut Context<Self>) {
+        self.run(|accounts, _| accounts.ask_names(number, people), cx);
+    }
+
+    fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
+        for told in step.told {
+            if let Told::News { number, .. }
+            | Told::Answer { number, .. }
+            | Told::Fetched { number, .. } = &told
+            {
+                self.talk(*number, cx, |talks, accounts, now| {
+                    talks.told(accounts, &told, now)
+                });
+            }
+            self.take(told, cx);
+        }
+        for trouble in step.trouble {
+            match trouble {
+                // It names no account and no file.
+                Trouble::Unopened { error, .. } => {
+                    record(Level::Error, "storage", format!("open: {error}"));
+                    self.say(UNOPENED, cx);
+                }
+                Trouble::Uncleared => self.say(CLEAR_FAILED, cx),
+            }
+        }
+        if let Some(page) = step.browse {
+            cx.open_url(&page);
+        }
+    }
+
+    fn take(&mut self, told: Told, cx: &mut Context<Self>) {
+        match told {
+            Told::Ready { lost } => {
+                self.begin_talking(cx);
+                if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
+                    self.begin(cx);
+                }
+                if lost {
+                    self.say(LOST, cx);
+                }
+            }
+            Told::SignedIn { number, removed } => {
+                self.begin_talking(cx);
+                let account = self.accounts().account(number);
+                let id = account.and_then(id_of);
+                self.arrived = self.adding.take().zip(id);
+                self.lifted.clear();
+                if let Some(removed) = removed.as_ref().and_then(explain) {
+                    self.say(&removed, cx);
+                }
+            }
+            Told::Left {
+                number,
+                name,
+                by_server,
+            } => {
+                self.names.remove(&number);
+                self.talking.remove(&number);
+                if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
+                    self.begin(cx);
+                }
+                if by_server {
+                    let told = format!("You were signed out of {name}. Sign in again to go on.");
+                    self.say(&told, cx);
+                }
+            }
+            // The server takes the account, so it can also say who that is.
+            Told::News {
+                number,
+                news: News::Welcome { .. },
+            } => {
+                let asks = |accounts: &mut Accounts, _| match accounts.ask(number, &GetMe {}) {
+                    Some((ticket, out)) => (Some(ticket), out),
+                    None => (None, vec![]),
+                };
+                // The index stops with the connection.
+                if let Some(talking) = self.talking.get_mut(&number) {
+                    talking.ahead = None;
+                }
+                let (ticket, step) = self.desk.ask(asks);
+                self.asked.extend(ticket.map(|ticket| (ticket, number)));
+                self.follow(step, cx);
+            }
+            Told::Answer { ticket, answer, .. } => {
+                // It is asked again with the next connection.
+                if let Some(number) = self.asked.remove(&ticket)
+                    && let Ok(answer) = answer
+                    && let Some(me) = read::<GetMe>(&answer)
+                    && self.accounts().account(number).is_some()
+                {
+                    self.names.insert(number, me);
+                }
+            }
+            Told::Unsaved => self.say(UNSAVED, cx),
+            Told::Untold => self.say(UNTOLD, cx),
+            Told::News { .. } | Told::Fetched { .. } => {}
+        }
+    }
+
+    /// On the page for signing in if that is open, and otherwise in a notice.
+    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+        let alone = self.accounts().all().is_empty();
+        if !alone || !self.say_there(text) {
+            self.said.push(text.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn say_there(&mut self, text: &str) -> bool {
+        let mut there = false;
+        // It sends nothing.
+        self.desk.act(|accounts, _| {
+            there = accounts.say(text);
+            vec![]
+        });
+        there
+    }
+
+    /// What to say in a notice, once.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// The window that has to show this server now, because someone signed in there.
+    pub fn take_arrived(&mut self) -> Option<(WindowId, SharedString)> {
+        self.arrived.take()
+    }
+
+    fn begin(&mut self, cx: &mut Context<Self>) {
+        self.run(|accounts, _| accounts.begin(), cx);
+    }
+
+    /// Someone wants to add a server, in this window.
+    pub fn add(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.lifted.retain(|lifted| *lifted != window);
+        if !self.accounts().all().is_empty() {
+            // One at a time, so the latest window takes it over.
+            self.adding = Some(window);
+            self.begin(cx);
+        } else if self.accounts().enter().is_none() && self.accounts().is_ready() {
+            self.begin(cx);
+        }
+        cx.notify();
+    }
+
+    /// One step back. From the first one, back to the servers that are there.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        let mut went = false;
+        self.run(
+            |accounts, _| {
+                let out = accounts.back();
+                went = out.is_some();
+                out.unwrap_or_default()
+            },
+            cx,
+        );
+        if !went && !self.accounts().all().is_empty() {
+            self.adding = None;
+            self.run(|accounts, _| accounts.cancel(), cx);
+        }
+    }
+
+    /// Whether there is anything behind the first step.
+    pub fn has_others(&self) -> bool {
+        !self.accounts().all().is_empty()
+    }
+
+    /// Shows this window without anyone signed in.
+    pub fn lift(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.lifted.push(window);
+        cx.notify();
+    }
+
+    /// Whether this window shows the page for signing in.
+    pub fn covers(&self, window: WindowId) -> bool {
+        self.adding == Some(window) || !self.has_others() && !self.lifted.contains(&window)
+    }
+
+    /// The system opened this address, so it can be anything.
+    pub fn returned(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.returned(address, now), cx);
+    }
+
+    /// Whether any window is there.
+    pub fn shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.shown(shown, now), cx);
+    }
+
+    /// Someone came back to the app, perhaps with another network.
+    pub fn nudge(&mut self, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.network(true, now), cx);
+    }
+
+    pub fn ask_sessions(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.run(|accounts, _| accounts.ask_sessions(number), cx);
+    }
+
+    /// Joins the workspace, with an invite or without one.
+    pub fn join(&mut self, number: u64, invite: Option<&str>, cx: &mut Context<Self>) {
+        self.run(|accounts, now| accounts.join(number, invite, now), cx);
+    }
+
+    pub fn end_session(&mut self, number: u64, session: Id, cx: &mut Context<Self>) {
+        let end = |accounts: &mut Accounts, now| accounts.end_session(number, session, now);
+        self.run(end, cx);
+    }
+
+    /// Ask first if anything there isn't saved or sent.
+    pub fn sign_out(&mut self, number: u64, cx: &mut Context<Self>) {
+        let step = self.desk.sign_out(number);
+        self.follow(step, cx);
+        cx.notify();
+    }
+}
+
+/// How an account is, in words. Nothing while all is well, and none of the lists matter
+/// for that yet.
+pub fn trouble(account: &Account) -> Option<SharedString> {
+    let status = account.status()?;
+    (status != Status::Loading).then(|| status.message().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_without_a_logo_has_two_letters() {
+        for (name, letters) in [
+            ("Ridgeline Studio", "RS"),
+            ("harbor", "HA"),
+            ("chat.example.org", "CE"),
+            ("Österlen — trädgård", "ÖT"),
+            ("", ""),
+        ] {
+            assert_eq!(monogram(name), letters, "{name}");
+        }
+    }
+}

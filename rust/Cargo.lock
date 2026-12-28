@@ -550,6 +550,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-account"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-storage",
+ "bytes",
+ "futures-util",
+ "http-body",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-api"
 version = "0.1.0"
 dependencies = [
@@ -645,6 +666,15 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
@@ -656,12 +686,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-clean"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "aulora-conversation"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -696,16 +745,31 @@ name = "aulora-desktop"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
  "aulora-preferences",
+ "aulora-storage",
+ "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
  "gpui",
  "gpui_platform",
+ "image",
+ "jiff 0.2.46",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde_json",
  "tray-icon",
  "windows 0.62.2",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -810,27 +874,63 @@ dependencies = [
 name = "aulora-mobile-android"
 version = "0.1.0"
 dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
  "aulora-bridge-generator",
  "aulora-chat",
+ "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
+ "aulora-ui-android",
+ "getrandom 0.3.4",
  "jni",
+ "rustls",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
 name = "aulora-mobile-ios"
 version = "0.1.0"
 dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
  "aulora-chat",
+ "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
+ "aulora-ui-uikit",
  "block2 0.6.2",
+ "dispatch2",
+ "getrandom 0.3.4",
+ "libc",
  "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-image-io",
+ "objc2-security",
  "objc2-ui-kit",
+ "objc2-uniform-type-identifiers",
+ "rustls",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
 name = "aulora-notes"
 version = "0.1.0"
+
+[[package]]
+name = "aulora-notices"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "aulora-operator"
@@ -899,6 +999,23 @@ name = "aulora-schedule"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-screens"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-clean",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-notices",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-server"
 version = "0.1.0"
 dependencies = [
@@ -953,6 +1070,15 @@ name = "aulora-tokens"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-ui-android"
+version = "0.1.0"
+dependencies = [
+ "aulora-bridge-generator",
+ "aulora-tokens",
+ "jni",
+]
+
+[[package]]
 name = "aulora-ui-gpui"
 version = "0.1.0"
 dependencies = [
@@ -979,6 +1105,21 @@ dependencies = [
  "wayland-protocols",
  "windows 0.62.2",
  "x11rb",
+]
+
+[[package]]
+name = "aulora-ui-uikit"
+version = "0.1.0"
+dependencies = [
+ "aulora-tokens",
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1979,6 +2120,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -4797,6 +4939,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4866,6 +5018,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
+ "bitflags",
  "objc2-core-foundation",
 ]
 
@@ -4879,8 +5032,10 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-uniform-type-identifiers",
 ]
 
 [[package]]
@@ -6139,6 +6294,33 @@ dependencies = [
  "web-time",
  "zeroize",
 ]
+
+[[package]]
+name = "rustls-platform-verifier"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "jni",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier-android",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "webpki-root-certs",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustls-platform-verifier-android"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -7980,6 +8162,15 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-root-certs"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]
