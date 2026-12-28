@@ -39,10 +39,13 @@ test("a page that starts without its server says so, and goes on by itself", asy
   await context.unroute(/\/\.well-known\//, unanswered);
   // It looks every half minute, without a click.
   await expect(rows(page)).not.toHaveCount(0, { timeout: 45_000 });
-  await context.route(/\/\.well-known\//, unanswered);
+  // Now a proxy answers in place of its server, as during an update. By now there is a service
+  // worker too, and in WebKit what goes through one can't be stopped as above.
+  await server("outage", { on: true });
   await page.reload();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Can't reach the server");
-  await context.unroute(/\/\.well-known\//, unanswered);
+  await expect(page.locator("[data-view]")).toHaveCount(0);
+  await server("outage", { on: false });
   // At once when the browser says that the network is back.
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(rows(page)).not.toHaveCount(0, { timeout: 10_000 });
