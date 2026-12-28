@@ -59,6 +59,24 @@ pub trait Stream: Send + Sync + 'static {
     /// shouldn't learn that the stream exists.
     fn authorize(view: &mut View, key: &str) -> impl Future<Output = Result<()>> + Send;
 
+    /// Which of these keys this account may still follow, in their order. A socket asks for
+    /// all its streams at once when access has changed, and every 30 seconds. A stream that a
+    /// device follows for many keys should answer without asking for each. It must agree with
+    /// `authorize`, which still has the last word before anything is sent.
+    fn allowed(view: &mut View, keys: &[String]) -> impl Future<Output = Result<Vec<bool>>> + Send {
+        async move {
+            let mut allowed = Vec::with_capacity(keys.len());
+            for key in keys {
+                allowed.push(match Self::authorize(view, key).await {
+                    Ok(()) => true,
+                    Err(Error::Failure(_)) => false,
+                    Err(e) => return Err(e),
+                });
+            }
+            Ok(allowed)
+        }
+    }
+
     /// Everything a client needs before it follows events. Keep it bounded.
     fn snapshot(view: &mut View, key: &str) -> impl Future<Output = Result<Value>> + Send;
 
@@ -204,6 +222,7 @@ pub trait Cleanup: Send + Sync + 'static {
 type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
 type QueryFn = for<'a> fn(&'a mut View, Value) -> Boxed<'a, Value>;
 type OnStream<T> = for<'a> fn(&'a mut View, &'a str) -> Boxed<'a, T>;
+type AllowedFn = for<'a> fn(&'a mut View, &'a [String]) -> Boxed<'a, Vec<bool>>;
 type HydrateFn = for<'a> fn(&'a mut View, &'a str, &'a [Event]) -> Boxed<'a, Vec<Option<Value>>>;
 type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, Value>;
 type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
@@ -223,6 +242,15 @@ fn query<Q: Answer>(view: &mut View, value: Value) -> Boxed<'_, Value> {
 }
 fn authorize<'a, S: Stream>(view: &'a mut View, key: &'a str) -> Boxed<'a, ()> {
     Box::pin(S::authorize(view, key))
+}
+fn allowed<'a, S: Stream>(view: &'a mut View, keys: &'a [String]) -> Boxed<'a, Vec<bool>> {
+    Box::pin(async move {
+        let allowed = S::allowed(view, keys).await?;
+        if allowed.len() != keys.len() {
+            return Err(anyhow::anyhow!("{} answered for the wrong keys", S::PREFIX).into());
+        }
+        Ok(allowed)
+    })
 }
 fn snapshot<'a, S: Stream>(view: &'a mut View, key: &'a str) -> Boxed<'a, Value> {
     Box::pin(S::snapshot(view, key))
@@ -281,6 +309,7 @@ pub(crate) struct QueryEntry {
 #[derive(Clone, Copy)]
 pub(crate) struct StreamEntry {
     pub authorize: OnStream<()>,
+    pub allowed: AllowedFn,
     pub snapshot: OnStream<Value>,
     pub hydrate: HydrateFn,
     pub signal: SignalFn,
@@ -460,6 +489,7 @@ impl Module {
     pub fn stream<S: Stream>(mut self) -> Self {
         let entry = StreamEntry {
             authorize: authorize::<S>,
+            allowed: allowed::<S>,
             snapshot: snapshot::<S>,
             hydrate: hydrate::<S>,
             signal: signal::<S>,

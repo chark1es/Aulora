@@ -1009,3 +1009,51 @@ async fn a_slow_answer_doesnt_arrive_after_a_revocation_has_answered() {
     zoe.unwrap();
     server.close().await;
 }
+
+/// All subscriptions are checked at once. What has no news stays silent, what was missed
+/// still arrives, and what is refused is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_of_everything_finds_what_was_missed_and_what_is_over() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    for list in ["a", "b", "c", "d"] {
+        allow(&server, list, "theo").await;
+    }
+    let (mira, _) = server.sign_in("mira").await;
+    let (_, token) = server.sign_in("theo").await;
+    let mut theo = server.connect(&token).await;
+    for list in ["a", "b", "c"] {
+        theo.subscribe(&format!("list:{list}"), None).await;
+        theo.next().await;
+        assert!(matches!(theo.next().await, Some(Server::Ready { .. })));
+    }
+    // Without a wake, as if Postgres had lost it.
+    events(&server, "b", 1).await;
+    sqlx::query("DELETE FROM readers WHERE list = 'c' AND user_id = 'theo'")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    assert!(theo.quiet(Duration::from_millis(500)).await);
+    // His access changes somewhere else, which this socket doesn't follow.
+    let remove = Remove {
+        list: "d".into(),
+        user: Id::new("theo").unwrap(),
+    };
+    let started = Instant::now();
+    let remove = call("remove", server.now(), &remove);
+    let news = async { (theo.next().await, started.elapsed()) };
+    let (answered, (first, waited)) = tokio::join!(execute(&server.state, &mira, &remove), news);
+    answered.unwrap();
+    let Some(Server::Event { stream, seq, .. }) = first else {
+        panic!("{first:?}");
+    };
+    assert_eq!((stream.as_str(), seq), ("list:b", 1));
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    let Some(Server::Closed { stream, .. }) = theo.next().await else {
+        panic!("it goes on");
+    };
+    assert_eq!(stream, "list:c");
+    assert!(theo.quiet(Duration::from_millis(500)).await);
+    server.close().await;
+}

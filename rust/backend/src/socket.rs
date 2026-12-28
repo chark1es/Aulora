@@ -27,7 +27,7 @@ use axum::{
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
     task::Poll,
 };
@@ -222,22 +222,85 @@ impl Peer {
     }
 
     async fn refresh(&mut self, dirty: Dirty) -> anyhow::Result<()> {
-        let streams: Vec<String> = if dirty.all {
-            // Also without subscriptions, a revoked session must end.
-            if let Err(e) = View::open(&self.state, &self.caller).await {
-                self.unless_signed_out(e).await?;
-            }
-            self.subscriptions.keys().cloned().collect()
+        if dirty.all {
+            self.check_all().await?;
         } else {
-            dirty.streams.into_iter().collect()
-        };
-        for stream in streams {
-            self.pull(&stream).await?;
+            for stream in dirty.streams {
+                self.pull(&stream).await?;
+            }
         }
         for wake in dirty.signals {
             self.pass_on(&wake).await?;
         }
         Ok(())
+    }
+
+    /// Checks the session and every subscription in one transaction. A device follows up to
+    /// some hundred streams, and mostly nothing has changed in any of them. Only one that is
+    /// refused, or that has news, is asked by itself, and that closes it or sends the news.
+    async fn check_all(&mut self) -> anyhow::Result<()> {
+        let streams: Vec<String> = self.subscriptions.keys().cloned().collect();
+        let proven = Instant::now();
+        let found = match Self::examine(&self.state, &self.caller, &streams).await {
+            Ok(found) => found,
+            Err(e) => {
+                // Also without subscriptions, a revoked session must end.
+                self.unless_signed_out(e).await?;
+                // Something else is wrong, perhaps with only one of them.
+                for stream in &streams {
+                    self.pull(stream).await?;
+                }
+                return Ok(());
+            }
+        };
+        for (stream, (is_allowed, head)) in streams.iter().zip(found) {
+            let Some(subscription) = self.subscriptions.get_mut(stream) else {
+                continue;
+            };
+            if is_allowed && subscription.cursor == Some(head) {
+                subscription.proven = proven;
+            } else if !is_allowed || !self.behind.contains(stream) {
+                self.pull(stream).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// For each of these streams, whether it may still be followed, and its last event.
+    async fn examine(
+        state: &State,
+        caller: &Caller,
+        streams: &[String],
+    ) -> Result<Vec<(bool, i64)>> {
+        let mut view = View::open(state, caller).await?;
+        if streams.is_empty() {
+            return Ok(Vec::new());
+        }
+        let heads: Vec<(String, i64)> =
+            sqlx::query_as("SELECT stream, head FROM stream_heads WHERE stream = ANY($1)")
+                .bind(streams)
+                .fetch_all(view.db())
+                .await?;
+        let heads: HashMap<String, i64> = heads.into_iter().collect();
+        let mut kinds: BTreeMap<&str, (Vec<usize>, Vec<String>)> = BTreeMap::new();
+        for (at, stream) in streams.iter().enumerate() {
+            let (prefix, key) = stream.split_once(':').unwrap_or((stream, ""));
+            let (places, keys) = kinds.entry(prefix).or_default();
+            places.push(at);
+            keys.push(key.to_owned());
+        }
+        let mut found: Vec<(bool, i64)> = streams
+            .iter()
+            .map(|stream| (false, heads.get(stream).copied().unwrap_or(0)))
+            .collect();
+        for (prefix, (places, keys)) in kinds {
+            let (entry, _) = state.registry().stream(prefix)?;
+            let allowed = (entry.allowed)(&mut view, &keys).await?;
+            for (at, is_allowed) in places.into_iter().zip(allowed) {
+                found[at].0 = is_allowed;
+            }
+        }
+        Ok(found)
     }
 
     async fn input(&mut self, text: &str) -> anyhow::Result<()> {
