@@ -123,6 +123,40 @@ struct Done {
     saved: usize,
     one_disk: bool,
     note: Option<String>,
+    kept: u64,
+    free: Option<u64>,
+    growing: u64,
+}
+
+/// What the backups take, in words for owners and operators, and whether that is too much for
+/// their disk.
+pub(crate) fn space(kept: i64, free: Option<i64>, growing: i64) -> (bool, String) {
+    let size = |bytes: i64| {
+        let mb = bytes as f64 / (1024.0 * 1024.0);
+        if mb < 1000.0 {
+            format!("{} MB", mb.ceil())
+        } else {
+            format!("{:.1} GB", mb / 1024.0)
+        }
+    };
+    let mut text = format!("All backups here take {}", size(kept));
+    if growing > 0 {
+        text.push_str(&format!(
+            ", and about {} more until the oldest ones go",
+            size(growing)
+        ));
+    }
+    let Some(free) = free else {
+        return (false, text + ".");
+    };
+    text.push_str(&format!(". {} are free on their disk.", size(free)));
+    let tight = free < growing.saturating_add(archive::SPARE as i64);
+    if tight {
+        text.push_str(
+            " That isn't enough. Lower BACKUP_RETENTION, or put BACKUP_PATH on a larger disk.",
+        );
+    }
+    (tight, text)
 }
 
 fn now() -> i64 {
@@ -316,7 +350,8 @@ impl Runner {
         };
         sqlx::query(
             "UPDATE backup_runs SET state = $2, finished_at = $3, bytes = $4, name = $5,
-                one_disk = $6, message = $7, lost_files = $8 WHERE id = $1",
+                one_disk = $6, message = $7, lost_files = $8, kept_bytes = $9, free_bytes = $10,
+                growing_bytes = $11 WHERE id = $1",
         )
         .bind(id)
         .bind(state)
@@ -326,6 +361,9 @@ impl Runner {
         .bind(done.is_none_or(|done| done.one_disk))
         .bind(message.map(|text| text.chars().take(500).collect::<String>()))
         .bind(done.map_or(0, |done| (done.lost + done.saved) as i64))
+        .bind(done.map(|done| done.kept as i64))
+        .bind(done.and_then(|done| done.free).map(|free| free as i64))
+        .bind(done.map(|done| done.growing as i64))
         .execute(&self.pool)
         .await?;
         result
@@ -345,8 +383,11 @@ impl Runner {
 
     async fn perform(&self, pin: bool, patience: Duration) -> anyhow::Result<Done> {
         let lock = alone(&self.pool, patience).await?;
-        let result = self.write(pin).await;
+        let mut result = self.write(pin).await;
         if result.is_err() {
+            if self.archive.room(0).is_err() {
+                result = result.context("the disk with the backups is full");
+            }
             // Half a backup is worth nothing, and may be what fills the disk.
             let _ = self.archive.sweep();
         }
@@ -412,10 +453,16 @@ impl Runner {
             .values()
             .map(|object| (object.sha256.as_str(), object.bytes))
             .collect();
+        let (kept, free) = self.archive.space()?;
+        let runs = self.archive.names()?.len();
+        let missing = (2 * self.settings.keep - 1).saturating_sub(runs);
         let bytes = manifest.dump.bytes + sizes.values().sum::<u64>();
         Ok(Done {
             name,
             bytes: bytes.try_into().unwrap_or(i64::MAX),
+            kept,
+            free,
+            growing: missing as u64 * manifest.dump.bytes,
             new: lost.difference(&known).count(),
             lost: lost.len(),
             saved,
@@ -829,4 +876,26 @@ async fn bring(there: &Store, archive: &Archive, name: &str) -> anyhow::Result<(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::space;
+
+    #[test]
+    fn a_disk_that_will_be_too_small_is_named_before_it_is_full() {
+        const MB: i64 = 1024 * 1024;
+        let (tight, text) = space(300 * MB, Some(5000 * MB), 1200 * MB);
+        assert!(
+            !tight && text.contains("take 300 MB, and about 1.2 GB more"),
+            "{text}"
+        );
+        assert!(text.contains("4.9 GB are free"), "{text}");
+        let (tight, text) = space(300 * MB, Some(1250 * MB), 1200 * MB);
+        assert!(tight && text.contains("BACKUP_RETENTION"), "{text}");
+        assert_eq!(
+            space(MB, None, 0),
+            (false, "All backups here take 1 MB.".into())
+        );
+    }
 }

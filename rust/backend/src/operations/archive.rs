@@ -116,7 +116,7 @@ pub(super) fn surplus(runs: &[Run], keep: usize) -> Vec<String> {
 /// Beside the manifest of a run that retention leaves alone.
 pub(super) const PIN: &str = "pinned";
 /// So much stays free, because the database is often on the same disk.
-const SPARE: u64 = 100 * 1024 * 1024;
+pub(super) const SPARE: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct File {
@@ -201,6 +201,26 @@ impl Archive {
             }
         }
         Ok(())
+    }
+
+    /// What all backups take together, and what is free on their disk.
+    pub fn space(&self) -> anyhow::Result<(u64, Option<u64>)> {
+        let (mut bytes, mut folders) = (0, vec![self.runs(), self.0.join("objects")]);
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries {
+                let entry = entry?;
+                let meta = entry.metadata()?;
+                if meta.is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    bytes += meta.len();
+                }
+            }
+        }
+        Ok((bytes, free(&self.0)))
     }
 
     /// Fails if so much more doesn't fit on the disk. A full one would stop the database too.
@@ -592,6 +612,8 @@ mod tests {
         archive.pin(&[]).unwrap();
         let gone = ["20261201T030000Z"];
         assert_eq!(archive.prune(1, Some("ours")).unwrap(), gone);
+        // The dump is the run's name, and nothing else has a content of its own.
+        assert!(archive.space().unwrap().0 > 16);
         assert!(archive.room(1).is_ok() && archive.room(u64::MAX / 2).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }

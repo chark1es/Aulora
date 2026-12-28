@@ -42,6 +42,8 @@ pub(super) struct Facts {
     /// within [`NEWS_MS`] before.
     lost: i64,
     newly: bool,
+    /// What all of them take, in words, and whether the disk is too small for that.
+    space: Option<(bool, String)>,
     /// An owner asked, and no runner has answered.
     ignored_since: Option<i64>,
 }
@@ -96,6 +98,13 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     .fetch_optional(&mut *db)
     .await?
     .unwrap_or_default();
+    let space = sqlx::query_as::<_, (i64, Option<i64>, i64)>(
+        "SELECT kept_bytes, free_bytes, coalesce(growing_bytes, 0) FROM backup_runs
+         WHERE kept_bytes IS NOT NULL ORDER BY finished_at DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *db)
+    .await?
+    .map(|(kept, free, growing)| operations::space(kept, free, growing));
     Ok(Facts {
         allowed: operations::nights_allowed(env),
         off,
@@ -104,6 +113,7 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
         checked_at,
         lost,
         newly,
+        space,
         ignored_since,
     })
 }
@@ -204,6 +214,9 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
                     format!("The storage has lost {} stored files, {what}.", facts.lost),
                 );
             }
+            if let Some((true, text)) = &facts.space {
+                say(Level::Warning, text.clone());
+            }
             if good.one_disk {
                 say(
                     Level::Warning,
@@ -225,7 +238,10 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
         checks.push(Check {
             what: "backups".into(),
             level: Level::Ok,
-            detail: format!("The last one was made {}.", ago(now - at)),
+            detail: match &facts.space {
+                Some((_, text)) => format!("The last one was made {}. {text}", ago(now - at)),
+                None => format!("The last one was made {}.", ago(now - at)),
+            },
         });
     }
     checks
@@ -273,6 +289,7 @@ mod tests {
             checked_at: Some(1),
             lost: 0,
             newly: false,
+            space: None,
             ignored_since: None,
         }
     }
@@ -376,6 +393,16 @@ mod tests {
                 assert_eq!(checks[0].level, level);
                 assert!(checks[0].detail.contains("lost 2 stored files"));
             }
+        }
+        for tight in [true, false] {
+            let facts = Facts {
+                space: Some((tight, "They take 3 GB.".into())),
+                ..healthy()
+            };
+            let checks = judge(&facts, 0, NOW);
+            assert_eq!(checks.len(), 1);
+            assert!(checks[0].detail.contains("3 GB"));
+            assert_eq!(checks[0].level == Level::Warning, tight);
         }
         let untried = Facts {
             checked_at: None,

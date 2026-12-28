@@ -15,6 +15,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use backup::space;
 pub use doctor::watch_calls;
 pub(crate) use doctor::{Effort, Finding, Level, encryption, examine};
 pub(crate) use jobs::{Queue, requeue};

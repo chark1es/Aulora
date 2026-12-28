@@ -319,3 +319,36 @@ ctl backup fetch "$last"
 trial "$last" || { cat "$work/report"; fail 'retention took files that the last backup needs'; }
 sed -i 's/^BACKUP_RETENTION=.*/BACKUP_RETENTION=7/' "$site/.env"
 compose up -d
+server_ready
+
+step 'a disk that gets full in the middle of a dump'
+aulora doctor > "$work/doctor" || true
+has 'All backups here take' < "$work/doctor" || { cat "$work/doctor"; fail 'nobody says what they take'; }
+cp "$site/.env" "$work/env.large"
+mkdir "$work/small"
+sudo mount -t tmpfs -o size=130m,uid=999,gid=999,mode=700 tmpfs "$work/small"
+echo "BACKUP_PATH=$work/small" >> "$site/.env"
+compose up -d backup
+# Digests of random numbers, because pg_dump compresses.
+as_role aulora_owner -c "CREATE TABLE ci_large AS
+  SELECT sha256(random()::text::bytea) AS noise FROM generate_series(1, 5000000);
+  GRANT SELECT ON ci_large TO aulora_backup;"
+if ctl backup 2> "$work/errors"; then fail 'the dump fits, so this tests nothing'; fi
+cat "$work/errors"
+grep -q 'the disk with the backups is full' "$work/errors" || fail 'it hides the reason'
+[ "$(sql "SELECT state FROM backup_runs ORDER BY requested_at DESC LIMIT 1")" = failed ]
+left() { sudo find "$work/small" -type f | wc -l; }
+[ "$(left)" = 0 ] || { sudo find "$work/small"; fail 'half a backup still fills the disk'; }
+server_ready
+# There is room again, so the next one succeeds without anybody's help.
+as_role aulora_owner -c 'DROP TABLE ci_large'
+ctl backup
+trial "$(newest)" || { cat "$work/report"; fail 'the backup after it is damaged'; }
+# So little that a backup isn't even begun.
+sudo dd if=/dev/zero of="$work/small/other" bs=1M count=60 status=none
+if ctl backup 2> "$work/errors"; then fail 'it began without enough room'; fi
+grep -q "isn't enough room" "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+cp "$work/env.large" "$site/.env"
+compose up -d
+server_ready
+sudo umount "$work/small"
