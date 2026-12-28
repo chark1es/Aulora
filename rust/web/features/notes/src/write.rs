@@ -14,13 +14,18 @@ use aulora_client_chat::{
 };
 use aulora_client_notes::{
     Editing, Kind, Mark, Next, Part,
-    edit::{PAUSE_MS, applied, draft_slot},
+    edit::{COMPOSING_MS, PAUSE_MS, applied, draft_slot},
     folded, lines, mark,
 };
 use aulora_web_shell::{Draft, Storage, pause};
 use aulora_web_ui::{Icon, Show, TextField, composes, focus_when_drawn, fresh_id, icon, icons};
 use aulora_web_workspace::document;
-use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
+use leptos::{
+    ev::{self, KeyboardEvent},
+    html::Textarea,
+    prelude::*,
+    task::spawn_local,
+};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlDocument, HtmlTextAreaElement};
@@ -45,6 +50,9 @@ pub struct Writer {
     saving: StoredValue<bool>,
     /// Grows with each change, so that only the last one's pause counts.
     typed: StoredValue<u32>,
+    /// The keyboard is in the middle of a word, as with Japanese and Chinese. That stays in this
+    /// browser until the word is done.
+    composing: StoredValue<bool>,
     node: NodeRef<Textarea>,
     /// The field gets the focus when it is drawn next.
     focused: StoredValue<bool>,
@@ -67,6 +75,7 @@ impl Writer {
             editing: RwSignal::new(kept),
             saving: StoredValue::new(false),
             typed: StoredValue::new(0),
+            composing: StoredValue::new(false),
             node,
             focused: focus_when_drawn(node),
         };
@@ -91,7 +100,7 @@ impl Writer {
                 if next != before {
                     writer.editing.set(next);
                 }
-                if writer.state.get_untracked() == State::Waiting {
+                if writer.state.get_untracked() == State::Waiting && !writer.composing.get_value() {
                     writer.save();
                 }
             });
@@ -180,15 +189,33 @@ impl Writer {
             }
         });
         self.state.set(State::Waiting);
+        self.save_soon();
+    }
+
+    /// The keyboard begins a word, or is done with it, also without another text.
+    fn composes(self, composing: bool) {
+        self.composing.try_set_value(composing);
+        if !composing && self.state.try_get_untracked() == Some(State::Waiting) {
+            self.save_soon();
+        }
+    }
+
+    /// After a pause in typing.
+    fn save_soon(self) {
         self.typed.update_value(|n| *n = n.wrapping_add(1));
         let own = self.typed.get_value();
+        let pause = if self.composing.get_value() {
+            COMPOSING_MS
+        } else {
+            PAUSE_MS
+        };
         set_timeout(
             move || {
                 if self.typed.try_get_value() == Some(own) {
                     self.save();
                 }
             },
-            Duration::from_millis(PAUSE_MS),
+            Duration::from_millis(pause),
         );
     }
 
@@ -219,6 +246,7 @@ impl Writer {
     /// Someone is done. That waits for a save that is on its way, too: whoever went back to the
     /// old text meanwhile has something to save as soon as the server has the other one.
     fn finish(self) {
+        self.composing.set_value(false);
         let typed = self.typed.get_value();
         spawn_local(async move {
             if !self.wait_for_turn().await {
@@ -275,6 +303,11 @@ impl Writer {
             let same = |now: &Option<Editing>| now.as_ref().is_none_or(|now| now.text == own.text);
             if self.editing.with_untracked(same) {
                 self.state.set(State::Saved);
+                return;
+            }
+            // Half a word has a pause of its own.
+            if self.composing.get_value() {
+                self.state.set(State::Waiting);
                 return;
             }
         }
@@ -448,6 +481,14 @@ fn put(area: &HtmlTextAreaElement, sign: Mark) {
 pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
     let (page, editing, node) = (writer.page, writer.editing, writer.node);
     let preview = RwSignal::new(false);
+    // For both fields.
+    let begins = window_event_listener(ev::compositionstart, move |_| writer.composes(true));
+    let ends = window_event_listener(ev::compositionend, move |_| writer.composes(false));
+    on_cleanup(move || {
+        begins.remove();
+        ends.remove();
+        writer.composing.try_set_value(false);
+    });
     let id = fresh_id("note");
     let title = RwSignal::new(
         editing
