@@ -230,8 +230,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 36.1 is what the app targets. The image of 37.2 can't be used: on a runner its
-        # system process dies every 10 to 20 seconds, before anything of ours is installed.
+        # 36.1 is what the app targets.
         api: ["29", "36.1", "37.0"]
         # The trial of M7, and the app itself with the real server. Apart, because both
         # take a while.
@@ -297,9 +296,14 @@ jobs:
           sed -i '/^disk.dataPartition.size/d' "$config"
           echo 'disk.dataPartition.size=12G' >>"$config"
           mkdir -p target/device
+          options=()
+          # Android 17's graphics code ends the whole system when something reads the screen,
+          # such as the navigation bar for its color, if the emulator announces
+          # ANDROID_EMU_read_color_buffer_dma. The emulator does that only with this feature.
+          [[ $IMAGE != *android-37* ]] || options+=(-feature -HasSharedSlotsHostMemoryAllocator)
           nohup "$ANDROID_HOME/emulator/emulator" -avd spike -no-window -no-snapshot -no-boot-anim \
             -gpu swiftshader -camera-back none -camera-front none \
-            -memory 4096 -cores 4 -allow-host-audio >target/device/emulator.txt 2>&1 &
+            -memory 4096 -cores 4 -allow-host-audio "${options[@]}" >target/device/emulator.txt 2>&1 &
           # Until adb answers. The next step waits for Android itself.
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device || {
             echo "adb found no emulator within five minutes. It said:"
