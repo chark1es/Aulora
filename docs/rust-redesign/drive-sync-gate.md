@@ -12,6 +12,8 @@ The council reviewed three rounds and then final checks before accepting. The [o
 
 **Corrected 24 December 2026.** The review of the first implementation ([#159](https://github.com/chark1es/Aulora/pull/159)) found that R12 as accepted could lose a Drive edit. [What changed and why](#correction-24-december-2026) lists every rule touched.
 
+**Extended 28 December 2026.** With step 4 built, R12 says what a capture or a durable gap does to an owed revision. [What was added](#extension-28-december-2026) lists it.
+
 It keeps the settled parts of the plan: [D16 steps 3–6](architecture.md#d16-local-only-push) and the later-head result in [fixture (d)](architecture.md#reproducible-evidence). The rules below say what evidence those steps accept. Gap names G1–G8 and fault fixtures F1–F8 are those in [Gap reasons and fault fixtures](architecture.md#gap-reasons-and-fault-fixtures).
 
 Every Drive claim cites the Drive API v3 documentation, or the Drive Activity API reference where stated, read on 21 December 2026. The [source list](#sources) gives the URLs. Where the documentation is silent, the [assumptions and unknowns](#assumptions-and-unknowns) section says so and the rules avoid depending on it.
@@ -68,7 +70,7 @@ Every Drive claim cites the Drive API v3 documentation, or the Drive Activity AP
   - U is the revision the push's session created. U is H once R2 confirms it.
 - **v_pc, v_c.** The `version` at the final pre-check and in the completion body.
 - **S_b, S_a.** S_b is the baseline snapshot from step 1. S_a is the post-commit snapshot from step 4. h_a is S_a's head.
-- **Accounted for.** A revision that R12 explains without inspecting it: imported, one of our own pushes', the original, history at linking, or older by E2. Any other revision is **unexplained**.
+- **Accounted for.** A revision that R12 explains without inspecting it: imported, one of our own pushes', the original, history at linking, or older by E2. So is one that step 4 has captured. Any other revision is **unexplained**.
 - **Candidate.** An unexplained revision, neither P nor U, that is known when a push commits and was not already owed when its final chunk was recorded (R12).
 - **Owed item.** A durable record that names one unexplained revision, kept until something accounts for it (R12).
 - **Evidence.**
@@ -201,13 +203,15 @@ The [provisional defaults](#provisional-budgets-and-bounds) below give every ret
   1. imported, attributed to one of our pushes by R1–R2, or the original;
   2. proven older by E2: seen as head, only at versions below the one that confirmed the pair, and at none inside the window of a push of ours. That window runs from the version that confirmed the push's base to its v_c. It has no upper end while the push may have written and no reply proved at which version. A head inside it may have been displaced by us, whatever the pair is by now;
   3. listed in the complete traversal taken when the file was linked, with a `modifiedTime` not after the original's, and not seen as head on the way. Linking may take several attempts. What every one of them saw goes into the ledger with the link;
-  4. recorded: a candidate of a push interval, or an owed item of its own.
+  4. recorded: a candidate of a push interval, or an owed item of its own;
+  5. **captured** (added 28 December 2026): its bytes are in the log, verified against the MD5 and size that Drive gave for it. A revision that matches a retired session's digest is held in the same way, by the save that session carried.
 
-  Anything else is unexplained, and the transaction that records its first sighting opens an owed item that names it. The item closes when 1, 2 or 4 comes to hold. Never exclude a revision because a listing omits it, because of its time, or because its row came before another.
+  Anything else is unexplained, and the transaction that records its first sighting opens an owed item that names it. The item closes when 1, 2, 4 or 5 comes to hold, or when a durable G2–G6 names the revision and it cannot be newer than the pair. Never exclude a revision because a listing omits it, because of its time, or because its row came before another.
   - **Pushes.** A push does not send while a revision is unexplained and no pull has run since. It checks before opening a session, after S_b, at the pre-check and in the transaction that records each payload send, under the link's lock. It queues a pull instead.
   - **Pulls.** A pull that ends leaves the item open, in the transaction that moves the pair or in one of its own. The item then blocks pushes only while the revision may be newer than the pair: its `modifiedTime` is not known to be before the pair's, and it was never seen as head at a version below that of a head that is another revision. A head read says nothing about a revision that was only listed. A listing has no `version` to compare with, and the read may be stale at any `version`, for example when a rename came just before the edit.
   - **Candidates.** Every unexplained revision that is known when a push commits, is not excluded as later than U (R14) and was not owed before the send is a candidate of that push. First seen later, whether or not a watch is open, it is owed by its own item.
   - **Time** only raises a doubt, except in rule 3. It never excludes or orders a candidate (R15, R17).
+  - **Captures and gaps** (added 28 December 2026). A revision that may be newer than the pair stops blocking pushes once it is captured, because nothing is lost by going over it. So does G2: Drive never deletes a head (fact C), so a revision that is gone was displaced already. A failed pin, download or verification (G3–G6) ends neither the doubt nor the block. An interval stops blocking once an inspection has listed the file again and each of its candidates is captured, imported or named by a gap.
   - **It ends.** A pull settles every revision seen by then. So a push that a pull follows can be stopped again only by a revision never seen before, or by a block, and a blocked link sends nothing. The push deadline bounds the attempts.
   - **What remains.** Two cases go unrecorded:
     - a displaced revision that Drive never shows us in any reply (I19);
@@ -269,6 +273,8 @@ These defaults are provisional. Fixture (m) measures the rate of `version` chang
 | Reconciliation jobs (R7) | Three job types, each with its own 5-retry budget:<br>• pre-push status queries;<br>• the full-bytes reconciliation job for K14, sending a status query every 60 s with jitter within its 15 min deadline;<br>• the retirement traversal. | The plan's per-job limit |
 | Inert determination (R7) | 308 lacking some bytes, after the last payload-bearing request's deadline + 30 s and after any previous worker's lease | Nothing can then be in flight. Status probes cannot postpone it. |
 | Full-bytes 308 reconciliation (R7, K14) | Its own persisted 15 min deadline, outside the push deadline, then G8 "complete bytes, uncommitted" with review | The server holds every byte and may still commit |
+| Step 4 attempts | 3 for each revision and each listing, the second after 1 min and the third after 10 min more, each a job with its own 5 retries. Then the gap. | A missing or refused revision may only be unknown to the copy that answered, so one 404 is no proof of G2. |
+| Grace before a pin | 60 s for a revision that was only listed | Drive may only be slow to show it as head. A pull then brings it and no pin is spent. |
 | Watch retirement (R7) | 7 days after the later of the last payload-bearing request and the last status query. After ordinary sync catches up, one reconciliation traversal and capture of unresolved candidates. Digests are kept permanently. | Session lifetime (fact O), possibly extended by queries (A14) |
 
 ## D16, case table
@@ -327,7 +333,7 @@ Classes: **Unreachable** (excluded with a documented reason), **Provable** (deci
 | I19 | A window revision that is never observed: deleted, purged or omitted from every traversal, or U absent from every observation while an identical C is listed, or a stale worker completing an `inert` session after a scheduler pause and the result never observed | Unobservable | No evidence exists. This is the disclosed residual risk, and no gap can be recorded. |
 | I20 | A pin, download or verification fails for a member | G3–G6 | As in the plan (F3–F6). Pin headroom also leads to G5. |
 | I21 | A listing shows X while the head reads around and after it still show P (Ex9) | Provable (no upload) | X is unexplained. No final chunk is sent, X is owed and a pull is queued (R12, R23). |
-| I22 | X, displaced by U, is first seen after the commit, even after the watch retired | Record | Owed by an item of its own (R12). It blocks pushes only while it may be newer than the pair. |
+| I22 | X, displaced by U, is first seen after the commit, even after the watch retired | Record, then as I2–I8 | Owed by an item of its own (R12), then captured. Without E2 proof it hangs off the last push sent before X was first seen, with G7 "ambiguous placement". It blocks pushes only while it may be newer than the pair and is not captured. |
 | C1 | A coalesced entry hides B | Provable | Placement never relies on missing Changes entries (R22). |
 | C2 | An entry repeats with a lower `version` | Provable | Recorded without moving the head back (R23). |
 | C3 | Same `version`, different head or MD5 | G7 if it overlaps an interval | Record both observations. Otherwise reread and pause. |
@@ -544,7 +550,8 @@ P = `md-r1801` at version 100, modified at 09:00:00. Before the correction, R12 
 | 3 | Next pull: head read | r1802, `"version":"102"` | Imported. The item closes and the block is lifted. |
 | Variant a | Step 3 reads r1801 at `"version":"101"`, from a rename just before the edit | — | Higher than any version known, and still stale. The block stays until r1802 or something later is imported. |
 | Variant b | The listing gives r1802 the time 08:59:00 | — | The pull leaves r1802 owed and blocks nothing. The next push sends. |
-| Variant c | The listing omits r1802 and every read is stale until U commits. It is first listed ten days later, after the watch retired. | — | I22: owed by name from that listing on. |
+| Variant c | The listing omits r1802 and every read is stale until U commits. It is first listed ten days later, after the watch retired. | — | I22: owed by name from that listing on, then captured off r1801's Aulora revision with G7 "ambiguous placement". |
+| Variant d | As a, and every read stays stale | — | After the pull's grace r1802 is pinned and captured. The block ends, because its bytes are safe. |
 
 ## Expected fixture results
 
@@ -664,6 +671,22 @@ R14 to R18, the council's decisions and every other rule stand. Time still never
 **What it costs.** A push that meets an unexplained revision waits for one pull. A link stays blocked, visibly, while Drive lists a revision whose time is not before the pair's. That ends when the revision is imported, or a later one is. If neither comes, it ends with the capture that step 4 owes.
 
 **What remains.** A displaced revision that no reply ever names (I19), and an edit made during linking whose client gave it an old time, while every head read is stale (R12).
+
+## Extension, 28 December 2026
+
+R12 left open what ends an owed item once step 4 exists. Building step 4 settled it:
+
+| Rule | Addition |
+| --- | --- |
+| R12 | A fifth way to be accounted for: captured. A durable G2–G6 closes the item, except that G3–G6 leave the block while the revision may be newer than the pair. |
+| R7, L1 | One G8 for each push under review. A second match, such as the listing that follows a late 2xx, is noted on the revision and starts the inspection, without a second G8 for the same doubt. |
+| R14, R16 | A revision seen as head only below the pair is owed because a push of ours may have displaced it at an unproven version. It hangs off that push's base, with G7 "ambiguous placement". |
+| I17 | G2 needs three "not found" answers over at least 11 minutes, with the file in reach each time. |
+| I20 | G3 covers an unreadable pin state. G4 covers a file too large for the log, and G6 bytes that the log refuses. |
+
+**One accepted inference.** "Before U" in R14 rests on the head read that closes a bracket. If that read is stale, U may already be displaced. It decides only which G7 a capture carries, never whether the revision is captured.
+
+**What it costs.** Any revision that only a listing ever showed is pinned, even if the next save of the same Drive user displaced it and no write of Aulora's did. Nothing Drive returns tells the two apart. [The sync README](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins) has the measured number.
 
 ## Corrections to the plan
 

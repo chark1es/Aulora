@@ -42,29 +42,22 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - A highlight is not added to a tagged file's structure tree.
 - Acrobat has not opened any output.
 
-## Drive sync (M0d slice 3a)
+## Drive sync (M0d slices 3a and 3b)
 
 The [sync engine](files/sync/README.md) has run only against its fake.
 
-- Slices 3b and 4 still owe what it records as `revision`, `interval`,
-  `inspection`, `retired_inspection` and `delivery`. Until then an `interval`,
-  `inspection` or `delivery` stops pushes. A `revision` stops them only while it
-  may be newer than the common pair. Drive purges unpinned revisions after 30
-  days, so an owed one is captured in time only once 3b exists.
-- A revision that was only listed, with a time not before the pair's, blocks its
-  link until it or a later one is imported. If neither comes, as when a client
-  set its time, only the capture in 3b ends the block.
+- Slice 4 still owes what it records as `delivery`. Until then a divergence stops
+  its link.
+- **Pins on busy files, for the owner.** PIN-BACKLOG
+- Two links to one Drive file count pins apart, so both can take the 180th.
+- A head that every read hides can be pinned and captured, then imported again.
+  Its bytes are then in the log twice, on a branch nobody needs.
 - No `Drive` adapter for Google exists.
 - Review and acknowledgement of a G8, linking an existing Aulora file, private
   and workspace link approval, and disconnect are not built.
-- Each proof reads a link's whole observation ledger.
-- A final chunk that was recorded and then not sent, or whose session was found
-  inert, keeps its window open for good. Later edits that were head and never
-  imported then stay owed, which blocks nothing but fills the status.
-- The pre-check drains the Changes log before it asks again whether the grant was
-  disconnected, so one more read can go out on it. Nothing is written.
-- The fake's download is never stale, so no test has an old copy serve an
-  intermediate revision's bytes.
+- Each proof reads a link's whole observation ledger. An observation also makes a
+  log commit that began before it start again, which has not been measured on a
+  busy file.
 
 ## Checkpoint B harness problems
 

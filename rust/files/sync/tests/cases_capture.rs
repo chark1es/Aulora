@@ -149,7 +149,7 @@ both!(f7_a_missing_boundary_keeps_what_was_captured, |shared| {
     world.check().await;
 });
 
-/// Each step of the inspection and the capture, and death there.
+// Each step of the inspection and the capture, and death there.
 both!(
     death_in_an_inspection_repeats_nothing_that_lasts,
     |shared| {
