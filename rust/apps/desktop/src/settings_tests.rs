@@ -7,6 +7,7 @@ use aulora_api::{
     access::{Permission, Permissions},
 };
 use aulora_api_client::Reply;
+use aulora_storage::Store;
 use aulora_ui_gpui::{AccountRequest, Shell};
 use gpui::{Context, TestAppContext, Window};
 use serde_json::{Value, json};
@@ -240,7 +241,7 @@ fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) 
 }
 
 /// Mira wants to delete her account, and has said yes. The operation.
-fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
+pub(crate) fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
     // The one channel is open, and its field has the keyboard.
     stage.has(vec![], 0, cx);
     type_in(stage.window, "Half a thought", cx);
@@ -297,6 +298,74 @@ fn signing_out_warns_of_nothing_that_is_not_there(cx: &mut TestAppContext) {
     stage.has(vec![], 0, cx);
     let detail = before_signing_out(&mut stage, cx);
     assert!(detail.starts_with("What Aulora has kept of "), "{detail}");
+}
+
+const NOTES: &str = "Changes to notes that aren’t saved yet will be lost.";
+
+/// Mira begins a note about Theo, and leaves his page without saving it.
+fn note_about_theo(stage: &mut Stage, cx: &mut TestAppContext) {
+    stage.go("people/person/theo", cx);
+    stage.page(cx);
+    let theo = fixtures::person("theo", "Theo Park", None);
+    let profile = json!({"person": theo, "bio": "", "lastOnlineAt": null});
+    stage.answer("people.profile", &profile, cx);
+    stage.answer("people.note", &Value::Null, cx);
+    stage.tab_to("Private note", cx);
+    type_in(stage.window, "Knows the boat house", cx);
+    assert!(stage.page(cx).contains("Not saved yet."));
+}
+
+#[gpui::test]
+fn signing_out_names_a_note_that_no_tab_shows(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    note_about_theo(&mut stage, cx);
+    let detail = before_signing_out(&mut stage, cx);
+    assert!(!stage.page(cx).contains("Not saved yet."));
+    assert!(detail.starts_with(NOTES), "{detail}");
+}
+
+#[gpui::test]
+fn deleting_the_account_names_a_note_that_no_tab_shows(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    note_about_theo(&mut stage, cx);
+    stage.go("account/page/security", cx);
+    let ask = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::Delete);
+    };
+    stage.window.update(cx, ask).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        question.starts_with("Delete your account in "),
+        "{question}"
+    );
+    assert!(detail.starts_with(NOTES), "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+}
+
+/// An earlier start left it, and nobody has looked at any note since.
+#[gpui::test]
+fn a_note_that_only_the_store_has_is_named_too(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let (tell, saved) = std::sync::mpsc::channel();
+    let write = move |store: &mut Store| {
+        let slot = "people.notes";
+        let base = store.draft("user:mira", slot).unwrap().revision;
+        let kept = store.save_draft("user:mira", slot, base, "{\"theo\": {}}");
+        tell.send(kept.is_ok()).unwrap();
+    };
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        access.store(write, cx).detach();
+    });
+    let long = std::time::Duration::from_secs(20);
+    assert!(saved.recv_timeout(long).unwrap());
+    let detail = before_signing_out(&mut stage, cx);
+    assert!(detail.starts_with(NOTES), "{detail}");
 }
 
 /// The rest of a long list of channels is still on its way.

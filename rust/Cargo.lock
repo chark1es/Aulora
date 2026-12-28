@@ -1296,6 +1296,7 @@ dependencies = [
  "aulora-bridge-generator",
  "aulora-calls",
  "aulora-chat",
+ "aulora-client-calls",
  "aulora-client-notices",
  "aulora-from-1x-phone",
  "aulora-media",
