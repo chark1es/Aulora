@@ -93,10 +93,15 @@ The engine depends on these rules:
 6. **LiveKit needs `token_revocation.enabled: true`** with a `ttl` above ten
    minutes. It is off by default. LiveKit also refreshes tokens by itself, and
    revocation covers those.
-7. **Strict exclusion:** raise `room_generation` in the snapshot. Clients fetch a
+7. **TURN and private addresses:** LiveKit's own TURN refuses to relay to private
+   addresses. A server whose media address is private, as on a home or office
+   network, must list that one address in `turn.allow_restricted_peer_cidrs`, for
+   example `192.168.1.20/32`. Otherwise relayed calls get an address but no
+   media. Don't list whole networks: the relay could then reach other machines.
+8. **Strict exclusion:** raise `room_generation` in the snapshot. Clients fetch a
    grant for the new room and move. The old connection lasts until the new one is
    up, so delete the old room afterwards.
-8. **No LiveKit:** refuse `join` and `grant` with `unavailable`.
+9. **No LiveKit:** refuse `join` and `grant` with `unavailable`.
 
 ## Enhanced noise suppression
 

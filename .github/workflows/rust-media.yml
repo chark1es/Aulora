@@ -217,15 +217,6 @@ jobs:
           address=$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p')
           test -n "$address"
           mkdir -p "$RUNNER_TEMP/m0e"
-          # GitHub's runners are on more than one cloud, and their networks differ.
-          {
-            ip -br address
-            ip -br link
-            ip -4 route show table all
-            sysctl net.ipv4.conf.all.rp_filter net.ipv4.ip_local_port_range
-            sudo iptables-save
-            sudo nft list ruleset
-          } > "$RUNNER_TEMP/m0e/host.txt" 2>&1 || true
           docker run -d --name m0e-livekit --network host \
             -v "$PWD/../../m0e/livekit.yaml:/livekit.yaml:ro" \
             livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c \
@@ -236,6 +227,8 @@ jobs:
           done
           docker logs m0e-livekit
           exit 1
+      - name: Record the machine's network
+        run: bash ../../m0e/network.sh | tee "$RUNNER_TEMP/m0e/network-before.txt"
       - name: Call, share, reconnect, take over, remove and refuse
         env:
           M0E_LOG_FILE: ${{ runner.temp }}/m0e/sdk-direct.log
@@ -253,6 +246,22 @@ jobs:
             'udp and (port 3478 or port 7882 or portrange 30000-40000)' >/dev/null 2>&1 &
           sleep 1
           target/debug/aulora-m0e smoke --path relay
+      - name: Show what the network did to the relayed call
+        # Also when it passed, to compare a runner that works with one that doesn't.
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/m0e" || exit 0
+          sudo pkill -INT tcpdump || true
+          bash "$GITHUB_WORKSPACE/rust/m0e/network.sh" > network-after.txt
+          echo "::group::What changed in the network's counters"
+          diff network-before.txt network-after.txt || true
+          echo "::endgroup::"
+          echo "::group::Candidate pairs"
+          docker logs m0e-livekit 2>&1 | grep 'ICE candidate pair stats' | tail -n 4 || true
+          echo "::endgroup::"
+          echo "::group::The relay's first packets"
+          sudo tcpdump -nn -r relay.pcap 2>/dev/null | head -n 100 || true
+          echo "::endgroup::"
       - name: Run a short benchmark of each kind
         run: |
           pid=$(docker inspect -f '{{.State.Pid}}' m0e-livekit)
@@ -290,19 +299,12 @@ jobs:
             echo "::endgroup::"
           done
           echo "::group::How far connections got"
-          # Whole lines: the counts of each pair are at their end.
-          grep -h 'ICE candidate pair stats' livekit.log | tail -n 4 || true
           grep -hiE '\bturn\b|pion' livekit.log | cut -c1-400 | tail -n 60 || true
           for log in sdk-turn.log sdk-relay.log; do
             if [ ! -f "$log" ]; then continue; fi
             grep -E 'libwebrtc \((turn_port|connection|p2p_transport_channel|port)\.cc' "$log" \
               | cut -c1-300 | head -n 80 || true
           done
-          echo "::endgroup::"
-          echo "::group::The machine's network and the relay's first packets"
-          cat host.txt || true
-          sudo pkill -INT tcpdump || true
-          if [ -f relay.pcap ]; then sudo tcpdump -nn -r relay.pcap 2>/dev/null | head -n 120 || true; fi
           echo "::endgroup::"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
