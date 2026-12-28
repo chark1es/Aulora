@@ -686,7 +686,7 @@ pub struct Quad {
     pub bottom_right: Point,
 }
 
-/// Something to add to a page. The server adds who and when. `name` is the client's: 1
+/// Something to add to a page, or to take off it again. The server adds who and when. `name` is the client's: 1
 /// to 128 letters and digits that nothing else on the page has. Colours are red, green
 /// and blue from 0 to 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -722,6 +722,15 @@ pub enum Mark {
         text: String,
         color: [f64; 3],
         name: String,
+    },
+    /// Takes off a mark that the file has already, whoever made it. `name` and `text` are those
+    /// of its [`Annotation`]. If it is gone or says something else by now, nothing is saved. The
+    /// file's earlier versions keep it.
+    Remove {
+        page: usize,
+        name: String,
+        #[serde(default)]
+        text: Option<String>,
     },
 }
 

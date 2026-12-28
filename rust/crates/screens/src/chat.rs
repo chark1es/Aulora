@@ -160,6 +160,9 @@ pub enum Hint {
     /// Show the small window with a picture of the call. Say with [`Client::floats`] once it is
     /// there, and once it is gone.
     Float,
+    /// Someone wants to share the screen of this phone in a call. Have the system ask them, each
+    /// time anew, and call [`Client::screen`].
+    Screen,
     /// A short sound in a call, and how loud, up to 100.
     Cue(Cue, u8),
     /// A short vibration, because someone chose something. Never the only sign of it, and never

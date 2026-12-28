@@ -5,6 +5,7 @@ mod approve;
 mod bots;
 mod people;
 mod server;
+mod transcripts;
 mod workspace;
 
 use aulora_account::Account;
@@ -12,7 +13,9 @@ use aulora_api::Id;
 use aulora_settings::{May, Page, Rights, Why};
 use gpui::App;
 
-pub(crate) use self::approve::Compared;
+pub(crate) use self::{
+    approve::Compared, server::save_mail, transcripts::save as save_transcripts,
+};
 use crate::{form::Form, view::View};
 
 pub(crate) fn draw(view: &mut View, page: &Page, form: &mut Form) {
@@ -36,6 +39,7 @@ pub(crate) fn draw(view: &mut View, page: &Page, form: &mut Form) {
         Page::Bot(id) => bots::bot(view, id, form),
         Page::Revision(bot, revision) => approve::revision(view, bot, *revision, form),
         Page::BotTokens => bots::tokens(view, form),
+        Page::Transcripts => transcripts::transcripts(view, form),
         Page::Overview => server::overview(view, form),
         Page::Storage => server::storage(view, form),
         Page::Variables => server::variables(view, form),

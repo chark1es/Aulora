@@ -345,8 +345,8 @@ pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
         }
         Ok(Ok(_)) => {
             let why = "this system can't close the process that draws pages, so none are drawn. \
-                       Use Linux 6.7 or later, and a container runtime that allows both Landlock \
-                       and seccomp";
+                       Use a container runtime that allows seccomp, on x86-64 or ARM64, or Linux \
+                       7.2 or later with Landlock";
             (WorkerHealth::Warning, why.into())
         }
         Ok(Err(fault)) => (

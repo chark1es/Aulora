@@ -2,7 +2,7 @@
 use aulora_api::{
     Id,
     documents::Content,
-    files::{GoogleContent, GoogleTab, ReadGoogle, View, Viewed},
+    files::{GoogleContent, GoogleTab, GoogleView, ReadGoogle, View, ViewGoogle, Viewed},
 };
 
 /// How often a Google document may change under a reading before it is given up.
@@ -179,6 +179,76 @@ impl Google {
     }
 }
 
+/// A Google document as a whole, the way Google writes it into an Office file. Nothing in it can
+/// be changed.
+#[derive(Clone, Debug)]
+pub struct Overview {
+    google: Id,
+    got: usize,
+    changes: u32,
+    parts: Option<usize>,
+    modified_at: Option<i64>,
+    content: Option<Content>,
+}
+
+impl Overview {
+    pub fn new(google: Id) -> Self {
+        Self {
+            google,
+            got: 0,
+            changes: 0,
+            parts: None,
+            modified_at: None,
+            content: None,
+        }
+    }
+
+    /// `None` once everything is there, or if others write there all the time.
+    pub fn next(&self) -> Option<ViewGoogle> {
+        (!self.is_whole() && self.changes < TRIES).then(|| ViewGoogle {
+            google: self.google.clone(),
+            modified_at: self.modified_at,
+            part: self.got,
+        })
+    }
+
+    pub fn take(&mut self, answer: GoogleView) -> Result<Step, Odd> {
+        let new = self.modified_at != Some(answer.modified_at);
+        if self.got > 0 && new {
+            // Naming the new one spares Google another copy.
+            (self.modified_at, self.content) = (Some(answer.modified_at), None);
+            (self.got, self.parts) = (0, None);
+            self.changes += 1;
+            return Ok(Step::Again);
+        }
+        let same = self.parts.is_none_or(|parts| parts == answer.parts);
+        if !same || self.got >= answer.parts {
+            return Err(Odd);
+        }
+        add(&mut self.content, answer.content)?;
+        (self.modified_at, self.parts) = (Some(answer.modified_at), Some(answer.parts));
+        self.got += 1;
+        Ok(if self.is_whole() {
+            Step::Done
+        } else {
+            Step::More
+        })
+    }
+
+    pub fn is_whole(&self) -> bool {
+        self.parts == Some(self.got)
+    }
+
+    /// When the document was changed last before this was written.
+    pub fn modified_at(&self) -> Option<i64> {
+        self.modified_at
+    }
+
+    pub fn content(&self) -> Option<&Content> {
+        self.content.as_ref()
+    }
+}
+
 /// The letters of a column, of which the first is 0.
 fn letters(mut column: u32) -> String {
     let mut name = Vec::new();
@@ -312,6 +382,35 @@ mod tests {
             assert_eq!(reading.take(google("b", "b")), Ok(Step::Again));
         }
         assert!(reading.next().is_none());
+    }
+
+    #[test]
+    fn a_whole_document_that_changes_is_read_from_its_beginning() {
+        let answer = |modified_at, row: &str| GoogleView {
+            modified_at,
+            parts: 2,
+            content: grid(row),
+        };
+        let asks = |all: &Overview| all.next().map(|next| (next.modified_at, next.part));
+        let mut all = Overview::new(id());
+        assert_eq!(asks(&all), Some((None, 0)));
+        assert_eq!(all.take(answer(5, "a")), Ok(Step::More));
+        assert_eq!(asks(&all), Some((Some(5), 1)));
+        // A part of a newer one never comes behind a part of the older one.
+        assert_eq!(all.take(answer(6, "new b")), Ok(Step::Again));
+        assert!(all.content().is_none() && !all.is_whole());
+        assert_eq!(asks(&all), Some((Some(6), 0)));
+        assert_eq!(all.take(answer(6, "new a")), Ok(Step::More));
+        assert_eq!(all.take(answer(6, "new b")), Ok(Step::Done));
+        assert_eq!(rows(all.content()), ["new a", "new b"]);
+        assert_eq!((all.modified_at(), asks(&all)), (Some(6), None));
+        // Somebody who never stops writing isn't followed for ever.
+        let mut all = Overview::new(id());
+        for round in 0..i64::from(TRIES) {
+            assert_eq!(all.take(answer(2 * round, "a")), Ok(Step::More));
+            assert_eq!(all.take(answer(2 * round + 1, "b")), Ok(Step::Again));
+        }
+        assert!(all.next().is_none());
     }
 
     #[test]

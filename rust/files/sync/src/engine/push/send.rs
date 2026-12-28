@@ -187,8 +187,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 },
             }
         };
-        let mut db = self.pool.acquire().await?;
-        store::record_answered(&mut db, operation, self.now()).await?;
+        // A lost answer has no time, and neither has a chunk of which Drive holds a part.
+        if matches!(reply, Ok(UploadReply::Done(_))) {
+            let mut db = self.pool.acquire().await?;
+            store::record_answered(&mut db, operation, self.now()).await?;
+        }
         Ok(Sent::Answered(reply))
     }
 

@@ -24,6 +24,11 @@ const PAGE = 38446;
 const TONE = 440;
 const RATE = 48_000;
 
+/** What she shares, in four columns beside each other. checks/call.rs has the same colors. */
+const FOUR_COLORS = `<!doctype html><title>Four colors</title>
+<style>body { margin: 0; height: 100vh; display: flex } i { flex: 1 }</style>
+${["000000", "ffffff", "00c800", "808080"].map((color) => `<i style="background: #${color}"></i>`).join("")}`;
+
 const folder = process.argv[2];
 const read = (name) => readFileSync(join(folder, name), "utf8");
 const { channel } = JSON.parse(read("conversation.json"));
@@ -45,8 +50,9 @@ const client = join(dirname(own.resolve("livekit-client")), "livekit-client.esm.
 http
   .createServer((request, reply) => {
     const isClient = request.url === "/livekit-client.mjs";
+    const page = request.url === "/colors" ? FOUR_COLORS : "<!doctype html><title>Mira</title>";
     reply.writeHead(200, { "content-type": isClient ? "text/javascript" : "text/html" });
-    reply.end(isClient ? readFileSync(client) : "<!doctype html><title>Mira</title>");
+    reply.end(isClient ? readFileSync(client) : page);
   })
   .listen(PAGE, "127.0.0.1");
 
@@ -58,14 +64,38 @@ const run = (name, args) => post("/v2/command", { op: randomUUID(), epoch: Date.
 const me = await post("/v2/auth/sign-in", { email: "owner@example.test", password: PASSWORD });
 token = me.token;
 
-const browser = await own("@playwright/test").chromium.launch({
-  channel: "chromium",
-  args: ["--autoplay-policy=no-user-gesture-required"],
-});
-const page = await browser.newPage({ ignoreHTTPSErrors: true });
-page.on("console", (line) => console.log(`page: ${line.text()}`));
-page.on("pageerror", (error) => console.log(`page: ${error}`));
-await page.goto(`http://localhost:${PAGE}/`);
+/** Chromium takes these without asking anybody. It needs a screen for it, which is xvfb's. */
+const PICKS = {
+  tab: "--auto-select-tab-capture-source-by-title=Four colors",
+  screen: "--auto-select-desktop-capture-source=Entire screen",
+};
+
+/** A browser with her page in it. One that can share something picks only that. */
+async function opens(shares) {
+  const args = ["--autoplay-policy=no-user-gesture-required"];
+  if (shares) args.push(PICKS[shares], "--window-position=0,0", "--window-size=1280,720");
+  const { chromium } = own("@playwright/test");
+  const browser = await chromium.launch({ channel: "chromium", headless: !shares, args });
+  const whole = shares ? { viewport: null } : {};
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, ...whole });
+  const page = await context.newPage();
+  page.on("console", (line) => console.log(`page: ${line.text()}`));
+  page.on("pageerror", (error) => console.log(`page: ${error}`));
+  await page.goto(`http://localhost:${PAGE}/`);
+  return page;
+}
+const usual = await opens();
+let page = usual;
+
+/** Goes on in another browser, outside of any call. */
+async function moves(shares) {
+  await does.leave();
+  const old = page;
+  page = usual;
+  if (old !== usual) await old.context().browser().close();
+  if (shares) page = await opens(shares);
+  return {};
+}
 
 /** In the page. */
 async function comes({ url, token, tone }) {
@@ -120,11 +150,11 @@ async function listens() {
   };
 }
 
-/** In the page: how many pictures come from the phone's camera within a second, and their size the
- * right way up. */
-async function watches() {
+/** In the page: how many pictures come from the phone's camera or screen within a second, and their
+ * size the right way up. */
+async function watches(source) {
   const [other] = window.seat?.room.remoteParticipants.values() ?? [];
-  const track = other?.getTrackPublication("camera")?.track;
+  const track = other?.getTrackPublication(source)?.track;
   const nothing = { frames: 0, width: 0, height: 0 };
   if (!track?.receiver) return nothing;
   const frames = async () => {
@@ -143,27 +173,73 @@ async function watches() {
   };
 }
 
-/** In the page: a camera that sees nothing but green. */
-async function shows() {
+/** In the page: a camera that sees nothing but green, which is 00c800. It comes in the light and
+ * color that calls have unless they say otherwise, BT.601 from 16 to 235, or it is painted, and then
+ * the browser chooses. */
+async function shows(isPainted) {
   const { Track } = await import("/livekit-client.mjs");
-  const canvas = document.createElement("canvas");
-  Object.assign(canvas, { width: 640, height: 360 });
-  const pen = canvas.getContext("2d");
+  const [width, height] = [640, 360];
   let at = 0;
-  const paint = () => {
-    // A canvas only gives a picture when something in it has changed.
-    pen.fillStyle = `rgb(0 ${200 + (at++ % 2)} 0)`;
-    pen.fillRect(0, 0, 640, 360);
-  };
+  let [track, paint, ends] = [null, null, () => {}];
+  if (isPainted) {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width, height });
+    const pen = canvas.getContext("2d");
+    paint = () => {
+      // A canvas only gives a picture when something in it has changed.
+      pen.fillStyle = `rgb(0 ${200 + (at++ % 2)} 0)`;
+      pen.fillRect(0, 0, width, height);
+    };
+    [track] = canvas.captureStream(15).getVideoTracks();
+  } else {
+    track = new MediaStreamTrackGenerator({ kind: "video" });
+    const writer = track.writable.getWriter();
+    const light = width * height;
+    const data = new Uint8Array(light * 1.5);
+    data.fill(117, 0, light).fill(70, light, light * 1.25).fill(54, light * 1.25);
+    const colorSpace = {
+      primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false,
+    };
+    paint = () => {
+      const timestamp = Math.round(performance.now() * 1000);
+      const form = { format: "I420", codedWidth: width, codedHeight: height, timestamp, colorSpace };
+      writer.write(new VideoFrame(data, form)).catch(() => {});
+    };
+    ends = () => writer.close().catch(() => {});
+  }
   paint();
   const painting = setInterval(paint, 66);
-  const [track] = canvas.captureStream(15).getVideoTracks();
   const source = Track.Source.Camera;
   await window.seat.room.localParticipant.publishTrack(track, { source });
   window.seat.hides = async () => {
     clearInterval(painting);
     await window.seat.room.localParticipant.unpublishTrack(track);
+    await ends();
   };
+}
+
+/** In the page: shares what the browser picks, and says how it writes that down. */
+async function presents() {
+  const { Track } = await import("/livekit-client.mjs");
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  const [track] = stream.getVideoTracks();
+  const source = Track.Source.ScreenShare;
+  await window.seat.room.localParticipant.publishTrack(track, { source });
+  let { width, height, displaySurface: surface } = track.getSettings();
+  // It only explains the colors, so nothing fails without it.
+  const own = track.clone();
+  const looks = async () => {
+    const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
+    const { value: frame } = await reader.read();
+    const { format, colorSpace } = frame;
+    [width, height] = [frame.displayWidth, frame.displayHeight];
+    frame.close();
+    return `${format} ${JSON.stringify(colorSpace)}`;
+  };
+  const late = new Promise((done) => setTimeout(done, 5000, "nothing within 5 s"));
+  const written = await Promise.race([looks().catch(String), late]);
+  own.stop();
+  return { width, height, surface, written };
 }
 
 /** How much of what the emulator's speaker plays is her tone, in thousandths, over a second. */
@@ -191,6 +267,11 @@ async function speaker() {
 }
 
 let seat = null;
+async function films(isPainted) {
+  await page.evaluate(shows, isPainted);
+  await run("calls.set_media", { ...seat, camera: true });
+  return {};
+}
 const start = () => run("calls.start", { channel, kind: "voice", client: "mira-in-a-browser" });
 const does = {
   /** Starts the call of the conversation with Theo, or comes into the one that there is. */
@@ -216,18 +297,38 @@ const does = {
   async watch() {
     const { participants } = await ask("calls.get", { call: seat.call });
     const other = participants.find(({ user }) => user !== me.user);
-    return { camera: other?.media.camera ?? null, ...(await page.evaluate(watches)) };
+    return { camera: other?.media.camera ?? null, ...(await page.evaluate(watches, "camera")) };
+  },
+  /** And about its screen. */
+  async screen() {
+    const { participants, sharer } = await ask("calls.get", { call: seat.call });
+    const other = participants.find(({ user }) => user !== me.user);
+    const shares = Boolean(other) && sharer === other.user;
+    return { shares, ...(await page.evaluate(watches, "screen_share")) };
   },
   speaker,
-  async camera() {
-    await page.evaluate(shows);
-    await run("calls.set_media", { ...seat, camera: true });
-    return {};
-  },
+  camera: () => films(false),
+  /** The same green, but painted. */
+  canvas: () => films(true),
   async dark() {
     await run("calls.set_media", { ...seat, camera: false });
     await page.evaluate(() => window.seat.hides());
     return {};
+  },
+  /** She takes a browser that can share a tab or the whole screen, or her usual one. */
+  tab: () => moves("tab"),
+  desktop: () => moves("screen"),
+  usual: () => moves(),
+  /** Shares the page with the four colors. */
+  async share() {
+    const colors = await page.context().newPage();
+    await colors.goto(`http://localhost:${PAGE}/colors`);
+    // Whoever asks has to be in front, and then what is shared.
+    await page.bringToFront();
+    const shared = await page.evaluate(presents);
+    await colors.bringToFront();
+    await run("calls.set_media", { ...seat, sharing: true });
+    return shared;
   },
   async leave() {
     if (!seat) return {};
@@ -244,7 +345,7 @@ const does = {
   /** Ends the conversation's call for everyone. Nothing says whether there is one, so she
    * goes in, or starts it, which rings on the phone for a moment. */
   async end() {
-    await does.leave();
+    await does.usual();
     const entry = await start();
     if (entry.type !== "joined") throw new Error(`she can't come in: ${entry.type}`);
     await run("calls.end", { call: entry.call.id });

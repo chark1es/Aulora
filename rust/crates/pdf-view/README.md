@@ -24,8 +24,8 @@ Save and Close, stands around it. Drop it when access to the place ends: it hear
 makes a selection longer or shorter by a word.
 
 **Searching** reads the text of every page from the server, three at a time, and says how far it is. Enter goes to the
-next place and Shift+Enter to the last one. The place is selected then, so everything that needs a selection works
-without a mouse.
+next place and Shift+Enter to the last one, and so do two buttons beside the field. The place is selected then, so
+everything that needs a selection works without a mouse.
 
 **Drawing over a page:** `set_over` gets a `Leaf` for each page in view and returns an element, which is exactly as large
 as the page. `selection` has one area for each line. All places are in points from the page's upper left corner, and
