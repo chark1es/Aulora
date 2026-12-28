@@ -8,11 +8,13 @@
 //! assumes that no process is paused between its deadline check and the write
 //! for longer than the difference.
 use crate::{Caller, Error, Result, State, View, command, hub::Wake, module::Event};
-use aulora_api::{Client, Code, MAX_CLIENT_FRAME, MAX_SERVER_FRAME, Server};
+use aulora_api::{Client, Code, Id, MAX_CLIENT_FRAME, MAX_SERVER_FRAME, Server};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
 };
+use serde_json::Value;
+use sqlx::PgConnection;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -191,31 +193,12 @@ impl Peer {
         };
         match frame {
             Client::Command(call) => {
-                let reply = match command::execute(&self.state, &self.caller, &call).await {
-                    Ok(output) => Server::Done {
-                        op: call.op,
-                        output,
-                    },
-                    Err(e) => Server::Failed {
-                        op: call.op,
-                        error: self.unless_signed_out(e).await?,
-                    },
-                };
-                self.send(&reply).await
+                let result = command::execute(&self.state, &self.caller, &call).await;
+                self.answer(call.op, result.map(Some)).await
             }
             Client::Check(call) => {
-                let reply = match command::check(&self.state, &self.caller, &call).await {
-                    Ok(Some(output)) => Server::Done {
-                        op: call.op,
-                        output,
-                    },
-                    Ok(None) => Server::Absent { op: call.op },
-                    Err(e) => Server::Failed {
-                        op: call.op,
-                        error: self.unless_signed_out(e).await?,
-                    },
-                };
-                self.send(&reply).await
+                let result = command::check(&self.state, &self.caller, &call).await;
+                self.answer(call.op, result).await
             }
             Client::Subscribe { stream, cursor } => {
                 if self.subscriptions.len() >= MAX_SUBSCRIPTIONS
@@ -233,19 +216,33 @@ impl Peer {
                 self.subscriptions.remove(&stream);
                 Ok(())
             }
-            Client::Signal { stream, kind, data } => {
-                if !self.subscriptions.contains_key(&stream) || !self.may_signal() {
-                    return Ok(());
-                }
-                if let Err(e) = self.publish(stream.clone(), kind, data).await {
-                    match e.code() {
-                        Code::Denied | Code::NotFound => self.close(stream, e).await?,
-                        // A signal has no answer, and the next one is on its way.
-                        _ => drop(self.unless_signed_out(e).await?),
-                    }
-                }
-                Ok(())
-            }
+            Client::Signal { stream, kind, data } => self.signal(stream, kind, data).await,
+        }
+    }
+
+    async fn answer(&mut self, op: Id, result: Result<Option<Value>>) -> anyhow::Result<()> {
+        let reply = match result {
+            Ok(Some(output)) => Server::Done { op, output },
+            Ok(None) => Server::Absent { op },
+            Err(e) => Server::Failed {
+                op,
+                error: self.unless_signed_out(e).await?,
+            },
+        };
+        self.send(&reply).await
+    }
+
+    async fn signal(&mut self, stream: String, kind: String, data: Value) -> anyhow::Result<()> {
+        if !self.subscriptions.contains_key(&stream) || !self.may_signal() {
+            return Ok(());
+        }
+        let Err(e) = self.publish(stream.clone(), kind, data).await else {
+            return Ok(());
+        };
+        match e.code() {
+            Code::Denied | Code::NotFound => self.close(stream, e).await,
+            // A signal has no answer, and the next one is on its way.
+            _ => self.unless_signed_out(e).await.map(drop),
         }
     }
 
@@ -257,12 +254,7 @@ impl Peer {
         self.signals.1 <= SIGNALS_PER_SECOND
     }
 
-    async fn publish(
-        &mut self,
-        stream: String,
-        kind: String,
-        data: serde_json::Value,
-    ) -> Result<()> {
+    async fn publish(&mut self, stream: String, kind: String, data: Value) -> Result<()> {
         let (entry, key) = self.state.registry().stream(&stream)?;
         let mut view = View::open(&self.state, &self.caller).await?;
         (entry.authorize)(&mut view, key).await?;
@@ -359,45 +351,28 @@ impl Peer {
             .fetch_optional(view.db())
             .await?
             .unwrap_or(0);
-        if let Some(after) = cursor.filter(|c| (0..=head).contains(c)) {
-            let rows = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
-                "SELECT seq, kind, data FROM stream_events WHERE stream = $1 AND seq > $2
-                 ORDER BY seq LIMIT $3",
-            )
-            .bind(stream)
-            .bind(after)
-            .bind(BATCH)
-            .fetch_all(view.db())
-            .await?;
-            let whole = rows.len() as i64 == (head - after).min(BATCH)
-                && rows.iter().zip(after + 1..).all(|(row, seq)| row.0 == seq);
-            if whole {
-                let events: Vec<Event> = rows
-                    .into_iter()
-                    .map(|(seq, kind, data)| Event { seq, kind, data })
-                    .collect();
-                let data = if events.is_empty() {
-                    Vec::new()
-                } else {
-                    (entry.hydrate)(&mut view, key, &events).await?
-                };
-                let cursor = after + events.len() as i64;
-                let frames = events
-                    .into_iter()
-                    .zip(data)
-                    .map(|(event, data)| Server::Event {
-                        stream: stream.into(),
-                        seq: event.seq,
-                        kind: event.kind,
-                        data,
-                    })
-                    .collect();
-                return Ok(Batch {
-                    frames,
-                    cursor,
-                    more: cursor < head,
+        if let Some(after) = cursor.filter(|c| (0..=head).contains(c))
+            && let Some(events) = since(view.db(), stream, after, head).await?
+        {
+            let data = match events.is_empty() {
+                true => Vec::new(),
+                false => (entry.hydrate)(&mut view, key, &events).await?,
+            };
+            let cursor = after + events.len() as i64;
+            let frames = events
+                .into_iter()
+                .zip(data)
+                .map(|(event, data)| Server::Event {
+                    stream: stream.into(),
+                    seq: event.seq,
+                    kind: event.kind,
+                    data,
                 });
-            }
+            return Ok(Batch {
+                frames: frames.collect(),
+                cursor,
+                more: cursor < head,
+            });
         }
         // New here, or part of the history is gone. Start over from now.
         let data = (entry.snapshot)(&mut view, key).await?;
@@ -453,4 +428,28 @@ impl Peer {
         });
         timeout_at(deadline, guarded).await?
     }
+}
+
+/// The next events, or `None` if any of them is gone.
+async fn since(
+    db: &mut PgConnection,
+    stream: &str,
+    after: i64,
+    head: i64,
+) -> Result<Option<Vec<Event>>> {
+    let rows = sqlx::query_as::<_, (i64, String, Value)>(
+        "SELECT seq, kind, data FROM stream_events WHERE stream = $1 AND seq > $2
+         ORDER BY seq LIMIT $3",
+    )
+    .bind(stream)
+    .bind(after)
+    .bind(BATCH)
+    .fetch_all(db)
+    .await?;
+    let whole = rows.len() as i64 == (head - after).min(BATCH)
+        && rows.iter().zip(after + 1..).all(|(row, seq)| row.0 == seq);
+    let events = rows
+        .into_iter()
+        .map(|(seq, kind, data)| Event { seq, kind, data });
+    Ok(whole.then(|| events.collect()))
 }

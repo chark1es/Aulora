@@ -141,8 +141,13 @@ pub fn spawn_workers(state: &State, count: usize) {
     }
 }
 
-/// Runs the next job that is due, if there is one. Tests call this directly.
-pub async fn run_next(state: &State) -> Result<bool> {
+struct Claimed {
+    run: Run,
+    kind: String,
+    payload: Value,
+}
+
+async fn claim(state: &State) -> Result<Option<Claimed>> {
     let now = state.now();
     let kinds: Vec<String> = state
         .registry()
@@ -165,22 +170,31 @@ pub async fn run_next(state: &State) -> Result<bool> {
     .bind(kinds)
     .fetch_optional(state.pool())
     .await?;
-    let Some((id, kind, payload, attempt)) = claimed else {
+    Ok(claimed.map(|(id, kind, payload, attempt)| Claimed {
+        run: Run {
+            state: state.clone(),
+            attempt,
+            id,
+            lease,
+        },
+        kind,
+        payload,
+    }))
+}
+
+/// Runs the next job that is due, if there is one. Tests call this directly.
+pub async fn run_next(state: &State) -> Result<bool> {
+    let Some(Claimed { run, kind, payload }) = claim(state).await? else {
         return Ok(false);
     };
     let entry = state.registry().jobs[kind.as_str()].clone();
-    if attempt > entry.attempts {
+    if run.attempt > entry.attempts {
         // Every earlier try ended without an answer, so the job may be what
         // stops the server.
-        bury(state, &id, &lease, "The job never finished.").await?;
+        bury(state, &run, "The job never finished.").await?;
         return Ok(true);
     }
-    let run = std::sync::Arc::new(Run {
-        state: state.clone(),
-        attempt,
-        id,
-        lease,
-    });
+    let run = std::sync::Arc::new(run);
     // A task of its own, so that a panic ends the try and not the worker.
     let mut task = tokio::spawn({
         let run = run.clone();
@@ -195,20 +209,20 @@ pub async fn run_next(state: &State) -> Result<bool> {
             return Ok(true);
         }
     };
-    match result {
+    match result.map_err(Error::into_failure) {
         Ok(()) => finish(state, &run, entry.every.map(|(every, _)| every)).await?,
-        Err(e) => {
-            let failure = e.into_failure();
-            if attempt >= entry.attempts {
-                bury(state, &run.id, &run.lease, &failure.message).await?;
-            } else {
-                let after = failure
-                    .retry_after_ms
-                    .unwrap_or(0)
-                    .try_into()
-                    .unwrap_or(i64::MAX);
-                retry(state, &run, &failure.message, after).await?;
-            }
+        Err(failure) if run.attempt >= entry.attempts => {
+            bury(state, &run, &failure.message).await?;
+        }
+        Err(failure) => {
+            let after = failure.retry_after_ms.unwrap_or(0);
+            retry(
+                state,
+                &run,
+                &failure.message,
+                after.try_into().unwrap_or(i64::MAX),
+            )
+            .await?;
         }
     }
     Ok(true)
@@ -272,14 +286,14 @@ async fn retry(state: &State, run: &Run, error: &str, at_least: i64) -> Result<(
 
 /// Keeps a job that gave up, for an operator to see. If it was asked for again
 /// while it ran, that request is newer than the failure and still gets its turn.
-async fn bury(state: &State, id: &str, lease: &str, error: &str) -> Result<()> {
+async fn bury(state: &State, run: &Run, error: &str) -> Result<()> {
     sqlx::query(
         "UPDATE jobs SET state = CASE WHEN again THEN 'queued' ELSE 'dead' END,
             attempts = CASE WHEN again THEN 0 ELSE attempts END, again = false,
             lease = NULL, lease_until = NULL, error = $3 WHERE id = $1 AND lease = $2",
     )
-    .bind(id)
-    .bind(lease)
+    .bind(&run.id)
+    .bind(&run.lease)
     .bind(error)
     .execute(state.pool())
     .await?;
