@@ -180,8 +180,12 @@ mod tests {
         let grid = Content::Grid(Grid {
             rows: vec![row(&["a", "Tiles"]), row(&[]), row(&["", "b", "tiles"])],
         });
-        let found = phrase("tiles").in_tables(&tables(&grid));
-        assert_eq!(found, [(0, 0, 1), (0, 2, 2)]);
+        let mut own = tables(&grid);
+        assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 2)]);
+        // Somebody has typed over two of them.
+        own[0].put(2, 2, cell("b", "b"));
+        own[0].put(2, 1, cell("tiles", "tiles"));
+        assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 1)]);
     }
 
     #[test]
