@@ -380,7 +380,15 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/page-text", &text, cx);
     says(&mut stage, "Page 1 of 1. The lake", cx);
     // Nothing is selected, so there is nothing to highlight.
-    tab_until(&stage, "Find in this PDF", cx);
+    stage.press(
+        if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        },
+        cx,
+    );
+    assert_eq!(stage.focused(cx), "Find in this PDF");
     type_in(stage.window, "lake", cx);
     stage.press("enter", cx);
     says(&mut stage, "1 of 1.", cx);
