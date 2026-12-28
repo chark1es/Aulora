@@ -12,11 +12,13 @@ use aulora_api::{
     access::{Addon, Permission},
     calendar::COPY_NOTICE,
     connections::{Access, Connections, Service, State},
-    meetings::{CancelMeeting, CopyMeeting, GetMeeting, LockMeeting, Meeting, MeetingStatus},
+    meetings::{
+        CancelMeeting, CopyMeeting, GetMeeting, LockMeeting, Meeting, MeetingStatus, NoteOfMeeting,
+    },
 };
 use aulora_client_connections::{
     day::MINUTE,
-    meeting::{Door, is_over},
+    meeting::{Door, NOTE_FOR_ALL, Note, is_over},
     words::length,
 };
 use aulora_web_identity::{act, run};
@@ -216,9 +218,42 @@ fn about(book: Book, id: StoredValue<Id>, meeting: Memo<Option<Meeting>>) -> Any
                 </button>
             </p>
         </Show>
+        {note(book, id, meeting)}
         <Show when=move || !over.get()>{copy(book, id, meeting)}</Show>
         <Show when=move || hosts.get()>{host(book, id, meeting)}</Show>
         {guests::of_meeting(book, id)}
+    }
+    .into_any()
+}
+
+/// What people write about it together. It is a note like any other.
+fn note(book: Book, id: StoredValue<Id>, meeting: Memo<Option<Meeting>>) -> AnyView {
+    let way = Memo::new(move |_| {
+        let may = |what| workspace().can(what);
+        let sees = has(Addon::Notes) && may(Permission::ViewNotes);
+        let makes = may(Permission::CreateNotes);
+        meeting.with(|meeting| Note::of(meeting.as_ref()?, sees, makes))
+    });
+    let open = move |note: Id| book.shell.go(&Route::Note(note));
+    let press = move |_| match way.get_untracked() {
+        Some(Note::Open(note)) => open(note),
+        Some(Note::Make) => {
+            let meeting = id.get_value();
+            run(book.shell, NoteOfMeeting { meeting }, open);
+        }
+        None => {}
+    };
+    view! {
+        <Show when=move || way.with(Option::is_some)>
+            <p>
+                <button class="button" type="button" on:click=press>
+                    {move || way.with(|way| way.as_ref().map(Note::words))}
+                </button>
+            </p>
+            <Show when=move || way.with(|way| *way == Some(Note::Make))>
+                <p class="hint">{NOTE_FOR_ALL}</p>
+            </Show>
+        </Show>
     }
     .into_any()
 }

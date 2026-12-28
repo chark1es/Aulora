@@ -107,6 +107,7 @@ mod tests {
             hosts: false,
             early: false,
             copied: false,
+            note: None,
         };
         let answer = to_value(meeting).unwrap();
         assert_eq!(title(LinkKind::Meeting, &answer), Some("Trail day".into()));
