@@ -95,8 +95,9 @@ impl Handle for Start {
         let whole = self
             .size
             .saturating_add(self.thumbnail_size.unwrap_or_default());
-        if !room::fits(ctx.db(), i64::try_from(whole).unwrap_or(i64::MAX)).await? {
-            return Err(Error::conflict(room::FULL));
+        let whole = i64::try_from(whole).unwrap_or(i64::MAX);
+        if let Some(why) = room::refusal(ctx.db(), whole, now).await? {
+            return Err(Error::conflict(why));
         }
         let id = ctx.new_id();
         let (kind, key) = places::columns(&self.place, &user);

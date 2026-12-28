@@ -21,10 +21,20 @@ static COUNTED: &[Counted] = &[
     // Uploads that are complete, and every version of a file that is kept.
     Counted {
         name: "files",
-        rows: "(SELECT size + coalesce(thumbnail_size, 0) AS size FROM attachments
-                WHERE state = 'ready'
-             UNION ALL SELECT length FROM file_objects WHERE state = 'live') kept",
-        bytes: Some("size"),
+        rows: "(SELECT 1 FROM attachments WHERE state = 'ready'
+             UNION ALL SELECT 1 FROM file_objects WHERE state = 'live') kept",
+        bytes: None,
+    },
+    // What the quota is about.
+    Counted {
+        name: "used",
+        rows: "storage_used",
+        bytes: Some("bytes"),
+    },
+    Counted {
+        name: "deleted",
+        rows: "storage_deleted",
+        bytes: Some("bytes"),
     },
     Counted {
         name: "members",

@@ -194,7 +194,8 @@ async fn a_file_keeps_every_version_and_nothing_readable() {
         .fetch_one(world.server.state.pool())
         .await
         .unwrap();
-    assert!(!name.contains("Plan"));
+    // With its dot, which chance can't put there.
+    assert!(!name.contains("Plan.pdf"));
     use sha2::{Digest, Sha256};
     for text in ["one", "two"] {
         let plain = Sha256::digest(pdf(text)).to_vec();
@@ -229,7 +230,10 @@ async fn a_file_keeps_every_version_and_nothing_readable() {
 async fn leave_room(world: &World, bytes: usize) {
     let used = {
         let mut db = world.server.state.pool().acquire().await.unwrap();
-        crate::attachments::room::used(&mut db).await.unwrap()
+        crate::attachments::room::stored(&mut db)
+            .await
+            .unwrap()
+            .used
     };
     let quota = used + bytes as i64;
     world
@@ -282,6 +286,30 @@ async fn versions_stop_at_the_same_quota_and_a_repeat_needs_no_room() {
         world.act("vera", &hers)
     );
     assert_ne!(upload.is_ok(), version.is_ok(), "{upload:?} {version:?}");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_is_let_go_counts_as_deleted() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, FilePlace::Private, vec![]).await;
+    let stored = async || {
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        let stored = crate::attachments::room::stored(&mut db).await.unwrap();
+        (stored.used, stored.deleted)
+    };
+    let (before, none) = stored().await;
+    assert_eq!(none, 0);
+    let size = pdf("one").len() as i64;
+    // As retention does it.
+    world
+        .sql(&format!(
+            "DELETE FROM file_object_refs WHERE revision_id = {};
+             UPDATE file_objects SET unreferenced_at = 1 WHERE state = 'live'",
+            made.revision
+        ))
+        .await;
+    assert_eq!(stored().await, (before - size, size));
     world.server.close().await;
 }
 

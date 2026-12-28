@@ -46,6 +46,9 @@ server process.
 - **One quota for everything.** Whoever reserves bytes, an upload or a version of a file, first changes the row
   of `storage_limits` ([`room.rs`](../attachments/room.rs)). So two at once can't pass it together. Without a
   quota nobody waits.
+- **Deleting makes room at once, and only so often.** Deleted bytes stay in the bucket for seven days. While
+  they are more than the quota, nothing new is taken. So the bucket holds at most twice the quota. The
+  overview shows both numbers, and without a quota the checkup warns when the deleted ones are the larger.
 - **Jobs of a newer version aren't late.** After a rollback they wait for the next update, so they get a line of
   their own. `operations::Queue` reads the queue, also for `doctor`.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.

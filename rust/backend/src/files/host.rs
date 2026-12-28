@@ -288,10 +288,13 @@ impl Host for Desk {
 
     fn reserve<'a>(&'a self, db: &'a mut PgConnection, bytes: i64) -> Step<'a, ()> {
         Box::pin(async move {
-            match room::fits(db, bytes).await {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(aulora_files::Error::Full),
-                Err(e) => Err(to_log(e)),
+            let refused = async {
+                let now = self.state()?.now();
+                room::refusal(db, bytes, now).await
+            };
+            match refused.await.map_err(to_log)? {
+                None => Ok(()),
+                Some(why) => Err(aulora_files::Error::Full(why)),
             }
         })
     }

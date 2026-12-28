@@ -1057,7 +1057,7 @@ async fn uploads_stop_at_the_quota_also_two_at_once() {
     let Some(world) = world().await else { return };
     let used = async || {
         let mut db = world.server.state.pool().acquire().await.unwrap();
-        room::used(&mut db).await.unwrap()
+        room::stored(&mut db).await.unwrap().used
     };
     let limit = async |quota: i64| {
         world
@@ -1122,6 +1122,49 @@ async fn uploads_stop_at_the_quota_also_two_at_once() {
     // Without a quota nobody counts.
     limit(0).await;
     world.run("theo", start(1024, None)).await.unwrap();
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploading_and_deleting_again_and_again_ends_too() {
+    let Some(world) = world().await else { return };
+    world
+        .sql("UPDATE storage_limits SET quota_bytes = 2048, max_upload_bytes = 1024")
+        .await;
+    let stored = async || {
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        let stored = room::stored(&mut db).await.unwrap();
+        (stored.used, stored.deleted)
+    };
+    let bytes = [PNG, &[0; 600]].concat();
+    let size = bytes.len() as i64;
+    let mut deleted = 0;
+    while deleted <= 2048 {
+        let id = world.upload("mira", Place::Own, "image/png", &bytes).await;
+        assert_eq!(stored().await, (size, deleted));
+        world.run("mira", Discard { id }).await.unwrap();
+        deleted += size;
+        // It made room at once.
+        assert_eq!(stored().await, (0, deleted));
+    }
+    // Nothing is in use, and still nobody gets in, also not two at once.
+    let (one, two) = tokio::join!(
+        world.start("mira", Place::Own, "image/png", &bytes),
+        world.start("theo", Place::Own, "image/png", PNG)
+    );
+    for refused in [one, two] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code(), Code::Conflict);
+        let why = refused.into_failure().message;
+        assert!(why.contains("becomes free in about 7 days"), "{why}");
+    }
+    // Once the bytes are gone from the bucket there is room again.
+    world.server.advance(7 * DAY + HOUR);
+    world.sweep().await;
+    assert_eq!(stored().await, (0, 0));
+    assert!(world.bucket.keys().is_empty());
+    let start = world.start("mira", Place::Own, "image/png", &bytes).await;
+    start.unwrap();
     world.server.close().await;
 }
 

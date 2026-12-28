@@ -6,8 +6,9 @@ use super::{
     store::Store,
 };
 use crate::{
-    Env, Outbound, Reply, Request, State, WorkerHealth, administration, connections,
-    examine_workers,
+    Env, Outbound, Reply, Request, State, WorkerHealth, administration,
+    attachments::room,
+    connections, examine_workers,
     keys::{explain, may_pass},
     mail::{self, Seen},
 };
@@ -77,6 +78,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend(encryption(state));
     findings.push(queue(state).await);
     findings.push(stored);
+    findings.extend(deleted_files(state).await);
     findings.push(documents);
     let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
     findings.push(smtp(state, sign_in).await);
@@ -248,6 +250,18 @@ async fn storage(state: &State) -> Finding {
         ),
         Err(e) => finding("object storage", Level::Broken, format!("{e:#}")),
     }
+}
+
+/// Only if there is something to say. Without a limit nobody else would notice.
+async fn deleted_files(state: &State) -> Option<Finding> {
+    let look = async {
+        let mut db = state.pool().acquire().await?;
+        let limits = administration::limits(state, &mut db).await?;
+        let stored = room::stored(&mut db).await?;
+        Ok::<_, crate::Error>(room::warning(&stored, limits.quota_bytes, state.now()))
+    };
+    let said = look.await.ok()??;
+    Some(finding("deleted files", Level::Warning, said))
 }
 
 /// Starts the process that reads documents once, and says what it could still open.

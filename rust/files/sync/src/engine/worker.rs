@@ -142,7 +142,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 self.give_up(claim, why).await?
             }
             // Somebody can make room, and then it goes on.
-            Err(Error::Files(error @ aulora_files::Error::Full)) => {
+            Err(Error::Files(error @ aulora_files::Error::Full(_))) => {
                 Outcome::Paused(error.to_string())
             }
             Err(Error::Files(aulora_files::Error::Lost)) => {

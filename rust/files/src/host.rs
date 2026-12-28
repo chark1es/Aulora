@@ -89,7 +89,7 @@ pub trait Host: Send + Sync + 'static {
     ) -> Step<'a, bool>;
 
     /// This many bytes are about to be reserved, in this transaction. Answer
-    /// [`Error::Full`] if there is no room for them. For a limit, update a row that
+    /// [`Error::Full`], in words for people, if there is no room for them. For a limit, update a row that
     /// every other reservation updates too, or two at once can pass it together.
     fn reserve<'a>(&'a self, db: &'a mut PgConnection, bytes: i64) -> Step<'a, ()> {
         let _ = (db, bytes);

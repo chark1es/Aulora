@@ -26,7 +26,7 @@ pub(crate) use restore::{Checked, mark_restored, verify_restore};
 use crate::{
     Error, Inner, Module, Result, Settings, State,
     attachments::{
-        GRACE_MS, room,
+        GRACE_MS,
         storage::{Fault, Storage},
     },
 };
@@ -363,7 +363,7 @@ fn from_log(e: aulora_files::Error) -> Error {
         Log::Gone => Error::invalid("The content of that version is no longer kept."),
         Log::Lost => Error::invalid(LOST),
         Log::StageLost | Log::Unknown => later("That took too long. Try again."),
-        Log::Full => Error::conflict(room::FULL),
+        Log::Full(why) => Error::conflict(why),
         Log::Closed => later("Files can't be changed while the server is being restored."),
         Log::Store(_) => later("The file storage didn't answer. Try again."),
         Log::Invalid(why) => Error::invalid(format!("That doesn't work: {why}.")),

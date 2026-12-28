@@ -127,7 +127,18 @@ async fn the_overview_counts_and_says_what_is_missing() {
     );
     assert_eq!(new.counts.devices, None);
     assert_eq!(new.counts.files, Some(exact(0)));
-    assert_eq!(new.storage.used_bytes.map(|used| used.value), Some(0));
+    assert_eq!(new.storage.used_bytes, Some(exact(0)));
+    assert_eq!(new.storage.deleted_bytes, Some(exact(0)));
+    office
+        .sql(
+            "INSERT INTO attachment_objects (key, record, size, state, sha256, bytes, changed_at)
+             VALUES ('kept', 'a', 30, 'stored', sha256('a'), 40, 1),
+                ('gone', 'b', 5, 'doomed', NULL, NULL, 1)",
+        )
+        .await;
+    let storage = overview(&office).await.storage;
+    assert_eq!(storage.used_bytes, Some(exact(30)));
+    assert_eq!(storage.deleted_bytes, Some(exact(5)));
     assert_eq!(new.api_version, aulora_api::API_VERSION);
     assert!(!new.database_version.is_empty() && new.schema >= 1601);
     assert_eq!(new.checked_at, None);

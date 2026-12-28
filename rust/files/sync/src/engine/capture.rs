@@ -324,7 +324,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 }
                 // Something it rests on changed. The next round says what.
                 Err(aulora_files::Error::Moved) => {}
-                Err(aulora_files::Error::Denied | aulora_files::Error::Full) => break,
+                Err(aulora_files::Error::Denied | aulora_files::Error::Full(_)) => break,
                 Err(aulora_files::Error::Invalid(why)) => {
                     let (mut db, link) = self.fenced_fetch(fetch, 0).await?;
                     let (id, seen) = (&fetch.revision, json!({ "refused": why }));
