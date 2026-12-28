@@ -131,7 +131,7 @@ define_class!(
 );
 
 /// Sets everything each time, because the cell may have been a row of another kind.
-fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
+pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
     // A paragraph of a longer text has no title.
     let filled = |text: &str| (!text.is_empty()).then(|| string(text));

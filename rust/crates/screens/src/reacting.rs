@@ -4,7 +4,7 @@
 use aulora_account::{Do, Now};
 use aulora_api::Id;
 use aulora_client_emoji::spoken;
-pub use aulora_client_emoji::{Cell, Key, Move, Picker, Place, Row, Section, Support, Tone};
+pub use aulora_client_emoji::{Cell, Key, Move, Picker, Place, Row, Section, Support, Tone, find};
 
 use crate::{
     Client, Pane,

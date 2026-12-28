@@ -15,11 +15,12 @@ use aulora_screens::{
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
     pictures::Key,
+    reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Open, Typed},
 };
 use aulora_storage::VaultKeys;
-use aulora_ui_uikit::{saved::File, speech, turn};
+use aulora_ui_uikit::{saved::File, speech, theme, turn};
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
@@ -36,6 +37,7 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
+    emojis::Shown,
     files::{Done, Files, Purpose},
     keychain::{Keychain, StoreSecrets},
     look::Look,
@@ -298,6 +300,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     });
     APP.set(Some(app.clone()));
     app.carry_out(first);
+    turn::wake(probe);
     app
 }
 
@@ -584,6 +587,86 @@ fn later() {
     let window = app.window.borrow().clone();
     if let Some(talk) = window.and_then(|window| window.talk()) {
         talk.later();
+    }
+}
+
+// Emojis.
+
+/// What the picker shows, if one is open.
+pub fn emojis() -> Option<Shown> {
+    let app = running()?;
+    let client = app.client.borrow();
+    let picker = client.picker()?;
+    Some(Shown {
+        rows: picker.rows().to_vec(),
+        emojis: picker.cells().to_vec(),
+        sections: picker.sections(),
+        columns: picker.columns(),
+        tone: picker.tone(),
+        query: picker.query().to_owned(),
+    })
+}
+
+/// This emoji in each skin tone that it can have here.
+pub fn emoji_choices(emoji: &Emoji) -> Vec<Emoji> {
+    let Some(app) = running() else { return vec![] };
+    let client = app.client.borrow();
+    client
+        .picker()
+        .map_or_else(Vec::new, |picker| picker.choices(emoji))
+}
+
+/// The same emoji without a skin tone and with each.
+pub fn hands(hand: &str) -> Vec<(Option<Tone>, String)> {
+    let Some(found) = reacting::find(hand) else {
+        return vec![];
+    };
+    let tones = Tone::ALL.into_iter().map(Some);
+    let all = std::iter::once(None).chain(tones);
+    all.map(|tone| (tone, found.emoji.with(tone))).collect()
+}
+
+pub fn find_emoji(words: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| {
+            client.find_emoji(words, now);
+            vec![]
+        });
+    }
+}
+
+pub fn pick_emoji(emoji: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.pick_emoji(emoji, now));
+    }
+}
+
+pub fn emoji_tone(tone: Option<Tone>) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.emoji_tone(tone, now));
+    }
+}
+
+/// So many fit next to each other. UIKit says so while it lays out the screen, and may not
+/// change it then.
+pub fn emoji_columns(columns: usize) {
+    fn say(columns: u64) {
+        if let Some(app) = running() {
+            app.run(|client, _| {
+                client.emoji_columns(columns as usize);
+                vec![]
+            });
+        }
+    }
+    turn::pause(0, columns as u64, say);
+}
+
+/// Finds out which emojis this phone can draw. It takes a moment, so it isn't done before the
+/// first screen is there.
+fn probe() {
+    if let Some(app) = running() {
+        let support = Support::probe(theme::draws_emoji);
+        app.client.borrow_mut().draws_emojis(support);
     }
 }
 
