@@ -58,6 +58,7 @@ pub(crate) enum Work {
     Send {
         id: Id,
         message: Box<SendMessage>,
+        copy: Option<Id>,
         slot: Option<Slot>,
     },
     Retry {
@@ -220,8 +221,14 @@ impl Drawer {
                 post.refresh(store);
                 vec![waiting(post)]
             }
-            Work::Send { id, message, slot } => {
-                let result = post.send(store, shelf, &id, &message, slot.as_ref());
+            Work::Send {
+                id,
+                message,
+                copy,
+                slot,
+            } => {
+                let slot = slot.as_ref();
+                let result = post.send(store, shelf, &id, &message, copy.as_ref(), slot);
                 let channel = message.channel;
                 vec![
                     Came::Saved {
@@ -270,11 +277,13 @@ impl Drawer {
             }
             Work::Due { epoch, now } => {
                 let leave = post.due(store, epoch, now);
-                vec![Came::Leave {
+                let changed = leave.changed.then(|| waiting(post));
+                let leaves = Came::Leave {
                     epoch,
                     now: leave.now,
                     again: leave.again,
-                }]
+                };
+                changed.into_iter().chain([leaves]).collect()
             }
             Work::Left { leaving, count } => {
                 post.left(store, &leaving, count);
