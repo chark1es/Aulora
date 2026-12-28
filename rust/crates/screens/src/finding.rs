@@ -394,7 +394,10 @@ fn messages(
         let row = list.tap(&format!("found {}", message.id), title, text, open, "Open");
         row.at = Some(message.at);
         row.marks = found;
-        row.face = people.map(|people| people::face(account, people, &message.author, author));
+        row.face = people.map(|people| {
+            let face = people::face(account, people, &message.author, author);
+            face.of_author()
+        });
     }
     if search.has_more() {
         let more = Action::MoreResults(account.number);

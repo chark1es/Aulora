@@ -5,3 +5,10 @@ c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8  pdfium-linux-x
 ff40366e606f1e8fc60a1bc263794f386ec6ce0c891f714d87f2e7c38e324110  pdfium-mac-arm64.tgz
 87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa  pdfium-win-x64.tgz
 30d2aa5c8f29a75bb3cb4c722c41231b4c81eb0712125f1fc36a19d08e6d5fe9  pdfium-win-arm64.tgz
+56d3edfb377a8bc3c4b77f4476405c770173c0e31221ad7c77d0a8e1f3039a3e  DroidSansFallback.ttf
+7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0  liberation-fonts-ttf-2.1.5.tar.gz
+# Licences that the archives leave out, at the revisions in their revinfo.json: OpenJPEG 2.5.4 in
+# PDFium 2be387ab2df4, libc++ 21f8f8ad4269, libc++abi 2c724179b05b
+a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6  OpenJPEG-LICENSE.txt
+539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b  libcxx-LICENSE.txt
+e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c  libcxxabi-LICENSE.txt

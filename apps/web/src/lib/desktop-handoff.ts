@@ -1,6 +1,7 @@
 import {
   type ProfileStore,
   profileHandoff,
+  readChoicesHandoff,
   readProfileSnapshot,
   recordDebugFailure,
 } from "@aulora/core";
@@ -46,15 +47,29 @@ export async function writeRecoverySnapshot(): Promise<void> {
   }
 }
 
-/** Refreshes both files at startup, and the unsent work whenever the window is hidden. */
+/** Copies the choices for this device into the app data directory; never throws. */
+export async function writeChoicesHandoff(): Promise<void> {
+  if (!isDesktop()) return;
+  try {
+    const handoff = await readChoicesHandoff((key) => globalThis.localStorage.getItem(key));
+    await invokeDesktopCommand("write_choices_handoff", { handoff });
+  } catch (error) {
+    recordDebugFailure("handoff.choices", error);
+  }
+}
+
+/** Refreshes all files at startup, and all but the profiles whenever the window is hidden. */
 export function startHandoff(store: ProfileStore, signal: AbortSignal): void {
   if (signal.aborted) return;
   void writeProfileHandoff(store);
   void writeRecoverySnapshot();
+  void writeChoicesHandoff();
   document.addEventListener(
     "visibilitychange",
     () => {
-      if (document.visibilityState === "hidden") void writeRecoverySnapshot();
+      if (document.visibilityState !== "hidden") return;
+      void writeRecoverySnapshot();
+      void writeChoicesHandoff();
     },
     { signal },
   );

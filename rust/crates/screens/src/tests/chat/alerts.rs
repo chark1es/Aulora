@@ -361,10 +361,12 @@ fn a_call_rings_in_the_app_or_in_its_notice() {
     assert!(cues(&mut phone).is_empty());
 }
 
-/// Goes on until Mira is in a call or isn't. The engine has threads of its own.
+/// Goes on until Mira is in a call or isn't, for the engine too, which has threads of its own.
 fn in_call(phone: &mut Phone, wanted: bool) {
     let end = Instant::now() + Duration::from_secs(20);
-    while phone.client.call().is_some_and(|call| call.is_on()) != wanted {
+    while phone.client.call().is_some_and(|call| call.is_on()) != wanted
+        || (wanted && phone.left("calls.start").is_empty())
+    {
         assert!(Instant::now() < end, "the engine never got there");
         thread::sleep(Duration::from_millis(5));
         phone.call(Client::calls_work);

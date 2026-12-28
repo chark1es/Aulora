@@ -21,6 +21,13 @@ export const MOBILE_PLATFORMS = ["ios", "android", "unifiedpush"];
 export const WAKE_FIELDS = ["serverId", "channelId", "messageId", "platform", "token", "kind"];
 const MAX_ID_LENGTH = 512;
 
+const SHOWN_KINDS = ["message", "call"];
+/**
+ * Something that the phone shows is over: it was read elsewhere, or a call stopped ringing.
+ * Nobody may see or hear these. Only a 2.0 server sends them, and only its apps know them.
+ */
+const SILENT_KINDS = ["seen", "ended"];
+
 export class RelayError extends Error {
   /**
    * @param {string} code machine-readable error code
@@ -70,7 +77,9 @@ export function validateWake(body) {
     throw new RelayError("bad-request", "unsupported platform", 400);
   }
   const kind = body.kind ?? "message";
-  if (kind !== "message" && kind !== "call") {
+  const known = body.v === 2 ? [...SHOWN_KINDS, ...SILENT_KINDS] : SHOWN_KINDS;
+  // The Aulora server takes this answer to an unknown kind as "an older relay".
+  if (!known.includes(kind)) {
     throw new RelayError("bad-request", "unsupported notification kind", 400);
   }
   const token = requireId(body.token, "token");
@@ -84,6 +93,8 @@ export function validateWake(body) {
     platform,
     token,
     kind,
+    // The apps of 2.0 ask their server what a wake is about, and show that themselves.
+    ...(body.v === 2 ? { appShows: true } : {}),
   };
 }
 
@@ -205,6 +216,25 @@ function loadHttp2() {
  */
 const defaultApnsRequest = createHttp2Requester();
 
+/** What Apple is told to do with a wake, beside whom it is for. */
+function appleEnvelope(wake) {
+  if (SILENT_KINDS.includes(wake.kind)) {
+    // Apple refuses a higher priority for these, and may drop them.
+    return {
+      headers: { "apns-push-type": "background", "apns-priority": "5" },
+      aps: { "content-available": 1 },
+    };
+  }
+  return {
+    headers: { "apns-push-type": "alert", "apns-priority": "10" },
+    aps: {
+      alert: wake.kind === "call" ? "Incoming Aulora call" : "New Aulora message",
+      sound: wake.kind === "call" ? "default" : undefined,
+      "mutable-content": 1,
+    },
+  };
+}
+
 /**
  * APNs adapter. `request` is injectable (defaults to the shared HTTP/2
  * requester) so the provider can be exercised without contacting Apple.
@@ -228,21 +258,14 @@ export function createApnsProvider({
     name: "apns",
     async deliver(wake) {
       const jwt = apnsJwtFor({ keyId, teamId, key, nowSeconds: now() });
-      const body = JSON.stringify({
-        aps: {
-          alert: wake.kind === "call" ? "Incoming Aulora call" : "New Aulora message",
-          sound: wake.kind === "call" ? "default" : undefined,
-          "mutable-content": 1,
-        },
-        aulora: contentFreePayload(wake),
-      });
+      const { headers, aps } = appleEnvelope(wake);
+      const body = JSON.stringify({ aps, aulora: contentFreePayload(wake) });
       return await request({
         url: `${host}/3/device/${wake.token}`,
         headers: {
           authorization: `bearer ${jwt}`,
           "apns-topic": topic,
-          "apns-push-type": "alert",
-          "apns-priority": "10",
+          ...headers,
           "content-type": "application/json",
         },
         body,
@@ -250,6 +273,28 @@ export function createApnsProvider({
       });
     },
   };
+}
+
+/** Android shows this text by itself while the app is closed. Apps of 1.x need it. */
+function shownByAndroid(wake) {
+  const isCall = wake.kind === "call";
+  return {
+    notification: { title: "Aulora", body: isCall ? "Incoming call" : "New message" },
+    android: {
+      priority: isCall ? "high" : "normal",
+      notification: { channel_id: isCall ? "calls" : "default" },
+    },
+  };
+}
+
+/**
+ * Wakes the app and shows nothing. Only a high priority does that while the phone sleeps, and
+ * what was read elsewhere can wait until it is awake. A call is over after a minute.
+ */
+function dataOnly(wake) {
+  const priority = wake.kind === "seen" ? "normal" : "high";
+  const rings = wake.kind === "call" || wake.kind === "ended";
+  return { android: { priority, ...(rings ? { ttl: "60s" } : {}) } };
 }
 
 /** FCM HTTP v1 adapter. The OAuth access token is supplied by the operator. */
@@ -326,14 +371,7 @@ export function createFcmProvider({
             message: {
               token: wake.token,
               data: contentFreePayload(wake),
-              notification: {
-                title: "Aulora",
-                body: wake.kind === "call" ? "Incoming call" : "New message",
-              },
-              android: {
-                priority: wake.kind === "call" ? "high" : "normal",
-                notification: { channel_id: wake.kind === "call" ? "calls" : "default" },
-              },
+              ...(wake.appShows ? dataOnly(wake) : shownByAndroid(wake)),
             },
           }),
         },

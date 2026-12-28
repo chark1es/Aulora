@@ -12,8 +12,11 @@ nobody can write (steps 5 to 9).
 ## Before you begin
 
 - **A machine** with Docker, Compose 2.24 or newer, two processors, 4 GB of memory, and twice the space that
-  your files take. For transcripts of calls add 2 GB of memory. These numbers are calculated and not
-  measured yet.
+  your files take. For transcripts of calls add 2 GB of memory. These numbers are calculated and not measured yet.
+- **Room for the messages:** 2 GB of space, and 3 GB more for each million of them. Stored files come on top.
+- **Time for the messages:** importing and comparing took 3 minutes for one million and 18 minutes for five million, on
+  a machine with 4 processors and 16 GB of memory. More messages aren't measured, and with more of them each one takes
+  longer. Files and everything else come on top, so [go by your rehearsal](#4-rehearse).
 - **A mail relay.** 2.0 doesn't let anybody join before it could send a letter.
 - **The same public address** as now. Links of guests, invites and sign-in providers contain it. The address
   that 1.x had for its API must go on existing too.
@@ -28,6 +31,11 @@ nobody can write (steps 5 to 9).
   - **Send what is unsent.** Drafts and waiting messages don't move. The app can export them.
   - **Whoever has a workspace on another 1.x server** opens that one in a browser until it has moved too. The new app
     can't.
+  - **Know your password.** Everybody signs in again after the move.
+- **All of them sign in on the same evening, and one address has a limit:** 30 sign-ins at once, then 20 a minute.
+  An office usually has one address, so let a large one come in groups. If another proxy stands in front of the
+  new server, name it in `AULORA_OUTER_PROXIES`. Otherwise all people together count as one address.
+  [How to find its address](../rust/deploy/README.md#tls-and-addresses).
 
 ## 1. Bring the old server to the last 1.x release
 
@@ -69,14 +77,21 @@ Then delete the copy.
 
 ## 4. Rehearse
 
-Do steps 5 and 6 once with a copy of the old server, or with an export that you make at night, and add
-`--rehearsal` to the first import. Then set `AULORA_OPEN_REHEARSAL=1` and start it with
+**Never start a copy of the old server for this.** It has the real mail and push settings, and would write to
+your people. Freeze the real one for a short time at night instead:
+
+1. Do step 5, but **leave out `bridge gate`**. Otherwise every app says that the server is moving.
+2. Open the old server again with `bridge unfreeze` and `docker compose up -d`. People can write again, and
+   what was planned meanwhile goes on.
+3. Do step 6 without any hurry, and **add `--rehearsal` to the first import**.
+
+Then set `AULORA_OPEN_REHEARSAL=1` and start it with
 `auloractl install`. Such a server sends nothing and can never become the real one. The installer therefore
 leaves out the test mail, says so, and ends with success. Exit code 3 still means that mail doesn't work
 on a server that should send it.
 
-Write down how long the export and the import took. Look at the report, sign in, and open old messages and
-files. **Compare the logo and profile pictures** if some were SVG files. They are PNG now, and one with text in
+Write down how long the export and the import took. Look at the report, sign in with your password, and open
+old messages and files. Signing in with a provider doesn't work here, because the rehearsal reaches nobody. **Compare the logo and profile pictures** if some were SVG files. They are PNG now, and one with text in
 it may have been drawn with a replacement font. The report names each. If you don't like one, upload it as
 PNG to the old server before the move.
 
@@ -86,16 +101,23 @@ Afterwards remove its data, in the folder `aulora` of the new server:
 docker compose --profile '*' down --volumes
 ```
 
-Take `AULORA_OPEN_REHEARSAL` out of `.env` again. The other settings stay, so go on with step 5.
+Take `AULORA_OPEN_REHEARSAL` out of `.env` again, or the real import refuses to begin. The other settings stay, so
+go on with step 5.
 
 ## 5. Freeze the old server and export
+
+Two things must not get in the way of a frozen server:
+
+- **Updates.** Set `AULORA_AUTO_UPDATE=false` in its `.env`, and stop `update.sh --watch` if it runs. Don't run
+  `deploy.sh` or `setup` either.
+- **The nightly backup.** It starts at 03:00 UTC, or at your `BACKUP_HOUR_UTC`. Be done before, or begin after it.
 
 Tell people when it starts. In `infra/docker` of the old server:
 
 ```sh
 bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@"; }
 bridge status
-bridge prepare
+bridge prepare       # everybody can still work. It says how long it takes
 bridge drain         # no new calls. Messages still work
 bridge freeze        # from here on nobody can write
 docker compose stop bot-runner transcriber livekit
@@ -125,6 +147,10 @@ auloractl install
 auloractl check
 ```
 
+**From this start on the new server is a real one.** It sends mail, and reminds people of planned calls, also
+while its address still leads to the old server. So look quickly, write nothing, and go on to step 8 or back on
+the same evening.
+
 The public address still leads to the old server, so `check` complains about that and nothing else should
 be broken. Sign in through a local address or an entry in your own `hosts` file. Look for:
 
@@ -133,10 +159,11 @@ be broken. Sign in through a local address or an entry in your own `hosts` file.
 - the test mail, which has to arrive
 - a call, if you use them: `auloractl install --calls`, or `--relay`
 
-**If something is wrong, go back now.** Stop the new server. On the old one run `bridge gate off`,
-`bridge unfreeze` and `docker compose up -d`. Nothing was lost.
+**If something is wrong, go back now.** [Nothing is lost yet](#the-ways-back).
 
 ## 8. Send traffic to the new server
+
+A day before, let your DNS entries expire after 5 minutes, so that this takes effect at once.
 
 Let the public address lead to the new proxy, and the address that 1.x had for its API too. Put that one
 into `AULORA_LEGACY_ORIGIN` and `AULORA_LEGACY_HOSTS` if step 3 hasn't. It only tells old apps to update.
@@ -147,8 +174,18 @@ into `AULORA_LEGACY_ORIGIN` and `AULORA_LEGACY_HOSTS` if step 3 hasn't. It only 
 
 `auloractl check` has to be free of `BROKEN` now.
 
-**From here on there is only forward.** The old server misses everything that people write. If something
-goes wrong, repair the new one.
+**Once people write here, there is only forward.** The old server misses all of that. If something goes wrong
+then, repair the new one.
+
+### The ways back
+
+| Until | How | What is lost |
+| --- | --- | --- |
+| Traffic goes to the new server | Stop the new one. On the old one run `bridge gate off`, `bridge unfreeze` and `docker compose up -d` | Nothing |
+| Somebody writes on the new server | Lead both addresses back to the old one first, then the same | Nothing. Whoever has the new app already needs 1.9.2 again |
+| Later | Don't. Repair the new server, or restore its backup | Everything that was written since the move |
+
+Mail and reminders that the new server has sent can't be taken back.
 
 ## 9. On the same evening
 
