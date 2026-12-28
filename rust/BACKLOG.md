@@ -41,6 +41,8 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
   41 of 1,134. Editing them would mean writing a whole new file.
 - A highlight is not added to a tagged file's structure tree.
 - Acrobat has not opened any output.
+- An annotation that was saved can't be removed or changed.
+- Text that only a font program explains reads as unknown.
 
 ## Drive sync (M0d slice 3a)
 

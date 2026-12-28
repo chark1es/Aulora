@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::edit::{self, Changes};
-use crate::{Date, Limits, Quad, Rect, update};
+use crate::{Date, Highlight, Limits, Quad, Rect, update};
 
 const PAGE: u32 = 3;
 
@@ -66,7 +66,7 @@ fn checked(
     let mut changes: Changes = edit::plan(
         &document.reader,
         document.pages(),
-        std::slice::from_ref(&highlight),
+        &[Mark::Highlight(highlight.clone())],
         document.next,
     )
     .unwrap();
@@ -77,7 +77,8 @@ fn checked(
     let mut written = update::append(&document.reader, objects, changes.next)?.bytes;
     after(&mut written);
     judged_as(&mut highlight);
-    check(&document, &written, &changes, &declared, &[highlight])
+    let asked = [Mark::Highlight(highlight)];
+    check(&document, &written, &changes, &declared, &asked)
 }
 
 fn body(objects: &mut [(ObjectId, Vec<u8>)], number: u32) -> &mut Vec<u8> {
@@ -149,9 +150,9 @@ fn an_annotation_that_reads_back_differently_is_refused() {
 fn a_page_that_is_shown_differently_is_refused() {
     let bytes = file();
     let document = Document::open(&bytes, Limits::default()).unwrap();
-    let highlight = asked();
-    let asked = std::slice::from_ref(&highlight);
-    let mut changes = edit::plan(&document.reader, document.pages(), asked, document.next).unwrap();
+    let asked = [Mark::Highlight(asked())];
+    let mut changes =
+        edit::plan(&document.reader, document.pages(), &asked, document.next).unwrap();
     let mut objects = std::mem::take(&mut changes.objects);
     let tree = ObjectId {
         number: 2,
@@ -163,6 +164,6 @@ fn a_page_that_is_shown_differently_is_refused() {
     let mut declared: Vec<ObjectId> = changes.added.iter().copied().chain(replaced).collect();
     declared.push(tree);
     let written = update::append(&document.reader, objects, changes.next).unwrap();
-    let found = check(&document, &written.bytes, &changes, &declared, asked);
+    let found = check(&document, &written.bytes, &changes, &declared, &asked);
     assert_eq!(found, Err(FAILED));
 }

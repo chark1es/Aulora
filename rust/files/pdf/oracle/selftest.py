@@ -203,6 +203,64 @@ class Faults(unittest.TestCase):
         self.caught(case, pdfium="quadrilaterals", qpdf="quadrilaterals")
 
 
+class NewKinds(unittest.TestCase):
+    """The checks of text, of flattened copies and of marks that aren't
+    highlights."""
+
+    def told(self, case, script):
+        case_file = pathlib.Path(self.folder) / "case.json"
+        case_file.write_text(json.dumps(case))
+        return "; ".join(oracle.reader(script, pathlib.Path(self.folder))["problems"])
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        before, at = written(b"%PDF-1.7\n", original())
+        self.before, self.at = before, at
+        self.keep(update())
+
+    def keep(self, objects):
+        after, _ = written(self.before, objects, self.at)
+        for name, data in (("before.pdf", self.before), ("after.pdf", after)):
+            (pathlib.Path(self.folder) / name).write_bytes(data)
+
+    def test_text_that_differs_or_stands_elsewhere(self):
+        line = [15, 750, 200, 750, 15, 725, 200, 725]
+        glyphs = lambda text, quad: [{"text": c, "quad": quad} for c in text]
+        case = lambda *page: {"kind": "text", "pages": [glyphs(*page)]}
+        self.assertEqual(self.told(case("Ridgeline plan", line), "text.py"), "")
+        self.assertIn("PDFium reads", self.told(case("Ridgeline plot", line), "text.py"))
+        moved = [v + 100 for v in line]
+        self.assertIn("not in", self.told(case("Ridgeline plan", moved), "text.py"))
+        self.assertIn("nothing", self.told({"kind": "text", "pages": [[]]}, "text.py"))
+
+    def test_a_flattened_copy_that_lost_or_changed_something(self):
+        # The highlight is an annotation after the edit and wasn't before, so as
+        # a "flattened copy" the edited file shows something new.
+        case = {"kind": "flat", "drawn_on": [0], "kept": 2}
+        self.assertIn("pixels differ", self.told(case, "flat.py"))
+        self.assertIn("not 1", self.told(dict(case, kept=1), "flat.py"))
+        self.assertEqual(self.told(case, "second.py"), "")
+        self.assertIn("written anew", self.told(dict(case, drawn_on=[]), "second.py"))
+        self.keep(update(o3=page(f"/Annots [{NOTE} 6 0 R] /Rotate 90")))
+        self.assertIn("more than", self.told(case, "second.py"))
+
+    def test_ink_that_does_not_show_or_is_something_else(self):
+        quads = [20, 746, 220, 746, 20, 728, 220, 728]
+        mark = {"page": 0, "kind": "ink", "quads": quads, "color": COLOR, "opacity": 1}
+        mark |= {"author": "Mira", "note": "check", "name": "one"}
+        pages = [{"crop": [0, 0, 612, 792], "rotate": 0}]
+        case = {"pages": pages, "highlights": [mark]}
+        for script in ("pdfium.py", "second.py"):
+            self.assertIn("ink", self.told(case, script).lower())
+        ink = annotation().replace(b"/Highlight", b"/Ink")
+        self.keep(update(o6=ink))
+        self.assertEqual(self.told(case, "pdfium.py"), "")
+        self.assertEqual(self.told(case, "second.py"), "")
+        empty = stream("/Type /XObject /Subtype /Form /BBox [20 728 220 746]", b"")
+        self.keep(update(o6=ink, o7=empty))
+        self.assertIn("doesn't show", self.told(case, "pdfium.py"))
+
+
 class Excuses(unittest.TestCase):
     def test_a_fault_of_the_script_is_never_the_files(self):
         case = Case()
