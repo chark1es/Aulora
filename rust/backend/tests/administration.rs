@@ -569,6 +569,23 @@ async fn a_secret_goes_in_and_never_comes_out() {
     office.run("mira", &CheckNow {}).await.unwrap();
     office.drain().await;
     assert!(office.net.take("/v1/wake").is_empty());
+    let (level, why) = about(&overview(&office).await, "push relay").remove(0);
+    assert_eq!(level, Level::Off);
+    assert!(why.contains("turned off") && why.contains("while they sleep"));
+    // With phones that nobody wakes, it isn't just an option that nobody took.
+    office
+        .sql(
+            "INSERT INTO devices (id, user_id, platform, kind, address, address_hash, created_at,
+                seen_at)
+             VALUES ('d1', 'lena', 'ios', 'ios', 'x', sha256('a'), 1, 1),
+                ('d2', 'lena', 'web', 'web', 'y', sha256('b'), 1, 1)",
+        )
+        .await;
+    office.run("mira", &CheckNow {}).await.unwrap();
+    office.drain().await;
+    let (level, why) = about(&overview(&office).await, "push relay").remove(0);
+    assert_eq!(level, Level::Warning);
+    assert!(why.contains("1 phone is"), "{why}");
     office.server.close().await;
 }
 

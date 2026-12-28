@@ -14,6 +14,7 @@ pub enum To {
     LiveKit,
     Turn,
     Transcriber,
+    PushRelay,
     Postgres,
     Storage,
     /// Compose itself, or `auloractl`.
@@ -74,6 +75,7 @@ const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
 /// that browsers know, and whether summaries can still be written.
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
+const PHONES: &[To] = &[To::PushRelay];
 
 pub(crate) const WORKSPACE: &str = "Workspace and first owner";
 pub(crate) const NETWORK: &str = "Addresses and TLS";
@@ -877,16 +879,22 @@ pub const SETTINGS: &[Setting] = &[
         "UNIFIEDPUSH_ALLOWED_HOSTS",
         "",
         SERVER,
-        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value.",
+        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give a push relay that runs elsewhere the same value. The bundled one doesn't serve UnifiedPush yet.",
     ),
     set(
         PUSH,
         "PUSH_RELAY_URL",
         "",
         SERVER,
-        "The relay that wakes phones. It never sees content.",
+        "The relay that wakes phones. It never sees content. Without one, phones get no notifications while they sleep. `auloractl push-relay on` starts the bundled one and sets this.",
     ),
-    secret(PUSH, "PUSH_RELAY_TOKEN", "", SERVER, "The token for it."),
+    secret(
+        PUSH,
+        "PUSH_RELAY_TOKEN",
+        "",
+        &[To::Server, To::PushRelay],
+        "The token for it.",
+    ),
     set(
         PUSH,
         "PUSH_RELAY_ENABLED",
@@ -900,6 +908,76 @@ pub const SETTINGS: &[Setting] = &[
         "the public address",
         SERVER,
         "The name of this server in a wake. Phones learn it from the server.",
+    ),
+    set(
+        PUSH,
+        "AULORA_PUSH_RELAY",
+        "",
+        HOST,
+        "Only on Coolify: `1` starts the bundled push relay. Set `PUSH_RELAY_URL` to `http://push-relay:8790` and a `PUSH_RELAY_TOKEN` too.",
+    ),
+    set(
+        PUSH,
+        "APNS_KEY_ID",
+        "",
+        PHONES,
+        "For the bundled relay: Apple's name of the key that wakes iPhones. Only who published the app has such a key.",
+    ),
+    set(
+        PUSH,
+        "APNS_TEAM_ID",
+        "",
+        PHONES,
+        "The team at Apple that it belongs to.",
+    ),
+    secret(
+        PUSH,
+        "APNS_KEY_P8",
+        "",
+        PHONES,
+        "The key itself: the whole text of the .p8 file, with `\\n` for each new line.",
+    ),
+    set(
+        PUSH,
+        "APNS_TOPIC",
+        "dev.spwnd.aulora",
+        PHONES,
+        "The bundle ID of the app.",
+    ),
+    set(
+        PUSH,
+        "APNS_ENVIRONMENT",
+        "production",
+        PHONES,
+        "`sandbox` for apps that were installed from Xcode.",
+    ),
+    set(
+        PUSH,
+        "FCM_PROJECT_ID",
+        "",
+        PHONES,
+        "For the bundled relay: the project at Google that wakes Android phones.",
+    ),
+    secret(
+        PUSH,
+        "FCM_SERVICE_ACCOUNT_JSON",
+        "",
+        PHONES,
+        "The whole text of the file with its service account.",
+    ),
+    set(
+        PUSH,
+        "PUSH_RELAY_MEMORY_LIMIT",
+        "256m",
+        PHONES,
+        "How much memory the bundled relay may use.",
+    ),
+    set(
+        PUSH,
+        "PUSH_RELAY_CPUS",
+        "1",
+        PHONES,
+        "How many processors it may use. Docker refuses more than the machine has.",
     ),
     set(
         CONNECTED,
@@ -1079,6 +1157,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
+        "AULORA_PUSH_RELAY_IMAGE",
+        "the one of 1.x",
+        HOST,
+        "Another image for the push relay, by digest.",
+    ),
+    set(
+        UPDATES,
         "COMPOSE_PROJECT_NAME",
         "aulora",
         HOST,
@@ -1089,7 +1174,7 @@ pub const SETTINGS: &[Setting] = &[
         "COMPOSE_PROFILES",
         "",
         HOST,
-        "Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them.",
+        "Optional services: `calls`, `turn`, `transcriber`, `push-relay` and `vault`, with commas between them.",
     ),
     set(
         UPDATES,
@@ -1478,6 +1563,7 @@ mod tests {
             ("operator", To::Owner),
             ("coturn", To::Turn),
             ("transcriber", To::Transcriber),
+            ("push-relay", To::PushRelay),
             ("postgres", To::Postgres),
             ("minio", To::Storage),
         ];
@@ -1562,21 +1648,35 @@ mod tests {
         }
     }
 
+    /// The lines of a service that switch it on, and all the others.
+    fn block(file: &str, service: &str) -> (Vec<String>, Vec<String>) {
+        let services = services(file);
+        let lines = services[service].lines().map(str::trim);
+        let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let switch = |line: &str| {
+            ["profiles:", "deploy:", "replicas:"]
+                .iter()
+                .any(|start| line.starts_with(start))
+        };
+        lines.map(str::to_owned).partition(|line| switch(line))
+    }
+
+    #[test]
+    fn the_push_relay_is_off_by_default_and_serves_only_apple_and_google() {
+        let [bundled, coolify] = [COMPOSE, COOLIFY].map(|file| block(file, "push-relay"));
+        assert_eq!(bundled.1, coolify.1);
+        assert_eq!(bundled.0, ["profiles: [push-relay]"]);
+        assert_eq!(coolify.0, ["deploy:", "replicas: 0${AULORA_PUSH_RELAY:+1}"]);
+        let text = bundled.1.join("\n");
+        // The relay of 1.9.1 would ask any address that a member's app names.
+        assert!(!text.contains("UNIFIEDPUSH"), "{text}");
+        assert!(text.contains("mem_limit:") && !text.contains("ports:"));
+    }
+
     /// Another program is exchanged in this service and nowhere else.
     #[test]
     fn the_transcriber_is_off_by_default_and_the_same_in_both_files() {
-        let block = |file: &str| -> (Vec<String>, Vec<String>) {
-            let services = services(file);
-            let lines = services["transcriber"].lines().map(str::trim);
-            let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
-            let switch = |line: &str| {
-                ["profiles:", "deploy:", "replicas:"]
-                    .iter()
-                    .any(|start| line.starts_with(start))
-            };
-            lines.map(str::to_owned).partition(|line| switch(line))
-        };
-        let (bundled, coolify) = (block(COMPOSE), block(COOLIFY));
+        let [bundled, coolify] = [COMPOSE, COOLIFY].map(|file| block(file, "transcriber"));
         assert_eq!(bundled.1, coolify.1);
         assert_eq!(bundled.0, ["profiles: [transcriber]"]);
         // Coolify starts no profiles, so the token says it there.

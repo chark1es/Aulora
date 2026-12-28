@@ -230,3 +230,14 @@ The owner made this decision on 16 December 2026.
 - (Opus) CI installs only Rust 1.100.0, so `test_cargo_ignores_toolchain_override` never exercises a second toolchain. The absolute path pins the compiler and the Cargo-level `profile-rustflags` test checks that protection.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
+
+## The bundled push relay serves no UnifiedPush
+
+`push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
+that a member's app names, also into the deployment's network, and follows redirects. So the service doesn't
+get `UNIFIEDPUSH_ENABLED`, and phones without Apple or Google aren't woken. The source has checked addresses
+since d7bc9fa5. With an image that has that check, or with a relay in Rust:
+
+- change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
+- let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
+- change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
