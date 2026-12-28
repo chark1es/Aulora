@@ -160,10 +160,7 @@ mod page {
 
         /// The list goes with whoever made it.
         pub(crate) fn look_again(&self) {
-            let now = load();
-            if self.others.with_untracked(|others| *others != now) {
-                self.others.set(now);
-            }
+            self.others.set(load());
         }
 
         pub fn call_own(&self, name: &str) {

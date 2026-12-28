@@ -14,7 +14,7 @@ use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     rc::Rc,
     time::Duration,
 };
@@ -94,8 +94,7 @@ pub struct Shell {
     /// `None` when the address means nothing here.
     route: Shared<Option<Route>>,
     kept: Shared<Kept>,
-    /// In which view each of them is, if it is in one.
-    unsaved: RwSignal<BTreeMap<u64, Option<Route>>>,
+    unsaved: RwSignal<Vec<Hold>>,
     next_hold: StoredValue<u64>,
     announcement: Shared<String>,
     saving: Shared<Saving>,
@@ -142,7 +141,7 @@ impl Shell {
             storage,
             route: Shared::new(None),
             kept: Shared::new(Kept::default()),
-            unsaved: RwSignal::new(BTreeMap::new()),
+            unsaved: RwSignal::new(vec![]),
             next_hold: StoredValue::new(0),
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
@@ -303,8 +302,12 @@ impl Shell {
         let (shell, held) = (*self, self.unsaved);
         let within = use_context::<Within>().map(|within| within.0);
         let ends = move || {
-            let was = held.try_update(|held| held.remove(&id)).flatten();
-            if was.is_some() {
+            let was = held.try_update(|held| {
+                let before = held.len();
+                held.retain(|own| own.id != id);
+                held.len() != before
+            });
+            if was == Some(true) {
                 // What stayed only because of it can go now.
                 set_timeout(move || shell.trim(), Duration::ZERO);
             }
@@ -312,9 +315,11 @@ impl Shell {
         Effect::new(move |_| {
             if unsaved.get() {
                 held.update(|held| {
-                    held.insert(id, within.clone());
+                    if held.iter().all(|own| own.id != id) {
+                        held.push(Hold { id, view: within });
+                    }
                 });
-            } else if held.with_untracked(|held| held.contains_key(&id)) {
+            } else if held.with_untracked(|held| held.iter().any(|own| own.id == id)) {
                 ends();
             }
         });
@@ -689,8 +694,8 @@ impl Shell {
             return;
         }
         let held = self.unsaved.with_untracked(|unsaved| {
-            let views = unsaved.values().cloned();
-            views.collect::<Option<Vec<Route>>>()
+            let views = unsaved.iter().map(|own| own.view);
+            views.collect::<Option<Vec<u64>>>()
         });
         if let Some(held) = held {
             self.kept.update(|kept| kept.trim(&held));
@@ -748,9 +753,16 @@ impl Shell {
     }
 }
 
-/// The view that something is drawn in. Each has it in its context.
-#[derive(Clone)]
-pub(crate) struct Within(pub Route);
+/// The view that something is drawn in, by its number in [`Kept`]. Each has it in its context.
+#[derive(Clone, Copy)]
+pub(crate) struct Within(pub u64);
+
+/// Something that isn't saved. It weighs much less than a map would with the addresses of views.
+struct Hold {
+    id: u64,
+    /// In which view it is, if it is in one.
+    view: Option<u64>,
+}
 
 /// Keeps the page above an on-screen keyboard. Phones shrink only the visible
 /// part of the page for one, which no stylesheet can see.

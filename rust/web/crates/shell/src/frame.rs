@@ -331,7 +331,9 @@ fn open(shell: Shell, above: fn(Shell) -> AnyView, rail_end: fn(Shell) -> AnyVie
 
 /// One view, for as long as it is kept.
 fn mounted(shell: Shell, view: Route, current: Memo<Option<Route>>) -> impl IntoView {
-    provide_context(Within(view.clone()));
+    if let Some(number) = shell.kept().with_untracked(|kept| kept.number(&view)) {
+        provide_context(Within(number));
+    }
     let visible = {
         let view = view.clone();
         Memo::new(move |_| current.get().as_ref() == Some(&view))
