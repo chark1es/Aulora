@@ -153,7 +153,6 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | --- | --- | --- | --- |
 | A UnifiedPush address could use HTTP or lead into the local network. The last 1.x release already asks for a list. | It must be a public https address, or its host is in `UNIFIEDPUSH_ALLOWED_HOSTS`. | People with a push server at home or without a certificate | Set the same list for the server and the relay |
 | Wakes for phones carried the IDs of the channel and the message. | They carry a random ID, and `-` instead of the channel. | Operators of a relay of their own, if it reads these fields | Nothing for the bundled relay |
-| `VAPID_*`, `PUSH_RELAY_*` and `DEVICE_RETENTION_DAYS` could be changed in the app. | They are read from the environment. | Owners who had changed them in the app | Copy the values to the environment |
 
 ### Who is woken
 
