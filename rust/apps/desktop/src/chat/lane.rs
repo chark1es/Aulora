@@ -1187,7 +1187,7 @@ impl Lane {
         let buttons = buttons.map(|(at, (action, words))| {
             let id = self.id(&format!("act.{}.{at}", message.id));
             let own = message.id.clone();
-            let spoken = match &action {
+            let spoken: SharedString = match &action {
                 Action::React { name, .. } => name.clone().into(),
                 Action::Palette => "More emojis".into(),
                 Action::Choose => "React with an emoji".into(),
