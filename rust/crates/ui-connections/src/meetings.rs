@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     calendar::copy,
     github::{clock, page},
-    guests::{GuestsView, are_on},
+    guests::{GuestsView, are_on, may_invite},
     library::library,
     model::{Model, press},
     parts::{Look, OfAccount, find_account, line, paragraphs, place_of, stack},
@@ -56,6 +56,8 @@ struct Plan {
     problem: Option<SharedString>,
     /// It is on its way to the server.
     sent: Option<Id>,
+    /// Where somebody has sent it.
+    window: Option<AnyWindowHandle>,
     _follows: Vec<Subscription>,
 }
 
@@ -156,6 +158,7 @@ impl Plan {
             rough,
             problem: None,
             sent: None,
+            window: None,
             _follows: follows,
         }
     }
@@ -348,7 +351,7 @@ impl MeetingsView {
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, w: &Window, cx: &mut Context<Self>) {
         let (Some(plan), Some(model)) = (&mut self.plan, &self.model) else {
             return;
         };
@@ -359,7 +362,7 @@ impl MeetingsView {
         let (offset, now) = clock(model, cx);
         let result = send(plan, model, &offset, now, cx);
         match result {
-            Ok(Some(op)) => plan.sent = Some(op),
+            Ok(Some(op)) => (plan.sent, plan.window) = (Some(op), Some(w.window_handle())),
             // Nothing is different, so there is nothing to do.
             Ok(None) => self.forget(cx),
             Err(problem) => plan.problem = Some(problem.into()),
@@ -416,11 +419,18 @@ impl MeetingsView {
         let ended = model.update(cx, |model, _| model.ended(&op));
         match ended {
             None => {}
-            Some(Ok(_)) => {
+            Some(Ok(made)) => {
+                // The page of a new one has the links for guests, among other things.
+                let new = made.as_str().and_then(Id::new);
+                let route = new.filter(|_| plan.rough.of.is_none());
+                let route = route.as_ref().and_then(route_of).zip(plan.window);
+                let (this, host) = (cx.weak_entity(), self.host.clone());
                 // The model is what is speaking.
-                let this = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = this.update(cx, |this, cx| this.forget(cx));
+                    if let Some((route, window)) = route {
+                        let _ = window.update(cx, |_, w, cx| host.open(&route, Place::Here, w, cx));
+                    }
                 });
             }
             Some(Err(failure)) => {
@@ -436,7 +446,7 @@ impl MeetingsView {
             return;
         }
         if stroke.key == "enter" && stroke.modifiers.secondary(cx) {
-            self.save(cx);
+            self.save(w, cx);
         } else if stroke.key == "escape" {
             // It stays as a draft.
             self.plan = None;
@@ -884,6 +894,15 @@ impl MeetingsView {
                 .child(line().children(roles))
         });
         let offset = model.read(cx).offset();
+        let zone = model.read(cx).zone().replace('_', " ");
+        let zone = format!("In your time zone: {zone}.");
+        let guests =
+            (is_new && are_on(model.read(cx), cx) && may_invite(model.read(cx), cx)).then(|| {
+                look.note(
+                    "plan.guests",
+                    "Once it is planned, you can make links for guests on its page.",
+                )
+            });
         let shifted = form.is_shifted(&offset).then(|| {
             look.note(
                 "plan.shifted",
@@ -891,7 +910,7 @@ impl MeetingsView {
             )
         });
         let sent = plan.sent.is_some();
-        let save = cx.listener(|this: &mut Self, _, _, cx| this.save(cx));
+        let save = cx.listener(|this: &mut Self, _, w, cx| this.save(w, cx));
         let words = if is_new { "Plan it" } else { "Save" };
         let save = if sent {
             look.waiting("plan.save", words)
@@ -926,6 +945,7 @@ impl MeetingsView {
             look.body("plan.form")
                 .child(plan.title.show(colors, w, cx))
                 .child(line().children(times.collect::<Vec<_>>()))
+                .child(look.note("plan.zone", zone))
                 .children(shifted)
                 .children(places)
                 .children(only)
@@ -936,6 +956,7 @@ impl MeetingsView {
                         .clone()
                         .map(|words| look.problem("plan.problem", words)),
                 )
+                .children(guests)
                 .children(waits)
                 .child(line().child(save).child(look.button(
                     "plan.discard",

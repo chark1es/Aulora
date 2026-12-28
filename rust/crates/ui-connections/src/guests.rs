@@ -393,7 +393,7 @@ pub fn are_on(model: &Model, cx: &App) -> bool {
     about.is_some_and(|about| about.addons.contains(&Addon::GuestCalls))
 }
 
-fn may_invite(model: &Model, cx: &App) -> bool {
+pub fn may_invite(model: &Model, cx: &App) -> bool {
     let account = model.access().workspace(cx);
     let me = account.and_then(|account| account.lists.me());
     me.is_some_and(|me| me.owner || me.permissions.has(Permission::CreateGuestLinks))
