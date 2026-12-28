@@ -7,6 +7,7 @@ publish = false
 # Bytes in, bytes out: no database, network, clock or async.
 [dependencies]
 flate2 = "1"
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]

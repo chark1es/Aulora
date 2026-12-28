@@ -1,0 +1,173 @@
+# Editing Office files
+
+`aulora-documents` takes a package's bytes and gives new ones. [The parent
+README](../README.md#targeted-office-edits) says how a package is rewritten, what
+stays byte for byte, which edits of text and cells there are, and the limits.
+This page is about what a client needs on top: models to show, structural edits
+and undo.
+
+## A session
+
+```rust
+let mut session = Session::open(Format::Docx, bytes, Limits::default())?;
+let model = session.document()?.word()?;
+session.apply(group, &[edit])?;
+session.undo();
+save(session.bytes());
+```
+
+`apply` makes a list of edits, all or none, as one step of the undo group
+`group`, a number the caller picks. Steps made one after another in the same
+group are undone and redone together, so typing a word can be one undo. The file
+is written, checked and ready to save after every step.
+
+Undo keeps only the entries a step changed, and gives back **the very bytes**
+there were, not an equivalent package. It keeps up to 256 MiB, the oldest going
+first.
+
+Edits, models and refusals serialize with `serde`. Edits also read back, so they
+can come from another process. A refusal is one of a fixed set of sentences and
+carries nothing from the file.
+
+## Structural edits
+
+Text and cell edits can be made many at a time. An edit of the structure or the
+look must be the only one in its call. It is worked out twice: as changes to the
+XML, and as what the model must be afterwards. The result is read again and must
+be that model, or the edit is refused. That should never be the reason a person
+sees: a file the editor can't follow is refused for what is wrong with it, when
+it is opened or before the edit is made.
+
+A structural edit can add a part, such as `word/numbering.xml`. New entries go
+after all the others, whose bytes stay as they were.
+
+## Word
+
+`Document::word` gives paragraphs, tables and styles. A paragraph has its text,
+what of it is locked and why, stretches of text that look alike, its style,
+alignment and list. Paragraphs and tables are named by their place in document
+order, those inside tables included. The formatting told is what the text states
+itself; a style's own is told with the style.
+
+| `WordEdit` | Does |
+| --- | --- |
+| `FormatText` | Bold, italic, underline, strike, size, colour and font for a range, cutting runs where it starts and ends; or clears them |
+| `FormatParagraph` | Style, alignment, bulleted or numbered list and its level |
+| `SplitParagraph`, `JoinParagraphs`, `RemoveParagraph` | What Enter, Backspace at the start and deleting a line need |
+| `InsertTable` | An empty table after a paragraph |
+| `InsertRow`, `RemoveRow`, `InsertColumn`, `RemoveColumn` | New cells look like their neighbours |
+
+An empty paragraph takes text, formatted as its mark says.
+
+A paragraph put in a list joins the list beside it if that is of the same kind,
+and otherwise starts one of its own.
+
+### What Word edits refuse
+
+- A document that is signed, protected or has tracked changes switched on.
+- Formatting across a field, a tracked change, a locked control or an object.
+- Splitting inside a link, a control or a field.
+- Joining or removing a paragraph that ends a section, or that holds half of a
+  bookmark, comment or field; removing one that holds a note, a comment or a
+  control, or the last one a cell needs.
+- Adding or removing a row or column that merged cells reach into.
+- A document whose markup uses no prefix for WordprocessingML, or a paragraph
+  whose properties don't come first, which no known writer makes.
+
+## PowerPoint
+
+`Document::deck` gives the slides in the order shown, with each one's layout,
+and every shape from back to front: its kind, geometry, fill, line and text. A
+placeholder that says nothing of where it is gets the place its layout or master
+gives it, marked `inherited`. A colour from the theme isn't told as a colour.
+
+| `SlideEdit` | Does |
+| --- | --- |
+| `MoveSlide`, `RemoveSlide` | The slide's section goes along, and a removed slide's notes |
+| `AddSlide` | An empty slide with a layout's placeholders, but for dates, footers and numbers |
+| `DuplicateSlide` | A copy with notes of its own that shares pictures and media |
+| `PlaceShape` | Position, size, rotation and flips, in EMU |
+| `StyleShape` | A solid fill or none, and the line's colour and width |
+| `FormatText`, `FormatParagraph`, `SplitParagraph`, `JoinParagraphs` | As Word's, with an indent level |
+
+Slides are named by their number, shapes by their ID, and text by the shape's
+`text` number and the paragraph's.
+
+### What PowerPoint edits refuse
+
+- A signed presentation or one with a modify password.
+- Copying a slide that holds a chart, diagram, comment or embedded object: the
+  copy would share it, and a change to one would change both.
+- Removing the only slide, or one that a custom show or another slide's link
+  needs.
+- Moving a shape inside a group, resizing a table, turning a table or chart, and
+  whatever a shape's locks forbid.
+- Formatting a field, or a slide where two shapes share an ID.
+
+## Excel
+
+`Document::workbook` gives what is around the cells: each sheet's name, whether
+it is hidden, its columns and rows that have a size of their own, merged cells and
+frozen panes, and the formats. The cells are in `Document::outline`, where `style`
+is a format's number. A colour from the theme isn't told as a colour.
+
+| `SheetEdit` | Does |
+| --- | --- |
+| `FormatCells` | Number format, font, size, colours, bold and the like, alignment and wrapping, for up to 100,000 cells, blank ones too |
+| `SetColumnWidth`, `SetRowHeight` | A size, or back to the default |
+| `InsertRows`, `RemoveRows`, `InsertColumns`, `RemoveColumns` | Everything that names the cells moves along |
+| `MergeCells`, `UnmergeCells` | |
+| `AddSheet`, `RenameSheet`, `MoveSheet`, `RemoveSheet` | |
+
+**When cells move, so does everything that names them:** formulas on every
+sheet, defined names, charts, pictures, merged cells, conditional formats,
+validations, links, filters and page breaks. A reference to what was taken out
+becomes `#REF!`. Shared formulas in the sheet are written out one by one.
+
+A stored result is kept if its formula reads the same cells as before. It is
+dropped if a range it reads grew, shrank or went, if it asks where a cell is, or
+if its inputs can't be named, and so is whatever depends on it. The calculation
+chain goes, and Excel makes it again. Charts whose cells changed in number are
+listed in `stale_caches`.
+
+### What Excel edits refuse
+
+- A protected sheet, or a workbook with a reservation password.
+- A workbook with two sheets of one name, or widths of a sheet whose columns are
+  listed twice.
+- Moving rows or columns of a sheet with a table, pivot table, comments, a data
+  table, a saved sort, sparklines or newer conditional formats; or that a pivot
+  table reads; or where it would cut an array formula or change what one reads.
+- Any formula that can't be read well enough to know what in it is a reference.
+- Merging over a table, or cells of which any but the first holds something.
+- Changing the order of sheets while a formula reads a span of them.
+- Removing a sheet that anything else names, or the only one in sight.
+
+## Checks
+
+As for [the other edits](../README.md#independent-checks), in the same run.
+`compare.py` also checks that every relationship leads somewhere and every new
+part has a type, and reads the paragraphs against a list written by hand.
+`looks.py` asks LibreOffice how the text, paragraphs and tables look.
+
+**The acceptance corpus** is whole synthetic files: a letter with styles, a
+header, a table in a table, a comment, a note, a picture, a field and an unknown
+part; a presentation with a master, layouts, notes, a group, a table, a picture,
+sections and transitions; and a workbook with several sheets, formulas across
+them, a named range, merged cells and a chart. Each is edited, and
+`pages.sh` has LibreOffice print it before and after and PDFium draw the pages.
+A page the edit wasn't about must be the same to the pixel, and one it was about
+must differ. Rotated, scanned and mixed-size PDFs are in
+[the PDF engine's own checks](../pdf/README.md#checks).
+
+`../fuzz.sh documents 60` fuzzes packages, and then edits: `structure` of any
+document body, `deck` of any slide, presentation and layout, and `workbook` of any
+sheet, list of sheets and formats. Whatever file is accepted, an edit is made and
+can be undone to the very bytes, or is refused for what is wrong. "The edited file
+failed its check" counts as a fault. A name at the end runs one target alone.
+
+## Not covered
+
+Word, Excel and PowerPoint have not opened any output. Headers, footers, notes,
+comments and text boxes in Word, and slide notes, layouts and masters, can't be
+edited. Pictures can't be added. New text can't hold a tab or a line break.

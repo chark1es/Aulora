@@ -1,20 +1,35 @@
 //! The I/O around the rules. No database lock is held across a provider call.
 
 mod access;
+mod beside;
 mod call;
+mod capture;
+mod cleanup;
+mod connect;
+mod copy;
+mod deliver;
 mod drain;
+mod inspect;
 mod link;
+mod notice;
 mod observe;
+mod pin;
 mod planted;
 mod pull;
 mod push;
+mod review;
+mod sharing;
 mod status;
 mod watch;
 mod worker;
 
+#[cfg(feature = "synthetic")]
+pub use cleanup::SyntheticDrive;
+pub use connect::{Affected, Repicked};
 pub use link::Pick;
+pub use notice::{Delivery, Inbox, Notice, Unreached};
 pub use planted::Planted;
-pub use status::LinkStatus;
+pub use status::{Capture, CopyStatus, GapNote, LinkStatus, Pins};
 pub use worker::Outcome;
 
 use crate::{
@@ -47,6 +62,7 @@ pub struct Setup<D, S> {
     pub ids: Arc<dyn Ids>,
     /// Encrypts session URIs.
     pub keys: Arc<dyn KeyProvider>,
+    pub inbox: Arc<dyn Inbox>,
     /// Bytes in each chunk: a multiple of the adapter's `chunk_multiple`, and at
     /// most 64 MiB. Anything else is refused, not adjusted.
     pub chunk: u64,
@@ -59,6 +75,7 @@ pub struct Engine<D, S> {
     time: Arc<dyn Time>,
     ids: Arc<dyn Ids>,
     keys: Arc<dyn KeyProvider>,
+    inbox: Arc<dyn Inbox>,
     chunk: u64,
     probe: Option<Probe>,
     planted: Option<Planted>,
@@ -85,6 +102,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             time: setup.time,
             ids: setup.ids,
             keys: setup.keys,
+            inbox: setup.inbox,
             chunk,
             probe: None,
             planted: None,

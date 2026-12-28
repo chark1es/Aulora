@@ -3,7 +3,7 @@
 //! and read back as the edits meant.
 
 use crate::{
-    Document, Outline, Refusal,
+    Document, Expected, Outline, Plan, Refusal,
     package::Entry,
     write::{Change, Changes, moved},
     xml::Xml,
@@ -27,7 +27,7 @@ pub(crate) fn check(
     old: &Document,
     bytes: &[u8],
     changes: &Changes,
-    expected: &Outline,
+    plan: &Plan,
 ) -> Result<(), Refusal> {
     let new = Document::open(old.format, bytes, old.parts.limits).map_err(|_| FAILED)?;
     let before = &old.parts.archive.entries;
@@ -36,7 +36,7 @@ pub(crate) fn check(
     let kept: Vec<_> = kept
         .filter(|(i, _)| !matches!(changes.get(i), Some(Change::Remove)))
         .collect();
-    if kept.len() != after.len() {
+    if kept.len() + plan.add.len() != after.len() {
         return Err(FAILED);
     }
     for ((i, was), (j, is)) in kept.into_iter().zip(after.iter().enumerate()) {
@@ -52,10 +52,31 @@ pub(crate) fn check(
             }
         }
     }
+    let added = after.iter().enumerate().skip(after.len() - plan.add.len());
+    for ((i, is), (name, content)) in added.zip(&plan.add) {
+        let found = new.parts.read(i).map_err(|_| FAILED)?;
+        if is.name != name.as_bytes() || found != *content {
+            return Err(FAILED);
+        }
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            let text = String::from_utf8(found).map_err(|_| FAILED)?;
+            Xml::parse(&text, &new.parts).map_err(|_| FAILED)?;
+        }
+    }
     // A fresh count: the parts above were read once already.
     let again = Document::open(old.format, bytes, old.parts.limits).map_err(|_| FAILED)?;
-    if again.outline().map_err(|_| FAILED)? != *expected {
-        return Err(FAILED);
-    }
-    Ok(())
+    let same = match &plan.expected {
+        Expected::Outline(outline) => again.outline().map_err(|_| FAILED)? == *outline,
+        Expected::Word(model) => again.word().map_err(|_| FAILED)? == *model,
+        Expected::Deck(model, fresh) => {
+            let found = again.deck().map_err(|_| FAILED)?;
+            model.matches(found, *fresh)
+        }
+        Expected::Book(shape) => {
+            let model = again.workbook().map_err(|_| FAILED)?;
+            let cells = again.outline().map_err(|_| FAILED)?;
+            model == shape.model && cells == Outline::Sheets(shape.cells.clone())
+        }
+    };
+    same.then_some(()).ok_or(FAILED)
 }
