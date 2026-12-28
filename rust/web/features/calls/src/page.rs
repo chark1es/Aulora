@@ -1,8 +1,9 @@
-//! One call at its own address: who is in it, and the way in. The stage with
-//! pictures will be here.
+//! One call at its own address: the stage for whoever is in it, and otherwise who
+//! is there and the way in.
 use crate::{
     desk::{Desk, desk, on_change},
     join::{administration, is_busy, leads_to_administration},
+    stage::{stage, state},
     text,
 };
 use aulora_api::{
@@ -19,6 +20,8 @@ enum Shown {
     Loading,
     Unknown,
     People,
+    /// This person is in it.
+    Stage,
     Over,
     /// The server stopped it, because there are no calls any more.
     Stopped,
@@ -30,6 +33,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         return ().into_any();
     };
     let id = StoredValue::new(id);
+    let visible = place.visible;
     let call = move || {
         desk.read(|session| id.with_value(|id| session.find(id).cloned()))
             .flatten()
@@ -52,7 +56,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         Memo::new(move |_| call().map_or_else(|| "Call".to_owned(), |c| text::title(desk, &c)));
     on_change(move || {
         title.track();
-        if place.visible.get() {
+        if visible.get() {
             shell.retitle();
         }
     });
@@ -61,6 +65,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         match call() {
             _ if was_stopped == Some(true) => Shown::Stopped,
             Some(call) if call.status == CallStatus::Ended => Shown::Over,
+            Some(call) if desk.is_inside(&call.id) => Shown::Stage,
             Some(_) => Shown::People,
             None if unknown.get() => Shown::Unknown,
             None => Shown::Loading,
@@ -77,10 +82,9 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
             .is_some_and(|off| leads_to_administration(desk, off))
     };
     let joinable = move || {
-        let inside = desk
-            .read(|session| id.with_value(|id| session.call().is_some_and(|call| call.id == *id)));
+        let inside = id.with_value(|id| desk.is_inside(id));
         let goes_on = call().is_some_and(|call| call.status != CallStatus::Ended);
-        inside != Some(true) && goes_on && desk.off().is_none()
+        !inside && goes_on && desk.off().is_none()
     };
     view! {
         <div class="page">
@@ -91,6 +95,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                 }
                 Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
                 Shown::People => people(desk, id),
+                Shown::Stage => stage(desk, id, visible),
                 Shown::Unknown => {
                     view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
                         .into_any()
@@ -147,31 +152,18 @@ fn people(desk: Desk, id: StoredValue<Id>) -> AnyView {
 
 fn person(desk: Desk, row: Participant) -> AnyView {
     let me = desk.shell.user();
-    let state = if row.silenced {
-        "Muted by a moderator"
-    } else if row.media.deafened {
-        "Deafened"
-    } else if row.media.muted {
-        "Muted"
-    } else {
-        ""
-    };
-    let (user, guest, identity) = (row.user, row.guest, row.identity);
-    let speaking = Memo::new(move |_| desk.voices.with(|voices| voices.contains_key(&identity)));
+    let row = StoredValue::new(row);
     let name = move || {
-        let own = me.with(|me| me.as_ref() == Some(&user));
-        let name = text::name(desk, &user, guest.as_ref());
-        if own { format!("{name} (you)") } else { name }
+        row.with_value(|row| {
+            let own = me.with(|me| me.as_ref() == Some(&row.user));
+            let name = text::name(desk, &row.user, row.guest.as_ref());
+            if own { format!("{name} (you)") } else { name }
+        })
     };
     view! {
-        <li class="row" class:speaking=move || speaking.get()>
+        <li class="row">
             <span>{move || name()}</span>
-            <span class="hint">
-                {move || {
-                    let speaks = state.is_empty() && speaking.get();
-                    String::from(if speaks { "Speaking" } else { state })
-                }}
-            </span>
+            <span class="hint">{move || row.with_value(|row| state(desk, row))}</span>
         </li>
     }
     .into_any()

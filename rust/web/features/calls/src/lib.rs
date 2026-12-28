@@ -12,6 +12,7 @@ mod join;
 mod line;
 mod page;
 mod ring;
+mod stage;
 mod text;
 mod tone;
 

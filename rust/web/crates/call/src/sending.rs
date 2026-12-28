@@ -12,7 +12,8 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    MediaStreamConstraints, MediaStreamTrack, RtcRtpTransceiver, RtcRtpTransceiverDirection,
+    MediaStream, MediaStreamConstraints, MediaStreamTrack, RtcRtpTransceiver,
+    RtcRtpTransceiverDirection,
 };
 
 /// A track that is to be sent.
@@ -110,6 +111,12 @@ impl Sending {
 
     pub fn is_on(&self) -> bool {
         self.capture.is_some()
+    }
+
+    /// What is sent, to show it to whoever sends it.
+    pub fn stream(&self) -> Option<MediaStream> {
+        let track = &self.capture.as_ref()?.track;
+        MediaStream::new_with_tracks(&Array::of1(track)).ok()
     }
 
     pub fn is_track(&self, id: &str) -> bool {

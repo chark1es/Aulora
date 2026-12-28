@@ -11,6 +11,7 @@ use std::{
     rc::Rc,
 };
 use wasm_bindgen::prelude::*;
+use web_sys::MediaStream;
 
 struct Played {
     page: Rc<dyn Page>,
@@ -75,6 +76,12 @@ impl Line for Fake {
     fn share(&self, _: JsValue, rate: u32) -> Opening {
         self.note(json!(["share", rate]));
         answer(PICTURE.with_borrow(Clone::clone))
+    }
+    fn show(&self, who: String, picture: Source, width: u32, height: u32) {
+        self.note(json!(["show", who, picture.name(), width, height]));
+    }
+    fn hide(&self, who: String, picture: Source) {
+        self.note(json!(["hide", who, picture.name()]));
     }
     fn stop(&self, source: Source) {
         self.note(json!(["stop", source.name()]));
@@ -185,6 +192,8 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "lost" => page.status(Status::Over(Over::Lost)),
         "loud" => page.speaking(who, 0.5),
         "silent" => page.speaking(who, 0.0),
+        "poor" => page.connection(who, 0),
+        "good" => page.connection(who, 1),
         "blocked" => page.sound(Sound::Blocked),
         "nothing" => page.sound(Sound::Nothing),
         "plays" => page.sound(Sound::Plays),
@@ -193,6 +202,11 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "camera on" => page.mine(Source::Camera, Mine::On),
         "camera unplugged" => page.mine(Source::Camera, Mine::Lost),
         "share ended" => page.mine(Source::Share, Mine::Lost),
+        // Without a track, because only its place on the page is looked at.
+        "picture" => page.picture(who, Source::Camera, MediaStream::new().ok().as_ref()),
+        "no picture" => page.picture(who, Source::Camera, None),
+        "own picture" => page.own(Source::Camera, MediaStream::new().ok().as_ref()),
+        "screen" => page.picture(who, Source::Share, MediaStream::new().ok().as_ref()),
         _ => unreachable!("the test says something else: {what}"),
     }
 }
