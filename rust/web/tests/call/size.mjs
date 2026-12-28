@@ -1,4 +1,4 @@
-// What a browser downloads for the engine, and its limit.
+// What a browser downloads for the engine, and for what finds a person, and their limits.
 // usage: size.mjs <built engine>
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +7,9 @@ import { brotliCompressSync, constants } from "node:zlib";
 // As a program of its own, with an allocator and all. In the client it shares
 // those with the other parts.
 const LIMIT = 64_000;
+/** Of the program that finds a person, about 3 % above what it measures. 190,614 of it are
+ * the weights. */
+const COVER = 211_000;
 const [dist] = process.argv.slice(2);
 
 /** Without the notes that the bundler also leaves out of what it ships. */
@@ -25,19 +28,28 @@ function shipped(wasm) {
   return Buffer.concat(parts);
 }
 
-let total = 0;
-const lines = ["### The call engine", "", "| File | Bytes | Brotli |", "| --- | --- | --- |"];
-for (const file of readdirSync(dist).sort()) {
-  const whole = readFileSync(join(dist, file));
-  const bytes = file.endsWith(".wasm") ? shipped(whole) : whole;
-  const small = brotliCompressSync(bytes, {
+const compressed = (bytes) =>
+  brotliCompressSync(bytes, {
     params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length },
   }).length;
+
+let total = 0;
+const lines = ["### The call engine", "", "| File | Bytes | Brotli |", "| --- | --- | --- |"];
+for (const file of readdirSync(dist).filter((name) => !name.startsWith("cover")).sort()) {
+  const whole = readFileSync(join(dist, file));
+  const bytes = file.endsWith(".wasm") ? shipped(whole) : whole;
+  const small = compressed(bytes);
   total += small;
   lines.push(`| ${file} | ${bytes.length} | ${small} |`);
 }
 lines.push(`| **All, of ${LIMIT}** | | **${total}** |`, "");
+const cover = compressed(shipped(readFileSync(join(dist, "cover.wasm"))));
+lines.push(`What finds a person has ${cover} bytes of ${COVER}.`, "");
 console.log(lines.join("\n"));
+if (cover > COVER) {
+  console.error(`What finds a person has ${cover} bytes of ${COVER}.`);
+  process.exitCode = 1;
+}
 if (total === 0 || total > LIMIT) {
   console.error(`The engine has ${total} bytes of ${LIMIT}.`);
   process.exit(1);

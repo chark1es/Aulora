@@ -1418,6 +1418,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-person"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-plain"
 version = "0.1.0"
 dependencies = [
