@@ -79,7 +79,11 @@ fn reply(ticket: u64, body: Value) -> Event {
 /// Goes to the ways to sign in to a server that has a password and one provider.
 fn choose_server(all: &mut Accounts) {
     all.begin();
-    let out = all.act(Act::Address("chat.example.org"), NOW);
+    choose(all, "chat.example.org");
+}
+
+fn choose(all: &mut Accounts, address: &str) {
+    let out = all.act(Act::Address(address), NOW);
     let [Do::Check { ticket, .. }] = out[..] else {
         panic!("the version wasn't asked for: {out:?}")
     };
@@ -138,6 +142,45 @@ fn a_sign_in_is_kept_first_and_told_once() {
     };
     assert_eq!(all.told(), [told]);
     assert!(all.told().is_empty());
+}
+
+/// Both attempts are at the same step, and count their requests alike.
+#[test]
+fn a_late_answer_never_signs_in_to_another_server() {
+    let act = || Act::Password {
+        email: "mira@example.org",
+        password: "secret",
+    };
+    let session = json!({"type": "session", "user": "mira", "session": "s1", "token": "t0ken"});
+    for cancels in [false, true] {
+        let (mut all, _) = started(vec![]);
+        choose_server(&mut all);
+        let first = sent(&all.act(act(), NOW), path::SIGN_IN);
+        if cancels {
+            all.cancel();
+            all.begin();
+        } else {
+            assert!(all.back());
+        }
+        choose(&mut all, "other.example.org");
+        let second = sent(&all.act(act(), NOW), path::SIGN_IN);
+        let late = Event::Replied {
+            ticket: first,
+            reply: None,
+            refused: Some(Refusal::Expired),
+        };
+        // Neither its token nor its problem is about this server.
+        let out = match cancels {
+            true => all.handle(late, NOW),
+            false => all.handle(reply(first, session.clone()), NOW),
+        };
+        assert!(out.is_empty() && all.all().is_empty(), "{out:?}");
+        let enter = all.enter().unwrap();
+        assert!(enter.is_busy() && enter.problem().is_none());
+        let out = all.handle(reply(second, session.clone()), NOW);
+        let other = kept("https://other.example.org", "mira");
+        assert_eq!(saved(&out), Some(&[other][..]));
+    }
 }
 
 #[test]

@@ -158,7 +158,9 @@ pub struct Saved {
 #[derive(Debug)]
 pub(crate) enum Asked {
     Check,
-    SignIn(Ticket),
+    /// The number is the attempt that it belongs to. Each one counts its tickets from the
+    /// start, and the next can be at another server.
+    SignIn(u64, Ticket),
     Need(u64, Need),
     Sessions(u64),
     SignOut,
@@ -212,8 +214,8 @@ pub enum Told {
     /// The saved sign-ins are here, or were lost for good and there are none.
     Ready { lost: bool },
     /// Someone signed in. If they already were, this account takes the place of the older
-    /// one, which has another number and isn't in [`Told::Left`]. `removed` are older ways into the account that the server took
-    /// away. Show that once, such as with [`explain`].
+    /// one, which has another number and isn't in [`Told::Left`]. `removed` are older ways
+    /// into the account that the server took away. Show that once, such as with [`explain`].
     SignedIn {
         number: u64,
         removed: Option<Removed>,

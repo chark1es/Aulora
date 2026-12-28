@@ -80,6 +80,8 @@ pub struct Enter {
     /// The server that is being asked which version it runs.
     checking: Option<(u64, Origin)>,
     rules: Option<SignIn>,
+    /// Tells this attempt to sign in from every other.
+    attempt: u64,
     device: Device,
 }
 
@@ -89,8 +91,15 @@ impl Enter {
             problem: None,
             checking: None,
             rules: None,
+            attempt: 0,
             device,
         }
+    }
+
+    /// Goes on with `rules`. Answers to an earlier attempt no longer count.
+    fn attempt(&mut self, rules: SignIn, tickets: &mut Tickets) {
+        self.rules = Some(rules);
+        self.attempt = tickets.next();
     }
 
     /// The server, the step and the ways to sign in. Nothing while someone still has to
@@ -117,7 +126,7 @@ impl Enter {
     pub(crate) fn resume(device: Device, visit: PendingVisit, tickets: &mut Tickets) -> (Self, Do) {
         let mut this = Self::new(device.clone());
         let (rules, effect) = SignIn::resume(visit, device);
-        this.rules = Some(rules);
+        this.attempt(rules, tickets);
         let first = match this.follow(Some(effect), tickets) {
             Outcome::Do(first) => first,
             // It always begins with a request.
@@ -134,7 +143,7 @@ impl Enter {
                     return Outcome::Nothing;
                 };
                 Outcome::Do(Do::Send {
-                    ticket: tickets.ask(Asked::SignIn(ticket)),
+                    ticket: tickets.ask(Asked::SignIn(self.attempt, ticket)),
                     origin: rules.origin().clone(),
                     token: None,
                     ask: Ask::from(request),
@@ -228,7 +237,7 @@ impl Enter {
         let problem = match (gate, refused) {
             (Gate::Open(_), _) => {
                 let (rules, effect) = SignIn::new(origin, self.device.clone(), Return::App);
-                self.rules = Some(rules);
+                self.attempt(rules, tickets);
                 return self.follow(Some(effect), tickets);
             }
             (_, Some(refused)) => {
@@ -244,13 +253,19 @@ impl Enter {
         Outcome::Nothing
     }
 
+    /// An answer can come after the person has gone to another server. Its session must
+    /// never be taken for one there.
     pub(crate) fn replied(
         &mut self,
+        attempt: u64,
         ticket: Ticket,
         reply: Option<Reply>,
         refused: Option<Refusal>,
         tickets: &mut Tickets,
     ) -> Outcome {
+        if self.rules.is_none() || self.attempt != attempt {
+            return Outcome::Nothing;
+        }
         let outcome = self.step(tickets, |rules| rules.reply(ticket, reply));
         // It says more than that the server can't be reached.
         self.problem = refused.map(Problem::Refused);
