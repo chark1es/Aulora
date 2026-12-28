@@ -138,6 +138,32 @@ impl Desk {
     }
 }
 
+/// An event that has to come whatever happens, or an account would wait for ever. This is
+/// what the app hears if the work for it breaks off.
+struct Owed {
+    desk: Rc<Desk>,
+    event: Option<Event>,
+}
+
+impl Owed {
+    /// This happened instead.
+    fn pay(mut self, event: Event) {
+        self.event = Some(event);
+    }
+
+    fn cancel(mut self) {
+        self.event = None;
+    }
+}
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        if let Some(event) = self.event.take() {
+            self.desk.tell(event);
+        }
+    }
+}
+
 fn run<V: Vault, T: Trust + 'static>(
     runtime: &Runtime,
     worker: Worker<V, T>,
@@ -166,6 +192,13 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
         }
     }
 
+    fn owe(&self, event: Event) -> Owed {
+        Owed {
+            desk: self.desk.clone(),
+            event: Some(event),
+        }
+    }
+
     fn server(&mut self, origin: &Origin) -> Option<Rc<Server>> {
         if let Some(server) = self.servers.get(origin.as_str()) {
             return Some(server.clone());
@@ -189,18 +222,20 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
             Do::Check { ticket, origin } => {
                 let server = self.server(&origin);
                 let version = self.version;
+                let owed = self.owe(Event::Checked {
+                    ticket,
+                    gate: Gate::Offline,
+                    refused: None,
+                });
                 spawn_local(async move {
-                    let (gate, refused) = match server {
-                        Some(server) => {
-                            let gate = check(&*server, version).await;
-                            (gate, server.refused())
-                        }
-                        None => (Gate::Offline, None),
+                    let Some(server) = server else {
+                        return drop(owed);
                     };
-                    desk.tell(Event::Checked {
+                    let gate = check(&*server, version).await;
+                    owed.pay(Event::Checked {
                         ticket,
                         gate,
-                        refused,
+                        refused: server.refused(),
                     });
                 });
             }
@@ -211,17 +246,19 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 ask,
             } => {
                 let server = self.server(&origin);
+                let owed = self.owe(Event::Replied {
+                    ticket,
+                    reply: None,
+                    refused: None,
+                });
                 spawn_local(async move {
-                    let (reply, refused) = match server {
-                        Some(server) => {
-                            let reply = server.ask(&ask, token.as_ref()).await;
-                            // Asked in any case, so that an old reason isn't told later.
-                            let refused = server.refused().filter(|_| reply.is_none());
-                            (reply, refused)
-                        }
-                        None => (None, None),
+                    let Some(server) = server else {
+                        return drop(owed);
                     };
-                    desk.tell(Event::Replied {
+                    let reply = server.ask(&ask, token.as_ref()).await;
+                    // Asked in any case, so that an old reason isn't told later.
+                    let refused = server.refused().filter(|_| reply.is_none());
+                    owed.pay(Event::Replied {
                         ticket,
                         reply,
                         refused,
@@ -236,18 +273,19 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 let (frames, waiting) = unbounded_channel();
                 self.sockets.insert(socket, frames);
                 let server = self.server(&origin);
+                let owed = self.owe(Event::Closed {
+                    socket,
+                    refused: None,
+                });
                 spawn_local(async move {
-                    let end = match server {
-                        Some(server) => {
-                            let received = |frame| desk.tell(Event::Received { socket, frame });
-                            server.live(&token, waiting, received).await
-                        }
-                        None => End::Closed(None),
+                    let Some(server) = server else {
+                        return drop(owed);
                     };
-                    match end {
-                        End::Asked => {}
-                        End::Closed(refused) => desk.tell(Event::Closed { socket, refused }),
-                        End::Unauthorized => desk.tell(Event::Unauthorized { socket }),
+                    let received = |frame| desk.tell(Event::Received { socket, frame });
+                    match server.live(&token, waiting, received).await {
+                        End::Asked => owed.cancel(),
+                        End::Closed(refused) => owed.pay(Event::Closed { socket, refused }),
+                        End::Unauthorized => owed.pay(Event::Unauthorized { socket }),
                     }
                 });
             }
@@ -419,6 +457,33 @@ mod tests {
         net.order(keep(1));
         assert_eq!(wait(&net, 2).len(), 2);
         assert!(tries.load(SeqCst) >= 2);
+    }
+
+    #[test]
+    fn work_that_breaks_off_still_has_an_outcome() {
+        let (events, told) = channel();
+        let desk = Rc::new(Desk {
+            events,
+            posted: Arc::default(),
+            wake: Box::new(|| true),
+        });
+        let owe = |socket| Owed {
+            desk: desk.clone(),
+            event: Some(Event::Closed {
+                socket,
+                refused: None,
+            }),
+        };
+        drop(owe(1));
+        assert!(matches!(
+            told.try_recv(),
+            Ok(Event::Closed { socket: 1, .. })
+        ));
+        owe(2).pay(Event::Unauthorized { socket: 2 });
+        let paid = told.try_recv();
+        assert!(matches!(paid, Ok(Event::Unauthorized { socket: 2 })));
+        owe(3).cancel();
+        assert!(told.try_recv().is_err());
     }
 
     #[test]

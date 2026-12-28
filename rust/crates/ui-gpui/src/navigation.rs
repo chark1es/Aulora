@@ -41,11 +41,11 @@ pub fn glyph(tab: Tab) -> &'static str {
         _ => "chat",
     }
 }
-struct Drag(Tab, Colors);
+struct Drag(SharedString, Colors);
 impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let colors = self.1;
-        label(features::title_of(self.0))
+        label(self.0.clone())
             .p_2()
             .rounded_md()
             .bg(c(colors.accent))
@@ -68,7 +68,13 @@ pub(super) fn badge(colors: Colors, count: u32) -> Div {
         .text_center()
         .rounded_full()
 }
-pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
+/// A picture with a dot that has a shape of its own for each state, so that
+/// it doesn't take the color to tell them apart.
+pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::Presence) -> Div {
+    presence_of(colors, avatar(name, units).into_any_element(), units, state)
+}
+fn presence_of(colors: Colors, face: AnyElement, units: u16, state: profile::Presence) -> Div {
+    use profile::Presence::{Away, DoNotDisturb, Offline, Online};
     let dot = div()
         .absolute()
         .bottom_0()
@@ -81,9 +87,9 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
     div()
         .relative()
         .size(s(units))
-        .child(avatar(name, units))
-        .child(match name {
-            "offline" => dot.child(
+        .child(face)
+        .child(match state {
+            Offline => dot.child(
                 div()
                     .size_full()
                     .rounded_full()
@@ -91,7 +97,7 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
                     .border_color(c(colors.text_muted))
                     .bg(c(colors.surface_1)),
             ),
-            "liv" => dot.bg(c(colors.away)).child(
+            Away => dot.bg(c(colors.away)).child(
                 div()
                     .absolute()
                     .left(d(3.))
@@ -100,7 +106,13 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
                     .rounded_full()
                     .bg(c(colors.surface_1)),
             ),
-            _ => dot.bg(c(colors.success)),
+            DoNotDisturb => dot
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c(colors.danger))
+                .child(div().w(relative(0.6)).h(d(2.)).bg(c(colors.surface_1))),
+            Online => dot.bg(c(colors.success)),
         })
 }
 fn tab_group(id: &'static str, name: &'static str) -> Control {
@@ -109,6 +121,31 @@ fn tab_group(id: &'static str, name: &'static str) -> Control {
         .role(Role::TabList)
         .aria_label(name)
         .aria_orientation(accesskit::Orientation::Vertical)
+}
+/// What a window has below its title bar, in design units.
+fn room_below_title(w: &Window) -> f32 {
+    w.viewport_size().height.as_f32() / zoom() - t::space(12)
+}
+/// Tiles that scroll where there isn't room for all of them.
+#[derive(Default)]
+pub(super) struct Column {
+    scroll: ScrollHandle,
+    /// The tile last scrolled to, and the room there was.
+    revealed: std::cell::Cell<Option<(usize, i32)>>,
+}
+impl Column {
+    /// Brings a tile into view when the keyboard reaches it, and again when
+    /// the room changes, but doesn't hold it there against the wheel.
+    fn reveal<'a>(&self, tiles: impl IntoIterator<Item = &'a FocusHandle>, room: f32, w: &Window) {
+        let focused = tiles.into_iter().position(|tile| tile.is_focused(w));
+        let place = focused.map(|i| (i, room as i32));
+        if self.revealed.replace(place) != place
+            && let Some(i) = focused
+            && w.last_input_was_keyboard()
+        {
+            self.scroll.scroll_to_item(i);
+        }
+    }
 }
 fn selected_item(colors: Colors, item: Control) -> Control {
     item.bg(c(colors.surface_3))
@@ -154,18 +191,40 @@ fn search_width() -> Pixels {
     d(440.)
 }
 
-// Server name, disclosure, history buttons and space to drag the window.
-fn history_width() -> Pixels {
-    d(260.)
+/// Server name, disclosure, history buttons and space to drag the window.
+const HISTORY: f32 = 260.;
+/// The search field when it is down to its icon, and one window button.
+const SEARCH_MIN: f32 = t::space(12);
+const WINDOW_BUTTON: f32 = t::space(12);
+/// Below this, Close is the only window button. The others have keys and the
+/// title bar's double click.
+const NARROW: f32 = 360.;
+
+fn narrow(width: Pixels) -> bool {
+    width.as_f32() / zoom() < NARROW
 }
+
+/// The least width of the title bar's left side, and that of the window's
+/// buttons. The left side gives way first, so that Close always fits.
+fn title_sides(width: Pixels) -> (Pixels, Pixels) {
+    let buttons = if narrow(width) { 1. } else { 3. } * WINDOW_BUTTON;
+    let left = width.as_f32() / zoom() - t::space(4) - SEARCH_MIN - buttons;
+    (d(left.clamp(0., HISTORY)), d(buttons))
+}
+
+/// The rail without its features, during a call: the call, the account and the
+/// space around them. With one more tile there is just enough for it all.
+const RAIL_PINNED: f32 = t::space(71);
+const TILE: f32 = t::space(11);
 
 /// Mirror the title bar's two flexible sides. On the narrowest windows
 /// keep enough room for a result title and its count.
 pub(super) fn search_bounds(width: Pixels) -> (Pixels, Pixels) {
-    let start = s(4) + history_width();
+    let (history, buttons) = title_sides(width);
+    let start = s(4) + history;
     let left = ((width - search_width() + s(4)) / 2.).max(start);
-    let available = (width - left - s(36)).min(search_width());
-    let panel = available.max(s(72));
+    let available = (width - left - buttons).min(search_width());
+    let panel = available.max(s(72)).min(width - s(2));
     (left.min(width - panel - s(1)).max(s(1)), panel)
 }
 
@@ -173,7 +232,7 @@ fn search(colors: Colors, field: &Entity<input::TextInput>, cx: &Context<Shell>)
     let handle = field.focus_handle(cx);
     row()
         .w(search_width())
-        .min_w(s(12))
+        .min_w(d(SEARCH_MIN))
         .h(s(8))
         .rounded(s(1))
         .border_1()
@@ -197,15 +256,43 @@ impl Shell {
         .gap_2()
         .h(s(8))
         .px_1()
-        .child(label(name).font_weight(weight(Weight::Semibold)))
+        // A long name gives way to the buttons beside it.
+        .min_w_0()
+        .flex_shrink_1()
+        .debug_selector(|| "server".into())
         .child(
-            icon(colors, "down").when(self.menu() == Some(Menu::Servers), |x| {
-                x.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
-            }),
+            label(name)
+                .min_w_0()
+                .truncate()
+                .font_weight(weight(Weight::Semibold)),
+        )
+        .child(
+            icon(colors, "down")
+                .flex_none()
+                .when(self.menu() == Some(Menu::Servers), |x| {
+                    x.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
+                }),
         )
         .when(self.menu() == Some(Menu::Servers), |x| {
             x.bg(c(colors.surface_2))
         })
+    }
+    /// Who is signed in to the server that is shown, and how they are.
+    pub(super) fn face(&self, units: u16, cx: &App) -> Div {
+        let colors = self.colors();
+        let account = self.account(cx);
+        if self.server_info(cx).account.is_none() {
+            return presence(colors, "eli", units, account.presence);
+        }
+        let first = account.name.chars().next();
+        let letter = first.map(|it| it.to_uppercase().to_string());
+        let face = row()
+            .size(s(units))
+            .justify_center()
+            .rounded_full()
+            .bg(c(colors.surface_3))
+            .child(bold(letter.unwrap_or_default()));
+        presence_of(colors, face.into_any_element(), units, account.presence)
     }
     fn history_button(&self, forward: bool, cx: &Context<Self>) -> Control {
         let colors = self.colors();
@@ -241,18 +328,23 @@ impl Shell {
             return vec![];
         }
         let can = w.window_controls();
+        let room = !narrow(w.viewport_size().width);
+        // As tall as the bar inside its border, or they would stand out at the
+        // top.
         let mut buttons = vec![];
-        if can.minimize {
+        if can.minimize && room {
             buttons.push(
                 button(colors, "Minimize", "minus")
-                    .size(s(12))
+                    .w(d(WINDOW_BUTTON))
+                    .h_full()
                     .on_click(|_, w, _| w.minimize_window()),
             );
         }
-        if can.maximize {
+        if can.maximize && room {
             buttons.push(
                 button(colors, "Maximize or restore", "maximize")
-                    .size(s(12))
+                    .w(d(WINDOW_BUTTON))
+                    .h_full()
                     .on_click(|_, w, _| {
                         // Leave full screen first, or nothing would happen.
                         if w.is_fullscreen() {
@@ -265,15 +357,29 @@ impl Shell {
         }
         buttons.push(
             button(colors, "Close window", "x")
-                .size(s(12))
+                .w(d(WINDOW_BUTTON))
+                .h_full()
+                .debug_selector(|| "close-window".into())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseRequested))),
         );
         buttons
+    }
+    /// The title bar of a window that shows only its cover.
+    pub(super) fn bare_chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
+        row()
+            .h(s(12))
+            .flex_none()
+            .border_b_1()
+            .border_color(c(self.colors().border))
+            .text_color(c(self.colors().text_muted))
+            .child(drag())
+            .children(self.window_buttons(w, cx))
     }
     pub(super) fn chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         // macOS hides its buttons in full screen.
         let inset = self.system_buttons && !w.is_fullscreen();
+        let width = w.viewport_size().width;
         row()
             .h(s(12))
             .flex_none()
@@ -285,13 +391,17 @@ impl Shell {
             .child(
                 row()
                     .flex_1()
-                    .min_w(history_width())
+                    .min_w(title_sides(width).0)
                     .overflow_hidden()
                     .gap_1()
                     .child(self.server_switch(cx).text_color(c(colors.text)))
                     .child(drag())
                     .child(self.history_button(false, cx))
-                    .child(self.history_button(true, cx).mr_4()),
+                    .child(self.history_button(true, cx).mr(if narrow(width) {
+                        s(1)
+                    } else {
+                        s(4)
+                    })),
             )
             .child(search(colors, &self.search, cx))
             .child(
@@ -302,7 +412,14 @@ impl Shell {
                     .children(self.window_buttons(w, cx)),
             )
     }
-    fn server_tile(&self, i: usize, server: &profile::Server, cx: &Context<Self>) -> Control {
+    /// `i` is its slot, and `place` where it stands.
+    fn server_tile(
+        &self,
+        i: usize,
+        place: usize,
+        server: &profile::Server,
+        cx: &Context<Self>,
+    ) -> Control {
         let colors = self.colors();
         // 01g: a 40px button around a 36px monogram.
         let tile = row()
@@ -331,36 +448,47 @@ impl Shell {
             .relative()
             .role(Role::Tab)
             .aria_selected(i == self.server)
-            .aria_position_in_set(i + 1)
+            .aria_position_in_set(place + 1)
             .aria_size_of_set(self.profile.read(cx).servers.len())
+            .track_focus(&self.server_tiles[i])
+            .debug_selector(|| format!("server.{place}"))
             .size(s(10))
             .rounded(s(2))
             .child(tile)
             .when(i == self.server, |x| x.child(notch(colors)))
             .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
     }
-    pub(super) fn servers(&self, cx: &Context<Self>) -> Control {
+    /// An account can have more servers than fit, and large text leaves room
+    /// for fewer.
+    pub(super) fn servers(&self, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
+        let servers = self.profile.read(cx).shown().enumerate();
+        let servers: Vec<_> = servers.collect();
+        let tiles = servers.iter().map(|(_, (i, _))| &self.server_tiles[*i]);
+        let tiles = tiles.chain([&self.join_server]);
+        self.server_column.reveal(tiles, room_below_title(w), w);
         tab_group("servers", "Servers")
+            .debug_selector(|| "servers".into())
             .w(d(t::SERVER_WIDTH))
             .h_full()
             .flex_none()
-            .pt_3()
+            .overflow_y_scroll()
+            .track_scroll(&self.server_column.scroll)
+            .py_3()
             .items_center()
             .gap_2()
             .bg(c(colors.rail))
             .border_r_1()
             .border_color(c(colors.border))
             .children(
-                self.profile
-                    .read(cx)
-                    .servers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, server)| self.server_tile(i, server, cx)),
+                servers
+                    .into_iter()
+                    .map(|(place, (i, server))| self.server_tile(i, place, server, cx)),
             )
             .child(
                 control(colors, "Join or create a server", "Join or create a server")
+                    .track_focus(&self.join_server)
+                    .debug_selector(|| "join-server".into())
                     .group("icon-button")
                     .hover(|x| x.bg(c(colors.surface_3)))
                     .size(s(10))
@@ -369,7 +497,8 @@ impl Shell {
                         icon(colors, "plus")
                             .size(s(5))
                             .group_hover("icon-button", |x| x.text_color(c(colors.text))),
-                    ),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccountRequest::Add))),
             )
     }
     /// What waits in a feature. The sample's numbers are for its first server.
@@ -400,13 +529,15 @@ impl Shell {
         let waiting = self.feature_badge(route, cx);
         let count = waiting.map_or(0, |badge| badge.count);
         Self::feature_button(colors, i, waiting)
+            .track_focus(&self.tiles[i])
+            .debug_selector(|| format!("feature.{i}"))
             .role(Role::Tab)
             .aria_selected(current)
             .aria_size_of_set(7)
             .aria_position_in_set(i + 1)
             .relative()
             .flex_col()
-            .size(s(11))
+            .size(d(TILE))
             .rounded(s(2))
             .hover(|x| x.bg(c(colors.surface_2)))
             .when(current, |x| x.bg(c(colors.surface_3)).child(notch(colors)))
@@ -440,32 +571,48 @@ impl Shell {
                 cx.listener(move |this, _, w, cx| this.visit(route, true, true, false, w, cx)),
             )
     }
-    pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
+    /// The call and the account stay in sight however large the text is. The
+    /// features scroll in what is left.
+    pub(super) fn rail(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors();
+        let room = room_below_title(w);
+        let in_call = self.call_state(cx).active;
+        let compact = in_call && room < RAIL_PINNED + t::space(3) + TILE;
+        self.rail_column.reveal(&self.tiles, room, w);
+        let gap = if compact { s(2) } else { s(4) };
         col()
             .w(d(t::RAIL_WIDTH))
             .h_full()
             .flex_none()
             .items_center()
-            .pt_3()
-            .pb_4()
-            .gap_4()
+            .pb(gap)
+            .gap(gap)
             .bg(c(colors.rail))
             .text_color(c(colors.rail_text))
             .child(
-                tab_group("features", "Features").gap_2().children(
-                    FEATURES
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, r)| self.tile(i, r, cx)),
-                ),
+                tab_group("features", "Features")
+                    .debug_selector(|| "features".into())
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.rail_column.scroll)
+                    .pt(if compact { s(1) } else { s(3) })
+                    .gap_2()
+                    .children(
+                        FEATURES
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, r)| self.tile(i, r, cx)),
+                    )
+                    .when(compact, |x| x.child(self.return_to_call(cx))),
             )
-            .child(spacer())
-            .when(self.call, |x| x.child(self.calls(cx)))
+            .when(in_call, |x| x.child(self.calls(compact, cx)))
             .child(
                 self.opener(
                     control(colors, "account", {
-                        let account = &self.profile.read(cx).account;
+                        let account = self.account(cx);
                         let presence = account.presence.name();
                         format!("{}, {presence}. Account and status", account.name)
                     }),
@@ -473,49 +620,57 @@ impl Shell {
                     cx,
                 )
                 .size(s(9))
-                .child(presence(colors, "eli", 9)),
+                .debug_selector(|| "account".into())
+                .child({ self.face(9, cx) }),
             )
     }
-    fn calls(&self, cx: &Context<Self>) -> Div {
+    fn return_to_call(&self, cx: &Context<Self>) -> Control {
         let colors = self.colors();
+        control(
+            colors,
+            "return",
+            "Return to the call in #design-review, 12 minutes 48 seconds",
+        )
+        .w(s(12))
+        .h(s(14))
+        .flex_col()
+        .text_color(c(colors.secondary_text))
+        .child(
+            icon(colors, "wave")
+                .size(s(5))
+                .text_color(c(colors.secondary)),
+        )
+        .child(tiny("12:48"))
+        .on_click(cx.listener(|this, _, w, cx| this.visit(DESIGN, false, false, false, w, cx)))
+    }
+    fn calls(&self, compact: bool, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
+        let state = self.call_state(cx);
+        let size = if compact { s(9) } else { s(12) };
         let call = |id: &'static str, glyph: &str| {
-            control(colors, id, id).size(s(12)).child(
-                icon(colors, glyph)
-                    .size(s(5))
-                    .text_color(c(colors.secondary_text)),
-            )
+            control(colors, id, id)
+                .debug_selector(|| id.into())
+                .size(size)
+                .child(
+                    icon(colors, glyph)
+                        .size(s(5))
+                        .text_color(c(colors.secondary_text)),
+                )
         };
         col()
+            .flex_none()
             .rounded(s(2))
             .bg(c(colors.call))
-            .text_color(c(colors.secondary_text))
-            .child(
-                control(
-                    colors,
-                    "return",
-                    "Return to the call in #design-review, 12 minutes 48 seconds",
-                )
-                .w(s(12))
-                .h(s(14))
-                .flex_col()
-                .child(
-                    icon(colors, "wave")
-                        .size(s(5))
-                        .text_color(c(colors.secondary)),
-                )
-                .child(tiny("12:48"))
-                .on_click(
-                    cx.listener(|this, _, w, cx| this.visit(DESIGN, false, false, false, w, cx)),
-                ),
-            )
+            // Without the room, this is the last of the features instead.
+            .when(!compact, |x| x.child(self.return_to_call(cx)))
             .child(
                 call("Mute", "mic")
-                    .aria_toggled(self.muted.into())
+                    .aria_toggled(state.muted.into())
                     .on_click(cx.listener(|this, _, _, cx| this.call_key(true, cx))),
             )
             .child(
                 call("Deafen", "headphones")
-                    .aria_toggled(self.deafened.into())
+                    .aria_toggled(state.deafened.into())
                     .on_click(cx.listener(|this, _, _, cx| this.call_key(false, cx))),
             )
             .child(call("Leave call", "hangup").on_click(cx.listener(Self::leave_call)))
@@ -524,7 +679,7 @@ impl Shell {
         self.end_call(w, cx);
     }
     pub(super) fn end_call(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.call = false;
+        self.change_call(|call| *call = CallState::default(), cx);
         self.feedback.toast = None;
         w.focus(&self.target(self.workspace.current().active(), cx), cx);
         cx.notify()

@@ -12,14 +12,14 @@ pub(crate) struct Edit {
     index: usize,
     /// The whole body the edit started from. Saving over any other is refused.
     before: SharedString,
-    /// The fields shape a single line, so an inline quote gets its own.
+    /// An inline quote is one line, and has a field of its own.
     quote: Option<Entity<input::TextInput>>,
     text: Entity<input::TextInput>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// What an edit needs to continue in another window.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Hash)]
 pub(crate) struct Unfinished {
     index: usize,
     before: SharedString,
@@ -28,11 +28,11 @@ pub(crate) struct Unfinished {
 }
 
 impl Unfinished {
-    /// The composer writes one line, and a reply adds one quoted line above.
+    /// A reply adds one quoted line above what was written.
     fn new(index: usize, body: &str) -> Self {
         let (quote, text) = match body.split_once('\n') {
-            Some((quote, text)) => (Some(quote.to_owned().into()), text),
-            None => (None, body),
+            Some((quote, text)) if quote.starts_with("> ") => (Some(quote.to_owned().into()), text),
+            _ => (None, body),
         };
         Self {
             index,
@@ -40,6 +40,18 @@ impl Unfinished {
             quote,
             text: text.to_owned().into(),
         }
+    }
+
+    /// The whole message as edited. Clearing the quote removes its line.
+    pub(crate) fn body(&self) -> String {
+        match &self.quote {
+            Some(quote) if !quote.trim().is_empty() => format!("{quote}\n{}", self.text),
+            _ => self.text.to_string(),
+        }
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.body() != *self.before
     }
 }
 
@@ -50,6 +62,7 @@ impl Edit {
             field.update(cx, |f, cx| {
                 f.id = view_id(tab, "composer.edit.quote");
                 f.placeholder = "Quote".into();
+                f.rows = 1;
                 f.restore(text, cx);
             });
             field
@@ -88,13 +101,8 @@ impl Edit {
         self.quote.iter().chain([&self.text])
     }
 
-    /// The whole message as edited. Clearing the quote removes its line.
     fn body(&self, cx: &App) -> String {
-        let text = &self.text.read(cx).content;
-        match self.quote.as_ref().map(|quote| &quote.read(cx).content) {
-            Some(quote) if !quote.trim().is_empty() => format!("{quote}\n{text}"),
-            _ => text.to_string(),
-        }
+        self.unfinished(cx).body()
     }
 
     /// As when sending, a quote alone is not a message.

@@ -82,6 +82,8 @@ pub struct Enter {
     rules: Option<SignIn>,
     /// Tells this attempt to sign in from every other.
     attempt: u64,
+    /// The visit that is being saved, by the ticket of that.
+    opening: Option<u64>,
     device: Device,
 }
 
@@ -92,6 +94,7 @@ impl Enter {
             checking: None,
             rules: None,
             attempt: 0,
+            opening: None,
             device,
         }
     }
@@ -100,6 +103,23 @@ impl Enter {
     fn attempt(&mut self, rules: SignIn, tickets: &mut Tickets) {
         self.rules = Some(rules);
         self.attempt = tickets.next();
+    }
+
+    /// This visit is being saved, and then its page opens.
+    pub(crate) fn opens(&mut self, ticket: u64) {
+        self.opening = Some(ticket);
+    }
+
+    /// The visit is saved. Whether someone still waits for its page: they can have gone
+    /// back, to another provider or to another server.
+    pub(crate) fn still_opens(&self, ticket: u64) -> bool {
+        self.opening == Some(ticket) && self.is_visiting()
+    }
+
+    /// Someone is in the browser, and expected back.
+    pub(crate) fn is_visiting(&self) -> bool {
+        let rules = self.rules.as_ref();
+        rules.is_some_and(|rules| *rules.step() == Step::Browser)
     }
 
     /// The server, the step and the ways to sign in. Nothing while someone still has to
@@ -143,7 +163,11 @@ impl Enter {
                     return Outcome::Nothing;
                 };
                 Outcome::Do(Do::Send {
-                    ticket: tickets.ask(Asked::SignIn(self.attempt, ticket)),
+                    ticket: tickets.ask(Asked::SignIn {
+                        attempt: self.attempt,
+                        ticket,
+                        origin: rules.origin().clone(),
+                    }),
                     origin: rules.origin().clone(),
                     token: None,
                     ask: Ask::from(request),

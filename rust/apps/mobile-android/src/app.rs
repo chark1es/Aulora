@@ -183,7 +183,10 @@ impl App {
         };
         if open_page(env, window.host.activity.as_ref(), page).is_err() {
             env.exception_clear();
-            self.client.borrow_mut().no_browser();
+            let todo = self.client.borrow_mut().no_browser();
+            for one in todo {
+                self.net.order(one);
+            }
         }
     }
 

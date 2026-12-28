@@ -39,6 +39,29 @@ pub(crate) struct Find {
     pub dirty: bool,
     first_id: Option<usize>,
     pub(super) matches: Option<Matches>,
+    /// Still looking through a long conversation.
+    scan: Option<Scan>,
+    /// The phrase is new, so go to its first match once there is one.
+    reveal: bool,
+    /// Next and previous, pressed before there was anything to go to.
+    steps: Vec<bool>,
+}
+
+impl Find {
+    pub(crate) fn searching(&self) -> bool {
+        self.scan.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn found(&self) -> Option<&Matches> {
+        self.matches.as_ref()
+    }
+    fn clear(&mut self) {
+        self.query.clear();
+        self.matches = None;
+        self.scan = None;
+        self.reveal = false;
+        self.steps.clear();
+    }
 }
 
 impl Shell {
@@ -53,7 +76,10 @@ impl Shell {
         }
         let tab = self.workspace.current().active();
         let route = self.views.routes[&tab];
-        if route != ROADMAP && (self.live.is_some() || !CHATS.contains(&route)) {
+        // A registered feature's screen brings its own Find.
+        if self.views.screens.contains_key(&tab)
+            || route != ROADMAP && (self.live.is_some() || !CHATS.contains(&route))
+        {
             return;
         }
         self.directory_overlay = None;
@@ -71,12 +97,14 @@ impl Shell {
                 dirty: false,
                 first_id: None,
                 matches: None,
+                scan: None,
+                reveal: false,
+                steps: Vec::new(),
             }
         });
         if phrase.is_some() || find.origin.is_none() {
             find.origin = Some(origin);
-            find.query.clear();
-            find.matches = None;
+            find.clear();
         }
         find.field.update(cx, |field, cx| {
             if let Some(phrase) = phrase {
@@ -92,8 +120,7 @@ impl Shell {
         let Some(find) = self.views.finds.get_mut(&tab) else {
             return;
         };
-        find.query.clear();
-        find.matches = None;
+        find.clear();
         let target = find
             .origin
             .take()
@@ -104,7 +131,7 @@ impl Shell {
     }
 
     /// Re-scan only on edits or history changes, never on a scroll frame.
-    pub(super) fn refresh_find(&mut self, tab: Tab, cx: &App) {
+    pub(crate) fn refresh_find(&mut self, tab: Tab, w: &Window, cx: &mut Context<Self>) {
         let Some(find) = self
             .views
             .finds
@@ -124,15 +151,6 @@ impl Shell {
         if !changed && !find.dirty && count == find.count {
             return;
         }
-        let mut matches = if route == ROADMAP {
-            let mut matches = Matches::new(document::paper_matches(&query));
-            if let Some(found) = &mut matches {
-                found.step(true);
-            }
-            matches
-        } else {
-            self.message_matches(route, &query)
-        };
         // Local rows never move. The Design reader diagnostic can
         // also insert older messages ahead of the original first row.
         let first_id = if route == DESIGN {
@@ -140,10 +158,8 @@ impl Shell {
         } else {
             None
         };
-        if !changed
-            && let Some(before) = &find.matches
-            && let Some(after) = &mut matches
-        {
+        let before = find.matches.as_ref().filter(|_| !changed);
+        let keep = before.map(|before| {
             let shift = if first_id != find.first_id {
                 self.messages
                     .iter()
@@ -152,15 +168,67 @@ impl Shell {
             } else {
                 0
             };
-            after.select(before.current() + shift);
-        }
+            before.current() + shift
+        });
         let find = self.views.finds.get_mut(&tab).unwrap();
-        find.query = query;
+        find.query = query.clone();
         find.count = count;
         find.dirty = false;
         find.first_id = first_id;
-        find.matches = matches;
+        find.scan = None;
         if changed {
+            find.reveal = true;
+            find.steps.clear();
+        }
+        if route != ROADMAP && count > SHORT && !query.is_empty() {
+            if changed {
+                find.matches = None;
+            }
+            let messages = vec![(route, self.hays(route))];
+            let scan = Scan::start(messages, query, w, cx, move |shell, hits, _, _| {
+                if let Some(find) = shell.views.finds.get_mut(&tab)
+                    && find.dirty
+                {
+                    // A message has changed since. The next frame looks again.
+                    find.scan = None;
+                    return;
+                }
+                let found = hits.into_iter().next().and_then(|it| Matches::new(it.1));
+                shell.show_matches(tab, found, keep);
+            });
+            self.views.finds.get_mut(&tab).unwrap().scan = Some(scan);
+            return;
+        }
+        let matches = if route == ROADMAP {
+            let mut matches = Matches::new(document::paper_matches(&query));
+            if let Some(found) = &mut matches {
+                found.step(true);
+            }
+            matches
+        } else {
+            self.message_matches(route, &query)
+        };
+        self.show_matches(tab, matches, keep);
+    }
+
+    /// `keep` is the row to stay on, as only the conversation has changed.
+    fn show_matches(&mut self, tab: Tab, mut matches: Option<Matches>, keep: Option<usize>) {
+        let Some(find) = self.views.finds.get_mut(&tab) else {
+            return;
+        };
+        let steps = std::mem::take(&mut find.steps);
+        let reveal = std::mem::take(&mut find.reveal) || !steps.is_empty();
+        if let Some(found) = &mut matches {
+            if let Some(row) = keep {
+                found.select(row);
+            }
+            for newer in steps {
+                found.step(newer);
+            }
+        }
+        find.matches = matches;
+        find.scan = None;
+        if reveal {
             self.reveal_match(tab);
         }
     }
@@ -188,11 +256,13 @@ impl Shell {
     }
 
     fn step_find(&mut self, tab: Tab, newer: bool, w: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_find(tab, cx);
+        self.refresh_find(tab, w, cx);
         let Some(find) = self.views.finds.get_mut(&tab) else {
             return;
         };
-        if let Some(found) = &mut find.matches {
+        if find.searching() {
+            find.steps.push(newer);
+        } else if let Some(found) = &mut find.matches {
             found.step(newer);
         }
         w.focus(&find.field.focus_handle(cx), cx);
@@ -325,6 +395,7 @@ impl Shell {
         let count: SharedString = match &find.matches {
             Some(found) => format!("{} of {}", found.position(), found.len()).into(),
             None if find.query.is_empty() => "".into(),
+            None if find.searching() => "Searching…".into(),
             None => "No matches".into(),
         };
         let step = |next, name, glyph| {

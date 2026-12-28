@@ -1,6 +1,7 @@
 //! What Android adds to the background thread of `aulora-account`: the sealed file with the
 //! sign-ins, whom to trust, and how that thread wakes the main one.
 
+mod keys;
 mod trust;
 mod vault;
 

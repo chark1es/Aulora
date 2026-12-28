@@ -2,6 +2,61 @@
 //! Apache-2.0, see GPUI-LICENSE-APACHE. Adds Aulora styling, accessibility,
 //! caret scrolling and composer-specific key bindings.
 use super::*;
+
+impl TextInput {
+    /// A part of a line. `bounds` is where the field's view is now, which can
+    /// have moved since it was drawn.
+    fn on_screen(
+        &self,
+        line: usize,
+        part: Range<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Bounds<Pixels> {
+        let drawn = self.viewport.map_or(self.text_y, |viewport| viewport.top());
+        let top = bounds.top() + (self.text_y - drawn) + self.line_height * line as f32;
+        Bounds::from_corners(
+            point(self.text_x + part.start, top),
+            point(self.text_x + part.end, top + self.line_height),
+        )
+    }
+
+    /// Puts `new_text` in the place of `range`, or else of the composition or
+    /// the selection.
+    pub(super) fn replace(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.content.clone();
+        let range = range
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range.clone());
+
+        self.content =
+            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                .into();
+        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        self.selection_reversed = false;
+        self.leading = false;
+        if !new_text.is_empty()
+            && let Some(r) = &mut self.replay
+        {
+            r.commits += 1;
+        }
+        self.marked_range.take();
+        self.column = None;
+        self.follow = true;
+        if !self.hidden && !self.history.composed(&self.content) {
+            self.history.edited(&before, range, new_text, kind);
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -10,6 +65,9 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
+        if self.hidden {
+            return None;
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
@@ -36,8 +94,7 @@ impl EntityInputHandler for TextInput {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
         self.leading = false;
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
+        self.selection_changed(window, cx);
     }
 
     fn text_length_utf16(
@@ -65,6 +122,7 @@ impl EntityInputHandler for TextInput {
             r.commits += 1;
         }
         self.marked_range = None;
+        self.history.composed(&self.content);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -76,30 +134,11 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // These fields shape one line. A platform may deliver Return as text.
-        if new_text.contains(['\r', '\n']) {
+        let Some(new_text) = self.accepted(new_text) else {
             return;
-        }
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.selection_reversed = false;
-        self.leading = false;
-        if !new_text.is_empty()
-            && let Some(r) = &mut self.replay
-        {
-            r.commits += 1;
-        }
-        self.marked_range.take();
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
+        };
+        let range = range_utf16.map(|range| self.range_from_utf16(&range));
+        self.replace(range, &new_text, Kind::Key, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -110,10 +149,11 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // These fields shape one line. A platform may deliver Return as text.
-        if new_text.contains(['\r', '\n']) {
+        let Some(new_text) = self.accepted(new_text) else {
             return;
-        }
+        };
+        let new_text = &*new_text;
+        let before = self.content.clone();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -143,6 +183,15 @@ impl EntityInputHandler for TextInput {
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
         self.leading = false;
+        self.column = None;
+        self.follow = true;
+        if self.hidden {
+            // Nothing of a password is kept anywhere else.
+        } else if self.marked_range.is_some() {
+            self.history.compose(&before, range);
+        } else if !self.history.composed(&self.content) {
+            self.history.edited(&before, range, new_text, Kind::Whole);
+        }
 
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -155,13 +204,10 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
-            return None;
-        }
+        let layout = self.last_layout.as_ref().filter(|it| it.fits(self))?;
         let range = self.range_from_utf16(&range_utf16);
-        let line = VisualLine::new(last_layout);
-        let (left, right) = if range.is_empty() {
+        let lines = layout.visual();
+        let (line, left, right) = if range.is_empty() {
             // Match the painted caret. Elsewhere use the start of the text that
             // follows, so a candidate window opens where a composition begins.
             let caret = if self.selected_range == range {
@@ -172,16 +218,14 @@ impl EntityInputHandler for TextInput {
                     leading: true,
                 }
             };
-            let x = line.x(caret);
-            (x, x)
+            let x = lines.x(caret);
+            (lines.at(caret), x, x)
         } else {
-            let spans = line.spans(&range);
-            (spans.first()?.start, spans.last()?.end)
+            // The first line of it, where a candidate window belongs.
+            let (line, spans) = lines.spans(&range).into_iter().next()?;
+            (line, spans.first()?.start, spans.last()?.end)
         };
-        Some(Bounds::from_corners(
-            point(self.text_x + left, bounds.top()),
-            point(self.text_x + right, bounds.bottom()),
-        ))
+        Some(self.on_screen(line, left..right, bounds))
     }
 
     fn selection_bounds_for_range(
@@ -198,22 +242,13 @@ impl EntityInputHandler for TextInput {
                 .into_iter()
                 .collect();
         }
-        let Some(line) = self
-            .last_layout
-            .as_ref()
-            .filter(|line| line.text == self.content)
-        else {
+        let Some(layout) = self.last_layout.as_ref().filter(|it| it.fits(self)) else {
             return vec![];
         };
-        VisualLine::new(line)
-            .fragments(&range)
-            .into_iter()
-            .map(|part| {
-                Bounds::from_corners(
-                    point(self.text_x + part.start, bounds.top()),
-                    point(self.text_x + part.end, bounds.bottom()),
-                )
-            })
+        let lines = layout.visual().fragments(&range).into_iter();
+        lines
+            .flat_map(|(line, parts)| parts.into_iter().map(move |part| (line, part)))
+            .map(|(line, part)| self.on_screen(line, part, bounds))
             .collect()
     }
 
@@ -224,12 +259,9 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         self.viewport?.localize(&point)?;
-        let last_layout = self.last_layout.as_ref()?;
-
-        if last_layout.text != self.content {
-            return None;
-        }
-        let caret = VisualLine::new(last_layout).hit(point.x - self.text_x);
+        let layout = self.last_layout.as_ref().filter(|it| it.fits(self))?;
+        let line = self.line_at(point.y);
+        let caret = layout.visual().hit(line, point.x - self.text_x);
         Some(self.offset_to_utf16(caret.offset))
     }
 }

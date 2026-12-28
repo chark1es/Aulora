@@ -19,6 +19,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
 aulora-chat = { path = "../../crates/chat" }
 aulora-screens = { path = "../../crates/screens" }
+aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-android = { path = "../../crates/ui-android" }
 getrandom = "0.3"
@@ -26,6 +27,7 @@ jni = "=0.22.5"
 # It brings no certificates of its own. Android decides whom to trust.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"
+zeroize = "1"
 
 [features]
 # Lets the device tests fill a conversation. build.sh sets it for them, and only then.

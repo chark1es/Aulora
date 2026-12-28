@@ -140,6 +140,25 @@ fn dragging_a_card_onto_a_column_moves_it() {
 }
 
 #[test]
+fn escape_leaves_a_dragged_card_where_it_was() {
+    let (mut v, shell) = open();
+    let before = column(&mut v, &shell, 0);
+    let start = v.debug_bounds("board.1.card.0").unwrap().origin + point(px(20.), px(12.));
+    let end = v.debug_bounds("column.done").unwrap().center();
+    v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    for at in [start + point(px(20.), px(0.)), end] {
+        v.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    }
+    v.update(|_, cx| assert!(cx.has_active_drag()));
+    press(&mut v, "escape");
+    v.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    v.run_until_parked();
+    assert_ne!(before, Column::Done);
+    assert_eq!(column(&mut v, &shell, 0), before);
+}
+
+#[test]
 fn a_narrow_pane_stacks_the_columns_and_scrolls_to_the_focused_card() {
     let (mut v, shell) = open();
     v.simulate_resize(size(px(560.), px(400.)));

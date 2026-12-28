@@ -16,13 +16,47 @@ for apk in "$app" "$tests"; do
 done
 mkdir -p "$out"
 
+# Says what the system went through. Everything is in the artifact, and the end of it here.
+explain() {
+    adb logcat -b all -d >"$out/install-logcat.txt" 2>&1 || true
+    {
+        echo "== system process now: $(adb shell pidof system_server 2>&1 || true)"
+        echo "== crash buffer"
+        adb logcat -b crash -d 2>&1 | tail -n 80 || true
+        echo "== what the system wrote down about its own crashes"
+        for kind in system_server_crash system_server_watchdog system_server_wtf; do
+            adb shell dumpsys dropbox --print "$kind" 2>&1 | tail -n 40 || true
+        done
+        echo "== last lines of and about the system process"
+        grep -aE 'system_server|Watchdog|FATAL EXCEPTION|PackageManager|PackageInstaller|lowmemorykiller' \
+            "$out/install-logcat.txt" | tail -n 60 || true
+    } | tee "$out/install-problem.txt" >&2
+}
+
+# The package service can go away with the system process in the middle of an install. Only
+# then is it tried again, once. Any other reason would only be hidden by that.
+install() {
+    local said
+    for try in 1 2; do
+        if said=$(adb install -r "$1" 2>&1); then
+            echo "$said"
+            return 0
+        fi
+        echo "run.sh: installing $(basename "$1") failed, try $try: $said" >&2
+        explain
+        [[ $try = 1 && $said =~ (Broken\ pipe|DeadObjectException|DeadSystemException|Can\'t\ find\ service:\ package) ]] || return 1
+        echo "run.sh: the package service went away. Trying once more." | tee -a "$out/device.txt" >&2
+        "$here/ready.sh"
+    done
+}
+
 "$here/ready.sh"
 adb shell getprop ro.build.fingerprint | tee "$out/device.txt"
 adb shell wm size | tee -a "$out/device.txt"
 adb shell df -h /data | tee -a "$out/device.txt"
 
-adb install -r "$app"
-adb install -r "$tests"
+install "$app"
+install "$tests"
 adb push "$here/settle.sh" /data/local/tmp/settle.sh
 # Gestures for Back, which is what a new phone has.
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural ||

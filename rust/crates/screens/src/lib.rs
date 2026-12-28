@@ -72,6 +72,8 @@ pub struct Client {
     spots: BTreeMap<Spot, (i64, f32)>,
     /// Said once, above the lists.
     notice: Option<String>,
+    /// To do with the next answer, such as saving that a visit to the browser is over.
+    owed: Vec<Do>,
     numbers: Numbers,
 }
 
@@ -88,6 +90,7 @@ impl Client {
             authority,
             spots: BTreeMap::new(),
             notice: None,
+            owed: vec![],
             numbers: Numbers::default(),
         };
         (this, first)
@@ -95,10 +98,11 @@ impl Client {
 
     /// Lets the accounts decide, and then goes where that leads.
     fn run(&mut self, decide: impl FnOnce(&mut Accounts) -> Vec<Do>) -> Vec<Do> {
-        let out = decide(&mut self.accounts);
+        let mut out = decide(&mut self.accounts);
         for told in self.accounts.told() {
             self.follow(told);
         }
+        out.append(&mut self.owed);
         out
     }
 
@@ -176,7 +180,7 @@ impl Client {
     fn begin(&mut self) {
         self.typed = Typed::default();
         self.has_others = !self.accounts.all().is_empty();
-        self.accounts.begin();
+        self.owed.extend(self.accounts.begin());
     }
 
     /// Says something on whatever is open.
@@ -196,8 +200,8 @@ impl Client {
         self.run(|accounts| accounts.returned(&address, now))
     }
 
-    pub fn no_browser(&mut self) {
-        self.accounts.no_browser();
+    pub fn no_browser(&mut self) -> Vec<Do> {
+        self.accounts.no_browser()
     }
 
     /// A window is shown, or none is any more.
@@ -240,12 +244,12 @@ impl Client {
         match action {
             Action::Back => {
                 self.back();
-                return vec![];
+                return std::mem::take(&mut self.owed);
             }
             Action::AddWorkspace => {
                 self.notice = None;
                 self.begin();
-                return vec![];
+                return std::mem::take(&mut self.owed);
             }
             Action::OpenWorkspace(number) => {
                 self.notice = None;
@@ -304,13 +308,14 @@ impl Client {
     /// False if there is nothing to go back to. Android then leaves the app.
     pub fn back(&mut self) -> bool {
         if self.accounts.enter().is_some() {
-            if self.accounts.back() {
+            if let Some(out) = self.accounts.back() {
+                self.owed.extend(out);
                 return true;
             }
             if self.accounts.all().is_empty() {
                 return false;
             }
-            self.accounts.cancel();
+            self.owed.extend(self.accounts.cancel());
             return true;
         }
         self.notice = None;

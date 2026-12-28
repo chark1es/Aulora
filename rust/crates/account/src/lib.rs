@@ -3,17 +3,22 @@
 //!
 //! [`Accounts`] decides. It is told what happened and answers with what to do about it, so
 //! it has no thread, clock, network or file, and all of it runs in host tests. [`net`]
-//! carries out requests and live connections, and [`thread`] runs them for an app.
+//! carries out requests and live connections, and [`thread`] runs them for an app. [`Desk`]
+//! does everything else that an app on a computer needs, except for drawing.
 
 mod account;
 mod client;
+mod desk;
 mod enter;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
+mod hands;
 mod lists;
 pub mod net;
 mod refusal;
+mod shelf;
 pub mod thread;
+mod vault;
 
 use std::collections::BTreeMap;
 
@@ -27,6 +32,7 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     account::{Account, Kept, Status},
     client::Accounts,
+    desk::{Desk, Happened, Setup, Step, Trouble, now},
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Standing},
     refusal::Refusal,
@@ -159,9 +165,13 @@ pub struct Saved {
 #[derive(Debug)]
 pub(crate) enum Asked {
     Check,
-    /// The number is the attempt that it belongs to. Each one counts its tickets from the
-    /// start, and the next can be at another server.
-    SignIn(u64, Ticket),
+    /// Each attempt counts its tickets from the start, and the next can be at another
+    /// server.
+    SignIn {
+        attempt: u64,
+        ticket: Ticket,
+        origin: Origin,
+    },
     Need(u64, Need),
     Sessions(u64),
     SignOut,

@@ -2,26 +2,34 @@
 //! Apache-2.0, see GPUI-LICENSE-APACHE. Adds Aulora styling, accessibility,
 //! caret scrolling and composer-specific key bindings.
 mod editing;
+mod history;
 mod render;
+mod shape;
+#[cfg(test)]
+mod tests;
 mod visual;
+mod words;
 use super::SemanticId;
 use gpui::accesskit::{self, TextPosition, TextSelection};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
 };
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextStyle, UTF16Selection,
+    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
+use history::Kind;
+use shape::Shaped;
 use unicode_segmentation::*;
-use visual::{Caret, VisualLine};
+use visual::{Caret, Lines, VisualLine};
 
 actions!(
     text_input,
@@ -35,10 +43,28 @@ actions!(
         SelectAll,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToStart,
+        Undo,
+        Redo,
         ShowCharacterPalette,
         Paste,
         Cut,
         Copy,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
+        Top,
+        Bottom,
+        NewLine,
     ]
 );
 
@@ -54,7 +80,7 @@ pub(super) struct TextInput {
     focus_handle: FocusHandle,
     pub(super) content: SharedString,
     pub(super) placeholder: SharedString,
-    label: Option<SharedString>,
+    pub(super) label: Option<SharedString>,
     pub(super) id: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -62,10 +88,27 @@ pub(super) struct TextInput {
     /// See [`Caret`].
     leading: bool,
     pub(super) marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
+    /// How many lines show at most. A field of one never holds a line break, and
+    /// scrolls to the side.
+    pub(super) rows: usize,
+    /// Shows a dot for each character, and gives the text to nobody.
+    hidden: bool,
+    last_layout: Option<Shaped>,
+    /// How it was drawn, for what comes between two frames.
+    style: Option<TextStyle>,
+    line_height: Pixels,
     viewport: Option<Bounds<Pixels>>,
+    /// Where the first line begins on screen.
     text_x: Pixels,
+    text_y: Pixels,
+    /// The part of the lines that is above the view.
+    scroll: Pixels,
+    /// The next frame brings the caret into view.
+    follow: bool,
+    /// Where Up and Down want to go, also across a shorter line.
+    column: Option<Pixels>,
     is_selecting: bool,
+    history: history::History,
     colors: Cell<super::Colors>,
 }
 
@@ -87,25 +130,37 @@ impl TextInput {
     }
 
     fn select_across(&mut self, right: bool, window: &Window, cx: &mut Context<Self>) {
-        let line = self.visual_line(window);
+        let lines = self.lines(window, cx);
+        if self.select_step(&lines, right) {
+            self.selection_changed(window, cx);
+        }
+    }
+
+    /// Moves the end of the selection over one grapheme on screen. False at the
+    /// end of the line.
+    fn select_step(&mut self, line: &Lines, right: bool) -> bool {
         let caret = if self.selected_range.is_empty() {
             let (anchor, focus) = line.start_selection(self.caret(), right);
+            if anchor == focus {
+                return false;
+            }
             self.selected_range = anchor.offset..anchor.offset;
             self.selection_reversed = false;
             focus
         } else {
             let Some(focus) = line.extend(&self.selected_range, self.selection_reversed, right)
             else {
-                return;
+                return false;
             };
             focus
         };
-        self.select_to(caret, window, cx);
+        self.extend_to(caret);
+        true
     }
 
     /// The arrow keys follow the screen, whichever way the text reads.
     fn move_across(&mut self, right: bool, window: &Window, cx: &mut Context<Self>) {
-        let line = self.visual_line(window);
+        let line = self.lines(window, cx);
         let caret = if self.selected_range.is_empty() {
             line.step(self.caret(), right)
         } else {
@@ -116,14 +171,95 @@ impl TextInput {
 
     /// The order of the current text on screen. A key can arrive before an edit
     /// is painted, so shape the text again when the last layout is out of date.
-    fn visual_line(&self, window: &Window) -> VisualLine {
-        if self.content.is_empty() {
-            return VisualLine::default();
+    fn lines(&self, window: &Window, cx: &App) -> Lines {
+        if let Some(shaped) = self.last_layout.as_ref().filter(|it| it.fits(self)) {
+            return shaped.visual();
         }
-        match &self.last_layout {
-            Some(line) if line.text == self.content => VisualLine::new(line),
-            _ => VisualLine::new(&render::shape(self, window)),
+        let style = self.style.clone();
+        let style = style.unwrap_or_else(|| window.text_style());
+        let width = self.viewport.map(|viewport| viewport.size.width);
+        Shaped::new(self, &style, width, window, cx).visual()
+    }
+
+    /// What stands on screen: the text, or a dot for each of its characters.
+    fn shown(&self) -> SharedString {
+        if self.hidden {
+            shape::DOT
+                .repeat(self.content.graphemes(true).count())
+                .into()
+        } else {
+            self.content.clone()
         }
+    }
+
+    /// A text with the breaks that this field can hold. `None` if it is nothing
+    /// but breaks, since a platform may deliver Return as text.
+    fn accepted<'a>(&self, text: &'a str) -> Option<Cow<'a, str>> {
+        const BREAKS: [char; 2] = ['\r', '\n'];
+        if !text.contains(BREAKS) {
+            return Some(text.into());
+        }
+        if text.trim_matches(BREAKS).is_empty() {
+            return None;
+        }
+        Some(if self.rows > 1 {
+            text.replace("\r\n", "\n").replace('\r', "\n").into()
+        } else {
+            text.replace(BREAKS, " ").into()
+        })
+    }
+
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_line(false, false, window, cx);
+    }
+    fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_line(true, false, window, cx);
+    }
+    fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_line(false, true, window, cx);
+    }
+    fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_line(true, true, window, cx);
+    }
+
+    fn move_line(&mut self, down: bool, select: bool, window: &Window, cx: &mut Context<Self>) {
+        let lines = self.lines(window, cx);
+        let caret = self.caret();
+        let x = self.column.unwrap_or_else(|| lines.x(caret));
+        let next = lines.vertical(caret, down, x);
+        if select {
+            self.select_to(next, window, cx);
+        } else {
+            self.move_to(next, window, cx);
+        }
+        self.column = Some(x);
+    }
+
+    fn top(&mut self, _: &Top, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, window, cx);
+    }
+    fn bottom(&mut self, _: &Bottom, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), window, cx);
+    }
+    fn new_line(&mut self, _: &NewLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace(None, "\n", Kind::Whole, window, cx);
+    }
+
+    /// The start or the end of the caret's own line.
+    fn edge(&self, end: bool, window: &Window, cx: &App) -> Caret {
+        self.lines(window, cx).edge(self.caret(), end)
+    }
+
+    /// The words around an offset. Those of a password would say something
+    /// about it, so it counts as one.
+    fn words_around(&self, offset: usize) -> (usize, usize) {
+        if self.hidden {
+            return (0, self.content.len());
+        }
+        (
+            words::before(&self.content, offset),
+            words::after(&self.content, offset),
+        )
     }
 
     pub(super) fn select_all(
@@ -137,35 +273,178 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        self.move_to(self.edge(false, window, cx), window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        self.move_to(self.edge(true, window, cx), window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.cursor_offset());
-            if self.cursor_offset() == prev {
-                window.play_system_bell();
-                return;
-            }
-            self.select_to(prev, window, cx)
-        }
-        self.replace_text_in_range(None, "", window, cx)
+        let previous = self.previous_boundary(self.cursor_offset());
+        self.delete_to(previous, Kind::Key, window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            let next = self.next_boundary(self.cursor_offset());
-            if self.cursor_offset() == next {
-                window.play_system_bell();
-                return;
+        let next = self.next_boundary(self.cursor_offset());
+        self.delete_to(next, Kind::Key, window, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.edge(false, window, cx), window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.edge(true, window, cx), window, cx);
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_across(false, window, cx), window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_across(true, window, cx), window, cx);
+    }
+
+    fn select_word_left(
+        &mut self,
+        _: &SelectWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_word(false, window, cx);
+    }
+
+    fn select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_word(true, window, cx);
+    }
+
+    /// Goes on in the direction of the arrow key, as single steps do, until a
+    /// word begins or ends there.
+    fn word_across(&self, right: bool, window: &Window, cx: &App) -> Caret {
+        let line = self.lines(window, cx);
+        let mut caret = self.caret();
+        let (before, after) = self.words_beside(&line, right);
+        loop {
+            let next = line.step(caret, right);
+            if next == caret {
+                return caret;
             }
-            self.select_to(next, window, cx)
+            caret = next;
+            if caret.offset == before || caret.offset == after {
+                return caret;
+            }
         }
-        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// The same for the selection, which grows by the same steps as with
+    /// Shift and an arrow key alone.
+    fn select_word(&mut self, right: bool, window: &Window, cx: &mut Context<Self>) {
+        let line = self.lines(window, cx);
+        let (before, after) = if self.selected_range.is_empty() {
+            self.words_beside(&line, right)
+        } else {
+            self.words_around(self.cursor_offset())
+        };
+        while self.select_step(&line, right) {
+            let at = self.cursor_offset();
+            if at <= before || at >= after {
+                break;
+            }
+        }
+        self.selection_changed(window, cx);
+    }
+
+    /// Where the words begin and end around the text that an arrow key crosses
+    /// first. Where the reading direction changes, that is not the text beside
+    /// the caret's own offset.
+    fn words_beside(&self, line: &Lines, right: bool) -> (usize, usize) {
+        self.words_around(line.start_selection(self.caret(), right).0.offset)
+    }
+
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_to(
+            self.words_around(self.cursor_offset()).0,
+            Kind::Whole,
+            window,
+            cx,
+        );
+    }
+
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_to(
+            self.words_around(self.cursor_offset()).1,
+            Kind::Whole,
+            window,
+            cx,
+        );
+    }
+
+    fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.edge(false, window, cx).offset;
+        self.delete_to(start, Kind::Whole, window, cx);
+    }
+
+    /// Deletes the selection, or else what is between the caret and `offset`.
+    fn delete_to(
+        &mut self,
+        offset: usize,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selected_range.is_empty() || self.marked_range.is_some() {
+            return self.replace(None, "", Kind::Whole, window, cx);
+        }
+        let caret = self.cursor_offset();
+        if caret == offset {
+            window.play_system_bell();
+            return;
+        }
+        let range = caret.min(offset)..caret.max(offset);
+        self.replace(Some(range), "", kind, window, cx)
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.travel(history::History::undo, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.travel(history::History::redo, window, cx);
+    }
+
+    fn travel(
+        &mut self,
+        step: fn(&mut history::History, &str) -> Option<(String, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The input method owns the text until the composition is over.
+        if self.marked_range.is_some() {
+            return;
+        }
+        let Some((text, caret)) = step(&mut self.history, &self.content) else {
+            window.play_system_bell();
+            return;
+        };
+        self.content = text.into();
+        window.notify_text_input_changed(&self.focus_handle);
+        self.move_to(caret, window, cx);
     }
 
     fn on_mouse_down(
@@ -178,9 +457,9 @@ impl TextInput {
         window.request_virtual_keyboard();
 
         if event.modifiers.shift {
-            self.select_to(self.caret_for_mouse_position(event.position), window, cx);
+            self.select_to(self.caret_at(event.position, window, cx), window, cx);
         } else {
-            self.move_to(self.caret_for_mouse_position(event.position), window, cx)
+            self.move_to(self.caret_at(event.position, window, cx), window, cx)
         }
     }
 
@@ -195,7 +474,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            self.select_to(self.caret_for_mouse_position(event.position), window, cx);
+            self.select_to(self.caret_at(event.position, window, cx), window, cx);
         }
     }
 
@@ -210,29 +489,37 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(
-                None,
-                &text.replace("\r\n", " ").replace(['\r', '\n'], " "),
-                window,
-                cx,
-            );
+            // One space or break for each, also from Windows.
+            let text = text.replace("\r\n", "\n");
+            if let Some(text) = self.accepted(&text) {
+                self.replace(None, &text, Kind::Whole, window, cx);
+            }
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
-            self.replace_text_in_range(None, "", window, cx)
+            self.replace(None, "", Kind::Whole, window, cx)
         }
+    }
+
+    /// Also ends the change that typing goes on with.
+    fn selection_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.history.pause();
+        self.column = None;
+        self.follow = true;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify()
     }
 
     fn move_to(&mut self, caret: impl Into<Caret>, window: &Window, cx: &mut Context<Self>) {
@@ -240,8 +527,7 @@ impl TextInput {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.leading = leading;
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify()
+        self.selection_changed(window, cx);
     }
 
     fn cursor_offset(&self) -> usize {
@@ -259,25 +545,46 @@ impl TextInput {
         }
     }
 
-    fn caret_for_mouse_position(&self, position: Point<Pixels>) -> Caret {
-        if self.content.is_empty() {
+    /// The place in the text as it is now. A press can come before an edit is
+    /// painted, and the old line's offsets can lie inside a character.
+    fn caret_at(&self, position: Point<Pixels>, window: &Window, cx: &App) -> Caret {
+        if self.viewport.is_none() || self.content.is_empty() {
             return Caret::from(0);
         }
+        let line = self.line_at(position.y);
+        self.lines(window, cx).hit(line, position.x - self.text_x)
+    }
 
-        let (Some(bounds), Some(line)) = (self.viewport.as_ref(), self.last_layout.as_ref()) else {
-            return Caret::from(0);
+    /// Which line is at this height on screen. There may be none.
+    fn line_at(&self, y: Pixels) -> isize {
+        let height = self.line_height.max(px(1.));
+        ((y - self.text_y) / height).floor() as isize
+    }
+
+    /// Moves the lines without the caret. The next key brings it back into view.
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(viewport), Some(shaped)) = (self.viewport, &self.last_layout) else {
+            return;
         };
-        if position.y < bounds.top() {
-            return Caret::from(0);
+        let height = self.line_height * shaped.lines.len() as f32;
+        let most = (height - viewport.size.height).max(px(0.));
+        let moved = self.scroll - event.delta.pixel_delta(self.line_height).y;
+        let moved = moved.clamp(px(0.), most);
+        // At either end the conversation behind it scrolls on.
+        if moved != self.scroll {
+            self.scroll = moved;
+            self.follow = false;
+            cx.stop_propagation();
+            cx.notify();
         }
-        if position.y > bounds.bottom() {
-            return self.content.len().into();
-        }
-        VisualLine::new(line).hit(position.x - self.text_x)
     }
 
     fn select_to(&mut self, caret: impl Into<Caret>, window: &Window, cx: &mut Context<Self>) {
-        let Caret { offset, leading } = caret.into();
+        self.extend_to(caret.into());
+        self.selection_changed(window, cx);
+    }
+
+    fn extend_to(&mut self, Caret { offset, leading }: Caret) {
         self.leading = leading;
         if self.selection_reversed {
             self.selected_range.start = offset
@@ -288,8 +595,6 @@ impl TextInput {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify()
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -379,7 +684,10 @@ impl TextInput {
         self.marked_range = None;
         self.last_layout = None;
         self.viewport = None;
+        self.scroll = px(0.);
+        self.column = None;
         self.is_selecting = false;
+        self.history = Default::default();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -395,9 +703,15 @@ impl Focusable for TextInput {
 /// inside the visible composer.
 pub(super) fn composer(cx: &mut App, label: impl Into<SharedString>) -> Entity<TextInput> {
     let field = field(cx, "composer", "Message");
-    field.update(cx, |input, _| input.label = Some(label.into()));
+    field.update(cx, |input, _| {
+        input.label = Some(label.into());
+        input.rows = COMPOSER_ROWS;
+    });
     field
 }
+
+/// How far a composer grows before it scrolls.
+const COMPOSER_ROWS: usize = 8;
 
 pub(super) fn field(
     cx: &mut App,
@@ -419,10 +733,19 @@ pub(super) fn field(
         selection_reversed: false,
         leading: false,
         marked_range: None,
+        rows: 1,
+        hidden: false,
         last_layout: None,
+        style: None,
+        line_height: px(0.),
         viewport: None,
         text_x: px(0.),
+        text_y: px(0.),
+        scroll: px(0.),
+        follow: true,
+        column: None,
         is_selecting: false,
+        history: Default::default(),
         colors: Cell::new(aulora_tokens::Scheme::Dark.palette()),
     })
 }
@@ -448,6 +771,8 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
         KeyBinding::new("home", Home, Some("TextInput")),
         KeyBinding::new("end", End, Some("TextInput")),
+        KeyBinding::new("shift-home", SelectHome, Some("TextInput")),
+        KeyBinding::new("shift-end", SelectEnd, Some("TextInput")),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
         KeyBinding::new("cmd-a", SelectAll, Some("TextInput")),
         KeyBinding::new("cmd-v", Paste, Some("TextInput")),
@@ -457,11 +782,77 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
         KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
+        // Only where there can be more than one line. Elsewhere these keys
+        // belong to the list or the menu beside the field.
+        KeyBinding::new("up", Up, Some("TextArea")),
+        KeyBinding::new("down", Down, Some("TextArea")),
+        KeyBinding::new("shift-up", SelectUp, Some("TextArea")),
+        KeyBinding::new("shift-down", SelectDown, Some("TextArea")),
+        KeyBinding::new("shift-enter", NewLine, Some("TextArea")),
     ]);
+    // Alt with an arrow is Back and Forward outside macOS.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("alt-left", WordLeft, Some("TextInput")),
+            KeyBinding::new("alt-right", WordRight, Some("TextInput")),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, Some("TextInput")),
+            KeyBinding::new("alt-shift-right", SelectWordRight, Some("TextInput")),
+            KeyBinding::new("alt-backspace", DeleteWordLeft, Some("TextInput")),
+            KeyBinding::new("alt-delete", DeleteWordRight, Some("TextInput")),
+            KeyBinding::new("cmd-left", Home, Some("TextInput")),
+            KeyBinding::new("cmd-right", End, Some("TextInput")),
+            KeyBinding::new("shift-cmd-left", SelectHome, Some("TextInput")),
+            KeyBinding::new("shift-cmd-right", SelectEnd, Some("TextInput")),
+            KeyBinding::new("cmd-backspace", DeleteToStart, Some("TextInput")),
+            KeyBinding::new("cmd-up", Top, Some("TextArea")),
+            KeyBinding::new("cmd-down", Bottom, Some("TextArea")),
+            KeyBinding::new("cmd-z", Undo, Some("TextInput")),
+            KeyBinding::new("shift-cmd-z", Redo, Some("TextInput")),
+        ]);
+    } else {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-left", WordLeft, Some("TextInput")),
+            KeyBinding::new("ctrl-right", WordRight, Some("TextInput")),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("TextInput")),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("TextInput")),
+            KeyBinding::new("ctrl-backspace", DeleteWordLeft, Some("TextInput")),
+            KeyBinding::new("ctrl-delete", DeleteWordRight, Some("TextInput")),
+            KeyBinding::new("ctrl-z", Undo, Some("TextInput")),
+            KeyBinding::new("ctrl-home", Top, Some("TextArea")),
+            KeyBinding::new("ctrl-end", Bottom, Some("TextArea")),
+            KeyBinding::new("ctrl-shift-z", Redo, Some("TextInput")),
+            KeyBinding::new("ctrl-y", Redo, Some("TextInput")),
+        ]);
+    }
 }
 
 impl TextInput {
+    /// Takes text that was joined with a change from elsewhere, and leaves the
+    /// caret after what was typed here.
+    pub(super) fn rejoin(&mut self, value: SharedString, caret: usize, cx: &mut Context<Self>) {
+        self.restore(value, cx);
+        self.selected_range = caret..caret;
+        cx.notify();
+    }
+
+    pub(super) fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Shows dots instead of the text, or the text again.
+    pub(super) fn hide(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.hidden = hidden;
+        // It would keep what was typed, and Undo would show how it came about.
+        self.history = Default::default();
+        cx.notify();
+    }
+
     pub(super) fn restore(&mut self, value: SharedString, cx: &mut Context<Self>) {
+        let value = if self.rows == 1 && value.contains('\n') {
+            value.replace('\n', " ").into()
+        } else {
+            value
+        };
         if self.content == value || self.marked_range.is_some() {
             return;
         }
@@ -471,6 +862,9 @@ impl TextInput {
         self.selection_reversed = false;
         self.leading = false;
         self.last_layout = None;
+        self.follow = true;
+        // These changes belong to the text that is gone.
+        self.history = Default::default();
         cx.notify()
     }
 }

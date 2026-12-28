@@ -58,16 +58,33 @@ pub trait Screen: 'static {
     /// Shows a place from [`Self::anchor`] or a link. It may no longer exist.
     fn show(&self, _anchor: &str, _cx: &mut App) {}
 
-    /// Unsent input, kept in memory while the tab moves to another window.
+    /// All the work in this screen that is nowhere else, for the screen that
+    /// takes its place when the tab moves to another window or its window
+    /// comes back from the tray. It stays in memory. The new screen has to
+    /// return exactly what [`Self::restore_draft`] gave it, right away, or the
+    /// tab stays where it is.
     fn draft(&self, _cx: &App) -> Option<SharedString> {
         None
     }
     fn restore_draft(&self, _draft: &SharedString, _cx: &mut App) {}
 
-    /// Whether the tab may close now. A screen that would lose work returns
-    /// false, asks, and closes the tab itself with [`Host::close`].
-    fn may_close(&self, _w: &mut Window, _cx: &mut App) -> bool {
-        true
+    /// The same work in words, for someone to copy if the new screen refuses the
+    /// draft. After that it is gone.
+    fn draft_in_words(&self, cx: &App) -> Option<SharedString> {
+        self.draft(cx)
+    }
+
+    /// Changes with every change to the unsaved work. People agree to lose
+    /// something, and it can change while the question is still open. Return 0
+    /// if there is never any work, or if [`Self::draft`] has all of it.
+    fn revision(&self, cx: &App) -> u64;
+
+    /// Whether the screen holds work that would be lost with it. The shell
+    /// asks before it closes or replaces such a screen, and the app before it
+    /// ends. Say false for a draft that the feature keeps elsewhere. A screen
+    /// that says true without a [`Self::draft`] can't move to another window.
+    fn unsaved(&self, cx: &App) -> bool {
+        self.draft(cx).is_some_and(|draft| !draft.trim().is_empty())
     }
 
     /// Opens the screen's own Find. False leaves Mod+F without an effect.
@@ -93,14 +110,17 @@ pub struct Host {
     shell: WeakEntity<Shell>,
     server: usize,
     tab: Tab,
+    /// Tells this screen from any other that its tab has had, also on the same
+    /// route. An answer can come after the tab has moved on, or gone away and
+    /// back, and then it is no business of this one.
+    mount: u64,
 }
 
 impl Host {
     /// The ID of the server this tab belongs to. It never changes.
     pub fn server(&self, cx: &App) -> Option<SharedString> {
         self.read(cx, |shell| {
-            let servers = &shell.profile.read(cx).servers;
-            Some(servers.get(self.server)?.id.clone())
+            Some(shell.profile.read(cx).at(self.server)?.id.clone())
         })?
     }
 
@@ -130,11 +150,18 @@ impl Host {
         }
     }
 
+    /// Whether the tab still shows this screen.
+    fn has_tab(&self, shell: &Shell) -> bool {
+        shell.views.mounts.get(&self.tab) == Some(&self.mount)
+    }
+
+    /// Names the tab, also for readers. Another tab on the same object, here or
+    /// on another server, has its own name.
     pub fn set_title(&self, title: impl Into<SharedString>, cx: &mut App) {
         let (tab, title) = (self.tab, title.into());
         let _ = self.shell.update(cx, |shell, cx| {
-            if let Some(route) = shell.views.routes.get(&tab) {
-                set_title(*route, title);
+            if self.has_tab(shell) {
+                shell.views.titles.insert(tab, title);
                 cx.notify();
             }
         });
@@ -147,7 +174,8 @@ impl Host {
         cx.defer(move |cx| {
             let _ = w.update(cx, |_, w, cx| {
                 host.shell.update(cx, |shell, cx| {
-                    if shell.server == host.server {
+                    // Someone who has gone on doesn't want to be taken elsewhere.
+                    if shell.server == host.server && host.has_tab(shell) {
                         let (new, across) = (place == Place::NewTab, place == Place::OtherPane);
                         shell.visit(route, false, new, across, w, cx);
                     }
@@ -156,13 +184,23 @@ impl Host {
         });
     }
 
-    /// Closes this tab without asking [`Screen::may_close`] again.
+    /// Asks the app for what only it can do with accounts, such as signing out of
+    /// [`Self::server`].
+    pub fn request(&self, request: AccountRequest, cx: &mut App) {
+        let _ = self.shell.update(cx, |shell, cx| {
+            if shell.server == self.server && self.has_tab(shell) {
+                cx.emit(request);
+            }
+        });
+    }
+
+    /// Closes this tab without asking about [`Screen::unsaved`] work.
     pub fn close(&self, w: &mut Window, cx: &mut App) {
         let (host, w) = (self.clone(), w.window_handle());
         cx.defer(move |cx| {
             let _ = w.update(cx, |_, w, cx| {
                 host.shell.update(cx, |shell, cx| {
-                    if shell.workspace.root().owner(host.tab).is_some() {
+                    if host.has_tab(shell) && shell.workspace.root().owner(host.tab).is_some() {
                         shell.command(Command::Discard(host.tab), w, cx);
                     }
                 })
@@ -170,7 +208,8 @@ impl Host {
         });
     }
 
-    /// Says `message` once through the status region, with a toast.
+    /// Says `message` once through the status region, with a toast. Also after
+    /// the screen has gone, for the end of something that it had begun.
     pub fn announce(&self, message: &'static str, cx: &mut App) {
         let _ = self
             .shell
@@ -292,7 +331,7 @@ pub(super) fn route_of(tab: Tab) -> Option<Route> {
     if let Some((path, _)) = SAMPLES.get(tab.0 as usize) {
         return path.parse().ok();
     }
-    with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))
+    typed(tab)
 }
 
 /// Where a sample destination leads now: the home of the feature that has
@@ -307,6 +346,7 @@ pub(super) fn current(tab: Tab) -> Tab {
         .unwrap_or(tab)
 }
 
+/// What a destination is called before its screen says more.
 pub(super) fn title_of(tab: Tab) -> SharedString {
     if let Some((_, title)) = SAMPLES.get(tab.0 as usize) {
         return (*title).into();
@@ -314,20 +354,10 @@ pub(super) fn title_of(tab: Tab) -> SharedString {
     with(|registry| registry.entry(tab).map(|(_, title)| title.clone())).unwrap_or_default()
 }
 
-fn set_title(tab: Tab, title: SharedString) {
-    with(|registry| {
-        if let Some(index) = tab.0.checked_sub(FIRST)
-            && let Some(entry) = registry.routes.get_mut(index as usize)
-        {
-            entry.1 = title;
-        }
-    })
-}
-
 /// The rail tile of a registered feature's route, or its own home when it has
 /// no tile. `None` for a sample route.
 pub(super) fn family(tab: Tab) -> Option<Tab> {
-    let route = with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))?;
+    let route = typed(tab)?;
     let sample = FEATURES
         .into_iter()
         .find(|tile| SAMPLES[tile.0 as usize].0.split('/').next() == Some(route.feature()));
@@ -341,16 +371,16 @@ pub(super) fn glyph_of(tab: Tab) -> Option<&'static str> {
     })
 }
 
-/// What to write for a tab that is open when the window closes.
-pub(super) fn saved(tab: Tab) -> Option<String> {
-    let route = with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))?;
-    let feature = feature_for(&route)?;
-    match feature.restore(&route) {
-        Restore::Reopen => Some(route.to_string()),
-        Restore::Home => Some(route.feature().to_owned()),
-        // Every pane needs a tab, so the inbox takes its place.
-        Restore::Discard => Some(INBOX.0.to_string()),
-    }
+/// The route of a registered feature's tab. `None` for a sample.
+pub(super) fn typed(tab: Tab) -> Option<Route> {
+    with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))
+}
+
+/// What a restart does with a tab on this route. The samples reopen.
+pub(super) fn restart(tab: Tab) -> Restore {
+    typed(tab)
+        .and_then(|route| Some(feature_for(&route)?.restore(&route)))
+        .unwrap_or_default()
 }
 
 /// The homes of registered features, and the destinations they add to Jump.
@@ -373,28 +403,45 @@ pub(super) fn open(
     route: Tab,
     tab: Tab,
     server: usize,
+    mount: u64,
     cx: &mut Context<Shell>,
 ) -> Option<Rc<dyn Screen>> {
-    let entry = with(|registry| registry.entry(route).map(|(route, _)| route.clone()))?;
+    let entry = typed(route)?;
     let feature = feature_for(&entry)?;
     let host = Host {
         shell: cx.weak_entity(),
         server,
         tab,
+        mount,
     };
     Some(feature.open(&entry, host, cx))
 }
 
 impl Shell {
+    /// The name of an open tab.
+    pub(super) fn tab_title(&self, tab: Tab) -> SharedString {
+        let own = self.views.titles.get(&tab).cloned();
+        own.unwrap_or_else(|| title_of(self.views.routes[&tab]))
+    }
+
+    /// Whether this server has the sample behind a destination. A live server
+    /// has none, and a registered feature replaces its own.
+    pub(super) fn has_sample(&self, route: Tab, cx: &App) -> bool {
+        typed(route).is_none() && current(route) == route && !self.server_info(cx).live
+    }
+
     /// The screen for a tab, or `None` for a sample screen. A live server has
     /// no sample screens, so what isn't registered yet says so.
     pub(super) fn open_screen(
-        &self,
+        &mut self,
         route: Tab,
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> Option<Rc<dyn Screen>> {
-        if let Some(screen) = open(route, tab, self.server, cx) {
+        self.views.mounted += 1;
+        let mount = self.views.mounted;
+        self.views.mounts.insert(tab, mount);
+        if let Some(screen) = open(route, tab, self.server, mount, cx) {
             return Some(screen);
         }
         self.server_info(cx).live.then(|| {
@@ -402,6 +449,7 @@ impl Shell {
                 shell: cx.weak_entity(),
                 server: self.server,
                 tab,
+                mount,
             };
             let focus = cx.focus_handle().tab_stop(true);
             Rc::new(Unavailable(cx.new(|_| UnavailableView { host, focus }))) as Rc<dyn Screen>
@@ -415,6 +463,9 @@ struct UnavailableView {
     focus: FocusHandle,
 }
 impl Screen for Unavailable {
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }

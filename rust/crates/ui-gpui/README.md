@@ -42,17 +42,37 @@ register(Board { /* … */ });
   `aulora://open/<server>/board/card/7?at=<place>`. IDs use letters, digits and
   `-._~`.
 - **Replacing a sample.** A feature with the ID `chat`, `meetings`, `board`,
-  `notes`, `github`, `calendar` or `drive` takes over that rail tile and the
-  sample's entries in Jump. Any other ID appears in Jump only.
+  `notes`, `github`, `calendar` or `drive` takes over that rail tile. The sample
+  and its records then disappear from Jump and search, and the feature's
+  destinations take their place. Any other ID appears in Jump only.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
-  (the default), on the feature's home, or not at all. Rights can change while
+  (the default), on the feature's home, or not at all. A tab that moves to
+  another window keeps its object either way. Rights can change while
   the app is closed, so the server must be asked again before a screen shows
   anything. If the reader may not see an object, show the same screen as for one
   that doesn't exist.
 - **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
   the top row. It is written to disk, so return an ID and never content.
-- **Unsaved work.** `Screen::may_close` can refuse and ask. `Screen::draft`
-  carries input to another window, in memory only.
+- **Unsaved work.** Every feature that takes input follows this contract:
+  1. `Screen::unsaved` says whether the screen holds work that is nowhere else.
+     The shell then asks before the screen is closed or replaced, and the app
+     before it ends. If the feature keeps its drafts elsewhere, return `false`.
+  2. `Screen::revision` changes with every change to that work. An answer to
+     "Discard?" counts only for the work that the question was about. Return 0 if
+     `draft` has everything, or if there is never any work.
+  3. `Screen::draft` returns all of that work in one string, in any format. When
+     the tab moves to another window, or its window comes back from the tray, the
+     new screen gets it through `Screen::restore_draft`. It never goes to disk.
+  4. The new screen confirms: right after `restore_draft`, its own `draft` must
+     return the same string. Only then does the old screen go. If it doesn't, a
+     tab that was moving stays where it was. A window from the tray has no old one
+     to go back to. So it shows `Screen::draft_in_words` until someone has copied
+     or discarded that, and the app doesn't quit before.
+  5. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
+     and closing its window asks, even if the app goes on in the tray. After
+     "Discard" the work is gone, and nobody asks again.
+- **Late answers.** A `Host` belongs to one screen. `set_title`, `open` and `close`
+  do nothing once the tab shows another one, also on the same route.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one
   model that both views read, and selection, scroll and carets in the view.
 - **Theme and text size.** Take colors from `Host::colors` and lengths from the
@@ -63,6 +83,10 @@ register(Board { /* … */ });
   because one screen can be open twice side by side. The tests fail for a control
   without an ID and for an ID that is on screen twice.
 
+- **Text fields.** Use [`Field`](src/fields.rs) for a line, for text over several
+  lines and for a password. It brings the keys, the input method, the label and the
+  accessibility. Keep it in the screen, and give it an ID from `Host::control_id`.
+
 [The tests](src/features/tests.rs) contain a complete feature.
 
 ## Sample and live data
@@ -72,8 +96,17 @@ a time:
 
 - **[`profile`](src/profile.rs)** holds what the frame shows: the account, its
   servers and their badges. A client calls `Shell::set_profile`, and every window
-  follows. A server marked `live` never shows a sample screen. A feature that
-  isn't registered says there that it isn't available yet.
+  follows. Servers can come, go and change places: everything is kept by ID, and
+  what belongs to a server that goes is forgotten at once. Ask about
+  `Shell::unsaved_on` before someone signs out. A server marked `live` never shows
+  a sample screen. A feature that
+  isn't registered says there that it isn't available yet. `Server::account` is who
+  is signed in there.
+- **Nobody is signed in** after `Shell::leave_sample`, until a profile has servers.
+  A window has nothing to show then, so cover it: `Shell::set_cover` puts a view over
+  everything, and nothing reaches what is behind it. [`kit`](src/kit.rs) and
+  [`Field`](src/fields.rs) have the parts for such a page. The menus ask the app to add
+  a server or to sign out with an `AccountRequest`.
 - **A registered feature** brings its own data for its screens.
 
 Sample servers keep their sample screens for as long as a feature isn't registered.
@@ -84,7 +117,12 @@ Sample servers keep their sample screens for as long as a feature isn't register
 in view and not on the length of the list, and the tests count rows to keep it so
 at 100,000 messages. Give each row a `RowKey` with the message's ID, and call
 `revise` when its content changes. Heights are remembered by ID, revision, width
-and text size.
+and text size. Look for text in one with `lookup`'s `Scan`, off the main thread.
+
+`aulora-desktop --trace --long-chat` times the frames of 100,000 messages of mixed
+height while they scroll, the panes resize and Find looks for something else every
+second. The registered `--trace` runs keep their 1,000 messages. Nobody has run the
+long one on the reference computers yet.
 
 ## Commands
 
@@ -94,6 +132,6 @@ an arm to `Shell::run`.
 
 ## Diagnostics
 
-`diagnostics::record` adds to a log of 500 entries that stays in memory. Say what
+`diagnostics::record` adds to a log of 200 entries that stays in memory. Say what
 failed in general terms. Never pass it message text, names or credentials.
 Redaction is a second line of defence, not a reason to log more.

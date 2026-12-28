@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Whom to trust with TLS is up to the system. Linux has no judge of its own, so there
+# `rustls` decides with the system's certificate authorities.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 gpui.workspace = true
 gpui_platform.workspace = true
 aulora-preferences = { path = "../../crates/preferences" }
@@ -16,12 +20,13 @@ async-channel = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 
-# Whether the system asks for less motion.
+# Whether the system asks for less motion, and the question before it quits.
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_UI_WindowsAndMessaging"] }
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]

@@ -103,6 +103,12 @@ enum Action {
     Reopen,
     MoveOut,
     MoveNext,
+    /// Splits the tab's pane, to the left if true.
+    Split(Tab, bool),
+    ToPane(Tab, bool),
+    /// What a tab strip has no room for.
+    NewTab,
+    ShowOther(Pane),
     Quit,
     Search,
     Jump,
@@ -112,6 +118,8 @@ enum Action {
     Edit(context::Edit),
     UseTheme(Theme),
     Unread,
+    /// Only the app can do it.
+    Ask(AccountRequest),
     Fixture,
 }
 #[derive(Clone)]
@@ -147,6 +155,10 @@ impl Item {
             Action::Reopen => "reopen-tab",
             Action::Search => "search",
             Action::Quit => "quit",
+            Action::Split(_, true) => "split-left",
+            Action::Split(_, false) => "split-right",
+            Action::ToPane(_, true) => "pane-left",
+            Action::ToPane(_, false) => "pane-right",
             _ => return SharedString::default(),
         };
         settings::shortcut(id, cx)
@@ -245,7 +257,7 @@ impl Shell {
             self.open_menu(menu, None, w, cx)
         }
     }
-    fn account_items() -> Vec<Item> {
+    fn account_items(&self, cx: &App) -> Vec<Item> {
         use self::Action::*;
         [
             "Set a status message",
@@ -262,9 +274,23 @@ impl Shell {
         .chain([
             Item::new("Show server list", Setting),
             Item::new("Settings", Self::feature_action("settings")),
-            Item::new("Sign out", Fixture),
         ])
+        .chain(self.own_items(cx))
         .collect()
+    }
+    /// What someone can do with the account that they have on the server shown.
+    fn own_items(&self, cx: &App) -> Vec<Item> {
+        if !self.server_info(cx).live {
+            return vec![Item::new("Sign out", Action::Fixture)];
+        }
+        let mut items = vec![];
+        if let action @ Action::Route(_) = Self::feature_action("account") {
+            items.push(Item::new("Account and devices", action));
+        }
+        if self.server_info(cx).account.is_some() {
+            items.push(Item::new("Sign out", Action::Ask(AccountRequest::SignOut)));
+        }
+        items
     }
     /// Opens a registered feature's home, if this build has it.
     fn feature_action(id: &str) -> Action {
@@ -275,6 +301,31 @@ impl Shell {
     fn theme_items() -> [Item; 3] {
         theme::CHOICES.map(|(label, theme)| Item::new(label, Action::UseTheme(theme)))
     }
+    /// Where else in this window the tab can go now.
+    fn pane_items(&self, tab: Tab) -> Vec<Item> {
+        let root = self.workspace.root();
+        let splits = root
+            .owner(tab)
+            .is_some_and(|pane| self.split_slot(tab, pane).is_some());
+        let mut items = vec![];
+        for (left, split, to) in [
+            (true, "Split left", "Move tab to left pane"),
+            (false, "Split right", "Move tab to right pane"),
+        ] {
+            if splits {
+                items.push(Item::new(split, Action::Split(tab, left)));
+            }
+            if self.pane_beside(tab, left).is_some() {
+                items.push(Item::new(to, Action::ToPane(tab, left)));
+            }
+        }
+        items
+    }
+    #[cfg(test)]
+    pub(super) fn pane_actions(&self, tab: Tab) -> Vec<SharedString> {
+        let items = self.pane_items(tab).into_iter();
+        items.map(|item| item.label).collect()
+    }
     /// What a tab's own menu offers. Moving acts on the active tab, so those
     /// items are there only for it.
     fn tab_items(&self, tab: Tab, w: &Window, cx: &App) -> Vec<Item> {
@@ -282,6 +333,7 @@ impl Shell {
             Item::new("Close tab", Action::Close(tab)),
             Item::new("Copy link", Action::CopyLink(tab)),
         ];
+        items.extend(self.pane_items(tab));
         if self.workspace.current().active() == tab {
             if self.can_move_out() {
                 items.push(Item::new("Move tab to new window", Action::MoveOut));
@@ -298,16 +350,14 @@ impl Shell {
             Menu::Servers => self
                 .profile
                 .read(cx)
-                .servers
-                .iter()
-                .enumerate()
+                .shown()
                 .map(|(i, server)| Item::new(server.name.clone(), Server(i)))
                 .chain([
-                    Item::new("Join or create a server", Fixture),
+                    Item::new("Join or create a server", Ask(AccountRequest::Add)),
                     Item::new("Jump to any server or conversation", Jump),
                 ])
                 .collect(),
-            Menu::Account => Self::account_items(),
+            Menu::Account => self.account_items(cx),
             Menu::Compose(_) => [
                 "Upload a file",
                 "Share from Drive",
@@ -322,9 +372,11 @@ impl Shell {
                 let mut items = vec![];
                 let mut add = |pane, group| {
                     let leaf = self.workspace.root().leaf(pane).unwrap();
-                    items.extend(leaf.tabs().iter().map(|t| {
-                        Item::new(features::title_of(self.views.routes[t]), Tab(*t, group))
-                    }));
+                    items.extend(
+                        leaf.tabs()
+                            .iter()
+                            .map(|t| Item::new(self.tab_title(*t), Tab(*t, group))),
+                    );
                 };
                 add(p, None);
                 let width = self.width(w);
@@ -340,6 +392,10 @@ impl Shell {
                             add(pane, Some(group));
                         }
                     }
+                }
+                if navigation::tabs::compact_strip(self.pane_width(p, w)) {
+                    items.push(Item::new("New tab", NewTab));
+                    items.push(Item::new("Show in the other pane", ShowOther(p)));
                 }
                 items
             }
@@ -378,6 +434,12 @@ impl Shell {
             ] {
                 items.push(Item::new(navigation::title(route), Action::Route(route)));
             }
+        }
+        items.retain(
+            |item| !matches!(item.action, Action::Route(route) if !self.has_sample(route, cx)),
+        );
+        // Without samples, these are all there is to offer.
+        if !q.is_empty() || self.server_info(cx).live {
             let features = features::destinations(cx);
             items.extend(
                 features
@@ -389,9 +451,7 @@ impl Shell {
             items.extend(
                 self.profile
                     .read(cx)
-                    .servers
-                    .iter()
-                    .enumerate()
+                    .shown()
                     .filter(|(i, _)| *i != self.server)
                     .map(|(i, server)| Item::new(server.name.clone(), Action::Server(i))),
             );
@@ -402,6 +462,9 @@ impl Shell {
                     Item::new("Previous tab", Action::Cycle(true)),
                 ]);
                 items.extend(Self::theme_items());
+                if !self.detached {
+                    items.extend(self.pane_items(self.workspace.current().active()));
+                }
                 if self.shared_chat.is_some() {
                     if self.can_move_out() {
                         items.push(Item::new("Move tab to new window", Action::MoveOut));
@@ -445,15 +508,16 @@ impl Shell {
         let inside = |f: FocusHandle| f == p.origin || p.handles.contains(&f);
         if w.focused(cx).is_some_and(|f| !inside(f)) {
             self.set_popup(None, w);
-        } else if let Some(Menu::Tabs(_)) = p.menu {
-            // Crossing the split threshold changes the list and its focus handles.
+        } else if let Some(Menu::Tabs(pane)) = p.menu {
+            // Crossing either threshold changes the list and its focus handles.
             let width = self.width(w);
             let columns = self.columns(width);
-            let grouped = matches!(
-                p.items.last().map(|i| i.action),
-                Some(Action::Tab(_, Some(_)))
-            );
-            if grouped != (columns.count > 1 && columns.collapsed(width)) {
+            let has = |f: fn(Action) -> bool| p.items.iter().any(|item| f(item.action));
+            let grouped = has(|it| matches!(it, Action::Tab(_, Some(_))));
+            let compact = has(|it| matches!(it, Action::NewTab));
+            if grouped != (columns.count > 1 && columns.collapsed(width))
+                || compact != navigation::tabs::compact_strip(self.pane_width(pane, w))
+            {
                 self.dismiss(w, cx);
             }
         }
@@ -476,7 +540,7 @@ impl Shell {
         let count = items.len();
         let selected = match menu {
             Menu::Account => 1,
-            Menu::Servers => self.server,
+            Menu::Servers => self.server_place(cx),
             Menu::Tabs(p) => {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()
@@ -570,10 +634,15 @@ impl Shell {
             Action::Reopen => self.reopen_tab(w, cx),
             Action::MoveOut => self.move_to_window(cx),
             Action::MoveNext => self.move_to_next_window(w, cx),
+            Action::Split(tab, left) => self.split_beside(tab, left, w, cx),
+            Action::ToPane(tab, left) => self.move_to_pane(tab, left, w, cx),
             Action::Quit => cx.emit(QuitRequested),
+            Action::Ask(request) => cx.emit(request),
             Action::CopyLink(tab) => self.copy_link(tab, cx),
             Action::Close(tab) => self.command(Command::Close(tab), w, cx),
             Action::Edit(edit) => edit.run(w, cx),
+            Action::NewTab => self.palette(true, w, cx),
+            Action::ShowOther(pane) => self.show_other(pane, w, cx),
             Action::Search => w.focus(&self.search.focus_handle(cx), cx),
             Action::Unread => {
                 if let Some(Menu::Message(tab, id)) = menu {

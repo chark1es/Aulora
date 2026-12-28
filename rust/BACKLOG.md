@@ -20,11 +20,33 @@ The measurements above still decide whether it is enough.
   has no API for native context menus, and showing one runs a nested event loop
   while GPUI's state is borrowed.
 - **Shortcuts** can be changed in the model and stay changed after a restart, but
-  Settings only lists them. Matching physical keys and following a change of
-  keyboard layout (I-15) needs scancodes that GPUI 0.3 doesn't pass on.
-- **Servers** can only be added to the end of a running shell's profile. Removing
-  or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
+  Settings only lists them. Matching physical keys (I-15) needs scancodes that
+  GPUI 0.3 doesn't pass on. So on Linux, Shift with a digit reaches a server only
+  on the keyboard layouts listed in `Shifted::named`, and does nothing on others.
+- **Unsent messages** in the sample live only in memory, so quitting asks before
+  it loses them. That question goes away once `account` stores drafts.
+- **Logging out on Linux** ends Aulora without a question, so unsent messages,
+  unfinished forms and message edits are lost. Asking needs the desktop portal or
+  the session manager's own protocol, which GPUI 0.3 doesn't speak. It comes with
+  accounts, before anyone uses a real one. On macOS Aulora cancels the logout and
+  asks. Windows waits for the answer and shows the reason.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
+- **A tab let go outside its window on Wayland** goes to the window that the
+  pointer enters within 0.2 seconds, and otherwise gets a window of its own.
+  Wayland says neither where windows are nor where a drag ended, and GPUI's raw
+  surface doesn't either. The tab is never lost. "Move tab to next
+  window", in the tab's menu, is the certain way.
+- **Only real computers can show** whether a tab dropped on a second display opens
+  there on macOS and Windows, whether the question after Quit in the Dock comes to
+  the front, whether a link raises its window on Wayland, and what happens if
+  Explorer stops answering at the moment when Aulora asks it about the tray icon.
+  The same goes for a clipboard that another app holds on Windows, or that a
+  Wayland compositor doesn't give: "Copy" for work that couldn't come along then
+  has to say that it failed, and keep the work.
+  Check these at Checkpoint B.
+- **A maximized window on Windows** that goes back to its normal size and closes
+  within a quarter of a second reopens maximized. Until then it could just as well
+  have been minimized.
 - **The tray icon** is a simple drawing of the mark. Release packaging should
   supply the real one.
 
