@@ -341,13 +341,13 @@ async fn the_queue_has_what_waits_for_each_person() {
     world.server.close().await;
 }
 
-struct Hook<'a> {
-    event: &'a str,
-    delivery: &'a str,
-    key: &'a str,
+pub struct Hook<'a> {
+    pub event: &'a str,
+    pub delivery: &'a str,
+    pub key: &'a str,
 }
 
-async fn deliver(world: &World, hook: &Hook<'_>, body: &Value) -> u16 {
+pub async fn deliver(world: &World, hook: &Hook<'_>, body: &Value) -> u16 {
     let body = body.to_string();
     let key = hmac::Key::new(hmac::HMAC_SHA256, hook.key.as_bytes());
     let tag = hmac::sign(&key, body.as_bytes());

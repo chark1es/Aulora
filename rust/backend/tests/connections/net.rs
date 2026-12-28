@@ -158,6 +158,8 @@ impl Net {
             "oauth2.googleapis.com" | "www.googleapis.com" => {
                 self.google.lock().unwrap().answer(&call, now)
             }
+            // LiveKit, the bucket, the push relay and the licensing server of `held`.
+            "127.0.0.1" => Answer::ok(serde_json::json!({"rooms": []})),
             _ => panic!("a request to {host}"),
         };
         match fault {

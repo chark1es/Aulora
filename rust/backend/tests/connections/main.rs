@@ -5,6 +5,7 @@ mod calendar;
 mod github;
 mod google;
 mod grants;
+mod held;
 mod net;
 mod octo;
 #[path = "../support/mod.rs"]

@@ -365,6 +365,66 @@ mod tests {
         assert_eq!(system.exchange(inside).await.err(), Some(Unreachable));
     }
 
+    /// Everything else goes through [`Outbound`], which a restored copy replaces. So a
+    /// file belongs here only if it asks `State::held` first, or if only an operator
+    /// or an owner starts it. Say which.
+    #[test]
+    fn only_these_files_connect_by_themselves() {
+        const KNOWN: [(&str, &str); 9] = [
+            ("files/drive.rs", "asks held()"),
+            (
+                "files/engines/guard.rs",
+                "tries whether a worker is closed in",
+            ),
+            ("lib.rs", "the client that a copy replaces"),
+            ("mail/send.rs", "asks held() before a letter"),
+            ("operations/cli.rs", "the health check of this machine"),
+            ("operations/doctor.rs", "somebody asked, or it isn't a copy"),
+            ("operations/relay.rs", "for doctor"),
+            ("operations/store.rs", "for doctor, backups and restores"),
+            ("outbound.rs", "this file"),
+        ];
+        const SIGNS: [&str; 10] = [
+            "reqwest::Client",
+            "reqwest::get",
+            "TcpStream::connect",
+            "TcpSocket",
+            "UdpSocket::bind",
+            "UnixStream::connect",
+            "connect_async(",
+            "AsyncSmtp",
+            "GoogleDrive::new(",
+            "Outbound::system()",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut folders, mut found) = (vec![root.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.ends_with("tests") || path.ends_with("tests.rs") {
+                    continue;
+                }
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                if SIGNS.iter().any(|sign| text.contains(sign)) {
+                    let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                    found.push(name.replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(found, KNOWN.map(|(file, _)| file));
+    }
+
     #[tokio::test]
     async fn a_refused_connection_sent_nothing() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
