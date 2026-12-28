@@ -15,10 +15,10 @@ pub(super) enum Destination {
 }
 
 impl Destination {
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> SharedString {
         match self {
-            Self::Note(_) => "Notes",
-            _ => navigation::title(self.route()),
+            Self::Note(_) => "Notes".into(),
+            _ => features::title_of(self.route()),
         }
     }
 
@@ -43,16 +43,31 @@ impl ResultRow {
 }
 
 impl Shell {
+    /// What the registered features of the rail offer. Their own records come
+    /// from each feature's search.
+    pub(super) fn feature_results(query: &str, rows: &mut Vec<ResultRow>, cx: &App) {
+        for (label, route) in features::destinations(cx) {
+            if FEATURES.contains(&feature(route)) && label.to_lowercase().contains(query) {
+                rows.push(ResultRow::item(Destination::Page(route), ""));
+            }
+        }
+    }
+
     pub(super) fn work_results(&self, query: &str, rows: &mut Vec<ResultRow>, cx: &App) {
         use Destination::*;
         for route in [BOARD, NOTES, CALENDAR, MEETINGS, GITHUB, GUIDE, INBOX] {
+            if !self.has_sample(route, cx) {
+                continue;
+            }
             let title = navigation::title(route);
             if title.to_lowercase().contains(query) || (route == NOTES && "notes".contains(query)) {
                 rows.push(ResultRow::item(Page(route), ""));
             }
         }
         let found = document::paper_matches(query);
-        if let Some(&index) = found.first() {
+        if self.has_sample(ROADMAP, cx)
+            && let Some(&index) = found.first()
+        {
             let text = document::paper_blocks().nth(index).unwrap();
             rows.push(ResultRow {
                 target: Page(ROADMAP),
@@ -65,9 +80,10 @@ impl Shell {
             });
         }
         for (index, (source, title, detail)) in preview::REVIEWS.into_iter().enumerate() {
-            if [source, title, detail]
-                .iter()
-                .any(|part| part.to_lowercase().contains(query))
+            if self.has_sample(GITHUB, cx)
+                && [source, title, detail]
+                    .iter()
+                    .any(|part| part.to_lowercase().contains(query))
             {
                 rows.push(ResultRow::item(
                     Review(index),
@@ -76,7 +92,11 @@ impl Shell {
             }
         }
         let board = &self.boards.read(cx)[self.server];
-        for card in board.cards().iter().filter(|card| card.matches(query)) {
+        let cards = self.has_sample(BOARD, cx).then(|| board.cards());
+        for card in cards.into_iter().flatten() {
+            if !card.matches(query) {
+                continue;
+            }
             let title = aulora_chat::matching_text(&card.title, query).unwrap_or(&card.title);
             let preview = match card.owner {
                 Some(name) if !card.title.to_lowercase().contains(query) => {
@@ -89,6 +109,7 @@ impl Shell {
         let notes = &self.notes.read(cx)[self.server];
         for entry in Section::ALL
             .into_iter()
+            .filter(|_| self.has_sample(NOTES, cx))
             .flat_map(|section| notes.entries(section))
         {
             if let Some(text) = aulora_chat::matching_text(entry.text(), query) {
@@ -103,6 +124,9 @@ impl Shell {
                 } else {
                     CALENDAR
                 };
+                if !self.has_sample(route, cx) {
+                    continue;
+                }
                 let title = aulora_chat::matching_text(&entry.title, query).unwrap_or(&entry.title);
                 rows.push(ResultRow::item(
                     Schedule(route, entry.id),
@@ -112,6 +136,7 @@ impl Shell {
         }
     }
 
+    /// The place can be gone by now, and then the tab alone has to do.
     pub(super) fn reveal_result(
         &mut self,
         target: Destination,
@@ -127,8 +152,10 @@ impl Shell {
             }
             Destination::Card(id) => self.reveal_card(tab, id, w, cx),
             Destination::Note(id) => {
-                if self.notes.read(cx)[self.server].get(id).is_some() {
-                    self.views.notes[&tab].reveal_entry(id, w, cx);
+                if let Some(view) = self.views.notes.get(&tab)
+                    && self.notes.read(cx)[self.server].get(id).is_some()
+                {
+                    view.reveal_entry(id, w, cx);
                 }
             }
             Destination::Schedule(_, id) => self.reveal_schedule_entry(tab, id, w, cx),

@@ -3,7 +3,7 @@
 pub mod commands;
 mod route;
 mod snapshot;
-pub use route::{Invalid, Link, Restore, Route, SCHEME, valid_id};
+pub use route::{Invalid, Link, MAX_LINK, Restore, Route, SCHEME, valid_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LeafId(pub u64);
@@ -102,6 +102,27 @@ impl Node {
         match self {
             Self::Leaf(l) => (l.id == id).then_some(l),
             Self::Split { first, second, .. } => first.leaf(id).or_else(|| second.leaf(id)),
+        }
+    }
+    /// Every leaf, from left to right.
+    pub fn leaves(&self) -> Vec<&Leaf> {
+        match self {
+            Self::Leaf(leaf) => vec![leaf],
+            Self::Split { first, second, .. } => {
+                let mut all = first.leaves();
+                all.extend(second.leaves());
+                all
+            }
+        }
+    }
+    /// Visits every leaf, from left to right.
+    fn each(&mut self, visit: &mut impl FnMut(&mut Leaf)) {
+        match self {
+            Self::Leaf(leaf) => visit(leaf),
+            Self::Split { first, second, .. } => {
+                first.each(visit);
+                second.each(visit);
+            }
         }
     }
     fn slot(&mut self, id: LeafId) -> Option<&mut Node> {

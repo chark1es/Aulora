@@ -320,6 +320,17 @@ impl TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_start))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
@@ -625,10 +636,35 @@ mod tests {
                         (drawn.end - width * 0.25, drawn.end),
                     ] {
                         let at = point(field.text_x + x, viewport.center().y);
-                        let caret = field.caret_for_mouse_position(at);
+                        let caret = field.caret_at(at, w);
                         assert!((line.x(caret) - edge).abs() < px(0.01), "{letter}");
                         field.move_to(caret, w, cx);
                         assert_eq!(field.caret(), caret);
+                    }
+                }
+            })
+        });
+    }
+
+    #[test]
+    fn a_click_before_the_next_frame_lands_in_the_new_text() {
+        let (mut view, input) = draft("abcdefgh");
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                let viewport = field.viewport.unwrap();
+                let end = field.last_layout.as_ref().unwrap().width();
+                for text in ["🏔️é山", "地図"] {
+                    field.replace_text_in_range(Some(0..field.content.len()), text, w, cx);
+                    // Nothing is painted in between.
+                    for part in 0..=20 {
+                        let x = field.text_x + end * (part as f32 / 20.);
+                        let caret = field.caret_at(point(x, viewport.center().y), w);
+                        assert!(
+                            field.content.is_char_boundary(caret.offset),
+                            "{text} {part}"
+                        );
+                        field.move_to(caret, w, cx);
+                        field.select_to(0, w, cx);
                     }
                 }
             })
@@ -667,7 +703,7 @@ mod tests {
                         let drawn = line.character(byte);
                         let middle = drawn.start + (drawn.end - drawn.start) * 0.25;
                         let at = point(field.text_x + middle, viewport.center().y);
-                        let caret = field.caret_for_mouse_position(at);
+                        let caret = field.caret_at(at, w);
                         let x = line.x(caret);
                         assert!(
                             (x - drawn.start).abs() < px(0.02),
