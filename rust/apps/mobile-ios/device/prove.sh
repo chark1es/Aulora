@@ -137,7 +137,7 @@ PLIST
 # <folder> <simulator> <app> <text to look for> [<class>[/<check>]]... Leaves how many passed and
 # failed, how long it took, and the log. One start of the runner, whatever number of checks.
 run_checks() {
-  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one
+  local result=$1/result.xcresult summary=$1/summary.json begun=$SECONDS only=() names one again
   if [[ $# -lt 5 ]]; then
     only=(-only-testing:Checks/AuloraChecks)
   else
@@ -149,10 +149,18 @@ run_checks() {
   rm -rf "$result" "$summary"
   passed=0 failed=0
   describe_run "$1" "$3" "$4"
-  xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
-    -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
-    ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
-    echo "xcodebuild ended with $?"
+  for again in once more; do
+    xcodebuild test-without-building -xctestrun "$1/checks.xctestrun" \
+      -destination "platform=iOS Simulator,id=$2" -resultBundlePath "$result" \
+      ${diagnostics[@]+"${diagnostics[@]}"} "${only[@]}" > "$log" 2>&1 ||
+      echo "xcodebuild ended with $?"
+    # The simulator didn't even start the app within a minute, which says nothing about it.
+    if [[ $again == more ]] || ! grep -q "Timed out attempting to launch app" "$log"; then break; fi
+    echo "The simulator was too slow to start the app. All of it runs once more."
+    names+=" (twice, because the simulator was too slow to start the app)"
+    mv "$log" "${log%.log}-too-slow.log"
+    rm -rf "$result"
+  done
   # Without the frames of a crash of xcodebuild itself, which hide the reason for it.
   grep -vE '^[[:space:]]*[0-9]+[[:space:]]+' "$log" | tail -n 150 || true
   if xcrun xcresulttool get test-results summary --path "$result" > "$summary"; then
@@ -212,9 +220,14 @@ passes() {
 }
 
 # <folder> <simulator> <app> <check> <passed/failed> [<step>]. One check with the server. It
-# leaves out that step, such as what somebody else does meanwhile, and has to notice.
+# leaves out that step, such as what somebody else does meanwhile, and has to notice. One that
+# failed before it got there has shown nothing.
 with_server() {
   run_checks "$1" "$2" "$3" "${6:-}" "AuloraServerChecks/$4"
+  if [[ -n "${6:-}" ]] && ! grep -qF "checks: this run leaves out $6" "$log"; then
+    echo "$4 never got to the step that it leaves out: $6"
+    return 1
+  fi
   [[ "$passed/$failed" == "$5" ]]
 }
 

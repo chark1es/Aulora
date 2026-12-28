@@ -26,9 +26,14 @@ const LAKE: &str = "lake-path";
 /// What everybody in the workspace finds in the channel.
 const FIRST: &str = "The hut is open until October.";
 
-/// Whether this run leaves out this step, so that the check has to fail.
+/// Whether this run leaves out this step, so that the check has to fail. `prove.sh` looks for
+/// these words: a check that fails before it gets here has noticed nothing.
 pub fn leaves_out(step: &str) -> bool {
-    given("AULORA_LOOK_FOR") == step
+    let is_out = given("AULORA_LOOK_FOR") == step;
+    if is_out {
+        eprintln!("checks: this run leaves out {step}");
+    }
+    is_out
 }
 
 /// Somebody else does something on the server while the app is open: `act.mjs` says who there

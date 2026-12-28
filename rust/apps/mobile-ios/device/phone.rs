@@ -14,6 +14,7 @@ use objc2::{
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
+use objc2_core_foundation::CGVector;
 use objc2_foundation::{NSArray, NSError, NSInteger, NSRect, NSString, NSUInteger};
 
 /// How long something may take to appear, in seconds.
@@ -341,6 +342,20 @@ impl Element {
         let () = unsafe { msg_send![&*self.object, tap] };
     }
 
+    /// As a thumb does into the empty space behind a short text. [`Self::tap`] isn't that: the
+    /// runner taps a field where its text begins, and the caret then belongs there.
+    pub fn tap_behind(&self) {
+        self.wait();
+        // SAFETY: a place in the element, from its corner in parts of its size, and a tap there.
+        unsafe {
+            let place: Retained<AnyObject> = msg_send![
+                &*self.object,
+                coordinateWithNormalizedOffset: CGVector { dx: 0.9, dy: 0.5 }
+            ];
+            let () = msg_send![&*place, tap];
+        }
+    }
+
     /// Until a menu opens.
     pub fn hold(&self) {
         self.wait();
@@ -361,6 +376,18 @@ impl Element {
         let value: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.object, value] };
         let text = value.and_then(|value| value.downcast::<NSString>().ok());
         text.map_or_else(String::new, |text| text.to_string())
+    }
+}
+
+/// Looks until it `is_so`, as long as something may take to appear.
+pub fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(
+            start.elapsed().as_secs_f64() < PATIENCE,
+            "it takes too long until {what}"
+        );
+        sleep(PAUSE);
     }
 }
 

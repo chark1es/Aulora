@@ -2,7 +2,7 @@
 //! run makes a card or a board of its own, so that none finds what another one has left.
 
 use crate::{
-    phone::{App, Kind},
+    phone::{App, Kind, until},
     server::{does, leaves_out, lists, once},
 };
 
@@ -25,10 +25,14 @@ pub fn makes_and_moves() {
     let title = once("Rope");
     let app = board(BOARD);
     app.element(Kind::Button, "Add a card").tap();
-    app.element(Kind::Area, "Title of the new card").tap();
+    let field = app.element(Kind::Area, "Title of the new card");
+    field.tap();
     app.types(&title);
     app.element(Kind::Button, "Add").tap();
     // It stays open for the next card.
+    until("the field is free for the next card", || {
+        field.text().is_empty()
+    });
     app.back();
     // Its row says more until the server has it.
     app.element(Kind::Row, &title).hold();
@@ -55,10 +59,10 @@ pub fn two_write() {
     app.element(Kind::Row, "Add a description").wait();
     app.element(Kind::Row, &title).tap();
     let field = app.element(Kind::Area, "Title");
-    field.tap();
+    field.tap_behind();
     app.types(" and gas");
     let own = format!("{title} and gas");
-    // The tap was behind the text, so they go on there.
+    // They go on where they tapped.
     assert_eq!(field.text(), own);
     // Both came with the first letter, and need room below the field.
     app.shows("Not saved yet");
