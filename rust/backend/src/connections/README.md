@@ -106,7 +106,10 @@ Reviews are read-only, and nothing changes the state of an issue, as the archite
 
 ## Calendar
 
-Reading asks for the calendar list and events only. Writing is a second consent.
+Reading asks for the calendar list, events and when others are busy. Writing is a second consent. The
+Google Cloud project needs `calendar.calendarlist.readonly`, `calendar.events.readonly`,
+`calendar.events` and `calendar.events.freebusy`. Connections from before the last one keep working, and
+ask their owner to connect again before a calendar that only says when somebody is busy can be shown.
 
 - The first read goes back a year. Then the sync token brings changes. Each page is saved with the
   place to go on. After a 410 everything is read again, and old events stay until that is complete.
@@ -122,8 +125,19 @@ Reading asks for the calendar list and events only. Writing is a second consent.
   stay, and the calendar is `limited`. Changes still come with the sync token. Google never sends
   again what was left out, so such a calendar is read anew once a week. One person can show 50 calendars.
 - A notification only marks a calendar as due. Channels last a week and are replaced a day early.
-- Only single events can be changed, by an organizer or a guest whom the organizer lets. Create
-  has an ID that Aulora chose. Update and delete name the version that the person saw.
+- Events can be changed by an organizer or a guest whom the organizer lets. Create has an ID that
+  Aulora chose. Update and delete name the version that the person saw.
+- A change of a series is for one time, for all of them, or for one and all later ones. For that last
+  one the series ends earlier and a new one goes on: see [`series.rs`](../calendar/series.rs). The new one
+  is made first, so nothing is lost if it breaks off. Its guests are asked again, because Google takes
+  no answer from anybody else. Times that were changed on their own go back to the series, and those
+  that were deleted stay deleted. A rule that Aulora doesn't know isn't cut or moved.
+- An answer to an invitation changes nothing but the person's own entry, with `attendeesOmitted`. If the
+  event has moved since they looked, they are asked to look again.
+- Google mails guests only if the person says so, except guests without Google Calendar, whose copy
+  would be wrong otherwise. Show `MAIL_NOTICE` beside a no.
+- Calendars that only say when somebody is busy have no events. [`busy.rs`](../calendar/busy.rs) asks every
+  30 minutes for a month back and five months ahead, up to 4,000 times for each calendar.
 
 ## Seams
 

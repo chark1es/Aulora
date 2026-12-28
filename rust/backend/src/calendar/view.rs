@@ -5,14 +5,19 @@ use super::{
     keep::{FAR, Window},
     pick::Earliest,
     repeat::{Series, Work},
+    respond::invited,
     sync::{Details, opened, role},
     wire::Stored,
 };
-use crate::{Answer, Error, Result, State, View, access, connections::open, stored_id};
+use crate::{
+    Answer, Error, Result, State, View, access,
+    connections::{open, sees_busy},
+    stored_id,
+};
 use aulora_api::{
     Id,
     access::Addon,
-    calendar::{Calendar, Calendars, Event, EventList, Events, MAX_RANGE_MS, Role, When},
+    calendar::{Calendar, Calendars, Event, EventList, Events, MAX_RANGE_MS, Reach, Role, When},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -38,6 +43,7 @@ type CalendarRow = (
     bool,
     Option<i64>,
     bool,
+    Vec<String>,
 );
 
 impl Answer for Calendars {
@@ -47,7 +53,7 @@ impl Answer for Calendars {
         access::require_addon(view.db(), Addon::Calendar).await?;
         let rows: Vec<CalendarRow> = sqlx::query_as(
             "SELECT c.id, c.details, c.time_zone, c.role, c.is_primary, c.selected, c.synced_at,
-                c.limited
+                c.limited, n.scopes
              FROM calendars c JOIN connections n ON n.id = c.connection_id
              WHERE n.user_id = $1 AND n.tokens IS NOT NULL ORDER BY c.is_primary DESC, c.id",
         )
@@ -56,7 +62,7 @@ impl Answer for Calendars {
         .await?;
         rows.into_iter()
             .map(
-                |(id, details, time_zone, name, primary, selected, synced_at, limited)| {
+                |(id, details, time_zone, name, primary, selected, synced_at, limited, scopes)| {
                     let details: Details = open(&state, CALENDAR, &id, &details)?;
                     Ok(Calendar {
                         id: stored_id(id)?,
@@ -68,6 +74,7 @@ impl Answer for Calendars {
                         selected,
                         synced_at,
                         limited,
+                        needs_access: role(&name) == Role::FreeBusy && !sees_busy(&scopes),
                     })
                 },
             )
@@ -75,14 +82,24 @@ impl Answer for Calendars {
     }
 }
 
-/// Whether Google lets this person change it, and Aulora can. Series come later.
-pub(super) fn editable(role: Role, stored: &Stored, series: Option<&str>) -> bool {
+/// Whether Google lets this person change it, and Aulora can.
+pub(super) fn editable(role: Role, stored: &Stored) -> bool {
     matches!(role, Role::Owner | Role::Writer)
         && (stored.own || stored.guests_can_modify)
         && stored.ordinary
         && !stored.locked
-        && stored.recurrence.is_empty()
-        && series.is_none()
+}
+
+/// Which times of a series a change can be for. Only the organizer can end a series and begin
+/// a new one. Whether the rule allows it shows when somebody tries.
+fn reaches(stored: &Stored, series: Option<&str>) -> Vec<Reach> {
+    if stored.recurrence.is_empty() && series.is_none() {
+        vec![]
+    } else if stored.own {
+        vec![Reach::One, Reach::Later, Reach::All]
+    } else {
+        vec![Reach::One, Reach::All]
+    }
 }
 
 struct Shown {
@@ -99,22 +116,33 @@ struct Source {
     event: String,
     /// About how much each of its times takes in an answer.
     bytes: usize,
-    recurring: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Single,
+    Series,
+    /// Somebody is busy until then. Nothing else is stored of it.
+    Busy(i64),
 }
 
 /// The calendar, the event, its start and the length of what is stored.
 type SourceRow = (String, String, i64, i32);
 
-fn source((calendar, event, _, length): SourceRow, recurring: bool) -> Source {
+fn source((calendar, event, _, length): SourceRow, kind: Kind) -> Source {
     Source {
         // Names, IDs and times come on top.
         bytes: usize::try_from(length).unwrap_or_default() + 2 * event.len() + 512,
         calendar,
         event,
-        recurring,
+        kind,
     }
 }
 
+const BUSY: &str = "SELECT calendar_id, starts_at, ends_at FROM calendar_busy
+     WHERE calendar_id = ANY($1) AND starts_at < $3 AND ends_at > $2
+     ORDER BY starts_at, calendar_id LIMIT $4";
 const SINGLE: &str = "SELECT calendar_id, external_id, starts_at, octet_length(details)
         + octet_length(version) + octet_length(coalesce(series_id, ''))
      FROM calendar_events
@@ -138,11 +166,13 @@ const SHOWN: &str = "SELECT w.place, e.series_id, e.version, e.details
      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w (calendar, event, place)
      JOIN calendar_events e ON e.calendar_id = w.calendar AND e.external_id = w.event";
 
-/// Its ID, zone and role, from when on it was read, and what is kept.
+/// Its ID, zone and role, from when on it was read, what is kept, and until when it is known
+/// that somebody is busy.
 type ShownCalendar = (
     String,
     String,
     String,
+    Option<i64>,
     Option<i64>,
     Option<i64>,
     Option<i64>,
@@ -159,10 +189,18 @@ impl Shown {
         stored: Stored,
         incomplete: bool,
     ) -> Event {
+        let editable = editable(self.role, &stored) && stored.meeting.is_none();
         Event {
             calendar: self.id.clone(),
             event: id.to_owned(),
-            editable: editable(self.role, &stored, series.as_deref()),
+            editable,
+            reaches: if editable {
+                reaches(&stored, series.as_deref())
+            } else {
+                vec![]
+            },
+            invited: invited(self.role, &stored) && stored.meeting.is_none(),
+            busy: false,
             series: series.or_else(|| (!stored.recurrence.is_empty()).then(|| id.to_owned())),
             title: stored.title,
             description: stored.description,
@@ -175,6 +213,35 @@ impl Shown {
             version,
             meeting: stored.meeting,
             incomplete,
+        }
+    }
+}
+
+impl Shown {
+    fn busy(&self, from: i64, to: i64) -> Event {
+        let time = |at| When::Time {
+            at,
+            zone: self.zone.clone(),
+        };
+        Event {
+            calendar: self.id.clone(),
+            event: format!("busy-{from}"),
+            series: None,
+            title: None,
+            description: None,
+            location: None,
+            start: time(from),
+            end: time(to),
+            tentative: false,
+            url: None,
+            guests: vec![],
+            editable: false,
+            reaches: vec![],
+            invited: false,
+            busy: true,
+            version: String::new(),
+            meeting: None,
+            incomplete: false,
         }
     }
 }
@@ -273,7 +340,9 @@ impl Answer for Events {
         access::member(view.db(), &user, false, now).await?;
         access::require_addon(view.db(), Addon::Calendar).await?;
         let rows: Vec<ShownCalendar> = sqlx::query_as(
-            "SELECT c.id, c.time_zone, c.role, c.since, c.kept_from, c.kept_to FROM calendars c
+            "SELECT c.id, c.time_zone, c.role, c.since, c.kept_from, c.kept_to,
+                c.busy_until
+             FROM calendars c
              JOIN connections n ON n.id = c.connection_id
              WHERE n.user_id = $1 AND n.tokens IS NOT NULL AND c.selected",
         )
@@ -285,9 +354,10 @@ impl Answer for Events {
             let kept = row.4.zip(row.5);
             kept.is_some_and(|(from, to)| from > range.0 || to < range.1)
         });
+        let busy_until = rows.iter().filter_map(|row| row.6).min();
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
         let mut calendars = HashMap::new();
-        for (id, zone, name, _, from, to) in rows {
+        for (id, zone, name, _, from, to, _) in rows {
             let shown = Shown {
                 id: stored_id(id.clone())?,
                 zone,
@@ -305,6 +375,13 @@ impl Answer for Events {
             .bind(LIMIT)
             .fetch_all(view.db())
             .await?;
+        let busy: Vec<(String, i64, i64)> = sqlx::query_as(BUSY)
+            .bind(&ids)
+            .bind(range.0)
+            .bind(range.1)
+            .bind(LIMIT)
+            .fetch_all(view.db())
+            .await?;
         let recurring: Vec<SourceRow> = sqlx::query_as(RECURRING)
             .bind(&ids)
             .bind(range.1)
@@ -316,9 +393,19 @@ impl Answer for Events {
         for (number, row) in single.iter().enumerate() {
             earliest.add(row.2, number);
         }
-        let mut next = single.len();
-        let mut sources: Vec<Source> = single.into_iter().map(|row| source(row, false)).collect();
-        sources.extend(recurring.into_iter().map(|row| source(row, true)));
+        for (number, row) in busy.iter().enumerate() {
+            earliest.add(row.1, single.len() + number);
+        }
+        let mut next = single.len() + busy.len();
+        let single = single.into_iter().map(|row| source(row, Kind::Single));
+        let busy = busy.into_iter().map(|(calendar, _, to)| Source {
+            calendar,
+            event: String::new(),
+            bytes: 512,
+            kind: Kind::Busy(to),
+        });
+        let mut sources: Vec<Source> = single.chain(busy).collect();
+        sources.extend(recurring.into_iter().map(|row| source(row, Kind::Series)));
 
         // First only when everything is, and the texts of a few series at a time.
         let mut search = Search {
@@ -351,19 +438,25 @@ impl Answer for Events {
         more |= cut;
 
         // Then what is shown, and nothing else.
+        let mut events = Vec::new();
         let mut starts: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
         for (at, number) in chosen {
-            starts.entry(number).or_default().push(at);
+            let one = &sources[number];
+            if let Kind::Busy(to) = one.kind {
+                let shown = calendars.get(&one.calendar);
+                events.extend(shown.map(|shown| (at, shown.busy(at, to))));
+            } else {
+                starts.entry(number).or_default().push(at);
+            }
         }
-        let (of, events) = names(starts.keys().map(|number| &sources[*number]));
+        let (of, wanted) = names(starts.keys().map(|number| &sources[*number]));
         let rows: Vec<ShownRow> = sqlx::query_as(SHOWN)
             .bind(of)
-            .bind(events)
+            .bind(wanted)
             .fetch_all(view.db())
             .await?;
         let events = aside(move || {
             let starts: Vec<(usize, Vec<i64>)> = starts.into_iter().collect();
-            let mut events = Vec::new();
             for (place, series, version, details) in rows {
                 let Some((number, starts)) = starts.get(index(place)) else {
                     continue;
@@ -375,7 +468,7 @@ impl Answer for Events {
                 let stored = opened(&state, &one.calendar, &one.event, &details)?;
                 let incomplete = unknown.contains(number);
                 let event = shown.event(&one.event, series, version, stored, incomplete);
-                if one.recurring {
+                if one.kind == Kind::Series {
                     events.extend(each_time(event, &shown.zone, starts));
                 } else {
                     events.extend(starts.first().map(|at| (*at, event)));
@@ -394,6 +487,7 @@ impl Answer for Events {
             more,
             limited,
             since,
+            busy_until: busy_until.filter(|until| *until < range.1),
         })
     }
 }
@@ -408,7 +502,7 @@ mod tests {
             calendar: "c".into(),
             event: "e".into(),
             bytes,
-            recurring: true,
+            kind: Kind::Series,
         };
         let sources = [of(BATCH / 2), of(BATCH / 2), of(1), of(5 * BATCH), of(1)];
         assert_eq!(batch(&sources, 0), 2);
