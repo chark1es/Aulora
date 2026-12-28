@@ -11,24 +11,26 @@ const seat = (page, name) =>
 test.use({
   // Both kinds of false devices need options that only these tests want.
   launchOptions: async ({ browserName }, use) => {
-    await use(
-      browserName === "firefox"
-        ? {
-            firefoxUserPrefs: {
-              "media.navigator.streams.fake": true,
-              "media.navigator.permission.disabled": true,
-              "media.autoplay.default": 0,
-              "media.autoplay.blocking_policy": 0,
-            },
-          }
-        : {
-            args: [
-              "--use-fake-ui-for-media-stream",
-              "--use-fake-device-for-media-stream",
-              "--autoplay-policy=no-user-gesture-required",
-            ],
-          },
-    );
+    const options = {
+      firefox: {
+        firefoxUserPrefs: {
+          "media.navigator.streams.fake": true,
+          "media.navigator.permission.disabled": true,
+          "media.autoplay.default": 0,
+          "media.autoplay.blocking_policy": 0,
+        },
+      },
+      chromium: {
+        args: [
+          "--use-fake-ui-for-media-stream",
+          "--use-fake-device-for-media-stream",
+          "--autoplay-policy=no-user-gesture-required",
+        ],
+      },
+      // It has no calls, and doesn't start with an option that it doesn't know.
+      webkit: {},
+    };
+    await use(options[browserName]);
   },
 });
 
@@ -41,6 +43,8 @@ const watching = () => {
       made.push(this);
     }
   };
+  // The empty page that a tab begins with has no devices, and no screen to share.
+  if (!navigator.mediaDevices) return;
   // No driver can choose in a browser's own picker. tests/call tries Chromium's.
   navigator.mediaDevices.getDisplayMedia = async () => {
     const canvas = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });

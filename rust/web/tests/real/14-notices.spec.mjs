@@ -232,6 +232,9 @@ test("a push wakes the browser while no page is open, and says nothing of what i
     const push = await pusher(page, SITE);
 
     await page.goto(`${SITE}/call/guest`);
+    // The server writes down who is there at most every three seconds. Until then the page
+    // counts as open, and what it could show wakes nothing.
+    await expect.poll(async () => (await stage(owner.context, "here")).count).toBe(0);
     const said = await name(theo, id, owner, "the private words");
     await expect.poll(async () => (await stage(owner.context, "pushed")).count).toBeGreaterThan(0);
     await push();

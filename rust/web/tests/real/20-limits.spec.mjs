@@ -119,10 +119,10 @@ test("many pages one after the other leave nothing behind", async ({ owner, newC
   const round = async () => {
     for (const path of places) {
       // Without loading the page again.
-      await page.evaluate((path) => {
+      await view(page).evaluate((shown, path) => {
         const link = document.createElement("a");
         link.href = path;
-        document.querySelector("[data-view]:not([inert])").append(link);
+        shown.append(link);
         link.click();
         link.remove();
       }, path);

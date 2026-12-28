@@ -483,6 +483,11 @@ async function control(name, request, response) {
       database,
     );
   }
+  // How many open pages the server knows of.
+  if (name === "here") {
+    const open = "SELECT count(*) FROM presence_connections WHERE gone_at IS NULL;";
+    return json(response, { count: Number(answer(open, database)) });
+  }
   // There is no push service here, so this takes its place: it takes every wake that the
   // server has written down. The browser's half of a push comes from the test.
   if (name === "pushed") {

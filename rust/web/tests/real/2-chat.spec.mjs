@@ -477,7 +477,8 @@ test("a channel, a person and a message are found by keys alone", async ({
 }) => {
   const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
   const [name] = (await owner.ask("people.by_id", { users: [theo.user] })).map((one) => one.name);
-  const id = await newChannel("lookout");
+  // No other test has a channel of this name, so it is the first that is found.
+  const id = await newChannel("belvedere");
   await owner.say(id, "The larch has fallen over the path");
   const page = await owner.open("/chat");
   const button = page.getByRole("button", { name: /^Go to/ }).filter({ visible: true });
@@ -491,8 +492,8 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(dialog).toHaveCount(0);
 
   await page.keyboard.press(keys);
-  await field.fill("lookout");
-  await expect(dialog.getByRole("option", { selected: true })).toContainText("lookout");
+  await field.fill("belvedere");
+  await expect(dialog.getByRole("option", { selected: true })).toContainText("belvedere");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/chat/${id}$`));
 
