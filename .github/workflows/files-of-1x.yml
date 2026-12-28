@@ -31,25 +31,27 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq minisign > /dev/null
-          mkdir packages
+          # Outside of the repository, which has a folder `packages` of its own.
+          given=$RUNNER_TEMP/given
+          mkdir "$given"
           for name in amd64.AppImage amd64.deb darwin-aarch64.app.tar.gz x64-setup.exe; do
-            gh release download v1.9.1 --dir packages --pattern "Aulora_1.9.1_$name" --pattern "Aulora_1.9.1_$name.sig"
+            gh release download v1.9.1 --dir "$given" --pattern "Aulora_1.9.1_$name" --pattern "Aulora_1.9.1_$name.sig"
           done
-          gh release download v1.9.1 --dir . --pattern SHA256SUMS
-          cd packages
+          gh release download v1.9.1 --dir "$RUNNER_TEMP" --pattern SHA256SUMS
           # The key that is built into the app. The .deb has no file with a signature of its own.
           git fetch -q --depth 1 origin tag v1.9.1
-          git show v1.9.1:apps/desktop/src-tauri/tauri.conf.json | jq -r .plugins.updater.pubkey | base64 -d > ../key
+          git show v1.9.1:apps/desktop/src-tauri/tauri.conf.json | jq -r .plugins.updater.pubkey | base64 -d > "$RUNNER_TEMP/key"
+          cd "$given"
           for file in *.sig; do
-            base64 -d "$file" > ../signature
-            minisign -Vm "${file%.sig}" -p ../key -x ../signature
+            base64 -d "$file" > "$RUNNER_TEMP/signature"
+            minisign -Vm "${file%.sig}" -p "$RUNNER_TEMP/key" -x "$RUNNER_TEMP/signature"
           done
-          sha256sum --check --strict --ignore-missing ../SHA256SUMS
-          [ "$(sha256sum --check --ignore-missing ../SHA256SUMS | grep -c 'Aulora_1.9.1_.*: OK$')" -ge 4 ]
+          sha256sum --check --strict --ignore-missing "$RUNNER_TEMP/SHA256SUMS" | tee "$RUNNER_TEMP/said"
+          [ "$(grep -c 'Aulora_1.9.1_.*: OK$' "$RUNNER_TEMP/said")" -ge 4 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: files-of-1x-packages
-          path: packages
+          path: ${{ runner.temp }}/given
           retention-days: 1
           compression-level: 0
 
