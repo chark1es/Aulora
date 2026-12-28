@@ -64,9 +64,7 @@ const limits = [
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 31_000],
   ["Later: the calendar", /^part-calendar\./, 54_000],
-  // It was 38 kB before answers to invitations and changes of series. Set this to the measured
-  // size and 3 % with the first build that has them.
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 47_000],
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 40_000],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
   ["Later: GitHub", /^part-github\./, 84_200],
