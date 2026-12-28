@@ -83,7 +83,7 @@ pub fn pick(path: &Path) -> Result<Picked, String> {
         dimensions: small
             .as_ref()
             .map(|it| format!("{}x{}", it.size.0, it.size.1)),
-        thumbnail_size: small.and_then(|it| Some(it.bytes?.len() as u64)),
+        thumbnail_size: small.and_then(|it| it.bytes).map(|it| it.len() as u64),
     })
 }
 
