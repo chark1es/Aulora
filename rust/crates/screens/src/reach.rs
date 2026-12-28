@@ -80,12 +80,22 @@ pub(crate) struct Reach {
     address: Option<PushTarget>,
     /// The app was asked for it.
     finding: bool,
+    /// Nobody could say it. It isn't asked for again before this.
+    after: Option<u64>,
+    tries: u32,
     lines: BTreeMap<u64, Line>,
 }
 
 impl Reach {
-    pub fn found(&mut self, address: Option<PushTarget>) {
+    pub fn found(&mut self, address: Option<PushTarget>, now: Now) {
         self.finding = false;
+        if address.is_some() {
+            self.tries = 0;
+            self.after = None;
+        } else {
+            self.after = Some(now.ticks + (AGAIN << self.tries.min(LONGEST)));
+            self.tries += 1;
+        }
         self.address = address;
     }
 
@@ -114,7 +124,8 @@ impl Reach {
     }
 
     pub fn wake(&self) -> Option<u64> {
-        self.lines.values().filter_map(|line| line.after).min()
+        let lines = self.lines.values().filter_map(|line| line.after);
+        lines.chain(self.after).min()
     }
 
     /// Asks and tells whatever is left to do. `on` is what the person chose for this phone.
@@ -183,7 +194,10 @@ impl Reach {
                 out.extend(dos);
             }
         }
-        if needs && !self.finding {
+        if self.after.is_some_and(|at| at <= now.ticks) {
+            self.after = None;
+        }
+        if needs && !self.finding && self.after.is_none() {
             self.finding = true;
             alerts.push(Alert::FindAddress);
         }

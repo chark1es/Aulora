@@ -141,10 +141,10 @@ impl Client {
     }
 
     /// Where Apple or Google find this phone. Also tell another one that comes by itself.
-    /// Nothing if it couldn't be found out: then it is asked for again.
+    /// Nothing if it couldn't be found out: then it is asked for again later.
     pub fn found(&mut self, address: Option<PushTarget>, now: Now) -> Vec<Do> {
         if let Some(alerts) = &mut self.alerts {
-            alerts.reach.found(address);
+            alerts.reach.found(address, now);
         }
         self.after(vec![], now)
     }

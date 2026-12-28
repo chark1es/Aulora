@@ -7,11 +7,15 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use crate::app;
+use crate::{app, notices};
 
 pub fn run<'local>(env: &mut Env<'local>, _: JClass<'local>, _: jlong, _: jint) -> Result<()> {
-    match app::running() {
-        Some(app) => app.news(env),
+    if let Some(app) = app::running() {
+        return app.news(env);
+    }
+    // A push can come while nobody has opened the app.
+    match notices::waiting(env)? {
+        Some(context) => app::start(env, &context)?.news(env),
         None => Ok(()),
     }
 }

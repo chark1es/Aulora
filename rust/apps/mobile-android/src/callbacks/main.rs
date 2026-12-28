@@ -14,6 +14,7 @@ use jni::{
 use crate::{
     android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
     app::{self, App},
+    notices,
 };
 
 // Values of `Intent`.
@@ -28,7 +29,7 @@ pub fn on_create<'local>(
     state: Bundle<'local>,
 ) -> Result<()> {
     let activity = env.cast_local::<Activity>(activity)?;
-    let app = app::start(env, &activity)?;
+    let app = app::start(env, activity.as_ref())?;
     let host = Host::open(env, id, &activity)?;
     app.open(env, host)?;
     // Android gives a recreated activity the address that it first began with.
@@ -66,6 +67,9 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
             return Ok(());
         }
         return app.share(env, intent);
+    }
+    if let Some(touch) = notices::touched(env, intent)? {
+        return app.touched(env, touch);
     }
     let address = intent.get_data_string(env)?;
     if address.is_null() {
@@ -134,6 +138,20 @@ pub fn on_activity_result<'local>(
     match app::running() {
         Some(app) if code == app::PICK => app.picked(env, &intent, result == RESULT_OK),
         _ => Ok(()),
+    }
+}
+
+/// They have answered whether the app may show notices.
+pub fn on_request_permissions_result<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    _: jlong,
+    _: MainActivity<'local>,
+    _: jint,
+) -> Result<()> {
+    match app::running() {
+        Some(app) => app.look_at_permission(env),
+        None => Ok(()),
     }
 }
 

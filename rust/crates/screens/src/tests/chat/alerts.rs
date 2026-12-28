@@ -165,6 +165,23 @@ fn someone_turns_notices_on_and_off_again() {
 }
 
 #[test]
+fn a_phone_that_nobody_can_find_is_looked_for_again_later() {
+    let mut phone = Phone::noticing(true, None);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let count = |alerts: &[Alert]| {
+        let asks = alerts.iter().filter(|alert| **alert == Alert::FindAddress);
+        asks.count()
+    };
+    assert_eq!(count(&phone.client.alerts()), 1);
+    phone.call(|client, now| client.found(None, now));
+    assert_eq!(count(&phone.client.alerts()), 0);
+    phone.pass(29_000);
+    assert_eq!(count(&phone.client.alerts()), 0);
+    phone.pass(1_000);
+    assert_eq!(count(&phone.client.alerts()), 1);
+}
+
+#[test]
 fn whoever_says_not_now_is_left_alone_after_a_restart_too() {
     let mut phone = Phone::noticing(true, None);
     phone.act(&Action::NoNotices);

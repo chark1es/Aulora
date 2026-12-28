@@ -47,6 +47,10 @@ bind! { Intent => "android.content.Intent",
             sig = (name: JString, value: Parcelable) -> Intent,
             name = "putExtra",
         },
+        fn put_text {
+            sig = (name: JString, value: JString) -> Intent,
+            name = "putExtra",
+        },
         fn put_items {
             sig = (name: JString, value: Parcelable[]) -> Intent,
             name = "putExtra",
