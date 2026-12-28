@@ -236,7 +236,7 @@ impl Face {
         // The stream has only those that aren't over.
         let count = Memo::new(move |_| self.planned.with(|planned| planned.all().len()));
         Effect::new(move |_| {
-            count.track();
+            count.with(|_| ());
             let range = self.range.get();
             let now = self.now.get_untracked();
             if place.visible.get() && range.0 < now && has(Addon::ScheduledCalls) {

@@ -203,7 +203,7 @@ pub fn devices() -> AnyView {
     // Something can be plugged in while one looks.
     let turn = Memo::new(move |_| desk.clock.get() / AGAIN);
     on_change(move || {
-        turn.track();
+        turn.with(|_| ());
         listed.track();
         for (kind, all) in [
             ("audioinput", microphones),

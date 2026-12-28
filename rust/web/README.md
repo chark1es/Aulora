@@ -113,6 +113,11 @@ account may no longer read. `place.visible` says whether anyone sees the view.
 [`Menu`](crates/ui/src/menu.rs) from `aulora-web-ui` is the menu of a right click, of the context-menu key
 and of a long press. It only repeats what a button or a dialog offers, so make one list of actions for both.
 The browser keeps its own menu for fields, links and pictures, for selected text, and with Shift held.
+
+[`Text`](crates/ui/src/text.rs) is for every field that shows what the server has. Give it each answer with
+`follow`. What comes late fills only a field that nobody has touched, and if somebody else changes the same text
+later, both stand there. Never set the signal of a field from an answer.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:
@@ -287,9 +292,9 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: emojis, of which the list is 31 kB | 67.5 kB (now 66 kB) |
 | Later: joining | 12 kB (now 10 kB) |
 | Later: one's threads, and filling the index | 18 kB (now 16 kB) |
-| Later: administration | 47 kB (now 43 kB) |
+| Later: administration | 49.7 kB (now 48 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 36 kB) |
-| Later: the server, for its owners | 51.5 kB (now 49 kB) |
+| Later: the server, for its owners | 54.1 kB (now 52 kB) |
 | Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 31 kB (now 29 kB) |

@@ -41,13 +41,18 @@ impl Page {
     /// Not a command, because a value can be a secret.
     fn change(self, change: ChangeOverrides) {
         self.problem.set(None);
+        let mut keys = change.set.iter().map(|(key, _)| key).chain(&change.clear);
+        let about = keys.next().cloned();
         spawn_local(async move {
             let http = self.shell.http();
             let done = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
             match done {
                 Ok(()) => {
-                    self.value.reset(String::new());
-                    self.open.try_set(None);
+                    // Somebody can be at the next one by now.
+                    if self.open.try_get_untracked() == Some(about) {
+                        self.value.reset(String::new());
+                        self.open.try_set(None);
+                    }
                     self.shell.say("Saved. It counts at once.");
                     self.found.load();
                 }

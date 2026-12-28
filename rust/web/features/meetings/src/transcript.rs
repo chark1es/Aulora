@@ -158,7 +158,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         transcript.with(|one| one.as_ref().map_or_else(|| "Transcript".to_owned(), title))
     });
     on_change(move || {
-        name.track();
+        name.with(|_| ());
         if visible.get() {
             shell.retitle();
         }

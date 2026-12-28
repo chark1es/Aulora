@@ -82,7 +82,7 @@ pub fn page(place: Place, id: Id) -> AnyView {
         })
     });
     on_change(move || {
-        title.track();
+        title.with(|_| ());
         if visible.get() {
             book.shell.retitle();
         }

@@ -10,6 +10,7 @@ mod icon;
 mod menu;
 mod once;
 mod rows;
+mod text;
 pub use aulora_web_theme::icons::{self, Icon};
 pub use composer::{Assist, Composer, composes, sends};
 pub use dialog::{Confirm, Dialog};
@@ -20,6 +21,7 @@ pub use icon::{IconButton, empty, icon};
 pub use menu::{Menu, MenuItem};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
+pub use text::Text;
 
 use leptos::{
     prelude::{Effect, untrack},

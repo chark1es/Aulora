@@ -40,7 +40,26 @@ test("a code of one's own lets in as many people as someone says", async ({ owne
   const invite = items.find((one) => one.note === "For the trail crew" && one.status === "active");
   expect(invite.maxUses).toBe(3);
   await owner.run("access.revoke_invite", { invite: invite.id });
+  // It let nobody in any more, so it isn't among the active ones.
+  await expect(line(page, "“For the trail crew”")).toHaveCount(0);
+  await pick(page, "Which ones", "Ended");
   await expect(row).toContainText(/revoked/i);
+  await pick(page, "Which ones", "All");
+  await expect(row).toContainText(/revoked/i);
+});
+
+test("an address that needs no invite says why it is there", async ({ owner }) => {
+  const page = await owner.open("/admin/invites");
+  const pattern = `${unique("partner")}@example.org`;
+  await field(page, "Address or domain").fill(pattern);
+  await field(page, "Why it is here").fill("Builds the huts with us");
+  await press(page, "Add");
+  await expect(line(page, pattern)).toContainText("Builds the huts with us");
+  await expect(field(page, "Why it is here")).toHaveValue("");
+  const all = await owner.ask("access.allowlist");
+  expect(all.find((one) => one.pattern === pattern).note).toBe("Builds the huts with us");
+  await press(page, `Remove ${pattern}`);
+  await expect(line(page, pattern)).toHaveCount(0);
 });
 
 test("someone is banned for a week with a reason, and the log says so", async ({

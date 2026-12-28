@@ -40,9 +40,11 @@ const limits = [
   // Half of it is the list: 1,923 emojis with their names, codes and search words. Two
   // people can have a skin tone each, and choosing those took 4 kB.
   ["Later: emojis", /^part-emoji\./, 67_500],
-  ["Later: administration", /^part-admin\./, 47_000],
+  // Its forms leave alone what is typed before the server's answer. Measured at 48,211.
+  ["Later: administration", /^part-admin\./, 49_700],
   ["Later: invites, bans and the log", /^part-comings\./, 45_000],
-  ["Later: the server, for its owners", /^part-server\./, 51_500],
+  // With the switch for nightly backups, and how updates come. Measured at 52,477.
+  ["Later: the server, for its owners", /^part-server\./, 54_100],
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 31_000],

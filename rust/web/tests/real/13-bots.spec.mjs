@@ -227,6 +227,31 @@ test("a late answer closes nothing twice, and takes no new words away", async ({
   await owner.run("bots.delete", { bot });
 });
 
+test("a bot that stands still since the move says so and what to do", async ({ owner }) => {
+  const bot = await newBot(owner, "Tide");
+  await owner.run("bots.switch", { bot, enabled: true });
+  // Only the import from 1.x makes such a bot, so this one answer is changed on its way.
+  const answers = /\/v2\/query\/bots\.list$/;
+  await owner.context.route(answers, async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    for (const one of all) one.standsStill = one.id === bot;
+    await route.fulfill({ response, json: all });
+  });
+  const words = /^This bot has stood still since the move from 1\.x\. Deploy it here,/;
+  const page = await owner.open("/admin/bots");
+  // The text of the whole item begins with the bot's name.
+  const row = view(page).getByRole("listitem").filter({ has: page.getByText(words) });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
+  await row.getByRole("link").click();
+  await expect(part(page, "Running it here").getByText(words)).toBeVisible();
+  // The page can still be asking. Without waiting, that request goes on past the function
+  // above, which then has an answer for nobody.
+  await owner.context.unrouteAll({ behavior: "wait" });
+  await owner.run("bots.delete", { bot });
+});
+
 test("two people write the same file", async ({ owner }) => {
   const bot = await newBot(owner, "Pair");
   const page = await owner.open(`/admin/bots/${bot}`);

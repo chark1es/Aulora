@@ -53,14 +53,14 @@ impl Deck {
         let user = shell.account();
         let user = Memo::new(move |_| user.get());
         Effect::new(move |_| {
-            user.track();
+            user.with(|_| ());
             deck.round.update_value(|round| *round += 1);
             deck.busy.set_value(false);
             deck.cards.set(Cards::default());
         });
         let grant = Memo::new(move |_| links().grant(Service::Github));
         Effect::new(move |_| {
-            grant.track();
+            grant.with(|_| ());
             deck.cards.update(Cards::stranger);
             deck.go();
         });

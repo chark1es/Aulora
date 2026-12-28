@@ -606,7 +606,8 @@ test.describe("a slow answer about people", () => {
     const page = await owner.open("/people");
     const more = view(page).getByRole("button", { name: "Show more" });
     await expect(more).toBeVisible();
-    await owner.context.unroute(`**${path}`);
+    // Not while an answer is still being changed.
+    await owner.context.unrouteAll({ behavior: "wait" });
 
     const held = [];
     await owner.context.route(`**${path}`, async (route) => {
