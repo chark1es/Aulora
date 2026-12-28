@@ -143,14 +143,13 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
             mentionable: Some(mentionable.get_untracked()),
         };
         let permissions = rights.get_untracked();
+        // Before anything is waited for: the dialog can be closed by then.
+        let role = id.get_value();
         spawn_local(async move {
             if !everyone && act(shell, &look).await.is_none() {
                 return;
             }
-            let command = SetRolePermissions {
-                role: id.get_value(),
-                permissions,
-            };
+            let command = SetRolePermissions { role, permissions };
             if permissions == before || act(shell, &command).await.is_some() {
                 open.try_set(false);
             }
