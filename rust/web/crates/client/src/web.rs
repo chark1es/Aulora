@@ -427,19 +427,21 @@ impl Live {
     }
 
     /// Sends a stored operation once and as it is, or asks what became of it.
-    /// The answer comes to [`Live::watch`]. Returns whether it left.
+    /// The answer comes to [`Live::watch`]. Returns whether it left. It doesn't
+    /// while offline, or while too many others have no answer. Later ones must
+    /// wait then too, or they would come first.
     pub fn transmit(&self, call: Call, check: bool) -> bool {
-        if self.link() != Link::Online {
-            return false;
-        }
+        let mut left = false;
         self.act(|c, now| {
-            if check {
+            let effects = if check {
                 c.check(call, now)
             } else {
                 c.transmit(call, now)
-            }
+            };
+            left = !effects.is_empty();
+            effects
         });
-        true
+        left
     }
 
     /// Lets the connection decide, then does what it says. What a listener

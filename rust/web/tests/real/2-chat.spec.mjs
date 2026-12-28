@@ -326,6 +326,36 @@ test("a draft survives a reload, and an unsent message survives an outage", asyn
   expect(held.map((m) => m.body)).toEqual(["written without a connection", "and a second one"]);
 });
 
+test("many messages at once arrive once and in order", async ({ owner, newChannel }) => {
+  const id = await newChannel("many");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  const waiting = view(page).getByRole("list", { name: "Not sent yet" });
+  const all = [];
+  const twenty = async (what) => {
+    for (let n = 1; n <= 20; n++) {
+      all.push(`${what} ${n}`);
+      await write(page, all.at(-1));
+    }
+  };
+  const arrived = async () => {
+    await expect(waiting).toHaveCount(0, { timeout: 30_000 });
+    const from = { type: "newest" };
+    const { messages: held } = await owner.ask("chat.history", { channel: id, from, limit: 100 });
+    expect(held.map((message) => message.body)).toEqual(all);
+    await expect(row(page, all.at(-1))).toHaveCount(1);
+  };
+  await twenty("quickly");
+  await arrived();
+  // More than may be on their way at once are due together after this.
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await twenty("offline");
+  await expect(waiting.getByRole("listitem")).toHaveCount(20);
+  await stage(owner.context, "outage", { on: false });
+  await arrived();
+});
+
 test("a busy server costs nobody a draft or an unsent message", async ({ owner, newChannel }) => {
   const id = await newChannel("busy");
   await owner.say(id, "already here");

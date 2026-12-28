@@ -249,6 +249,7 @@ impl Outbox {
                 name: saved.name,
                 args: saved.args,
             };
+            // It goes on here after the next answer.
             if !self.shell.live().transmit(call, check) {
                 break;
             }
