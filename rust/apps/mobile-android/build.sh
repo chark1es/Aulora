@@ -43,22 +43,37 @@ compile() {
         -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
 }
 
-# AndroidX is a set of plain archives, each pinned by its checksum.
+# AndroidX is a set of plain archives, each pinned by its checksum. CI restores this
+# folder from a cache that drops files as it likes. So only the archives that the lock
+# names are used, each is checked, and they are unpacked again for every build.
 androidx=$root/androidx
-mkdir -p "$androidx"
+unpacked=$root/androidx-unpacked
+rm -rf "$unpacked" "$unpacked.part"
+mkdir -p "$androidx" "$unpacked.part"
+matches() { [[ -f $2 ]] && sha256sum --check --status <<<"$1  $2"; }
+libraries=()
+archives=()
 while read -r sum url; do
-    file=$androidx/${url##*/}
-    if [[ ! -f $file ]]; then
+    name=${url##*/}
+    file=$androidx/$name
+    if ! matches "$sum" "$file"; then
         curl -fsSL --retry 3 -o "$file.part" "$url"
+        matches "$sum" "$file.part" || { echo "wrong checksum: $url" >&2; exit 1; }
         mv "$file.part" "$file"
     fi
-    sha256sum --check --quiet <<<"$sum  $file" || { rm -f "$file"; exit 1; }
-    if [[ $file = *.aar && ! -d ${file%.aar} ]]; then
-        mkdir -p "${file%.aar}.part"
-        (cd "${file%.aar}.part" && jar --extract --file "$file")
-        mv "${file%.aar}.part" "${file%.aar}"
+    if [[ $name != *.aar ]]; then
+        libraries+=("$file")
+        continue
     fi
+    folder=$unpacked.part/${name%.aar}
+    mkdir "$folder"
+    (cd "$folder" && jar --extract --file "$file")
+    for needed in AndroidManifest.xml classes.jar; do
+        [[ -s $folder/$needed ]] || { echo "$name has no $needed" >&2; exit 1; }
+    done
+    archives+=("$unpacked/${name%.aar}")
 done <"$app/androidx.lock"
+mv "$unpacked.part" "$unpacked"
 
 # A throwaway key, made here and reused so that reinstalling keeps working.
 key=$root/test.keystore
@@ -75,9 +90,8 @@ package() {
     cargo run --quiet --locked -p aulora-bridge-generator -- "$library" "$out/generated"
 
     if [[ ${7:-} = with-androidx ]]; then
-        jars=("$androidx"/*.jar)
-        for archive in "$androidx"/*.aar; do
-            archive=${archive%.aar}
+        jars=("${libraries[@]}")
+        for archive in "${archives[@]}"; do
             jars+=("$archive/classes.jar")
             packages+=("$(sed -n 's/.*package="\([^"]*\)".*/\1/p' "$archive/AndroidManifest.xml")")
             [[ -d $archive/res ]] || continue
