@@ -230,6 +230,11 @@ jobs:
             exit 1
           }
           grep -E 'assets, [0-9]+ bytes|crates from others' "$RUNNER_TEMP/build.log"
+          # The image is built all the same. The job `size` in rust-web.yml decides about it.
+          if grep -q 'over the budget' "$RUNNER_TEMP/build.log"; then
+            echo '::warning::A part of the web client is over its budget in the image:'
+            grep 'over the budget' "$RUNNER_TEMP/build.log"
+          fi
           find "$RUNNER_TEMP/client" -type f | sort
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
