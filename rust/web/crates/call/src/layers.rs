@@ -78,12 +78,17 @@ pub fn share(width: u32, height: u32, rate: u32) -> Layer {
 }
 
 /// The codec for a share, by what everyone in the call can show and what this browser
-/// can send. VP9 keeps letters sharper for its size. AV1 does it better still, and
-/// takes more of the processor than a call can count on.
+/// can send. In Chromium, VP9 was better than VP8 for small text and for a film. Firefox
+/// sent small text blurrier in it, and Safari wasn't measured, so both send VP8. AV1 takes
+/// more of the processor than a call can count on.
 #[must_use]
-pub fn codec(shown_by_all: &[VideoCodec], sent_here: &[VideoCodec]) -> VideoCodec {
+pub fn codec(
+    shown_by_all: &[VideoCodec],
+    sent_here: &[VideoCodec],
+    is_chromium: bool,
+) -> VideoCodec {
     let sharp = VideoCodec::Vp9;
-    if shown_by_all.contains(&sharp) && sent_here.contains(&sharp) {
+    if is_chromium && shown_by_all.contains(&sharp) && sent_here.contains(&sharp) {
         sharp
     } else {
         VideoCodec::Vp8
@@ -195,12 +200,24 @@ mod tests {
     }
 
     #[test]
-    fn a_share_is_sharper_only_if_everyone_can_show_it() {
+    fn a_share_is_in_vp9_only_if_everyone_can_show_it() {
         use VideoCodec::{Av1, Vp8, Vp9};
+        let codec = |shown: &[VideoCodec], sent: &[VideoCodec]| codec(shown, sent, true);
         assert_eq!(codec(&[Vp8, Vp9, Av1], &[Vp8, Vp9]), Vp9);
-        assert_eq!(codec(&[Vp8, Av1], &VideoCodec::USED), Vp8);
+        assert_eq!(
+            codec(&[Vp8, Av1], &VideoCodec::USED),
+            Vp8,
+            "a phone is there"
+        );
         assert_eq!(codec(&[Vp8, Vp9], &[Vp8]), Vp8, "this browser can't");
         assert_eq!(codec(&[], &VideoCodec::USED), Vp8);
+    }
+
+    #[test]
+    fn only_chromium_sends_a_share_in_vp9() {
+        let all = VideoCodec::USED;
+        assert_eq!(codec(&all, &all, true), VideoCodec::Vp9);
+        assert_eq!(codec(&all, &all, false), VideoCodec::Vp8);
     }
 
     #[test]

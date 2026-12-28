@@ -563,6 +563,7 @@ const trial = {
       // Only Chromium lets a page read a picture byte by byte.
       reads: "MediaStreamTrackProcessor" in window,
       streams: "MediaStreamTrackGenerator" in window,
+      chromium: "userAgentData" in navigator,
       devices: Boolean(media?.getUserMedia),
       picker: Boolean(media?.getDisplayMedia),
       sound: audio.state,
@@ -669,6 +670,18 @@ const trial = {
   async can_send(kind) {
     const { codecs } = RTCRtpSender.getCapabilities("video");
     return codecs.some((codec) => codec.mimeType.toLowerCase() === kind);
+  },
+
+  async can_show(kind) {
+    const { codecs } = RTCRtpReceiver.getCapabilities("video");
+    return codecs.some((codec) => codec.mimeType.toLowerCase() === kind);
+  },
+
+  /** The engine shares in VP9 only in Chromium. So another browser is measured with it too. */
+  async passes_for_chromium() {
+    if (!("userAgentData" in navigator)) {
+      Object.defineProperty(navigator, "userAgentData", { value: {}, configurable: true });
+    }
   },
 
   /** Shares a screen whose pictures can be compared with what arrives. */

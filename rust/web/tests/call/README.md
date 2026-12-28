@@ -21,7 +21,8 @@ out grants and breaks things on demand. It runs only in CI, in
   Firefox, and the real picker's isn't, so ours is the harder case.
 - **The codecs of a shared screen** are measured there too: small text at 15 pictures a second and a film at 30, in
   VP8 and in VP9. Each picture carries its number, so the page that sees it draws it again and says how far off the
-  one that arrived is.
+  one that arrived is. The engine shares in VP9 only in Chromium, so Firefox passes for one here.
+- **VP9 in a pair of browsers** always comes from Chromium, so the other one has to show it.
 - **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
   packets. `livekit.yaml` says more.
 - **A covered room** is a drawn person before a green wall. From the first picture on, nobody may see green.

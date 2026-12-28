@@ -658,7 +658,7 @@ impl Engine {
         };
         let source = sending.source;
         let quiet = self.muted.contains(&source);
-        let share = layers::codec(&self.codecs, &sends());
+        let share = layers::codec(&self.codecs, &sends(), js::is_chromium());
         // A browser can name a codec and still refuse it for a share.
         let begun = sending
             .begin(sender, quiet, share)

@@ -13,8 +13,8 @@ code, only the trial of the engine exists. Where this disagrees with [the archit
 
 **Decided: our own. It has passed the trial that could have failed it.** It needs about 15 of LiveKit's message kinds: no
 data channels and no regions. 1.x encrypts media only as WebRTC always does, so there is nothing more to carry
-over. It sends cameras in VP8 and shared screens in VP9 where everyone can show it, and shows AV1 from others where
-the browser can. The deployment pins LiveKit 1.14.1, so the protocol changes only when we change it. The risk is in
+over. It sends cameras in VP8, and shared screens in VP9 from Chromium where everyone can show it. It shows AV1 from
+others where the browser can. The deployment pins LiveKit 1.14.1, so the protocol changes only when we change it. The risk is in
 reconnects and in differences between browsers.
 
 The trial is [its own workflow](../../.github/workflows/rust-web-call.yml) with
@@ -141,8 +141,10 @@ two machines in one room, battery, and a strict company network.
 - **The proxy** on `rust/server-packages` sends `/call/guest` to the signed-in client, and has no way to
   `/transcribe/`. Guests and transcripts can't work until `site.conf` has both.
 - **Codecs,** done. Each client says what it can show when it enters, and every `Call` has the common list. A client
-  that says nothing, as 1.x does, counts as VP8 alone. A share goes out in VP9 while everyone can show that, and
-  moves to VP8 when somebody comes who can't. It stays there until it ends. Cameras stay in VP8, which has several
+  that says nothing, as 1.x does, counts as VP8 alone. A share from Chromium goes out in VP9 while everyone can show that, and
+  moves to VP8 when somebody comes who can't. It stays there until it ends. Phones can't: LiveKit builds their
+  engine without VP9. Firefox and Safari share in VP8, because small text got blurrier in Firefox's VP9, and
+  Safari wasn't measured. Cameras stay in VP8, which has several
   sizes in every browser.
 - **`budget.mjs`** has to know the new parts. Now it counts every Wasm file that doesn't begin with `guest` as
   the first download.

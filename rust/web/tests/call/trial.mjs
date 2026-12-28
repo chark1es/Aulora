@@ -518,47 +518,55 @@ const scenarios = {
 
   async "a share in the best codec that everyone can show"(room) {
     await room.enter(["a", "b"]);
-    const all = ["vp8", "vp9", "av1"];
-    const sharp = await room.seats.get("a").run("can_send", "video/vp9");
-    await room.call("a", "codecs", all);
-    await room.color("a", "share", 1280, 720);
-    await room.show("b", "a", "share", 1280, 720);
+    const seat = (name) => room.seats.get(name);
+    // Only Chromium shares in VP9, so in a pair it is the one that shares, and the other
+    // browser has to show it.
+    const chromium = (name) => seat(name).about.chromium;
+    const [sharer, viewer] = chromium("b") && !chromium("a") ? ["b", "a"] : ["a", "b"];
+    // In a call, the server leaves out what somebody says that they can't show.
+    const shows = await seat(viewer).run("can_show", "video/vp9");
+    const all = shows ? ["vp8", "vp9", "av1"] : ["vp8", "av1"];
+    const sharp = shows && chromium(sharer) && (await seat(sharer).run("can_send", "video/vp9"));
+    await room.call(sharer, "codecs", all);
+    await room.color(sharer, "share", 1280, 720);
+    await room.show(viewer, sharer, "share", 1280, 720);
     const arrives = (kind) =>
       until(`the share arrives in ${kind}`, async () => {
-        const codec = await room.do("b", "codec", room.id("a"), "share");
+        const codec = await room.do(viewer, "codec", room.id(sharer), "share");
         return codec === kind || codec;
       });
     await room
-      .sees("b", "a", { source: "share", size: (width) => width >= 1280, most: 25_000 })
-      .catch(explained(room, "b", "a", "share", false));
+      .sees(viewer, sharer, { source: "share", size: (width) => width >= 1280, most: 25_000 })
+      .catch(explained(room, viewer, sharer, "share", false));
     await arrives(sharp ? "video/vp9" : "video/vp8");
     // Some browsers send only 5 a second of a screen in VP9, if they aren't asked well.
     let most = 0;
     await until("a share that moves", async () => {
-      const { frames = 0 } = (await room.do("b", "sees", room.id("a"), "share")) ?? {};
+      const { frames = 0 } = (await room.do(viewer, "sees", room.id(sharer), "share")) ?? {};
       most = Math.max(most, frames);
       return most >= 4 || `${most} pictures in half a second`;
     });
     // Somebody comes who can't show it.
     const began = Date.now();
-    await room.call("a", "codecs", ["vp8"]);
+    await room.call(sharer, "codecs", ["vp8"]);
     await arrives("video/vp8");
-    await room.sees("b", "a", { source: "share" });
+    await room.sees(viewer, sharer, { source: "share" });
     const took = Date.now() - began;
     // And leaves again. Another interruption isn't worth it.
-    await room.call("a", "codecs", all);
+    await room.call(sharer, "codecs", all);
     await pause(1_500);
     await arrives("video/vp8");
-    await room.sees("b", "a", { source: "share" });
+    await room.sees(viewer, sharer, { source: "share" });
     await until("the server has one share", async () => {
       const everybody = await stage.present(room.name);
-      const { tracks } = everybody.find((each) => each.identity === room.id("a"));
+      const { tracks } = everybody.find((each) => each.identity === room.id(sharer));
       const shares = tracks.filter((track) => track.source === "SCREEN_SHARE");
       return shares.length === 1 || shares;
     });
-    await room.call("a", "stop", "share");
-    await room.told("b", "a", "share", "off");
-    return `${sharp ? "in VP9" : "only in VP8"}, and moved in ${took} ms`;
+    await room.call(sharer, "stop", "share");
+    await room.told(viewer, sharer, "share", "off");
+    const how = sharp ? "in VP9" : `in VP8${shows ? "" : ", because the other browser can't show VP9"}`;
+    return `${how}, and moved in ${took} ms`;
   },
 
   async "mute, and a camera that goes off and on"(room) {
@@ -1050,6 +1058,7 @@ for (const [kind, rate] of [["text", 15], ["motion", 30]]) {
     shares[`${kind} ${what}`] = async (room) => {
       await room.enter(["a", "b"]);
       await room.seats.get("b").run("lacks", lacks);
+      await room.seats.get("b").run("passes_for_chromium");
       await room.call("b", "codecs", codecs);
       await room.show("a", "b", "share", 1920, 1080);
       const [seen] = await Promise.all([
