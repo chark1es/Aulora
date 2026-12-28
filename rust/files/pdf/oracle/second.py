@@ -109,10 +109,18 @@ def text(found):
 
 def new_annotation(table, reference, asked, page, problems):
     found = value(table, reference)
-    if not isinstance(found, dict) or found.get("/Subtype") != "/Highlight":
-        problems.append("a new annotation isn't a highlight")
+    kind = {"ink": "/Ink", "comment": "/Text"}.get(asked.get("kind"), "/Highlight")
+    if not isinstance(found, dict) or found.get("/Subtype") != kind:
+        problems.append(f"a new annotation isn't {kind}")
         return
-    quads = [value(table, v) for v in found.get("/QuadPoints", [])]
+    if kind != "/Highlight":
+        xs, ys = asked["quads"][0::2], asked["quads"][1::2]
+        wanted = [min(xs), min(ys), max(xs), max(ys)]
+        if any(abs(a - b) > 0.01 for a, b in zip(found["/Rect"], wanted)):
+            problems.append(f"the rectangle reads as {found['/Rect']}")
+        if text(found.get("/Contents")) != asked["note"]:
+            problems.append(f"the note reads as {found.get('/Contents')}")
+    quads = [value(table, v) for v in found.get("/QuadPoints", asked["quads"])]
     if len(quads) != len(asked["quads"]) or any(
         abs(a - b) > 0.01 for a, b in zip(quads, asked["quads"])
     ):
@@ -159,6 +167,28 @@ def changes(before, after, pages, case, problems):
         rewritten(before, after, page, highlights, problems)
 
 
+def flattened(folder, case, problems):
+    """Only the pages drawn on are written anew, each with the annotations that
+    are left, and each form that was an appearance is among its resources."""
+    (before, pages), (after, after_pages) = (
+        objects(folder / "before.pdf"),
+        objects(folder / "after.pdf"),
+    )
+    if pages != after_pages:
+        problems.append("the pages are other objects, or in another order")
+        return
+    moved(folder, {pages[i] for i in case["drawn_on"]}, problems)
+    left = [len(value(after, value(after, p).get("/Annots")) or []) for p in pages]
+    if sum(left) != case["kept"]:
+        problems.append(f"{sum(left)} annotations left, not {case['kept']}")
+    for index in case["drawn_on"]:
+        was, now = value(before, pages[index]), value(after, pages[index])
+        written = ("/Annots", "/Contents", "/Resources")
+        rest = lambda found: {k: v for k, v in found.items() if k not in written}
+        if rest(was) != rest(now):
+            problems.append(f"page {index}: more than was to be differs")
+
+
 def check(folder):
     case = json.loads((folder / "case.json").read_text())
     problems = []
@@ -172,6 +202,9 @@ def check(folder):
     fresh = [l for l in now if l not in was]
     if fresh or (now_code != was_code and now_code != 0):
         problems.append(f"new complaints ({was_code} to {now_code}): {fresh[:3]}")
+    if case.get("kind") == "flat":
+        flattened(folder, case, problems)
+        return {"problems": problems}
     old, new = objects(folder / "before.pdf"), objects(folder / "after.pdf")
     if old is None or new is None:
         if old is None and new is None:

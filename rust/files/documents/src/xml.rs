@@ -70,6 +70,13 @@ pub(crate) struct Attribute<'a> {
     pub span: Range<usize>,
 }
 
+impl Attribute<'_> {
+    /// Whether it is the element's own, of this name.
+    pub fn plain(&self, name: &str) -> bool {
+        self.ns == Ns::None && self.local == name
+    }
+}
+
 pub(crate) struct Node<'a> {
     pub ns: Ns,
     pub qname: &'a str,
@@ -157,6 +164,29 @@ pub(crate) fn writable(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
 
+/// A name as XML with namespaces has it: at most one prefix, and neither part
+/// empty or starting with a digit. An element of any other name is one that some
+/// programs refuse to read and others read as something else.
+fn qualified(name: &str) -> bool {
+    let starts = |c: char| {
+        matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}'
+            | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}'
+            | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}'
+            | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}'
+            | '\u{10000}'..='\u{effff}')
+    };
+    let follows = |c: char| {
+        starts(c)
+            || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}'
+                | '\u{203f}'..='\u{2040}')
+    };
+    let plain = |part: &str| part.starts_with(starts) && part.chars().all(follows);
+    match name.split_once(':') {
+        Some((prefix, local)) => plain(prefix) && plain(local),
+        None => plain(name),
+    }
+}
+
 fn reference(body: &str) -> Result<char, Refusal> {
     let code = match body {
         "amp" => return Ok('&'),
@@ -227,7 +257,7 @@ fn attributes(tag: &str, from: usize, at: usize) -> Result<Vec<Raw<'_>>, Refusal
             .filter(|c| matches!(c, '"' | '\''))
             .ok_or(BAD)?;
         let (inside, after) = value[1..].split_once(quote).ok_or(BAD)?;
-        if name.is_empty() || name.contains(|c: char| blank(c) || "<\"'/".contains(c)) {
+        if !qualified(name) {
             return Err(BAD);
         }
         if inside.contains('<') || !seen.insert(name) {
@@ -284,10 +314,10 @@ impl<'a> Builder<'a, '_> {
         empty: bool,
     ) -> Result<Node<'a>, Refusal> {
         self.scopes.open(&raw);
-        let (ns, local) = self.scopes.resolve(qname, false)?;
-        if local.is_empty() || qname.contains(['<', '"', '\'', '&']) {
+        if !qualified(qname) {
             return Err(BAD);
         }
+        let (ns, _) = self.scopes.resolve(qname, false)?;
         let mut attributes = Vec::with_capacity(raw.len());
         for (name, value, span) in raw {
             if name == "xmlns" || name.starts_with("xmlns:") {
@@ -498,6 +528,54 @@ impl<'a> Xml<'a> {
     pub fn preserves(&self, node: usize) -> bool {
         self.nodes[node].preserves
     }
+
+    /// The namespaces an element itself declares: each prefix, what it stands
+    /// for, and the declaration as written.
+    fn declarations(&self, node: usize) -> Vec<(&'a str, Cow<'a, str>, &'a str)> {
+        let element = &self.nodes[node];
+        let source: &'a str = self.source;
+        let tag = &source[element.span.start..element.content.start];
+        let all = attributes(tag, 1 + element.qname.len(), 0).unwrap_or_default();
+        let own = all.into_iter().filter_map(|(name, value, span)| {
+            let prefix = match name.strip_prefix("xmlns")? {
+                "" => "",
+                rest => rest.strip_prefix(':')?,
+            };
+            Some((prefix, value, &tag[span]))
+        });
+        own.collect()
+    }
+
+    /// Those declarations, for an element of the same name put beside this one.
+    pub fn declared(&self, node: usize) -> String {
+        let own = self.declarations(node).into_iter();
+        own.map(|(_, _, written)| written).collect()
+    }
+
+    /// The prefixes that can be used inside an element.
+    pub fn scope(&self, node: usize) -> HashMap<&'a str, (Ns, Cow<'a, str>)> {
+        let span = &self.nodes[node].span;
+        let around = |&n: &usize| {
+            let own = &self.nodes[n].span;
+            own.start <= span.start && span.end <= own.end
+        };
+        let mut found = HashMap::new();
+        // From the outside in, so that the nearest one counts.
+        for n in (0..=node).filter(around) {
+            for (prefix, uri, _) in self.declarations(n) {
+                found.insert(prefix, (namespace(&uri), uri));
+            }
+        }
+        found
+    }
+
+    /// Whether what stands inside one element would mean the same inside another.
+    pub fn portable(&self, from: usize, to: usize) -> bool {
+        let there = self.scope(to);
+        let own = self.declarations(from);
+        own.iter()
+            .all(|(prefix, uri, _)| there.get(prefix).is_some_and(|known| known.1 == *uri))
+    }
 }
 
 pub(crate) fn escape(text: &str) -> String {
@@ -513,6 +591,11 @@ pub(crate) fn escape(text: &str) -> String {
         }
     }
     made
+}
+
+/// The same for an attribute, where a literal line end or tab reads as a blank.
+pub(crate) fn escape_value(text: &str) -> String {
+    escape(text).replace('\n', "&#10;").replace('\t', "&#9;")
 }
 
 /// Replacements of byte ranges. Ranges may touch but not overlap; several at

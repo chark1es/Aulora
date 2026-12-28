@@ -424,6 +424,7 @@ impl Run {
         // Both links share the clock and the log.
         history::after_the_watches(&self.worlds[0]).await?;
         self.judge().await?;
+        check::recovered(&self.worlds[1]).await?;
         check::matched(&self.worlds[1]).await
     }
 }
@@ -456,6 +457,7 @@ pub async fn run(
         state.final_latency_ms = *pick(&mut rng, &[0, 0, 2_500]);
         state.reply_latency_ms = *pick(&mut rng, &[0, 0, 2_500]);
         history::lag(&mut state, &mut rng);
+        state.one_worker = false;
     }
     let mut run = Run {
         rig,
