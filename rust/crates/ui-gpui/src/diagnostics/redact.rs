@@ -21,24 +21,28 @@ pub fn redact(text: &str) -> String {
             secret = false;
             continue;
         }
+        // With quotes nothing has to be guessed, whatever is between them.
+        if let Some((before, words, after)) = quoted_path(&pieces[next - 1..]) {
+            let last = pieces[next + words - 2];
+            next += words - 1;
+            out.push_str(before);
+            out.push_str("[path]");
+            out.push_str(after);
+            out.push_str(&last[last.trim_end_matches(char::is_whitespace).len()..]);
+            secret = false;
+            continue;
+        }
         // Keep the punctuation around a word, so the line still reads.
         let (before, inner, mut after) = parts(word);
         out.push_str(before);
-        let mut quoted = false;
         if is_path(inner) && after.is_empty() {
             // `C:\Users\Jane Doe\a.txt` has a space inside.
-            let words = &pieces[next - 1..];
-            let end = up_to_quote(before, words);
-            quoted = end.is_some();
-            let more = end.map_or_else(|| rest_of_path(piece, &words[1..]), |(more, _)| more);
+            let more = rest_of_path(piece, &pieces[next..]);
             if more > 0 {
-                piece = words[more];
+                piece = pieces[next + more - 1];
                 word = piece.trim_end_matches(char::is_whitespace);
                 after = parts(word).2;
                 next += more;
-            }
-            if let Some((_, rest)) = end {
-                after = rest;
             }
         }
         let space = &piece[word.len()..];
@@ -46,8 +50,6 @@ pub fn redact(text: &str) -> String {
             out.push_str("[secret]");
             // `Bearer` comes before the secret itself.
             secret = is_scheme(inner);
-        } else if quoted {
-            out.push_str("[path]");
         } else {
             out.push_str(&replacement(inner));
             secret = introduces_secret(inner);
@@ -65,21 +67,24 @@ fn parts(word: &str) -> (&str, &str, &str) {
     (&word[..start], inner, &word[start + inner.len()..])
 }
 
-/// The word that ends a path which began with a quote, and that word's end from
-/// the closing quote on. The path is the first word, and both quotes are in one
-/// line. With them nothing has to be guessed.
-fn up_to_quote<'a>(before: &str, words: &[&'a str]) -> Option<(usize, &'a str)> {
-    let open = before.chars().next_back()?;
-    if !"\"'`".contains(open) {
-        return None;
-    }
+/// A path in quotes that begins in the first word, such as `'/home/eli/a b'` or
+/// `path="/home/eli/a b"`: what is before the path, how many words it takes, and
+/// the end from the closing quote on. Both quotes are in one line.
+fn quoted_path<'a>(words: &[&'a str]) -> Option<(&'a str, usize, &'a str)> {
+    let first = words.first()?;
+    let mut quotes = first.match_indices(['"', '\'', '`']);
+    let begins = |(at, quote): (usize, &'a str)| {
+        let from = at + quote.len();
+        is_path(first[from..].trim_end()).then_some((from, quote))
+    };
+    let (from, quote) = quotes.find_map(begins)?;
     for (i, piece) in words.iter().enumerate() {
         let word = piece.trim_end_matches(char::is_whitespace);
-        let start = if i == 0 { before.len() } else { 0 };
-        let end = word[start..].rfind(open).map(|at| &word[start + at..]);
+        let start = if i == 0 { from } else { 0 };
+        let end = word[start..].rfind(quote).map(|at| &word[start + at..]);
         // An apostrophe inside a name isn't the end.
         if let Some(rest) = end.filter(|rest| !rest.contains(char::is_alphanumeric)) {
-            return Some((i, rest));
+            return Some((&first[..from], i + 1, rest));
         }
         if piece.ends_with('\n') {
             return None;
@@ -293,6 +298,11 @@ mod tests {
                 "open \"[path]\": denied",
             ),
             ("no '/home/eli/a': gone", "no '[path]': gone"),
+            ("in '/home/eli/Doe, Jane Ann' now", "in '[path]' now"),
+            (
+                "open path=\"/home/eli/Case Jane Doe\", mode=\"r\"",
+                "open path=\"[path]\", mode=\"r\"",
+            ),
             (
                 "in '/home/eli/a' or '/home/eli/O'Neil b', not \"here\"",
                 "in '[path]' or '[path]', not \"here\"",
