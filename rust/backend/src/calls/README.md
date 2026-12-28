@@ -81,6 +81,10 @@ webhook:
 - **An address that apps can reach.** Otherwise calls connect and stay silent, so [address.rs](address.rs) turns
   them off as if there were no LiveKit: when the bundled one has neither `NODE_IP` nor `LIVEKIT_STUN_SERVERS`,
   and as long as LiveKit names its own container. The server asks it before it lets anyone in.
+- **One network interface.** LiveKit opens its UDP port on each one, names all of them with the same address, and
+  then uses one by chance. If it's another than the one where that address leads, calls are silent until the
+  next start. Ours takes the one with the default route, because Docker forwards ports there. A LiveKit of
+  your own on a machine that also has Docker needs `rtc.interfaces.includes` with the name of its real one.
 - **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
   nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
   LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.
