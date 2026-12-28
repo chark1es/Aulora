@@ -3,6 +3,7 @@ use crate::support::{Fixture, call, server_with};
 use aulora_api::{Code, Command, Id, Query, access::*, bots::*, chat::*};
 use aulora_backend::{Result, execute, modules, query, run_next};
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 
 /// What everyone may do.
 pub const EVERYONE_MAY: &[Permission] = &[
@@ -81,14 +82,14 @@ pub async fn workspace_with(env: &[(&str, &str)]) -> Option<Fixture> {
 }
 
 pub async fn sql(server: &Fixture, text: &str) {
-    sqlx::raw_sql(text)
+    sqlx::raw_sql(AssertSqlSafe(text))
         .execute(server.state.pool())
         .await
         .unwrap();
 }
 
 pub async fn count(server: &Fixture, text: &str) -> i64 {
-    sqlx::query_scalar(text)
+    sqlx::query_scalar(AssertSqlSafe(text))
         .fetch_one(server.state.pool())
         .await
         .unwrap()

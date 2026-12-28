@@ -2,7 +2,7 @@
 //! shares: the second factor.
 use super::{
     Client, MINUTE_MS, Private, accounts, digest, email_key, factor as factors, limited,
-    password as passwords,
+    limited_from, password as passwords,
     proof::{self, Purpose},
     secret,
     sessions::{self, Proof},
@@ -95,7 +95,7 @@ pub(super) async fn register(
         access::may_register(&mut db, &email, now).await?;
         mail::configured(&state, &mut db).await?;
     }
-    limited(&state, &format!("register:{}", address.as_str()), 10, 2).await?;
+    limited_from(&state, "register", &address, 10, 2).await?;
     {
         let mut db = state.pool().acquire().await?;
         proof::limit_mail(&state, &mut db, &email).await?;
@@ -123,13 +123,19 @@ pub(super) async fn password(
     // account from there. If it counted everybody's tries, a stranger could lock its owner
     // out with a wrong password every half minute. The third is for one account from
     // everywhere: far above what a person needs, and it leaves whoever has many addresses
-    // 30,000 guesses a day, against a password of at least eight characters.
-    let from = address.as_str();
-    let here = email_key(&state, "sign-in", &format!("{email} {from}"))?;
+    // 30,000 guesses a day, against a password of at least eight characters. With IPv6 the
+    // first two also count for the networks around, or one customer of a provider would
+    // have enough places to use up the third.
+    limited_from(&state, "sign-in", &address, 30, 20).await?;
+    let mut tries = vec![];
+    for (network, times) in address.networks() {
+        let here = email_key(&state, "sign-in", &format!("{email} {network}"))?;
+        limited(&state, &here, 10 * times, 2 * times).await?;
+        tries.push(here);
+    }
     let everywhere = email_key(&state, "sign-in", &email)?;
-    limited(&state, &format!("sign-in:{from}"), 30, 20).await?;
-    limited(&state, &here, 10, 2).await?;
     limited(&state, &everywhere, 200, 20).await?;
+    tries.push(everywhere);
     let found: Option<(String, Option<String>)> = {
         let mut db = state.pool().acquire().await?;
         if !settings::load(&state, &mut db).await?.local() {
@@ -151,9 +157,8 @@ pub(super) async fn password(
     passwords::unchanged(&mut ctx, &user, Some(&stored)).await?;
     let sign_in = proven(&mut ctx, &user, Proof::Password, &wire.device).await?;
     // Only failures should add up.
-    sqlx::query("DELETE FROM rate_limits WHERE key = $1 OR key = $2")
-        .bind(&here)
-        .bind(&everywhere)
+    sqlx::query("DELETE FROM rate_limits WHERE key = ANY($1)")
+        .bind(&tries)
         .execute(ctx.db())
         .await?;
     ctx.commit().await?;

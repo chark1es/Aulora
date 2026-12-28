@@ -5,7 +5,7 @@ use crate::{
     drive::{Head, RevisionMeta},
     rules::{proof::Sighting, pull::Seen},
 };
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Source {
@@ -306,11 +306,12 @@ pub(crate) async fn known_revision(
     link: &str,
     id: &str,
 ) -> Result<Option<Revision>, Error> {
-    let row = sqlx::query_as::<_, RevisionRow>(&format!("{REVISION} AND revision_id=$2"))
-        .bind(link)
-        .bind(id)
-        .fetch_optional(db)
-        .await?;
+    let row =
+        sqlx::query_as::<_, RevisionRow>(AssertSqlSafe(format!("{REVISION} AND revision_id=$2")))
+            .bind(link)
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
     Ok(row.map(revision))
 }
 
@@ -357,11 +358,12 @@ pub(crate) async fn uncheck_new_content(
 
 /// Revisions not yet matched against every digest.
 pub(crate) async fn unchecked(db: &mut PgConnection, link: &str) -> Result<Vec<Revision>, Error> {
-    let rows =
-        sqlx::query_as::<_, RevisionRow>(&format!("{REVISION} AND NOT checked ORDER BY first_seq"))
-            .bind(link)
-            .fetch_all(db)
-            .await?;
+    let rows = sqlx::query_as::<_, RevisionRow>(AssertSqlSafe(format!(
+        "{REVISION} AND NOT checked ORDER BY first_seq"
+    )))
+    .bind(link)
+    .fetch_all(db)
+    .await?;
     Ok(rows.into_iter().map(revision).collect())
 }
 

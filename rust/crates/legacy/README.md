@@ -7,10 +7,13 @@ only the public values. CI also fails if this crate gains a server or database d
 
 ```rust
 let (public, config) = tokio::sync::watch::channel(Arc::new(PublicConfig::new(settings)?));
-let app = app.merge(aulora_legacy::router(&config, aulora_legacy::Limits::default()));
+let app = app.merge(aulora_legacy::router(&config, door, aulora_legacy::Limits::default()));
 // After an administrator changes a public setting:
 public.send_replace(Arc::new(PublicConfig::new(settings)?));
 ```
+
+`door` decides who may open a sync socket, because nobody signs in here. The server gives places
+by network, in [`backend/src/legacy.rs`](../../backend/src/legacy.rs), and lets people wait for one.
 
 | Route | Answer |
 | --- | --- |

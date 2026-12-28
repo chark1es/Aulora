@@ -248,7 +248,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             // Outlast the request, and the time it takes to store what comes.
             let lease = self.now() + call.timeout_ms + LEASE_MS;
             let (db, link) = self.fenced_fetch(fetch, lease).await?;
-            if link.grant_revoked {
+            if link.cut_off {
                 // Its credential is not used again.
                 db.rollback().await?;
                 return Err(Error::Stale);

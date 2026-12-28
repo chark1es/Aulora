@@ -20,6 +20,7 @@ use aulora_backend::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use std::{
     collections::VecDeque,
     ops::Deref,
@@ -270,7 +271,7 @@ impl Hall {
     }
 
     pub async fn text(&self, sql: &str) -> Option<String> {
-        sqlx::query_scalar(sql)
+        sqlx::query_scalar(AssertSqlSafe(sql))
             .fetch_one(self.state().pool())
             .await
             .unwrap()

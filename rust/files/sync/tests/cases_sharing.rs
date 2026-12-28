@@ -393,3 +393,26 @@ async fn catches_a_copy_read_before_it_is_made() {
 async fn catches_a_copy_made_with_another_grant() {
     caught(Planted::BorrowedGrant).await;
 }
+
+both!(
+    a_list_of_people_without_an_end_shows_the_copy_to_nobody,
+    |shared| {
+        let world = World::new(shared).await;
+        let file = &world.drive_file;
+        world.fake.allow(file, user("theo"), Role::Reader);
+        world.fake.edit(file, &pdf("synthetic-B"));
+        world.save(&pdf("synthetic-A")).await;
+        world.endless(Kind::Permissions);
+        world.sync().await;
+        let copy = world.fake.copy().expect("a copy");
+        assert!(world.fake.seen_by(&copy).is_empty());
+        assert!(!delivered(&world).await);
+        let asked = world.fake.calls(Kind::Permissions);
+        assert!((2..400).contains(&asked), "{asked}");
+        world.ends_again();
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+        assert_eq!(world.fake.seen_by(&copy), ["theo@example.test Reader"]);
+        assert!(delivered(&world).await);
+    }
+);

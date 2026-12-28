@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const MAX_PATH: usize = 128;
@@ -141,7 +141,7 @@ pub(super) async fn load(
     number: i64,
 ) -> Result<(Revision, Env)> {
     let sql = format!("{REVISION} AND revision = $2");
-    let row: RevisionRow = sqlx::query_as(&sql)
+    let row: RevisionRow = sqlx::query_as(AssertSqlSafe(sql))
         .bind(bot.as_str())
         .bind(number)
         .fetch_optional(db)
@@ -409,7 +409,7 @@ impl Answer for Revisions {
         managing(view).await?;
         let bot = store::find(view.db(), &self.bot).await?;
         let sql = format!("{REVISION} ORDER BY revision DESC");
-        let rows: Vec<RevisionRow> = sqlx::query_as(&sql)
+        let rows: Vec<RevisionRow> = sqlx::query_as(AssertSqlSafe(sql))
             .bind(bot.id.as_str())
             .fetch_all(view.db())
             .await?;

@@ -18,7 +18,7 @@ use aulora_api::{
         Person, Readable, Shelf, Version, Way,
     },
 };
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
 
 pub(super) const PAGE: i64 = 50;
@@ -149,7 +149,7 @@ pub(super) async fn one(
 ) -> Result<File> {
     let mut eyes = Eyes::open(db, user, now).await?;
     let sql = format!("{FILE} AND d.deleted_at IS NULL AND f.id = $2");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(AssertSqlSafe(sql))
         .bind(user.as_str())
         .bind(file.as_str())
         .fetch_optional(&mut *db)
@@ -233,12 +233,13 @@ pub(super) async fn page(
             )
         }
     };
-    // Every filter names the last two values, so that they can always be bound.
+    // The filter is one of those above. Each names the last two values, so that they can
+    // always be bound.
     let sql = format!(
         "{FILE} AND {filter} AND $5::bigint IS NOT NULL AND (v.created_at, f.id) < ($2, $3)
          ORDER BY v.created_at DESC, f.id DESC LIMIT {PAGE}"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(user.as_str())
         .bind(at)
         .bind(id)
@@ -297,11 +298,12 @@ impl Answer for Open {
     async fn run(self, view: &mut View) -> Result<Opened> {
         let (state, caller, now) = (view.state.clone(), view.caller.clone(), view.now);
         let file = one(&state, view.db(), &caller.user, &self.file, now).await?;
-        let links: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM drive_links WHERE file_id = $1 ORDER BY id")
-                .bind(file.id.as_str())
-                .fetch_all(view.db())
-                .await?;
+        let links: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM drive_links WHERE file_id = $1 AND ended_at IS NULL ORDER BY id",
+        )
+        .bind(file.id.as_str())
+        .fetch_all(view.db())
+        .await?;
         let (way, reason) = way(&state, &file);
         let url = match file.lost {
             true => None,

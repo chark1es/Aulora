@@ -172,8 +172,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         let mut offset = 0;
         loop {
-            // Another worker may have the link by now.
-            let (mut db, _) = self.fenced(claim).await?;
+            // Another worker may have the link by now, or somebody has ended it.
+            let (mut db, now) = self.fenced(claim).await?;
+            if now.ended {
+                db.rollback().await?;
+                return Err(Error::Stale);
+            }
             self.renew(&mut db, &link.id).await?;
             self.commit(db, "go on with the copy").await?;
             match self.create_chunk(link, copy, &uri, bytes, offset).await {
@@ -252,7 +256,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let hold = aulora_files::Hold::PendingDelivery;
         let held = format!("copy:{}", link.id);
         aulora_files::release_in(&mut db, &link.file, hold, &held).await?;
-        store::lock_link(&mut db, &link.id, claim.generation).await?;
+        if store::lock_link(&mut db, &link.id, claim.generation)
+            .await?
+            .ended
+        {
+            // It stays its holder's alone.
+            return db.rollback().await.map_err(Error::from);
+        }
         new.insert(&mut db, copy.revision).await?;
         store::set_copy_link(&mut db, &link.id, &id).await?;
         let blocked = LinkState::Blocked;
@@ -266,7 +276,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.call_copy(claim, &copy.drive_file, &copy.name).await?;
         let mut db = self.begin().await?;
         store::lock_links(&mut db, &claim.link.id, Some(made)).await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        if link.ended {
+            return db.rollback().await.map_err(Error::from);
+        }
         let now = self.now();
         if store::lift(&mut db, made, COPY_DONE, now).await? {
             store::halt(&mut db, made, LinkState::Blocked, COPY_ACCESS, now).await?;

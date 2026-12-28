@@ -2,7 +2,7 @@
 
 use aulora_api::{
     Id,
-    calendar::{Answer, Calendar, Event, Role, When},
+    calendar::{Answer, Calendar, Event, EventList, Role, When},
     connections::Access,
     meetings::{Meeting, MeetingStatus},
 };
@@ -273,6 +273,23 @@ pub fn entries(
     }
     out.sort_by_cached_key(|entry| (entry.span.start(offset), entry.title.clone()));
     out
+}
+
+/// What to say over days for which something is missing. `range` is that of [`View::range`].
+pub fn missing(list: &EventList, range: (i64, i64), today: Date, offset: Offset) -> Option<String> {
+    if list.more {
+        let words = "There is more than fits here. Look at fewer days to see all of it.";
+        return Some(words.to_owned());
+    }
+    // Fewer days don't help with these.
+    if list.limited {
+        let words = "One of your calendars has very much in it. Only its events nearest to today \
+                     are kept, so some of these days can be incomplete.";
+        return Some(words.to_owned());
+    }
+    let since = list.since.filter(|since| *since > range.0)?;
+    let day = local(since, offset).0.short(today);
+    Some(format!("Events before {day} aren’t read from Google."))
 }
 
 /// What to call an event without a title.
@@ -661,6 +678,7 @@ pub(crate) mod tests {
             role: Role::Owner,
             selected: true,
             synced_at: None,
+            limited: false,
         };
         let events = [asked, declined];
         let found = entries(&events, &[], &[calendar], (from, from + HOUR), &utc);
@@ -670,6 +688,27 @@ pub(crate) mod tests {
         let words = found[0].words(today, &utc);
         assert_eq!(words, "No title, Today, 10:00 to 11:00, not confirmed");
         assert!(found[1].words(today, &utc).ends_with(", declined"));
+    }
+
+    #[test]
+    fn what_is_missing_has_its_own_words() {
+        let mut list = EventList {
+            events: vec![],
+            more: true,
+            limited: true,
+            since: Some(at("2027-06-24", 0)),
+        };
+        let range = (at("2027-06-21", 0), at("2027-06-28", 0));
+        let words = |list: &EventList, range| {
+            missing(list, range, date("2027-06-24"), &utc).unwrap_or_default()
+        };
+        assert!(words(&list, range).contains("fewer days"));
+        list.more = false;
+        assert!(words(&list, range).contains("nearest to today"));
+        list.limited = false;
+        let before = "Events before 24 June aren’t read from Google.";
+        assert_eq!(words(&list, range), before);
+        assert_eq!(words(&list, (at("2027-06-24", 0), range.1)), "");
     }
 
     #[test]
