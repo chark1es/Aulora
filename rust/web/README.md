@@ -180,8 +180,8 @@ the message that quotes it.
 
 [`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
 about the workspace. [One of them](features/workspace/src/features.rs) switches boards, notes and the like on, and
-says what the server lacks for each. A new server leads there from the page about mail. Three more parts are
-loaded only when somebody opens a page of theirs:
+says what the server lacks for each. A new server leads there from the page about mail. Four more parts are
+loaded only when somebody opens a page of theirs. One has invites, bans and the audit log. The others are:
 
 - [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
   backups, updates and the license.
@@ -190,6 +190,9 @@ loaded only when somebody opens a page of theirs:
   lists. An AI client can write a revision and never deploy it, so
   [one dialog](features/bots/src/approve.rs) shows a person every line that differs from what runs now, and
   what the bot may do.
+
+The [audit log](features/workspace/src/log.rs) says in words what happened and what changed. On a person's page
+[one dialog](features/workspace/src/why.rs) shows what they may do, and which role or exception decides it.
 
 The words, who may do what, and the checks before a request are in
 [`aulora-client-settings`](../crates/client-settings/README.md), which has nothing of the web in it.
@@ -212,6 +215,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 65 kB (was 52 kB without the server and bots) |
+| Later: invites, bans and the audit log | 45 kB (not measured yet) |
 | Later: the server, for its owners | 51.5 kB (now 49 kB) |
 | Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |

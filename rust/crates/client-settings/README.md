@@ -15,6 +15,8 @@ everything again.
 | [`secret`](src/secret.rs) | Tokens, invites and what an AI client needs, made on the device |
 | [`bot`](src/bot.rs) | Names of files and variables, rights to think about, and what a deployment changes |
 | [`features`](src/features.rs) | The parts of Aulora that a workspace switches on, and what the server lacks for them |
+| [`audit`](src/audit.rs) | What an entry of the audit log is about, and what changed, in words |
+| [`terms`](src/terms.rs) | How long a timeout or a ban lasts, own codes, and how often an invite works |
 | [`variables`](src/variables.rs) | Which of the server's variables someone looks for |
 
 It is part of a web page, so it takes no floating point and no tables of letters.

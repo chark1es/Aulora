@@ -1,7 +1,10 @@
 //! What a page of the administration asks the server for, and the texts that
 //! someone changes there. Every page needs the same: to say how an answer
 //! stands, to ask again, and to leave alone what is being typed.
-use aulora_api::{Code, Command, Failure, Query};
+use aulora_api::{
+    Code, Command, Failure, Query,
+    access::{Cursor, Page},
+};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Shell, pause};
@@ -302,6 +305,136 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Asked<T> {
     }
 }
 
+/// The name and the arguments of the question for what comes before a cursor.
+type AskFrom = Rc<dyn Fn(Option<Cursor>) -> (&'static str, String)>;
+
+/// A list that the server gives a page at a time, the newest first.
+pub struct Paged<T: 'static> {
+    shell: Shell,
+    pub items: RwSignal<Vec<T>>,
+    next: RwSignal<Option<Cursor>>,
+    problem: RwSignal<Option<String>>,
+    /// An answer to an older question comes too late.
+    round: StoredValue<u32>,
+    ask: StoredValue<AskFrom, LocalStorage>,
+}
+
+impl<T> Clone for Paged<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Paged<T> {}
+
+impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
+    /// `ask` makes the question for the entries before a cursor.
+    pub fn new<Q>(shell: Shell, ask: impl Fn(Option<Cursor>) -> Q + 'static) -> Self
+    where
+        Q: Query<Output = Page<T>>,
+    {
+        let ask: AskFrom = Rc::new(move |before| {
+            let args = serde_json::to_string(&ask(before)).unwrap_or_default();
+            (Q::NAME, args)
+        });
+        let list = Self {
+            shell,
+            items: RwSignal::new(vec![]),
+            next: RwSignal::new(None),
+            problem: RwSignal::new(None),
+            round: StoredValue::new(0),
+            ask: StoredValue::new_local(ask),
+        };
+        list.load();
+        list
+    }
+
+    /// From the beginning.
+    pub fn load(self) {
+        self.fetch(None);
+    }
+
+    /// Asks again whenever something of this kind happens on the stream.
+    pub fn follow(self, stream: &'static str, wanted: &'static str) -> Self {
+        let live = self.shell.live();
+        hold(live.subscribe(stream, move |update| {
+            if matches!(update, StreamUpdate::Event { kind, .. } if **kind == *wanted) {
+                self.load();
+            }
+        }));
+        self
+    }
+
+    fn fetch(self, before: Option<Cursor>) {
+        let Some(round) = self.round.try_get_value().map(|round| round + 1) else {
+            return;
+        };
+        self.round.set_value(round);
+        let first = before.is_none();
+        let (name, args) = self.ask.with_value(|ask| ask(before));
+        spawn_local(async move {
+            let answer = self.shell.http().ask_as(name, args).await;
+            if self.round.try_get_value() != Some(round) {
+                return;
+            }
+            let page = answer.and_then(|answer| {
+                Page::<T>::deserialize(&answer).map_err(|_| Failure {
+                    code: Code::Unavailable,
+                    message: UNREADABLE.into(),
+                    retry_after_ms: None,
+                })
+            });
+            match page {
+                Ok(page) => {
+                    self.problem.set(None);
+                    self.next.set(page.next);
+                    self.items.update(|items| {
+                        if first {
+                            items.clear();
+                        }
+                        items.extend(page.items);
+                    });
+                }
+                Err(failure) => self.problem.set(Some(failure.message)),
+            }
+        });
+    }
+
+    /// The entries, what stands there without any, and a button for more.
+    pub fn draw(self, none: &'static str, row: fn(Self, T) -> AnyView) -> AnyView {
+        let rows = move || {
+            let items = self.items.get().into_iter();
+            items.map(|one| row(self, one)).collect_view()
+        };
+        let empty = move || self.items.with(Vec::is_empty) && self.problem.with(Option::is_none);
+        view! {
+            <p class="problem" role="alert">
+                {move || self.problem.get()}
+            </p>
+            <Show when=empty>
+                <p>{none}</p>
+            </Show>
+            <ul role="list" class="rows">
+                {rows}
+            </ul>
+            <Show when=move || self.next.with(Option::is_some)>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| self.fetch(self.next.get_untracked())
+                >
+                    "Show more"
+                </button>
+            </Show>
+        }
+        .into_any()
+    }
+
+    /// Runs a command, and then reads the list again.
+    pub fn run<C: Command>(self, command: C) {
+        run(self.shell, command, move |_| self.load());
+    }
+}
+
 /// Keeps a stream for as long as the view that calls this.
 pub fn hold(subscription: Subscription) {
     let held = StoredValue::new_local(Some(subscription));
@@ -540,6 +673,11 @@ impl Pick {
         one.map(|(id, _)| id.clone()).unwrap_or_default()
     }
 
+    pub fn get(self) -> String {
+        let chosen = self.chosen.get();
+        self.options.with(|options| Self::of(&chosen, options))
+    }
+
     /// Without tracking, for a click.
     pub fn now(self) -> String {
         let chosen = self.chosen.get_untracked();
@@ -549,10 +687,7 @@ impl Pick {
 
     pub fn field(self, label: impl Into<String>) -> AnyView {
         let label = label.into();
-        let value = Signal::derive(move || {
-            let chosen = self.chosen.get();
-            self.options.with(|options| Self::of(&chosen, options))
-        });
+        let value = Signal::derive(move || self.get());
         view! {
             <Choice
                 label

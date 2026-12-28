@@ -110,6 +110,8 @@ dialog::backdrop { background: var(--scrim); }
 }
 .problem { color: var(--danger); font-size: 0.875rem; }
 
+.workspace { display: flex; align-items: center; gap: 0.75rem; min-height: 3rem; overflow-wrap: anywhere; }
+.logo { flex: none; border-radius: 30%; object-fit: cover; background: var(--surface-3); }
 .starting { min-height: 100%; display: grid; place-content: center; gap: 0.5rem; padding: 1rem; text-align: center; }
 /* Shown by the page itself, because its scripts may be what is missing. */
 .late { visibility: hidden; animation: late 0s 10s forwards; }

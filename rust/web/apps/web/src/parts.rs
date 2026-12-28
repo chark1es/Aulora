@@ -62,8 +62,15 @@ pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Ad
     server: SERVER,
     bots: BOTS,
     bot: BOT,
+    comings: COMINGS,
 };
 part!(admin, draw_admin, ADMIN, feature!(ADMINISTRATION));
+part!(comings, draw_comings, COMINGS, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_workspace::comings(shell, place),
+    )
+});
 part!(server, draw_server, SERVER, |shell, place| {
     place.map_or_else(
         || ().into_any(),

@@ -4,9 +4,13 @@
 #![cfg(target_family = "wasm")]
 mod admin;
 pub mod asked;
+mod bans;
+mod blocked;
 mod channels;
 mod features;
+mod invites;
 mod join;
+mod log;
 mod model;
 mod naming;
 mod people;
@@ -14,7 +18,8 @@ mod permissions;
 mod picker;
 mod roles;
 mod text;
-pub use admin::{Admin, administration, places_with};
+mod why;
+pub use admin::{Admin, administration, comings, places_with};
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
@@ -26,6 +31,21 @@ pub use text::{body, document, named};
 use aulora_web_shell::Shell;
 use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
+
+/// When a day from a field for dates begins for whoever reads this.
+fn day_begin(day: &str) -> Option<i64> {
+    let date = js_sys::Date::new(&format!("{day}T00:00:00").into());
+    let at = date.get_time();
+    // An empty field gives a date that isn't one.
+    at.is_finite().then_some(at as i64)
+}
+
+/// The last moment of that day. It can have 23 or 25 hours.
+fn day_end(day: &str) -> Option<i64> {
+    let date = js_sys::Date::new(&format!("{day}T23:59:59.999").into());
+    let at = date.get_time();
+    at.is_finite().then_some(at as i64)
+}
 
 /// Once, after `aulora_web_identity::begin`.
 pub fn begin(shell: Shell) {
