@@ -25,7 +25,7 @@ thrown away.
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 4. Write the new server's settings without starting it: `auloractl install --no-start`. See
-   [the deployment guide](../../rust/deploy/README.md#moving-from-1x).
+   [the deployment guide](../../rust/deploy/README.md#moving-from-aulora-1).
 5. Import, then verify:
 
    ```sh
