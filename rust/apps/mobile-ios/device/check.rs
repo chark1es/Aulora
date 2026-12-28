@@ -13,7 +13,10 @@ use objc2::{
 };
 use objc2_foundation::{NSInteger, NSString};
 
-use crate::phone::{App, Held, Kind, hold};
+use crate::{
+    phone::{App, Held, Kind, hold},
+    server,
+};
 
 /// Runs when the runner loads this library, before it looks for tests.
 #[used]
@@ -27,29 +30,38 @@ extern "C" fn register() {
         eprintln!("checks: there is no XCTestCase");
         return;
     };
-    let Some(mut builder) = ClassBuilder::new(c"AuloraChecks", case) else {
-        return;
-    };
     macro_rules! checks {
-        ($($name:ident: $check:path),* $(,)?) => {
-            $({
-                extern "C-unwind" fn test(case: &AnyObject, _: Sel) {
-                    run(case, $check);
-                }
-                // SAFETY: a test takes nothing beside itself and returns nothing.
-                unsafe { builder.add_method(sel!($name), test as extern "C-unwind" fn(_, _)) };
-            })*
+        ($class:literal: $($name:ident: $check:path),* $(,)?) => {
+            if let Some(mut builder) = ClassBuilder::new($class, case) {
+                $({
+                    extern "C-unwind" fn test(case: &AnyObject, _: Sel) {
+                        run(case, $check);
+                    }
+                    // SAFETY: a test takes nothing beside itself and returns nothing.
+                    unsafe {
+                        builder.add_method(sel!($name), test as extern "C-unwind" fn(_, _));
+                    }
+                })*
+                builder.register();
+            }
         };
     }
     // prove.sh counts them.
-    checks! {
+    checks! { c"AuloraChecks":
         testShows: shows,
         testKeyboard: an_address_has_its_own_keyboard,
         testTurning: typing_goes_on_when_the_phone_is_turned,
         testServerAway: a_server_that_is_away_is_explained,
         testAudit: everyone_can_use_the_first_screen,
     }
-    builder.register();
+    // Only with a server. prove.sh runs each of them on its own, by its name.
+    checks! { c"AuloraServerChecks":
+        testServerRefused: server::refuses,
+        testServerSignIn: server::signs_in,
+        testServerStays: server::stays,
+        testServerMessage: server::writes,
+        testServerNews: server::hears,
+    }
 }
 
 /// A panic is a failed check, and must not go on through Objective-C.
@@ -78,11 +90,11 @@ fn fail(case: &AnyObject, why: &str) {
 }
 
 /// What `prove.sh` gave.
-fn given(name: &str) -> String {
+pub fn given(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is missing"))
 }
 
-fn open() -> App {
+pub fn open() -> App {
     App::open(&given("AULORA_APP"))
 }
 
@@ -91,7 +103,7 @@ fn shows() {
     open().shows(&given("AULORA_LOOK_FOR"));
 }
 
-const ADDRESS: &str = "Server address";
+pub const ADDRESS: &str = "Server address";
 
 /// Only the keyboard for addresses has this key beside the letters.
 fn an_address_has_its_own_keyboard() {
