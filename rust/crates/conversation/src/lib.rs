@@ -6,14 +6,18 @@
 //! rules for messages are those of `aulora-client-chat`.
 
 mod conversation;
+mod drawer;
 mod line;
 mod post;
 mod search;
 mod shelf;
 #[cfg(test)]
 mod stored;
+mod talks;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod together;
 
 use aulora_api::{
     Command, Id, Query,
@@ -26,10 +30,12 @@ use aulora_api::{
 
 pub use self::{
     conversation::{Conversation, Pinned, Thread},
+    drawer::{Back, Drawer, Job},
     line::{Change, Key, Line, Row},
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
     shelf::{Edge, Keep, Kept, Shelf, Unfinished},
+    talks::{Say, Step, Talks},
 };
 
 /// Two clocks. `ticks` is in milliseconds, from any start, and never goes back. `server` is

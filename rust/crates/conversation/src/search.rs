@@ -96,6 +96,10 @@ impl Index {
         self.progress
     }
 
+    pub(crate) fn visits(&self, channel: &Id) -> bool {
+        matches!(&self.state, State::Visiting { channel: own, .. } if own == channel)
+    }
+
     /// Begins, or goes on with other channels. Call it when they change, when the
     /// connection comes, and when someone opens the search. `channels` are those that can be
     /// read now, the busiest first, each with the time of its last message. `open` are those

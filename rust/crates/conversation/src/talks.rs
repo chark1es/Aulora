@@ -1,0 +1,752 @@
+//! Every open conversation of one account, together with its store and its connection. This
+//! does what each [`Want`] says, so that an app only passes things on.
+//!
+//! It is told what happened and answers with a [`Step`]. Like everything here it has no
+//! thread, clock, file or view.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aulora_account::{Accounts, Do, Now as Clock, Told};
+use aulora_api::{Command, Failure, Id, Query, chat::Message};
+use aulora_api_client::{Link, News, Reader};
+use aulora_client_chat::{Unsent, outbox::Next as Leaving};
+
+use crate::{
+    Asker, Change, Changer, Conversation, Fill, Find, Index, Now, Out, Place, Rescued, Search,
+    Want,
+    drawer::{Back, Came, Job, Said, Work},
+};
+
+/// The stream that everyone in a workspace can read.
+const WORKSPACE: &str = "workspace";
+
+/// What an app has to do after a call, all of it before the next one. Afterwards take
+/// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
+#[derive(Debug, Default)]
+pub struct Step {
+    /// For the network.
+    pub dos: Vec<Do>,
+    /// For the store, in this order, with [`Drawer::run`](crate::Drawer::run).
+    pub jobs: Vec<Job>,
+    /// For the views, in this order.
+    pub says: Vec<Say>,
+    /// Call [`Talks::tick`] after so many milliseconds. It replaces the last one, also with
+    /// nothing.
+    pub wake: Option<u64>,
+}
+
+/// What the views have to show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Say {
+    /// A list has changed.
+    Rows {
+        channel: Id,
+        place: Place,
+        change: Change,
+    },
+    /// Bring this message into view, and give it the focus.
+    Show {
+        channel: Id,
+        place: Place,
+        message: Id,
+    },
+    /// Go to the end of the list.
+    End { channel: Id, place: Place },
+    /// Read it out.
+    Speak(Box<Message>),
+    /// Say why something didn't work.
+    Tell(String),
+    /// Access has ended, or a message is gone. Offer these words for copying, once.
+    Rescue { channel: Id, words: Vec<Rescued> },
+    /// Other messages wait to be sent than before.
+    Unsent,
+    /// The search has other results, or knows more.
+    Found,
+}
+
+struct Talk {
+    talk: Conversation,
+    reader: Option<Reader>,
+    /// When to call its `tick`.
+    wake: Option<u64>,
+}
+
+/// Whose answer it is.
+enum Asked {
+    Talk(Id, u64),
+    Index,
+    Search(u64),
+}
+
+/// Whether the store has been asked what has to leave.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Pump {
+    #[default]
+    Idle,
+    Asked,
+    /// Something came up meanwhile, so it has to be asked again.
+    Again,
+}
+
+/// One for each account.
+pub struct Talks {
+    number: u64,
+    me: Id,
+    talks: BTreeMap<Id, Talk>,
+    asks: BTreeMap<u64, Asked>,
+    acts: BTreeMap<Id, (Id, u64)>,
+    /// That of the connection while it is there.
+    epoch: Option<i64>,
+    unsent: Vec<Unsent>,
+    pump: Pump,
+    /// When something may be due again.
+    again: Option<u64>,
+    index: Index,
+    index_reader: Option<(Id, Reader)>,
+    index_wake: Option<u64>,
+    search: Search,
+}
+
+struct Asking<'a>(&'a mut Accounts, u64);
+
+impl Asker for Asking<'_> {
+    type Output = Option<(u64, Vec<Do>)>;
+
+    fn ask<Q: Query>(self, question: &Q) -> Self::Output {
+        self.0.ask(self.1, question)
+    }
+}
+
+struct Changing<'a>(&'a mut Accounts, u64, Clock);
+
+impl Changer for Changing<'_> {
+    type Output = Option<(Id, Vec<Do>)>;
+
+    fn change<C: Command>(self, command: &C) -> Self::Output {
+        self.0.change(self.1, command, self.2)
+    }
+}
+
+impl Talks {
+    /// For the account with this number, which belongs to `me`.
+    pub fn new(number: u64, me: Id) -> (Self, Step) {
+        let this = Self {
+            number,
+            me,
+            talks: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            acts: BTreeMap::new(),
+            epoch: None,
+            unsent: vec![],
+            pump: Pump::Idle,
+            again: None,
+            index: Index::default(),
+            index_reader: None,
+            index_wake: None,
+            search: Search::default(),
+        };
+        let step = Step {
+            jobs: vec![Job(Work::Refresh)],
+            ..Step::default()
+        };
+        (this, step)
+    }
+
+    pub fn get(&self, channel: &Id) -> Option<&Conversation> {
+        self.talks.get(channel).map(|talk| &talk.talk)
+    }
+
+    /// Everything that waits to be sent, in order.
+    pub fn unsent(&self) -> &[Unsent] {
+        &self.unsent
+    }
+
+    pub fn search(&self) -> &Search {
+        &self.search
+    }
+
+    /// How many channels the search knows in full, and how many there are.
+    pub fn searched(&self) -> (usize, usize) {
+        self.index.progress()
+    }
+
+    fn clock(&self, accounts: &Accounts, now: Clock) -> Now {
+        let account = accounts.account(self.number);
+        let server = account.and_then(|account| account.server_time(now.ticks));
+        Now {
+            ticks: now.ticks,
+            server: server.unwrap_or(now.unix),
+        }
+    }
+
+    /// Opens a conversation, for its first view. Others share it.
+    pub fn open(&mut self, accounts: &mut Accounts, channel: &Id, now: Clock) -> Step {
+        let mut step = Step::default();
+        if accounts.account(self.number).is_some() && !self.talks.contains_key(channel) {
+            let (mut talk, first) = Conversation::new(channel.clone(), self.me.clone());
+            talk.waits(&self.unsent);
+            let talk = Talk {
+                talk,
+                reader: None,
+                wake: None,
+            };
+            self.talks.insert(channel.clone(), talk);
+            self.apply(accounts, channel, first, now, &mut step);
+        }
+        self.finish(step, now)
+    }
+
+    /// The last view of a conversation is gone. What someone wrote in it is kept.
+    pub fn close(&mut self, accounts: &mut Accounts, channel: &Id, now: Clock) -> Step {
+        let mut step = Step::default();
+        if let Some(talk) = self.talks.remove(channel) {
+            if let Some(reader) = talk.reader {
+                step.dos = accounts.unfollow(self.number, reader, now);
+            }
+            let own = |asked: &Asked| matches!(asked, Asked::Talk(of, _) if of == channel);
+            self.asks.retain(|_, asked| !own(asked));
+            self.acts.retain(|_, (of, _)| of != channel);
+        }
+        self.finish(step, now)
+    }
+
+    /// Lets a view use its conversation, and does what comes of that. Nothing happens if it
+    /// isn't open.
+    pub fn with(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        now: Clock,
+        call: impl FnOnce(&mut Conversation, Now) -> Out,
+    ) -> Step {
+        let mut step = Step::default();
+        let clock = self.clock(accounts, now);
+        if let Some(talk) = self.talks.get_mut(channel) {
+            let out = call(&mut talk.talk, clock);
+            self.apply(accounts, channel, out, now, &mut step);
+        }
+        self.finish(step, now)
+    }
+
+    /// What [`Accounts::told`] said. What isn't about this account changes nothing.
+    pub fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Clock) -> Step {
+        let mut step = Step::default();
+        match told {
+            Told::News { number, news } if *number == self.number => {
+                self.hear(accounts, news, now, &mut step);
+            }
+            Told::Answer {
+                number,
+                ticket,
+                answer,
+            } if *number == self.number => {
+                self.answered(accounts, *ticket, answer.clone(), now, &mut step);
+            }
+            _ => {}
+        }
+        self.finish(step, now)
+    }
+
+    fn hear(&mut self, accounts: &mut Accounts, news: &News, now: Clock, step: &mut Step) {
+        let clock = self.clock(accounts, now);
+        match news {
+            News::Welcome { epoch, .. } => {
+                self.epoch = Some(*epoch);
+                step.jobs.push(Job(Work::Authorize));
+                self.pump(now, step);
+            }
+            News::Link(link) if *link != Link::Online => {
+                self.epoch = None;
+                self.again = None;
+                step.jobs.push(Job(Work::Offline));
+            }
+            News::Done { op, output } => {
+                self.settled(accounts, op, Said::Done(output.clone()), now, step);
+            }
+            News::Failed { op, error } => {
+                self.settled(accounts, op, Said::Failed(error.clone()), now, step);
+            }
+            News::Absent { op } => self.settled(accounts, op, Said::Absent, now, step),
+            _ => {}
+        }
+        if let News::Closed { stream, .. } = news {
+            let channel = stream.strip_prefix("chat:").and_then(Id::new);
+            // Everything about the workspace goes with it. An open conversation has its own
+            // words to rescue first, and says itself what the store has to forget.
+            if stream == WORKSPACE {
+                step.jobs
+                    .push(Job(Work::Leave(format!("user:{}", self.me))));
+            } else if channel.as_ref().is_none_or(|id| self.get(id).is_none()) {
+                step.jobs.push(Job(Work::Purge(stream.clone())));
+            }
+            if let Some(channel) = channel {
+                self.search.forget(&channel);
+                step.says.push(Say::Found);
+            }
+        }
+        for channel in self.talks.keys().cloned().collect::<Vec<_>>() {
+            let Some(talk) = self.talks.get_mut(&channel) else {
+                continue;
+            };
+            let out = talk.talk.hear(news, clock);
+            self.apply(accounts, &channel, out, now, step);
+        }
+        let (fills, wake) = self.index.hear(news, clock);
+        self.fill(accounts, fills, wake, now, step);
+    }
+
+    /// The server has answered a change, or a message that was on its way.
+    fn settled(
+        &mut self,
+        accounts: &mut Accounts,
+        op: &Id,
+        said: Said,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        if let Some((channel, act)) = self.acts.remove(op) {
+            let result = match said {
+                Said::Failed(failure) => Err(failure),
+                Said::Done(_) | Said::Absent => Ok(()),
+            };
+            let clock = self.clock(accounts, now);
+            if let Some(talk) = self.talks.get_mut(&channel) {
+                let out = talk.talk.done(act, result, clock);
+                self.apply(accounts, &channel, out, now, step);
+            }
+        } else if self.unsent.iter().any(|unsent| unsent.id == *op) {
+            let op = op.clone();
+            let now = now.ticks;
+            step.jobs.push(Job(Work::Answered { op, said, now }));
+        }
+    }
+
+    fn answered(
+        &mut self,
+        accounts: &mut Accounts,
+        ticket: u64,
+        answer: Result<String, Failure>,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        let clock = self.clock(accounts, now);
+        match self.asks.remove(&ticket) {
+            Some(Asked::Talk(channel, ask)) => {
+                if let Some(talk) = self.talks.get_mut(&channel) {
+                    let out = talk.talk.answered(ask, answer, clock);
+                    self.apply(accounts, &channel, out, now, step);
+                }
+            }
+            Some(Asked::Index) => {
+                let (fills, wake) = self.index.answered(answer, clock);
+                self.fill(accounts, fills, wake, now, step);
+            }
+            Some(Asked::Search(ask)) => {
+                self.search.answered(ask, answer);
+                step.says.push(Say::Found);
+            }
+            None => {}
+        }
+    }
+
+    /// What came of jobs, in their order.
+    pub fn back(&mut self, accounts: &mut Accounts, backs: Vec<Back>, now: Clock) -> Step {
+        let mut step = Step::default();
+        for back in backs {
+            self.came(accounts, back.0, now, &mut step);
+        }
+        self.finish(step, now)
+    }
+
+    fn came(&mut self, accounts: &mut Accounts, came: Came, now: Clock, step: &mut Step) {
+        let clock = self.clock(accounts, now);
+        let mut to =
+            |this: &mut Self, channel: Id, call: &mut dyn FnMut(&mut Conversation) -> Out| {
+                if let Some(talk) = this.talks.get_mut(&channel) {
+                    let out = call(&mut talk.talk);
+                    this.apply(accounts, &channel, out, now, step);
+                }
+            };
+        match came {
+            Came::Opened(channel, mut kept) => {
+                to(self, channel, &mut |talk| talk.opened(kept.take(), clock));
+            }
+            Came::Draft(channel, slot, text) => {
+                if let Some(talk) = self.talks.get_mut(&channel) {
+                    talk.talk.found_draft(slot, text);
+                }
+            }
+            Came::Unfinished(channel, found) => {
+                to(self, channel, &mut |talk| {
+                    talk.found_unfinished(&found, clock)
+                });
+            }
+            Came::Older {
+                channel,
+                ask,
+                mut found,
+            } => to(self, channel, &mut |talk| {
+                talk.found_older(ask, found.take(), clock)
+            }),
+            Came::Saved {
+                channel,
+                id,
+                result,
+            } => {
+                to(self, channel, &mut |talk| {
+                    talk.saved(&id, result.map_err(str::to_owned), clock)
+                });
+                self.pump(now, step);
+            }
+            Came::Retried(result) => {
+                if let Err(why) = result {
+                    step.says.push(Say::Tell(why.to_owned()));
+                }
+                self.pump(now, step);
+            }
+            Came::Unsent(unsent) => {
+                if self.unsent != unsent {
+                    self.unsent = unsent;
+                    for talk in self.talks.values_mut() {
+                        talk.talk.waits(&self.unsent);
+                    }
+                    step.says.push(Say::Unsent);
+                }
+            }
+            Came::Leave {
+                epoch,
+                now: leaving,
+                again,
+            } => {
+                self.leave(accounts, epoch, leaving, now, step);
+                self.again = again.map(|again| now.ticks + again.as_millis() as u64);
+                if std::mem::take(&mut self.pump) == Pump::Again {
+                    self.pump(now, step);
+                }
+            }
+            Came::Answered => self.pump(now, step),
+            Came::Cursor(channel, from) => self.index_follows(accounts, channel, from, now, step),
+            Came::Next(next, progress) => {
+                let before = self.index.progress();
+                let (fills, wake) = self.index.next(next, progress, clock);
+                if self.index.progress() != before {
+                    step.says.push(Say::Found);
+                }
+                self.fill(accounts, fills, wake, now, step);
+            }
+            Came::Looked(ask, found) => {
+                let find = self.search.looked(ask, found);
+                self.find(accounts, find, step);
+                step.says.push(Say::Found);
+            }
+        }
+    }
+
+    /// The time of [`Step::wake`] is over.
+    pub fn tick(&mut self, accounts: &mut Accounts, now: Clock) -> Step {
+        let mut step = Step::default();
+        let clock = self.clock(accounts, now);
+        let over = |at: Option<u64>| at.is_some_and(|at| at <= now.ticks);
+        let due: Vec<Id> = self
+            .talks
+            .iter()
+            .filter(|(_, talk)| over(talk.wake))
+            .map(|(channel, _)| channel.clone())
+            .collect();
+        for channel in due {
+            if let Some(talk) = self.talks.get_mut(&channel) {
+                let out = talk.talk.tick(clock);
+                self.apply(accounts, &channel, out, now, &mut step);
+            }
+        }
+        if over(self.again) {
+            self.again = None;
+            self.pump(now, &mut step);
+        }
+        if over(self.index_wake) {
+            let (fills, wake) = self.index.tick(clock);
+            self.fill(accounts, fills, wake, now, &mut step);
+        }
+        self.finish(step, now)
+    }
+
+    fn apply(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: &Id,
+        out: Out,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        if let Some(talk) = self.talks.get_mut(channel) {
+            talk.wake = out.wake.map(|after| now.ticks + after);
+        }
+        let own = || channel.clone();
+        step.says
+            .extend(out.rows.into_iter().map(|(place, change)| Say::Rows {
+                channel: own(),
+                place,
+                change,
+            }));
+        for want in out.wants {
+            let job = match want {
+                Want::Open => Work::Open(own()),
+                Want::Draft(slot) => Work::Draft(own(), slot),
+                Want::Unfinished => Work::Unfinished(own()),
+                Want::Older { ask, before } => Work::Older {
+                    channel: own(),
+                    ask,
+                    before,
+                },
+                Want::Keep(keep) => Work::Keep(own(), keep),
+                Want::Send { id, message, slot } => Work::Send { id, message, slot },
+                Want::Follow(from) => {
+                    let stream = format!("chat:{channel}");
+                    if let Some((reader, dos)) = accounts.follow(self.number, &stream, from, now)
+                        && let Some(talk) = self.talks.get_mut(channel)
+                    {
+                        step.dos.extend(dos);
+                        // Only after the new one, so that the stream goes on.
+                        if let Some(old) = talk.reader.replace(reader) {
+                            step.dos.extend(accounts.unfollow(self.number, old, now));
+                        }
+                    }
+                    continue;
+                }
+                Want::Ask { ask, question } => {
+                    if let Some((ticket, dos)) = question.give(Asking(accounts, self.number)) {
+                        self.asks.insert(ticket, Asked::Talk(own(), ask));
+                        step.dos.extend(dos);
+                    }
+                    continue;
+                }
+                Want::Change { act, act_on } => {
+                    if let Some((op, dos)) = act_on.give(Changing(accounts, self.number, now)) {
+                        self.acts.insert(op, (own(), act));
+                        step.dos.extend(dos);
+                    }
+                    continue;
+                }
+                Want::Signal(typing) => {
+                    let stream = format!("chat:{channel}");
+                    if let Ok(data) = serde_json::to_value(typing) {
+                        let dos = accounts.signal(self.number, &stream, "typing", data, now);
+                        step.dos.extend(dos);
+                    }
+                    continue;
+                }
+                Want::Show { place, message } => {
+                    step.says.push(Say::Show {
+                        channel: own(),
+                        place,
+                        message,
+                    });
+                    continue;
+                }
+                Want::End(place) => {
+                    let channel = own();
+                    step.says.push(Say::End { channel, place });
+                    continue;
+                }
+                Want::Speak(message) => {
+                    step.says.push(Say::Speak(message));
+                    continue;
+                }
+                Want::Tell(text) => {
+                    step.says.push(Say::Tell(text));
+                    continue;
+                }
+                Want::Rescue(words) => {
+                    let channel = own();
+                    step.says.push(Say::Rescue { channel, words });
+                    continue;
+                }
+            };
+            step.jobs.push(Job(job));
+        }
+    }
+
+    // Sending.
+
+    /// Asks the store what has to leave. Never twice at a time.
+    fn pump(&mut self, now: Clock, step: &mut Step) {
+        let Some(epoch) = self.epoch else { return };
+        if self.pump == Pump::Idle {
+            self.pump = Pump::Asked;
+            let now = now.ticks;
+            step.jobs.push(Job(Work::Due { epoch, now }));
+        } else {
+            self.pump = Pump::Again;
+        }
+    }
+
+    fn leave(
+        &mut self,
+        accounts: &mut Accounts,
+        epoch: i64,
+        leaving: Vec<Leaving>,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        if leaving.is_empty() {
+            return;
+        }
+        let mut count = 0;
+        // An earlier connection's go back, and are asked for again.
+        let own = |_: &&Leaving| self.epoch == Some(epoch);
+        for next in leaving.iter().take_while(own) {
+            let call = next.call.clone();
+            let dos = if next.check {
+                accounts.check(self.number, call, now)
+            } else {
+                accounts.transmit(self.number, call, now)
+            };
+            // Too many are on their way, or the connection is gone.
+            if dos.is_empty() {
+                break;
+            }
+            step.dos.extend(dos);
+            count += 1;
+        }
+        step.jobs.push(Job(Work::Left { leaving, count }));
+    }
+
+    /// Tries a failed message again, as a new one with the ID `id`.
+    pub fn retry(&mut self, failed: Id, id: Id, now: Clock) -> Step {
+        let step = Step {
+            jobs: vec![Job(Work::Retry { failed, id })],
+            ..Step::default()
+        };
+        self.finish(step, now)
+    }
+
+    /// Gives up a message that failed.
+    pub fn discard(&mut self, id: Id, now: Clock) -> Step {
+        let step = Step {
+            jobs: vec![Job(Work::Discard(id))],
+            ..Step::default()
+        };
+        self.finish(step, now)
+    }
+
+    // The search.
+
+    /// Fills the index of the search. See [`Index::run`].
+    pub fn read_ahead(
+        &mut self,
+        accounts: &mut Accounts,
+        channels: Vec<(Id, Option<i64>)>,
+        now: Clock,
+    ) -> Step {
+        let mut step = Step::default();
+        if self.epoch.is_some() {
+            let clock = self.clock(accounts, now);
+            let open: BTreeSet<Id> = self.talks.keys().cloned().collect();
+            let (fills, wake) = self.index.run(channels, open, clock);
+            self.fill(accounts, fills, wake, now, &mut step);
+        }
+        self.finish(step, now)
+    }
+
+    fn fill(
+        &mut self,
+        accounts: &mut Accounts,
+        fills: Vec<Fill>,
+        wake: Option<u64>,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        self.index_wake = wake.map(|after| now.ticks + after);
+        for fill in fills {
+            match fill {
+                Fill::Follow(channel) => step.jobs.push(Job(Work::Cursor(channel))),
+                Fill::Unfollow(channel) => {
+                    let own = |(of, _): &mut (Id, Reader)| *of == channel;
+                    if let Some((_, reader)) = self.index_reader.take_if(own) {
+                        step.dos.extend(accounts.unfollow(self.number, reader, now));
+                    }
+                }
+                Fill::Keep(channel, keep) => step.jobs.push(Job(Work::Keep(channel, keep))),
+                Fill::Next(channels) => step.jobs.push(Job(Work::Next(channels))),
+                Fill::Ask(archive) => match accounts.ask(self.number, &archive) {
+                    Some((ticket, dos)) => {
+                        self.asks.insert(ticket, Asked::Index);
+                        step.dos.extend(dos);
+                    }
+                    None => step.jobs.push(Job(Work::Fill(None))),
+                },
+                Fill::Save(page) => step.jobs.push(Job(Work::Fill(page))),
+            }
+        }
+    }
+
+    /// The store has said from where the index follows a channel.
+    fn index_follows(
+        &mut self,
+        accounts: &mut Accounts,
+        channel: Id,
+        from: Option<i64>,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        // It can have gone on to another one meanwhile.
+        if !self.index.visits(&channel) {
+            return;
+        }
+        let stream = format!("chat:{channel}");
+        if let Some((reader, dos)) = accounts.follow(self.number, &stream, from, now) {
+            self.index_reader = Some((channel, reader));
+            step.dos.extend(dos);
+        }
+    }
+
+    /// Looks for messages with all of these words. See [`Search::find`].
+    pub fn look_for(&mut self, words: &str, channels: Vec<Id>, now: Clock) -> Step {
+        let mut step = Step::default();
+        let find = self.search.find(words, channels);
+        self.look(find, &mut step);
+        step.says.push(Say::Found);
+        self.finish(step, now)
+    }
+
+    /// The next page of the results.
+    pub fn more_results(&mut self, now: Clock) -> Step {
+        let mut step = Step::default();
+        let find = self.search.more();
+        self.look(find, &mut step);
+        self.finish(step, now)
+    }
+
+    fn look(&self, find: Option<Find>, step: &mut Step) {
+        if let Some(Find::Look {
+            ask,
+            words,
+            channels,
+            after,
+        }) = find
+        {
+            step.jobs.push(Job(Work::Look {
+                ask,
+                words,
+                channels,
+                after,
+            }));
+        }
+    }
+
+    fn find(&mut self, accounts: &mut Accounts, find: Option<Find>, step: &mut Step) {
+        if let Some(Find::Ask { ask, question }) = find
+            && let Some((ticket, dos)) = question.give(Asking(accounts, self.number))
+        {
+            self.asks.insert(ticket, Asked::Search(ask));
+            step.dos.extend(dos);
+        }
+    }
+
+    fn finish(&self, mut step: Step, now: Clock) -> Step {
+        let talks = self.talks.values().filter_map(|talk| talk.wake);
+        let all = talks.chain(self.again).chain(self.index_wake);
+        step.wake = all.min().map(|at| at.saturating_sub(now.ticks));
+        step
+    }
+}
