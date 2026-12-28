@@ -149,18 +149,20 @@ jobs:
       - name: Check mobile targets and client dependencies
         if: runner.os == 'Linux'
         run: |
-          rustup target add aarch64-apple-ios-sim aarch64-linux-android
-          check_phone() {
+          rustup target add aarch64-apple-ios-sim
+          check_dependencies() {
             local tree
             tree=$(cargo tree --locked -p "$1" --target "$2" -e normal,build --prefix none)
             if grep -E '^(gpui|aulora-ui-gpui|aulora-server|aulora-import) ' <<<"$tree"; then
               echo "Unexpected desktop or backend dependency in $1"
               return 1
             fi
-            cargo clippy --locked -p "$1" --target "$2" -- -D warnings
           }
-          check_phone aulora-mobile-ios aarch64-apple-ios-sim
-          check_phone aulora-mobile-android aarch64-linux-android
+          check_dependencies aulora-mobile-ios aarch64-apple-ios-sim
+          cargo clippy --locked -p aulora-mobile-ios --target aarch64-apple-ios-sim -- -D warnings
+          # rust-android.yml lints this one for both of its targets. It has the NDK,
+          # which the C parts of its cryptography need.
+          check_dependencies aulora-mobile-android aarch64-linux-android
       - name: Package the iPhone simulator preview
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: apps/mobile-ios/simulator.sh --package
