@@ -1060,7 +1060,7 @@ fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
     assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
 }
 
-/// Others may not be able to show it, but it is the original.
+/// Someone picked it as a file. Others may not be able to show it, but it is the original.
 #[test]
 fn a_photo_of_a_phone_keeps_its_name_and_its_kind_in_drive() {
     const SIZE: u64 = 9 * 1024 * 1024;

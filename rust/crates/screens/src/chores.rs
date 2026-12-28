@@ -137,8 +137,9 @@ pub struct Whose {
     clears: u64,
 }
 
-/// Whether a file with this number stays as it is, because it goes to Drive. An app makes no
-/// JPEG of such a photo, and keeps its name and its kind.
+/// Whether a file with this number stays as it is, because it goes to Drive. An app keeps its
+/// name, its kind, and everything that it says about itself. Only a HEIC of an iPhone's photo
+/// library becomes a JPEG, because Drive can't show it.
 pub fn is_original(file: u64) -> bool {
     drive::is_file(file)
 }

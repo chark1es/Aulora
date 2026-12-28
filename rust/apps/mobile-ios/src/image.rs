@@ -183,6 +183,30 @@ fn convert(source: &Source, into: &Path) -> Option<About> {
     })
 }
 
+/// The same with everything that the photo says about itself, also which way up it is.
+fn convert_whole(source: &Source, into: &Path) -> Option<About> {
+    let url = CFURL::from_file_path(into)?;
+    let kind = CFString::from_str(JPEG);
+    // SAFETY: there are no options.
+    let to = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) }?;
+    let quality = CFNumber::new_f64(0.95);
+    // SAFETY: a constant on every iOS.
+    let options: [(&CFString, &CFType); 1] =
+        unsafe { [(kCGImageDestinationLossyCompressionQuality, &quality)] };
+    let options = words(&options);
+    // SAFETY: the option has the kind of value that it expects, and this comes once.
+    let is_made = unsafe {
+        to.add_image_from_source(&source.source, 0, Some((*options).as_ref()));
+        to.finalize()
+    };
+    is_made.then(|| About {
+        mime: "image/jpeg".into(),
+        shape: source.shape,
+        // Drive makes no use of it.
+        small: None,
+    })
+}
+
 /// Makes a file of what the camera has just seen.
 pub fn take_shot(shot: &UIImage, into: &Path) -> Option<About> {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -194,15 +218,20 @@ pub fn take_shot(shot: &UIImage, into: &Path) -> Option<About> {
 }
 
 /// Copies a photo of the phone's library to `into`. What not every app and browser can show
-/// becomes JPEG.
-pub fn take_photo(from: &Path, into: &Path) -> Option<About> {
+/// becomes JPEG, in full size. For Drive it is `whole`, with everything that it says about
+/// itself, because there somebody is asked about the place.
+pub fn take_photo(from: &Path, into: &Path, whole: bool) -> Option<About> {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     autoreleasepool(|_| {
         let source = Source::file(from)?;
         let kind = source.kind();
         let as_it_is = AS_THEY_ARE.iter().find(|(own, _)| *own == kind);
         let Some((_, mime)) = as_it_is else {
-            return convert(&source, into);
+            return if whole {
+                convert_whole(&source, into)
+            } else {
+                convert(&source, into)
+            };
         };
         fs::copy(from, into).ok()?;
         Some(About {
