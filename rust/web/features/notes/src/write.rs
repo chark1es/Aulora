@@ -108,6 +108,7 @@ impl Writer {
         // Leaving the note doesn't wait for the pause.
         Effect::new(move |_| {
             if !visible.get() {
+                writer.composing.set_value(false);
                 writer.save();
             }
         });
