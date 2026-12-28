@@ -25,6 +25,8 @@ fn typed(query: &str) -> Vec<String> {
 /// What each emoji is compared by.
 struct Entry {
     name: String,
+    /// The name as one word: `thumbs_up`.
+    whole: String,
     codes: Vec<String>,
     region: Option<String>,
 }
@@ -34,6 +36,7 @@ fn entries() -> &'static [Entry] {
     ENTRIES.get_or_init(|| {
         let entry = |emoji: &Emoji| Entry {
             name: folded(emoji.name),
+            whole: code_of(emoji.name),
             codes: emoji.codes().collect(),
             region: emoji.region(),
         };
@@ -61,8 +64,9 @@ fn fit(word: &str, emoji: &Emoji, entry: &Entry) -> Option<u32> {
         .min()
 }
 
-/// Every emoji that has all of the words, or words that begin like them. The best come
-/// first, and those that fit as well as each other in the order of Unicode. An emoji finds
+/// Every emoji that has all of the words, or words that begin like them. First comes the
+/// one whose whole name this is, then the one with this code, and then those with the words
+/// in their names. What fits equally well stays in the order of Unicode. An emoji finds
 /// itself, in any skin tone. Nothing typed finds nothing.
 pub fn search(query: &str, support: &Support) -> Vec<&'static Emoji> {
     if let Some(found) = find(query.trim()) {
@@ -78,19 +82,17 @@ pub fn search(query: &str, support: &Support) -> Vec<&'static Emoji> {
         .zip(entries())
         .filter(|(emoji, _)| support.draws(emoji))
         .filter_map(|(emoji, entry)| {
-            // `smile` is a code of one, and a word of many.
-            if entry.codes.contains(&whole) {
+            // `japan` is the code of a map, and the name of a flag: "flag: Japan".
+            if entry.whole == whole || entry.whole.strip_prefix("flag_") == Some(whole.as_str()) {
                 return Some((0, emoji));
+            }
+            // `smile` is the code of one, and a word of many.
+            if entry.codes.contains(&whole) {
+                return Some((1, emoji));
             }
             let mut rank = 1;
             for word in &words {
                 rank += fit(word, emoji, entry)?;
-            }
-            // A name of exactly these words, before longer ones with them. The names of
-            // flags are "flag: Japan".
-            let name = code_of(emoji.name);
-            if name == whole || name.strip_prefix("flag_") == Some(whole.as_str()) {
-                rank = 1;
             }
             Some((rank, emoji))
         })
@@ -136,6 +138,40 @@ mod tests {
             ("👍🏽", "👍"),
         ] {
             assert_eq!(first(query, 1), [emoji], "{query}");
+        }
+    }
+
+    /// Some countries are also in the names, words or codes of other emojis.
+    #[test]
+    fn the_whole_name_comes_before_a_part_of_one() {
+        for (query, emoji) in [
+            ("japan", "🇯🇵"),
+            ("Germany", "🇩🇪"),
+            ("france", "🇫🇷"),
+            ("china", "🇨🇳"),
+            ("brazil", "🇧🇷"),
+            ("india", "🇮🇳"),
+            ("guinea", "🇬🇳"),
+            ("niger", "🇳🇪"),
+            ("dominica", "🇩🇲"),
+            ("south korea", "🇰🇷"),
+            ("united states", "🇺🇸"),
+            ("united kingdom", "🇬🇧"),
+            ("mexico", "🇲🇽"),
+            ("türkiye", "🇹🇷"),
+            ("england", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"),
+            ("dog", "🐕"),
+            ("pencil", "✏️"),
+            ("umbrella", "☂️"),
+        ] {
+            assert_eq!(first(query, 1), [emoji], "{query}");
+        }
+        assert!(first("japan", 5).contains(&"🗾"));
+        // An emoji is the first for its own name. Two keycaps have one name. All of them
+        // would take a minute without optimization.
+        for emoji in all().iter().step_by(37) {
+            let best = search(emoji.name, &Support::default())[0];
+            assert_eq!(code_of(best.name), code_of(emoji.name), "{}", emoji.name);
         }
     }
 

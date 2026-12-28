@@ -39,8 +39,13 @@ pub fn token(text: &str, caret: usize) -> Option<Token> {
 }
 
 /// The best few for a query. Show [`Emoji::with`] the last skin tone and [`Emoji::code`].
+/// The one that a second colon would give comes first.
 pub fn suggest(query: &str, support: &Support, limit: usize) -> Vec<&'static Emoji> {
     let mut found = search(query, support);
+    if let Some(exact) = named(query).filter(|exact| support.draws(exact)) {
+        found.retain(|other| *other != exact);
+        found.insert(0, exact);
+    }
     found.truncate(limit);
     found
 }
@@ -112,6 +117,13 @@ mod tests {
         let best = suggest(&token.query, &Support::default(), 5);
         assert_eq!(best.len(), 5);
         assert!(best.iter().any(|emoji| emoji.text == "😄"));
+        // As if the second colon was typed, although a search for the word has a dog first.
+        for (code, emoji) in [("dog", "🐶"), ("japan", "🗾"), ("tada", "🎉")] {
+            let best = suggest(code, &Support::default(), 3);
+            assert_eq!(best[0].text, emoji, "{code}");
+            assert!(best.len() <= 3 && !best[1..].contains(&best[0]), "{code}");
+            assert_eq!(named(code).unwrap().text, emoji);
+        }
         let (done, caret) = complete(text, token.start, caret, "😄");
         assert_eq!((done.as_str(), &done[caret..]), ("well 😄 done", " done"));
     }
