@@ -34,6 +34,9 @@ pub enum Link {
     Online,
     /// Nothing happens until [`Connection::signed_in`].
     SignedOut,
+    /// The server takes this device for another account now, such as after a
+    /// sign-in in another tab. See [`News::OtherAccount`].
+    Suspended,
 }
 
 /// What subscribers and callers learn.
@@ -43,6 +46,12 @@ pub enum News {
     /// Operations saved elsewhere are bound to this epoch before they are sent.
     Welcome {
         epoch: i64,
+        user: Id,
+    },
+    /// The session belongs to this account, and the connection's work to another.
+    /// Nothing was sent. The work is kept for its own account, and
+    /// [`Connection::signed_in`] goes on with whoever has the session.
+    OtherAccount {
         user: Id,
     },
     /// Replaces everything held for the stream, up to and with event `head`.
@@ -104,6 +113,8 @@ pub enum Effect {
 }
 
 struct Pending {
+    /// Whose it is. Nobody's yet before the first `Welcome`, which then says it.
+    of: Option<Id>,
     call: Call,
     /// When the ID was first sent. Its receipt can be gone some weeks later.
     first: Option<i64>,
@@ -124,6 +135,8 @@ pub struct Reader {
 /// A stream that someone follows.
 #[derive(Default)]
 struct Stream {
+    /// Whose subscription it is, as for [`Pending`].
+    of: Option<Id>,
     readers: BTreeSet<u64>,
     /// Nobody reads it any more. Let it go at this time.
     leave: Option<u64>,
@@ -139,6 +152,8 @@ struct Stream {
 
 pub struct Connection {
     link: Link,
+    /// Whose connection this is. No other account's work goes over it.
+    user: Option<Id>,
     epoch: i64,
     welcomed: u64,
     heard: u64,
@@ -168,6 +183,7 @@ impl Connection {
     pub fn new(random: fn() -> f64) -> Self {
         Self {
             link: Link::Offline,
+            user: None,
             epoch: 0,
             welcomed: 0,
             heard: 0,
@@ -264,9 +280,18 @@ impl Connection {
         out
     }
 
+    /// Whose connection this is, if the app knows it before the server says so,
+    /// such as from what it stored.
+    pub fn belongs_to(&mut self, user: Id) {
+        self.user = Some(user);
+    }
+
     /// There is a session: its cookie was just set, or a native client has its
-    /// token.
+    /// token. After [`News::OtherAccount`] this goes on with that account.
     pub fn signed_in(&mut self, now: u64) -> Effects {
+        if self.link == Link::Suspended {
+            self.user = None;
+        }
         self.failures = 0;
         self.open(now)
     }
@@ -275,7 +300,7 @@ impl Connection {
     /// `Some(false)` when any other request finds that the session is over.
     pub fn probed(&mut self, signed_in: Option<bool>, now: u64) -> Effects {
         match (self.link, signed_in) {
-            (Link::SignedOut, _) => vec![],
+            (Link::SignedOut | Link::Suspended, _) => vec![],
             (_, Some(false)) => self.sign_out(),
             (Link::Offline, Some(true)) if self.failures == 0 => self.open(now),
             (Link::Offline, _) => {
@@ -299,8 +324,38 @@ impl Connection {
         }
     }
 
+    /// The server knows someone else here. Their session must not carry this
+    /// account's work, not even once.
+    fn suspend(&mut self, user: Id) -> Effects {
+        self.relayed.clear();
+        self.retry = None;
+        self.asked = None;
+        for stream in self.streams.values_mut() {
+            stream.cursor = None;
+            stream.after = None;
+        }
+        let mut out = vec![Effect::Close];
+        self.become_link(Link::Suspended, &mut out);
+        out.push(Effect::Tell(News::OtherAccount { user }));
+        out
+    }
+
+    /// From here on everything belongs to `user`. What belongs to someone else
+    /// stays for them, except subscriptions, which are made anew.
+    fn adopt(&mut self, user: &Id, now: u64) {
+        self.streams.retain(|_, stream| {
+            let own = stream.of.get_or_insert_with(|| user.clone()) == user;
+            own && stream.leave.is_none_or(|at| at > now)
+        });
+        for p in &mut self.pending {
+            p.of.get_or_insert_with(|| user.clone());
+        }
+        self.user = Some(user.clone());
+    }
+
     fn sign_out(&mut self) -> Effects {
         // Another account may sign in next. Nothing of this one goes with it.
+        self.user = None;
         self.streams.clear();
         self.relayed.clear();
         self.retry = None;
@@ -327,7 +382,7 @@ impl Connection {
                 false
             }
             Link::Connecting => true,
-            Link::Offline | Link::SignedOut => return out,
+            Link::Offline | Link::SignedOut | Link::Suspended => return out,
         };
         self.asked = None;
         self.relayed.clear();
@@ -347,13 +402,14 @@ impl Connection {
 
     fn schedule(&self, now: u64, out: &mut Effects) {
         let next = match self.link {
-            Link::SignedOut => None,
+            Link::SignedOut | Link::Suspended => None,
             Link::Offline => self.retry,
             Link::Connecting => self.asked.map(|at| at + ANSWER),
             Link::Online => {
                 let silence = self.asked.map_or(self.heard + QUIET, |at| at + ANSWER);
                 self.pending
                     .iter()
+                    .filter(|p| p.of == self.user)
                     .filter_map(|p| p.after)
                     .chain(
                         self.streams
@@ -373,7 +429,7 @@ impl Connection {
     pub fn tick(&mut self, now: u64) -> Effects {
         let mut out = vec![];
         match self.link {
-            Link::SignedOut => return out,
+            Link::SignedOut | Link::Suspended => return out,
             Link::Offline => {
                 if self.retry.is_some_and(|at| now >= at) {
                     return self.open(now);
@@ -428,8 +484,13 @@ impl Connection {
         if self.link == Link::SignedOut {
             return (reader, vec![]);
         }
+        // Another account's views have nothing to do with this one's.
+        if self.streams.get(stream).is_some_and(|s| s.of != self.user) {
+            self.streams.remove(stream);
+        }
         let open = self.streams.contains_key(stream);
         let held = self.streams.entry(stream.into()).or_default();
+        held.of.clone_from(&self.user);
         held.readers.insert(reader.id);
         held.leave = None;
         let rested = mem::take(&mut held.resting);
@@ -573,6 +634,7 @@ impl Connection {
             })];
         }
         self.pending.push(Pending {
+            of: self.user.clone(),
             call: Call {
                 op,
                 epoch: 0,
@@ -592,10 +654,10 @@ impl Connection {
     }
 
     fn send_due(&mut self, now: u64, out: &mut Effects) {
-        let epoch = self.epoch;
+        let (epoch, user) = (self.epoch, &self.user);
         let before = out.len();
         self.pending.retain_mut(|p| {
-            if p.after.is_none_or(|at| at > now) {
+            if p.of != *user || p.after.is_none_or(|at| at > now) {
                 return true;
             }
             if p.first.is_some_and(|first| epoch - first >= EPOCH_MS) {
@@ -628,7 +690,7 @@ impl Connection {
     }
 
     pub fn received(&mut self, frame: Server, now: u64) -> Effects {
-        if self.link == Link::SignedOut || self.link == Link::Offline {
+        if !matches!(self.link, Link::Connecting | Link::Online) {
             return vec![];
         }
         let mut out = vec![];
@@ -637,7 +699,11 @@ impl Connection {
             self.asked = None;
         }
         match frame {
+            Server::Welcome { user, .. } if self.user.as_ref().is_some_and(|own| *own != user) => {
+                return self.suspend(user);
+            }
             Server::Welcome { epoch, user, .. } => {
+                self.adopt(&user, now);
                 self.epoch = epoch;
                 self.ahead = Some(epoch - now as i64);
                 self.welcomed = now;
@@ -648,8 +714,6 @@ impl Connection {
                 if self.away {
                     out.push(Effect::Send(Client::Activity { active: false }));
                 }
-                self.streams
-                    .retain(|_, stream| stream.leave.is_none_or(|at| at > now));
                 for (name, stream) in &mut self.streams {
                     stream.after = None;
                     if !stream.resting {
@@ -796,9 +860,12 @@ mod tests {
         Id::new(text).unwrap()
     }
     fn welcome(epoch: i64) -> Server {
+        welcome_as("eli", epoch)
+    }
+    fn welcome_as(user: &str, epoch: i64) -> Server {
         Server::Welcome {
             epoch,
-            user: id("eli"),
+            user: id(user),
             session: id("s"),
         }
     }
@@ -1388,6 +1455,58 @@ mod tests {
         assert_eq!(wake(&c.probed(Some(true), 0)), ANSWER);
         assert_eq!(c.tick(ANSWER)[0], Effect::Close);
         assert_eq!(c.link(), Link::Offline);
+    }
+
+    #[test]
+    fn nothing_of_one_account_is_ever_sent_as_another() {
+        let mut c = online();
+        follow(&mut c, None);
+        c.received(snapshot(4), 0);
+        c.command(id("op-1"), "chat.send", json!({"body": "from Eli"}), 0);
+        c.closed(1);
+        c.nudge(2);
+        // Someone signed in as Mira in another tab.
+        let mira = News::OtherAccount { user: id("mira") };
+        let out = c.received(welcome_as("mira", 2000), 3);
+        assert!(sent(&out).is_empty(), "{out:?}");
+        assert_eq!(out[0], Effect::Close);
+        assert_eq!(told(&out), [News::Link(Link::Suspended), mira]);
+        // By itself it stays that way.
+        assert!(c.tick(1_000_000).is_empty() && c.nudge(1_000_000).is_empty());
+        assert!(c.probed(Some(true), 1_000_000).is_empty());
+        assert!(c.closed(1_000_000).is_empty());
+        assert!(sent(&c.command(id("op-2"), "a.b", json!({}), 4)).is_empty());
+
+        // The app goes on as Mira, whose view follows the same channel.
+        assert!(c.signed_in(5).contains(&Effect::Open));
+        follow(&mut c, None);
+        let out = c.received(welcome_as("mira", 3000), 6);
+        assert_eq!(sent(&out), [asks(None)]);
+        assert_eq!(
+            commands(&c.command(id("op-3"), "a.b", json!({}), 7)),
+            ["op-3"]
+        );
+        assert!(commands(&c.tick(8)).is_empty());
+
+        // Eli's work waited for Eli, and nothing of Mira's goes with it.
+        c.closed(9);
+        c.nudge(10);
+        c.received(welcome(4000), 11);
+        c.signed_in(12);
+        let out = c.received(welcome(4000), 13);
+        assert_eq!(commands(&out), ["op-1", "op-2"]);
+        assert_eq!(sent(&out).len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn an_account_that_the_app_knows_counts_from_the_first_connection() {
+        let mut c = Connection::new(|| 0.);
+        c.belongs_to(id("eli"));
+        c.start();
+        c.command(id("op-1"), "a.b", json!({}), 0);
+        c.probed(Some(true), 0);
+        assert!(sent(&c.received(welcome_as("mira", 1), 1)).is_empty());
+        assert_eq!(c.link(), Link::Suspended);
     }
 
     #[test]
