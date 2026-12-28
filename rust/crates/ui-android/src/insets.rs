@@ -1,6 +1,6 @@
 //! How much of the window the system bars and the keyboard take, in pixels.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edges {
     pub left: i32,
     pub top: i32,

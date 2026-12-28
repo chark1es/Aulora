@@ -9,6 +9,7 @@ pub mod account;
 pub mod alerts;
 pub mod apart;
 pub mod asking;
+mod before;
 pub mod calling;
 pub mod channels;
 pub mod chat;
@@ -27,6 +28,7 @@ pub mod panes;
 pub mod paper;
 pub mod people;
 pub mod pictures;
+mod pins;
 #[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 mod reach;
@@ -34,11 +36,14 @@ pub mod reacting;
 mod rooms;
 #[allow(dead_code, reason = "the first section uses it")]
 mod rows;
+mod searches;
 mod sections;
 pub mod setting;
 mod sharing;
 pub mod stores;
 pub mod text;
+mod threads;
+mod tuning;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,6 +92,11 @@ const UNOPENED: &str = "This phone can’t open the messages that it kept for th
 const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. It goes when \
     you remove the app.";
 
+/// How many events of the network the main thread takes at once, as on a desktop.
+const AT_ONCE: usize = 32;
+/// How many milliseconds it has for everything else, if there are more.
+pub const TURN: u64 = 5;
+
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Pane {
@@ -111,10 +121,18 @@ enum Pane {
     Rescued,
     /// The search for messages.
     Search,
+    /// The pinned messages of a channel.
+    Pins(Room),
+    /// The threads that someone follows.
+    Threads,
     /// Everything that waits for someone.
     ForYou,
     /// The call that someone is in, by its account.
     Call(u64),
+    /// Before the call of this channel.
+    Before(Id),
+    /// What someone chose for calls on this phone.
+    Tuning,
     /// What others made that is in the app.
     Licences,
     /// One of those.
@@ -132,7 +150,7 @@ impl Pane {
     /// don't remember, and what lies on such a pane goes with it.
     fn lasts(&self) -> bool {
         match self {
-            Self::Account | Self::Room(_) => true,
+            Self::Account | Self::Room(_) | Self::Threads | Self::Tuning => true,
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
@@ -143,6 +161,8 @@ impl Pane {
             | Self::File(..)
             | Self::Rescued
             | Self::Search
+            | Self::Pins(_)
+            | Self::Before(_)
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
@@ -250,6 +270,10 @@ pub struct Client {
     coming: Coming,
     /// The rooms where someone wanted to send before they had answered every question.
     sending: BTreeSet<Room>,
+    /// The threads where the next reply goes to the channel too.
+    also: BTreeSet<Room>,
+    /// The last message in view in each room.
+    lasts: BTreeMap<Room, i64>,
     calling: Calling,
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
@@ -305,6 +329,8 @@ impl Client {
             emojis: Emojis::default(),
             coming: Coming::default(),
             sending: BTreeSet::new(),
+            also: BTreeSet::new(),
+            lasts: BTreeMap::new(),
             calling: Calling::default(),
             sharing: None,
             resting: BTreeSet::new(),
@@ -426,6 +452,7 @@ impl Client {
             self.sections.wake(),
             self.finding_wake(),
             self.emojis.wake(),
+            self.ringing_wake(),
             self.notices_wake(),
         ];
         wakes.into_iter().flatten().min()
@@ -453,8 +480,11 @@ impl Client {
                     self.take(outcome)
                 }
                 Backs::Settings(None) | Backs::Words(None) => vec![],
+                Backs::Words(Some(back)) if back.slot == searches::SLOT => {
+                    self.sections.searches.back(account, back.what, now);
+                    vec![]
+                }
                 Backs::Words(Some(back)) => {
-                    // There is only one part yet that keeps words like this.
                     debug_assert_eq!(back.slot, people::SLOT);
                     let desks = &mut self.sections.people;
                     let outcome = desks.back(&mut self.accounts, account, back.what, now);
@@ -611,6 +641,24 @@ impl Client {
         }
     }
 
+    /// Takes a part of what the network has, and says whether there may be more. Then come back
+    /// after [`TURN`], and let the main thread do something else before that. A server that never
+    /// stops sending would otherwise leave no time for a tap, not even for signing out of it.
+    ///
+    /// `take` is [`Net::some_events`](aulora_account::thread::Net::some_events).
+    pub fn hear_some(
+        &mut self,
+        take: impl FnOnce(usize) -> (Vec<Event>, bool),
+        now: Now,
+    ) -> (Vec<Do>, bool) {
+        let (events, more) = take(AT_ONCE);
+        let mut out = vec![];
+        for event in events {
+            out.extend(self.handle(event, now));
+        }
+        (out, more)
+    }
+
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
         self.log.heard(&event, now);
         self.run(now, |accounts| accounts.handle(event, now))
@@ -677,6 +725,7 @@ impl Client {
                 _ => accounts.start_over(now),
             });
         }
+        self.remember_search(action, now);
         match action {
             Action::Back => {
                 self.back();
@@ -725,6 +774,7 @@ impl Client {
                     return vec![];
                 };
                 self.panes.back();
+                self.hints.push(Hint::Tick);
                 return self.decide(&choice.then, typed, now);
             }
             Action::Own(number, act) => return self.own_act(*number, act, now),
@@ -733,6 +783,10 @@ impl Client {
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
+                // Someone may have come to the page before its call from there.
+                if self.panes.top() == Some(&Pane::Before(channel.clone())) {
+                    self.panes.back();
+                }
                 let room = Room {
                     account: *account,
                     channel: channel.clone(),
@@ -750,9 +804,39 @@ impl Client {
                 self.panes.push(*number, Pane::Search);
                 return vec![];
             }
+            Action::SearchFor(_, words) => return self.search(words, now),
+            Action::SearchIn(number, scope) => {
+                self.search_in(*number, *scope);
+                return vec![];
+            }
+            Action::ForgetSearches(number) => {
+                self.sections.searches.forget(*number, now);
+                return vec![];
+            }
             Action::MoreResults(number) => return self.more_results(*number, now),
+            Action::OpenPins(account, channel) => return self.open_pins(*account, channel, now),
+            Action::MorePins(account, channel) => {
+                let room = Room {
+                    account: *account,
+                    channel: channel.clone(),
+                    thread: None,
+                };
+                return self.ask_pins(&room, true, now);
+            }
+            Action::OpenThreads(account) => return self.open_threads(*account),
+            Action::MoreThreads(account) => {
+                let threads = &mut self.sections.threads;
+                return threads.ask(&mut self.accounts, *account, true);
+            }
+            Action::OpenThread(account, channel, root) => {
+                self.open_thread(*account, channel, root);
+                return vec![];
+            }
             Action::OpenMessage(account, channel, message) => {
                 self.notice = None;
+                // Whoever comes from the pinned messages is back in the conversation then.
+                self.panes
+                    .cut_in(account, |pane| matches!(pane, Pane::Pins(_)));
                 let room = Room {
                     account: *account,
                     channel: channel.clone(),
@@ -769,6 +853,11 @@ impl Client {
                 self.panes.push(*account, Pane::Call(*account));
                 return vec![];
             }
+            Action::OpenTuning(number) => {
+                self.notice = None;
+                self.panes.push(*number, Pane::Tuning);
+                return vec![];
+            }
             Action::OpenLicences(number) => {
                 self.notice = None;
                 self.spots.remove(&Spot::Licences(*number));
@@ -782,6 +871,10 @@ impl Client {
             Action::Message(room, message, does) => {
                 self.notice = None;
                 return self.does(room, message, does, now);
+            }
+            Action::Jump(room, jump) => {
+                self.notice = None;
+                return self.jump(room, *jump, now);
             }
             Action::SaveFile(account, file) => {
                 self.notice = None;
@@ -966,12 +1059,27 @@ impl Client {
         match pane {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Before(channel) => return self.before_view(account, channel, notice),
+            Pane::Tuning => return self.tuning_view(account, notice),
+            Pane::Pins(room) => return self.pins_view(room, notice),
+            Pane::Threads => return self.threads_view(account, notice),
+            Pane::Search => return self.search_view(account),
             _ => {}
         }
         let account = self.accounts.account(account)?;
         Some(match pane {
             // Their screens are above.
-            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) => return None,
+            Pane::Account
+            | Pane::Own(_)
+            | Pane::People(_)
+            | Pane::Channels(_)
+            | Pane::Before(_)
+            | Pane::Tuning
+            | Pane::Pins(_)
+            | Pane::Threads
+            | Pane::Search => {
+                return None;
+            }
             Pane::Room(room) => {
                 let status = account.status();
                 let status = status.map(|status| state(status, self.authority).to_owned());
@@ -979,11 +1087,6 @@ impl Client {
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
             Pane::File(number, file) => self.file(*number, file, notice),
-            Pane::Search => {
-                let number = account.number;
-                let (talks, finding) = (self.rooms.talks(number), self.finding.get(&number));
-                finding::view(account, &mut self.numbers, talks, finding)
-            }
             Pane::ForYou => {
                 let number = account.number;
                 self.for_you(number)

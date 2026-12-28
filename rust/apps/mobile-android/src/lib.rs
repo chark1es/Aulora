@@ -24,6 +24,7 @@ mod model;
 mod net;
 mod notices;
 mod screens;
+mod sounds;
 mod state;
 #[cfg(test)]
 mod theme;

@@ -16,7 +16,7 @@ use jni::{
     sys::jint,
 };
 
-pub use self::{keys::PhoneKeys, trust::report};
+pub use self::{keys::PhoneKeys, trust::report, vault::replace};
 use self::{trust::AndroidTrust, vault::Vault};
 use crate::{android::*, app::VERSION};
 

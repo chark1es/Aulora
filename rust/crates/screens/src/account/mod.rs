@@ -310,6 +310,13 @@ impl<'a> Seen<'a> {
             "Open",
         );
         list.heading("This phone");
+        list.tap(
+            "tuning",
+            "Voice and video",
+            "How you join calls",
+            Action::OpenTuning(number),
+            "Open",
+        );
         if self.told.settings.is_some() {
             let detail = Self::notices_detail(&self.told);
             let open = self.open(Pane::Notices);

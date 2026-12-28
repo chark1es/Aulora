@@ -7,7 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_screens::{
     chat::{Does, Field, Hint, Key, Room},
     naming::Offer,
-    view::{Action, Typed, View},
+    view::{Action, Button, Typed, View},
 };
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
@@ -24,11 +24,12 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu,
-    UIMenuElement, UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
-    UIStackView, UIStackViewAlignment, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
-    UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition,
-    UITableViewStyle, UITextView, UITextViewDelegate, UIView, UIViewController,
+    UIControlEvents, UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel,
+    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
+    UIScrollViewKeyboardDismissMode, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
+    UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource, UITableViewDelegate,
+    UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle, UITextView,
+    UITextViewDelegate, UIView, UIViewController,
 };
 
 use crate::app;
@@ -42,6 +43,7 @@ use crate::screen::{self, Place};
 const TARGET: f64 = 44.;
 /// The field grows to this many lines, then scrolls.
 const LINES: f64 = 5.;
+const ALSO: &str = "Also send to channel";
 /// Rows from the start of the list at which older ones are loaded.
 const NEAR: usize = 10;
 
@@ -98,6 +100,11 @@ struct Parts {
     names_row: Retained<UIStackView>,
     /// What goes with the message.
     files: List,
+    /// Whether a reply goes to the channel too.
+    also: Line,
+    also_switch: Retained<UISwitch>,
+    /// Over the list, at its end.
+    jumps: Retained<UIStackView>,
     /// Adds files. It isn't there while nobody can.
     add: Retained<UIButton>,
     /// The field and its buttons.
@@ -122,6 +129,8 @@ pub struct TalkIvars {
     latest: RefCell<Vec<Key>>,
     is_edit: Cell<bool>,
     offers: RefCell<Vec<Offer>>,
+    /// The buttons over the list.
+    jumps: RefCell<Vec<Button>>,
     /// Where the caret was, as it was said.
     caret: Cell<Option<usize>>,
     /// Newer messages exist that aren't in the list, so its end isn't where new ones come.
@@ -237,6 +246,14 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for Talk {
+        /// UIKit makes a cell before it is in view, and what it waited for can have come since.
+        #[unsafe(method(tableView:willDisplayCell:forRowAtIndexPath:))]
+        fn appears(&self, _: &UITableView, cell: &UITableViewCell, _: &NSIndexPath) {
+            if let Some(message) = cell.downcast_ref::<Message>() {
+                message.paint();
+            }
+        }
+
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, false);
@@ -296,6 +313,7 @@ impl Talk {
             latest: RefCell::default(),
             is_edit: Cell::new(false),
             offers: RefCell::default(),
+            jumps: RefCell::default(),
             caret: Cell::new(None),
             behind: Cell::new(false),
             reading: Cell::new(None),
@@ -425,6 +443,24 @@ impl Talk {
         cancel.setContentHuggingPriority_forAxis(1000., across);
         cancel.setContentCompressionResistancePriority_forAxis(1000., across);
         cue.frame.addArrangedSubview(&cancel);
+        let also = Line::new(|p| p.text, 0, mtm);
+        let also_switch = UISwitch::new(mtm);
+        also_switch.setOnTintColor(Some(&color(|p| p.accent)));
+        also_switch.setAccessibilityLabel(Some(&string(ALSO)), mtm);
+        let turned = weakly(self, |talk: &Self| {
+            if let Some(parts) = talk.parts() {
+                app::also(&talk.ivars().room, parts.also_switch.isOn());
+            }
+        });
+        also_switch.addAction_forControlEvents(
+            &action("", None, turned, mtm),
+            UIControlEvents::ValueChanged,
+        );
+        also.frame.addArrangedSubview(&also_switch);
+        let jumps = UIStackView::new(mtm);
+        jumps.setAxis(UILayoutConstraintAxis::Vertical);
+        jumps.setSpacing(f64::from(tokens::space(1)));
+        jumps.setTranslatesAutoresizingMaskIntoConstraints(false);
         let (names, names_row) = names(mtm);
         let parts = Parts {
             status: Line::new(|p| p.accent_text, 0, mtm),
@@ -436,6 +472,9 @@ impl Talk {
             names,
             names_row,
             files: List::new(mtm),
+            also,
+            also_switch,
+            jumps,
             add,
             bar,
             field,
@@ -444,6 +483,7 @@ impl Talk {
             send,
         };
         self.place(&parts);
+        self.place_jumps(&parts);
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
     }
@@ -454,12 +494,13 @@ impl Talk {
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
-        let rows: [&UIView; 9] = [
+        let rows: [&UIView; 10] = [
             &parts.status.frame,
             &parts.table,
             &parts.typing.frame,
             &parts.refusal.frame,
             &parts.problem.frame,
+            &parts.also.frame,
             &parts.cue.frame,
             &parts.files.frame,
             &parts.names,
@@ -569,6 +610,41 @@ impl Talk {
         app::send(room);
     }
 
+    /// They lie over the messages, so that no row moves when they come.
+    fn place_jumps(&self, parts: &Parts) {
+        let root = self.view().expect("viewDidLoad has a view");
+        root.addSubview(&parts.jumps);
+        let gap = f64::from(tokens::space(3));
+        let limits = [
+            parts
+                .jumps
+                .centerXAnchor()
+                .constraintEqualToAnchor(&parts.table.centerXAnchor()),
+            parts
+                .jumps
+                .bottomAnchor()
+                .constraintEqualToAnchor_constant(&parts.table.bottomAnchor(), -gap),
+        ];
+        let limits = NSArray::from_retained_slice(&limits);
+        NSLayoutConstraint::activateConstraints(&limits, self.mtm());
+    }
+
+    fn show_jumps(&self, parts: &Parts, new: Vec<Button>) {
+        let old = self.ivars().jumps.replace(new.clone());
+        if old == new {
+            return;
+        }
+        for button in parts.jumps.arrangedSubviews().to_vec() {
+            button.removeFromSuperview();
+        }
+        for own in new {
+            let go = move |_: &Self| app::act(&own.action, &Typed::default());
+            parts
+                .jumps
+                .addArrangedSubview(&self.button(&own.label, true, go));
+        }
+    }
+
     /// Shows the names that fit what someone types.
     fn offer(&self, new: Vec<Offer>) {
         let Some(parts) = self.parts() else { return };
@@ -660,7 +736,13 @@ impl Talk {
             offers,
             files,
             may_attach,
+            also,
         } = board.field;
+        parts.also.say(also.map(|_| ALSO));
+        if let Some(on) = also.filter(|on| *on != parts.also_switch.isOn()) {
+            parts.also_switch.setOn(on);
+        }
+        self.show_jumps(parts, board.jumps);
         let is_new = parts.problem.say(problem.as_deref());
         say(problem.as_ref(), is_new);
         let is_new = parts.cue.say(cue.as_deref());
@@ -851,6 +933,9 @@ impl Talk {
                 | Hint::Save { .. }
                 | Hint::Shared(_)
                 | Hint::Microphone
+                | Hint::Cue(..)
+                | Hint::Tick
+                | Hint::KeepCalls(_)
                 | Hint::Rested => {}
             }
         }

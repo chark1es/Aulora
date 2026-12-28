@@ -22,9 +22,10 @@ use serde::{Deserialize, Serialize};
 pub use self::beside::Ink;
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
-    Client, Numbers, channels,
+    Client, Numbers, calling, channels,
     paper::Paper,
     rows::List,
+    threads,
     view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, View},
 };
 
@@ -292,11 +293,32 @@ fn state(people: &People, of: Of) -> Option<String> {
     is_empty.then(|| "Nobody has a name like this.".to_owned())
 }
 
-fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
+pub(crate) fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
     if people.listed(of).more {
         let more = action(account, Act::More(of));
         list.tap("more", "Show more", "", more, "Show");
     }
+}
+
+/// Someone in a list, which leads to their profile.
+pub(crate) fn person_row(
+    account: &Account,
+    people: &People,
+    person: &Person,
+    now: i64,
+    list: &mut List<'_>,
+) {
+    let user = &person.user;
+    let called = name(person);
+    let title = if *user == account.kept.user {
+        format!("{called} (you)")
+    } else {
+        called.to_owned()
+    };
+    let detail = describe(account, people, person, now);
+    let to = open(account.number, Pane::Person(user.clone()));
+    let row = list.tap(&format!("person {user}"), title, detail, to, "Open profile");
+    row.face = Some(face(account, people, user, called));
 }
 
 fn members(
@@ -306,7 +328,7 @@ fn members(
     settings: &Settings,
     now: Now,
 ) -> View {
-    let (number, me) = (account.number, &account.kept.user);
+    let number = account.number;
     let (people, time) = (&desk.people, time(account, now));
     let mut list = List::new(account, numbers, "members".into());
     for group in &people.listed(Of::Members).groups {
@@ -315,17 +337,7 @@ fn members(
         row.is_heading = true;
         row.color = color;
         for person in &group.people {
-            let user = &person.user;
-            let called = name(person);
-            let title = if user == me {
-                format!("{called} (you)")
-            } else {
-                called.to_owned()
-            };
-            let detail = describe(account, people, person, time);
-            let to = open(number, Pane::Person(user.clone()));
-            let row = list.tap(&format!("person {user}"), title, detail, to, "Open profile");
-            row.face = Some(face(account, people, user, called));
+            person_row(account, people, person, time, &mut list);
         }
     }
     more(number, people, Of::Members, &mut list);
@@ -555,8 +567,15 @@ impl Client {
             let channel = channel.clone();
             row.more = Some(channels::menu_of(number, &channel));
             dress(account, &desk.people, &channel, now, row);
+            // A voice channel is there for its call, and its page leads to the messages too.
+            if let Some(Button { action, .. }) = self.call_button(number, &channel)
+                && matches!(action, Action::Call(_, calling::Act::Look(_)))
+            {
+                row.tap = Some((action, "Open"));
+            }
         }
-        let mut own = rows(account, &mut self.numbers);
+        let mut own = threads::rows(account, &mut self.numbers);
+        own.extend(rows(account, &mut self.numbers));
         own.extend(channels::rows(account, &mut self.numbers, settings, now));
         // Below the sections, and above the channels.
         let first = view.rows.iter().position(|row| row.is_heading);
@@ -716,6 +735,24 @@ impl Client {
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));
+                    }
+                    crate::Pane::Pins(room) => {
+                        wanted.people.extend(beside::pinners(&self.rooms, room));
+                    }
+                    crate::Pane::Search => {
+                        let found = self.rooms.talks(account).into_iter();
+                        let found = found.flat_map(|talks| &talks.search().messages);
+                        wanted.people.extend(found.map(|one| one.author.clone()));
+                    }
+                    crate::Pane::Before(channel) => {
+                        let call = self.call_in(account, channel).into_iter();
+                        let seats = call.flat_map(|call| &call.participants);
+                        let known = seats.filter(|row| row.guest.is_none());
+                        wanted.people.extend(known.map(|row| row.user.clone()));
+                    }
+                    crate::Pane::Threads => {
+                        let authors = self.sections.threads.authors(account);
+                        wanted.people.extend(authors.cloned());
                     }
                     _ => {}
                 }

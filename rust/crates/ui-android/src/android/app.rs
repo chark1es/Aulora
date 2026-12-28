@@ -140,6 +140,8 @@ bind! { ClipboardManager => "android.content.ClipboardManager",
 bind! { Activity => "android.app.Activity",
     is_instance_of = { Context },
     methods {
+        fn add_content_view(view: View, layout: LayoutParams),
+        fn find_view_by_id(id: jint) -> View,
         fn get_intent() -> Intent,
         #[jni(requires = since(33))]
         fn get_on_back_invoked_dispatcher() -> OnBackInvokedDispatcher,

@@ -1,6 +1,7 @@
 //! The delegates that iOS talks to, and the window with everything that is open in it.
 use std::cell::RefCell;
 
+use aulora_screens::calling::Ringing;
 use aulora_screens::view::{Action, Open, Typed, View};
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::deck::{Deck, Stack};
@@ -20,7 +21,9 @@ use crate::app;
 use crate::call::CallScreen;
 use crate::form::Form;
 use crate::notices;
+use crate::ring::Card;
 use crate::screen::{self, Place};
+use crate::sound::Bell;
 use crate::talk::Talk;
 
 define_class!(
@@ -108,6 +111,9 @@ pub struct Window {
     deck: Retained<Deck>,
     /// What the line above everything says, with the account of its call.
     line: RefCell<Option<(u64, String)>>,
+    /// The call that rings, over everything, and its sound.
+    card: RefCell<Option<Card>>,
+    bell: RefCell<Option<Bell>>,
 }
 
 impl Window {
@@ -123,6 +129,8 @@ impl Window {
             window,
             deck,
             line: RefCell::new(None),
+            card: RefCell::new(None),
+            bell: RefCell::new(None),
         }
     }
 
@@ -243,6 +251,30 @@ impl Window {
             bar
         });
         self.deck.set_bar(bar.as_deref());
+    }
+
+    /// Shows the call that rings over everything else, or takes it away.
+    pub fn show_ringing(&self, ringing: Option<&Ringing>) {
+        let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
+        if is_loud != self.bell.borrow().is_some() {
+            // The old one ends first.
+            drop(self.bell.take());
+            self.bell.replace(is_loud.then(Bell::ring));
+        }
+        let old = self.card.take();
+        let card = match (old, ringing) {
+            (Some(old), Some(ringing)) if old.shows(ringing) => {
+                old.paint();
+                Some(old)
+            }
+            (old, ringing) => {
+                if let Some(old) = old {
+                    old.close();
+                }
+                ringing.map(|ringing| Card::new(ringing, &self.window))
+            }
+        };
+        self.card.replace(card);
     }
 
     /// Whether the call's own screen is in front.

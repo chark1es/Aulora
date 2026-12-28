@@ -129,6 +129,15 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
    50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
    done well for 2.0, the owner decides on this one point.
 
+Two rules for the pictures of calls, from a freeze on the desktop. The first part draws none, so the second part has to
+follow them, with a test for each that forces the bad order:
+
+- **The callback for a picture (`PlaneSink`) never waits for the main thread**, for example with `dispatch_sync`. It runs
+  while the engine holds the picture's tile. If the main thread calls the engine at that moment, both wait for good.
+- **At most one turn of the main thread waits for new pictures**, however many come, and after it the thread does
+  something else first. On a slow phone the next picture is there before the last one is done. Otherwise no tap on
+  "Mute" or "Leave call" gets through.
+
 `aulora-screens` describes the stage and its pictures from the first part on, for both phones, so that nothing is built
 twice.
 
