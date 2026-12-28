@@ -16,6 +16,9 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::spawn_local;
 
 const LONGEST_WAIT: u32 = 30_000;
+/// How long a new account's secret may take to be stored before it is used
+/// anyway. It usually takes a few milliseconds.
+const NEW_SECRET: u32 = 3000;
 
 struct PageClock;
 
@@ -159,6 +162,12 @@ impl Local {
         let leaving = Leaving::listen(Rc::downgrade(&local.0));
         *local.0.leaving.borrow_mut() = Some(leaving);
         local.save();
+        // A page that goes away can't leave anything for the next start before
+        // this is stored: see `leave`. So nobody types before that. It only
+        // concerns the account's first start on this device.
+        if matches!(local.0.vault.unsaved(), Some((_, Some(_)))) {
+            local.settle(NEW_SECRET).await;
+        }
         Ok(local)
     }
 
@@ -166,6 +175,18 @@ impl Local {
     /// what was unsent.
     pub async fn discard(account: &Account) -> Result<()> {
         Database::delete(&account.storage_name()).await
+    }
+
+    /// Deletes a store by its [`Local::name`], without knowing whose it was. It
+    /// fails while another tab has it open.
+    pub async fn forget(name: &str) -> Result<()> {
+        Database::delete(name).await
+    }
+
+    /// What the account's store is called in this browser. Whoever knows the
+    /// server and the account can confirm it, and it says nothing else.
+    pub fn name(&self) -> String {
+        self.0.store.borrow().account().storage_name()
     }
 
     /// Why a reload loses everything here, if it does. Say so before the
@@ -240,8 +261,8 @@ impl Local {
         let forget = match self.0.vault.unsaved() {
             None => false,
             Some((_, None)) => true,
-            // A new secret can't be encrypted without waiting. That is so for
-            // an instant after the account's first start on this device.
+            // A new secret can't be encrypted without waiting. `open` waits
+            // for it, so this is only so while the browser refuses to store it.
             Some((_, Some(_))) => return,
         };
         let Some(batch) = self.0.store.borrow().pending_writes() else {
@@ -303,6 +324,12 @@ impl Local {
     /// anything any more.
     pub async fn sign_out(self) -> bool {
         let _ = self.with(Store::deny);
+        if self.0.database.is_none() {
+            // Nothing of this tab outlives it, but the account can have a store
+            // here. A tab that has it open deletes it, and says if it can't.
+            let deleted = Self::forget(&self.name()).await;
+            return matches!(deleted, Ok(()) | Err(Error::InUse));
+        }
         let stored = self.settle(5000).await;
         let cleared = self.0.store.borrow().cleared();
         stored && cleared.is_some_and(|c| c.confirmed())

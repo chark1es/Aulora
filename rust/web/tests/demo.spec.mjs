@@ -219,6 +219,26 @@ test("a message sent into a dead connection arrives once it is mended", async ({
   expect((await server("log")).messages).toBe(10_001);
 });
 
+test("a busy server ends a stream without costing a draft", async ({ page, server }) => {
+  await enter(page, server, "/chat");
+  await expect(rows(page)).not.toHaveCount(0);
+  await composer(page).fill("half a thought");
+  await server("close", { code: "unavailable" });
+  // The stream comes back by itself.
+  await server("post", { body: "after the trouble" });
+  await expect(rows(page).last()).toContainText("after the trouble");
+  await page.reload();
+  await expect(composer(page)).toHaveValue("half a thought");
+  // Losing access is different. Only an open stream can hear of it.
+  await expect(rows(page)).not.toHaveCount(0);
+  await server("close", { code: "denied" });
+  await expect(page.getByText("This conversation is gone.")).toBeVisible();
+  // At once, so that the next start has to finish the deletion. The browser
+  // must not put the text back into the field either.
+  await page.reload();
+  await expect(composer(page)).toHaveValue("");
+});
+
 test("a second tab says that it can't keep unsent work", async ({ page, server, context }) => {
   await enter(page, server, "/chat");
   await expect(rows(page)).not.toHaveCount(0);

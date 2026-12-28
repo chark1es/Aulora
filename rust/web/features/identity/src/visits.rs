@@ -1,0 +1,128 @@
+//! The way to an identity provider and back. The page is gone in between, so
+//! what it has to remember waits in `sessionStorage`, which only this tab sees.
+use crate::{account, with_proof};
+use aulora_api::identity::Return;
+use aulora_web_client::{Origin, sign_in::PendingVisit};
+use aulora_web_shell::Shell;
+use leptos::{prelude::*, task::spawn_local};
+use std::cell::RefCell;
+use wasm_bindgen::JsValue;
+
+/// A visit that signs in, and one that connects a provider to the account of
+/// whoever is signed in. The way back looks the same for both.
+pub(crate) const SIGN_IN: &str = "aulora.visit";
+const CONNECT: &str = "aulora.connect";
+
+thread_local! {
+    /// The address that this page began at, if it had a secret in it.
+    static ARRIVED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Takes a secret out of the address, before anything can log it, keep it in
+/// the history or replace it. Call this first.
+pub fn arrive() {
+    let place = window().location();
+    let (Ok(path), Ok(hash), Ok(address)) = (place.pathname(), place.hash(), place.href()) else {
+        return;
+    };
+    let secret = match path.as_str() {
+        "/" => hash.contains("server="),
+        "/reset" => hash.contains("token="),
+        _ => false,
+    };
+    if !secret {
+        return;
+    }
+    ARRIVED.set(Some(address));
+    if let Ok(history) = window().history() {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+}
+
+/// The address with the secret. It can be taken once.
+pub(crate) fn arrived(path: &str) -> Option<String> {
+    let begun = |address: &String| {
+        let address = address.split('#').next().unwrap_or_default();
+        address.ends_with(path)
+    };
+    ARRIVED.with_borrow_mut(|arrived| arrived.take_if(|address| begun(address)))
+}
+
+pub(crate) fn origin() -> Option<Origin> {
+    Origin::parse(&window().location().origin().ok()?).ok()
+}
+
+/// From the browser's source for secrets.
+pub(crate) fn random() -> Option<[u8; 64]> {
+    let mut bytes = [0; 64];
+    let crypto = window().crypto().ok()?;
+    crypto.get_random_values_with_u8_array(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+pub(crate) fn now() -> i64 {
+    js_sys::Date::now() as i64
+}
+
+/// Remembers the visit and leaves for the provider. False if this browser
+/// can't remember it, because the way back would lead nowhere.
+pub(crate) fn leave(kind: &str, visit: &PendingVisit, page: &str) -> bool {
+    let Ok(Some(storage)) = window().session_storage() else {
+        return false;
+    };
+    let Ok(text) = serde_json::to_string(visit) else {
+        return false;
+    };
+    for other in [SIGN_IN, CONNECT] {
+        let _ = storage.remove_item(other);
+    }
+    storage.set_item(kind, &text).is_ok() && window().location().assign(page).is_ok()
+}
+
+/// What this tab remembers of a visit. It is forgotten with this.
+pub(crate) fn remembered(kind: &str) -> Option<PendingVisit> {
+    let storage = window().session_storage().ok()??;
+    let text = storage.get_item(kind).ok()??;
+    let _ = storage.remove_item(kind);
+    serde_json::from_str(&text).ok()
+}
+
+/// Goes to a provider to connect it to this account.
+pub(crate) fn connect(shell: Shell, provider: &str) {
+    let begun = origin().zip(random()).and_then(|(origin, random)| {
+        PendingVisit::to_connect(&origin, Return::Web, provider, now(), random)
+    });
+    let left = begun.is_some_and(|(page, visit)| leave(CONNECT, &visit, &page));
+    if !left {
+        shell.tell("This browser couldn't start a secure visit to the provider.");
+    }
+}
+
+/// Back from the provider, with someone signed in.
+pub(crate) fn finish_connecting(shell: Shell) {
+    let Some(visit) = remembered(CONNECT) else {
+        return;
+    };
+    let Some(address) = arrived("/") else { return };
+    let Some(result) = visit.connect(&address, now()) else {
+        shell.tell("The visit to the provider didn't work. Try again.");
+        return;
+    };
+    let request = match result {
+        Ok(request) => request,
+        Err(problem) => {
+            shell.tell(problem);
+            return;
+        }
+    };
+    spawn_local(async move {
+        let http = shell.http();
+        match with_proof(|| http.finish(&request)).await {
+            Ok(()) => {
+                account().refresh();
+                shell.tell("The provider is connected. You can sign in with it now.");
+            }
+            Err(failure) => shell.tell(failure.message),
+        }
+    });
+}

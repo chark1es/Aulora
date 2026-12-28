@@ -80,11 +80,16 @@ isn't Safari, and CI machines have no graphics hardware.
 Each feature is a crate of its own in `features/<name>`, so packages can work side by side.
 
 1. Implement [`Feature`](crates/client/src/feature.rs): its name, its label on the rail, its home and
-   whether this server offers it. It draws every [`Route`](crates/client/src/route.rs) whose
+   whether this server offers it. It draws every [`Route`](../crates/api-client/src/route.rs) whose
    `feature()` is its name. The routes already exist.
 2. Implement [`View`](crates/shell/src/lib.rs): `view(shell, place)` draws one view with one `<h1>`,
    and `badge(shell)` says what waits.
-3. Add one line to `features()` in [`apps/web`](apps/web/src/lib.rs).
+3. Add one line to `features()` in [`apps/web`](apps/web/src/lib.rs), and one to `begin()` if the
+   feature shares state between its views. That state lives as long as the page, so it has to start and
+   end with `Shell::account`.
+
+`shown(shell)` hides the feature's link from people who can't use it, and `pane(shell)` puts a list
+beside its views on a wide page.
 
 [`Shell`](crates/shell/src/shell.rs) gives a feature what it needs:
 
@@ -94,6 +99,8 @@ Each feature is a crate of its own in `features/<name>`, so packages can work si
 | `http()` | Queries |
 | `local()`, `storage()` | The account's encrypted store: drafts, cached records, the outbox. It is open, or known not to work, before the first view is drawn |
 | `go`, `replace`, `route()` | Addresses. Plain links to a `Route` work by themselves |
+| `account()` | Who is signed in, once their store is settled |
+| `tell(text)` | Shows a refusal or a loss until the reader dismisses it |
 | `protect(unsaved)` | Keeps the view and asks before the page closes |
 | `say(text)` | Speaks through the shell's live region |
 | `offers(capability)`, `user()`, `link()` | The server, the account and the connection |
@@ -102,8 +109,57 @@ The shell drops all views when the session ends, keeps the five most recent ones
 are hidden, moves focus to a new view's heading, and purges what was cached for a stream that this
 account may no longer read. `place.visible` says whether anyone sees the view.
 
-[`crates/demo`](crates/demo/src/room.rs) has a conversation written this way. The identity package
-replaces `sign_in` in `apps/web` and calls `shell.signed_in()` once the cookie is set.
+Use these from the features that are there already:
+
+| | |
+| --- | --- |
+| [`act(shell, &command)`](features/identity/src/act.rs) | Runs a command, asks for a proof of who it is if the server wants one, and shows a refusal |
+| [`workspace()`](features/workspace/src/model.rs) | Channels, roles, rights and names, kept current. `hear` passes on what other features send to `user:<id>` |
+| [`for_members`](features/workspace/src/lib.rs) | Draws a view for members, and the way in for everyone else |
+
+The server's rights decide what is offered. When it takes a channel away, the open view closes, and its
+messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
+the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
+
+## Signing in
+
+[`aulora-api-client`](../crates/api-client/README.md) decides each step.
+[`features/identity`](features/identity/src/sign_in.rs) draws it. A browser adds this:
+
+- The session is in a cookie that no script can read, so no code here has a token.
+- A visit to a provider ends the page. What it needs afterwards waits in `sessionStorage`: see
+  [`visits.rs`](features/identity/src/visits.rs).
+- The way back from a provider and the link in a password mail have a secret in the fragment. `arrive()`
+  takes it out of the address before anything else runs.
+- Signing out deletes what this browser stored, says so if it can't confirm that, and starts the next
+  person at the beginning.
+
+## Chat
+
+[`aulora-client-chat`](../crates/client-chat/README.md) has the rules that every client shares.
+[`features/chat`](features/chat/src/lib.rs) adds what a browser needs:
+
+- **Messages.** A [room](features/chat/src/room.rs) goes on from the last event that this browser stored,
+  so a channel shows before the server answers. Older pages come from the store first.
+- **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
+  then sends it under one ID until there is an answer, also after a reload.
+- **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
+  second. Each hit is read from the server before it is shown.
+
+A quote isn't stored with its words, because the quoted message can be deleted without an event about
+the message that quotes it.
+
+## Budget
+
+| Part | Limit, Brotli | Target |
+| --- | --- | --- |
+| Signed-in client, Wasm | 800 kB (now 792 kB) | 550 kB for the first screen |
+| Guest page, Wasm | 60 kB | 60 kB |
+| Fonts | 120 kB (now 118 kB) | 120 kB |
+
+[`budget.mjs`](tests/budget.mjs) fails the build above these limits. Near the limit, load a part when
+it is first opened instead of raising it. The client's limit is only a ceiling against growth for now:
+splitting the client lowers it to the target.
 
 ## An account in memory
 
@@ -132,7 +188,10 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | --- | --- |
 | [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
 | [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
-| [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), every [route](crates/client/src/route.rs) and the [feature interface](crates/client/src/feature.rs). No views |
+| [`features/identity`](features/identity/src/lib.rs) | Signing in, the account's settings, and the server's mail and sign-in settings |
+| [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
+| [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
+| [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
@@ -144,4 +203,6 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 `./build.sh <package> <name>` writes `dist/<name>`, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
+The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
+mail relay and an identity provider around them, and can cut the connection or end a stream.
 `rust-web.yml` fails when any check fails in any browser.

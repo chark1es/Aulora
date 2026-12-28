@@ -12,10 +12,10 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    run(Options {
-        features: vec![Box::new(room::Room), Box::new(Pads), Box::new(SwitchedOff)],
-        sign_in: sign_in::sign_in,
-    });
+    run(Options::new(
+        vec![Box::new(room::Room), Box::new(Pads), Box::new(SwitchedOff)],
+        sign_in::sign_in,
+    ));
 }
 
 /// Views with text of their own, to test what a visit elsewhere keeps.
@@ -68,6 +68,7 @@ impl View for Pads {
                 <h1>{format!("Pad {id}")}</h1>
                 <textarea
                     aria-label="Text"
+                    autocomplete="off"
                     prop:value=move || text.get()
                     on:input=move |event| text.set(event_target_value(&event))
                 ></textarea>
