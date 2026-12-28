@@ -1,0 +1,84 @@
+//! Waking people's devices when something happens. See the README beside this
+//! file for how other features send a notice.
+mod devices;
+mod hooks;
+mod import;
+mod meetings;
+mod preferences;
+mod push;
+mod spread;
+#[cfg(test)]
+mod tests;
+mod wakes;
+
+#[allow(unused_imports)] // For the board and connected accounts.
+pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
+
+use crate::{Cleanup, Ctx, Module, Result};
+use aulora_api::{Id, notifications as api};
+use axum::{Router, extract::DefaultBodyLimit, routing::post};
+
+pub fn module() -> Module {
+    Module::new()
+        .migration(
+            610,
+            "notifications",
+            include_str!("../../migrations/0610_notifications.sql"),
+        )
+        .migration(
+            611,
+            "notifications of services",
+            include_str!("../../migrations/0611_notification_services.sql"),
+        )
+        .job::<spread::Deliver>()
+        .job::<spread::Sweep>()
+        .cleanup::<Personal>()
+        .watch_meetings::<meetings::Reminders>()
+        .message_hook::<hooks::Messages>()
+        .watch_calls::<hooks::Rings>()
+        .import::<import::Preferences>()
+        .import::<import::Devices>()
+        .command::<api::SetLevel>()
+        .command::<api::SetMute>()
+        .command::<api::SetBroadcasts>()
+        .command::<api::SetDnd>()
+        .command::<api::SetReviews>()
+        .command::<api::SetConnections>()
+        .command::<api::RevokeDevice>()
+        .query::<api::GetPreferences>()
+        .query::<api::Devices>()
+        .query::<api::GetPushSettings>()
+        .query::<api::GetWake>()
+        .routes(
+            Router::new()
+                .route(api::REGISTER_DEVICE, post(devices::register))
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+}
+
+struct Personal;
+impl Cleanup for Personal {
+    /// Signing out ends the wakes of that device in the same moment.
+    async fn sessions(ctx: &mut Ctx, _: &Id, sessions: &[Id]) -> Result<()> {
+        let sessions: Vec<&str> = sessions.iter().map(Id::as_str).collect();
+        sqlx::query("DELETE FROM devices WHERE session_id = ANY($1)")
+            .bind(sessions)
+            .execute(ctx.db())
+            .await?;
+        Ok(())
+    }
+
+    async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
+        for sql in [
+            "DELETE FROM devices WHERE user_id = $1",
+            "DELETE FROM wakes WHERE user_id = $1",
+            "DELETE FROM notification_preferences WHERE user_id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(user.as_str())
+                .execute(ctx.db())
+                .await?;
+        }
+        Ok(())
+    }
+}

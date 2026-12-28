@@ -424,4 +424,12 @@ export const SERVER_ENV_VARS = [
     description: "Set to 1 to accept de-Googled phones that register a UnifiedPush endpoint.",
     type: "boolean",
   },
+  {
+    key: "UNIFIEDPUSH_ALLOWED_HOSTS",
+    group: "push-providers",
+    label: "UnifiedPush allowed hosts",
+    description:
+      "Push servers that may use http or a private address, as host or host:port, separated by commas. All others need https and a public address.",
+    type: "string",
+  },
 ];

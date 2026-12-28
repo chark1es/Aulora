@@ -73,7 +73,7 @@ pub(crate) async fn divergence(
     link: &str,
 ) -> Result<Option<Divergence>, Error> {
     let row = sqlx::query(
-        "SELECT d.*, c.resolved_by FROM drive_divergences d JOIN conflicts c ON c.id=d.conflict_id
+        "SELECT d.*, c.resolved_by FROM drive_divergences d JOIN file_conflicts c ON c.id=d.conflict_id
          WHERE d.link_id=$1 AND d.closed_at IS NULL",
     )
     .bind(link)
@@ -208,16 +208,16 @@ pub(crate) async fn close_divergence(
 /// of its copy are resolved too: they are part of what was to be decided.
 pub(crate) async fn to_deliver(db: &mut PgConnection) -> Result<Vec<String>, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT d.link_id FROM drive_divergences d JOIN conflicts c ON c.id=d.conflict_id
+        "SELECT d.link_id FROM drive_divergences d JOIN file_conflicts c ON c.id=d.conflict_id
            JOIN drive_links l ON l.id=d.link_id JOIN drive_grants g ON g.id=l.grant_id
          WHERE d.closed_at IS NULL AND c.resolved_by IS NOT NULL AND NOT g.revoked
          AND NOT EXISTS (SELECT FROM drive_halts h WHERE h.link_id=d.link_id
            AND h.closed_at IS NULL AND h.reason NOT IN ($1,$2))
          AND NOT EXISTS (SELECT FROM drive_links k JOIN drive_divergences e ON e.link_id=k.id
-           JOIN conflicts x ON x.id=e.conflict_id
+           JOIN file_conflicts x ON x.id=e.conflict_id
            WHERE k.copy_of=l.id AND e.closed_at IS NULL AND x.resolved_by IS NULL)
          AND (l.copy_of IS NULL OR EXISTS (SELECT FROM drive_divergences o
-           JOIN conflicts y ON y.id=o.conflict_id WHERE o.link_id=l.copy_of
+           JOIN file_conflicts y ON y.id=o.conflict_id WHERE o.link_id=l.copy_of
            AND o.closed_at IS NULL AND y.resolved_by IS NULL))
          AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=d.link_id
            AND j.kind='deliver' AND j.state<>'done') ORDER BY 1",
@@ -232,7 +232,7 @@ pub(crate) async fn to_deliver(db: &mut PgConnection) -> Result<Vec<String>, Err
 /// for it. One whose copy was withheld for good waits for its resolution.
 pub(crate) async fn to_copy(db: &mut PgConnection) -> Result<Vec<String>, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT d.link_id FROM drive_divergences d JOIN conflicts c ON c.id=d.conflict_id
+        "SELECT d.link_id FROM drive_divergences d JOIN file_conflicts c ON c.id=d.conflict_id
            JOIN drive_links l ON l.id=d.link_id JOIN drive_grants g ON g.id=l.grant_id
          WHERE d.closed_at IS NULL AND d.delivered IS NULL AND c.resolved_by IS NULL
          AND l.copy_of IS NULL AND NOT g.revoked AND NOT EXISTS (SELECT FROM drive_halts h

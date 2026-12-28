@@ -6,7 +6,7 @@
 //! Every other name is refused with a message that says why. The bridge is for
 //! the time of 2.x: a new program should use the ordinary addresses.
 use super::{answer, events, store};
-use crate::{Caller, Error, Result, State, command, new_id, stored_id, view};
+use crate::{Caller, Error, Result, State, command, http::Body, new_id, stored_id, view};
 use aulora_api::{
     Call, Code, Command, Id, Query,
     access::{Access, Channels, Cursor, MemberView, Members, Page},
@@ -17,7 +17,6 @@ use aulora_api::{
     },
 };
 use axum::{
-    Json,
     extract::{Path, State as Shared},
     http::StatusCode,
     response::Response,
@@ -42,7 +41,7 @@ pub(super) async fn call(
     Shared(state): Shared<State>,
     Path(kind): Path<String>,
     caller: Result<Caller>,
-    Json(wanted): Json<Wanted>,
+    Body(wanted): Body<Wanted>,
 ) -> Response {
     let result = match caller {
         Ok(caller) => run(&state, &caller, &kind, wanted).await,
@@ -334,7 +333,8 @@ impl Bridge<'_> {
         let ids: Vec<String> = found.iter().map(|member| member.user.to_string()).collect();
         // Never the address. A bot has no use for it, and 1.x didn't give it.
         let names: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
-            "SELECT user_id, name FROM accounts WHERE user_id = ANY($1)",
+            "SELECT user_id, name FROM accounts WHERE user_id = ANY($1)
+             UNION ALL SELECT user_id, name FROM bots WHERE user_id = ANY($1)",
         )
         .bind(ids)
         .fetch_all(self.state.pool())
@@ -342,12 +342,11 @@ impl Bridge<'_> {
         .into_iter()
         .collect();
         let members = found.iter().map(|member| {
-            let account = names.get(member.user.as_str());
             json!({
                 "id": member.user,
                 "userId": member.user,
                 "nickname": member.nickname,
-                "accountName": account.or(member.nickname.as_ref().filter(|_| member.bot)),
+                "accountName": names.get(member.user.as_str()),
                 "roleIds": member.roles,
                 "joinedAt": member.joined_at,
                 "timeoutUntil": member.timeout_until,

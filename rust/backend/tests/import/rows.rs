@@ -1,8 +1,9 @@
 //! What becomes of each row: stored, left behind with a reason, or rejected.
 use crate::{
     content::{self, LOG, workspace},
-    export::{ACCOUNT, Export, TWO_FACTOR, USER},
-    world::{World, real},
+    export::{ACCOUNT, Export, Root, TWO_FACTOR, USER},
+    support::KEY,
+    world::{World, real, rehearsal},
 };
 use aulora_backend::import::Report;
 use serde_json::json;
@@ -62,7 +63,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     has(&report, "unresolved", "bots", "b1", "deleted-channel");
     has(&report, "unresolved", "members", "m2", "long-gone");
     has(&report, "unresolved", "categories", "k1", "deleted");
-    assert_eq!(of("identity", "envOverrides").passed, 1);
+    assert_eq!(of("identity", "envOverrides").passed, 5);
     let behind = report
         .behind
         .iter()
@@ -73,7 +74,7 @@ async fn a_whole_workspace_moves_and_every_row_is_accounted_for() {
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
     assert_eq!(report.of_kind("changed").count(), 0, "{report}");
-    assert_eq!(report.compared.len(), 2);
+    assert_eq!(report.compared.len(), 6);
 
     // Nobody is signed in, and nothing waits to be sent.
     for table in [
@@ -284,6 +285,14 @@ async fn verification_notices_every_kind_of_change() {
             "difference",
         ),
         (
+            // Flips one byte of the stored code, and back again.
+            "UPDATE invites SET code_mac = set_byte(code_mac, 0, get_byte(code_mac, 0) # 255)
+             WHERE id = 'i1'",
+            "UPDATE invites SET code_mac = set_byte(code_mac, 0, get_byte(code_mac, 0) # 255)
+             WHERE id = 'i1'",
+            "difference",
+        ),
+        (
             "DELETE FROM import_rows WHERE source = 'invites' AND id = 'i1'",
             "INSERT INTO import_rows VALUES ('access', 'invites', 'i1', 'stored')",
             "difference",
@@ -299,5 +308,56 @@ async fn verification_notices_every_kind_of_change() {
     }
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_ran_in_the_old_server_is_named() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let sealed = Root::key(KEY).seal("2", "bot.file", "b1", "print(1)");
+    export.row(
+        "botFiles",
+        "f1",
+        json!({"botId": "b1", "path": "main.py", "contentCiphertext": sealed}),
+    );
+    let digest = export.write(&world.directory);
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "noted", "bots", "b1", "stands still");
+    // It is news and no fault.
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_key_must_be_here_and_1x_never_took_one_from_the_app() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "another-key");
+    export.row(
+        "envOverrides",
+        "vapid",
+        json!({
+            "key": "VAPID_PUBLIC_KEY", "valueCiphertext": sealed, "updatedAt": 5.0,
+            "updatedBy": "mira",
+        }),
+    );
+    let digest = export.write(&world.directory);
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "left", "envOverrides", "vapid", "1.x ignored it");
+    // Its browsers knew the key of the environment, so this row stops nobody.
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+
+    world.set("VAPID_PUBLIC_KEY", "");
+    let report = world.verify(0).await.unwrap();
+    assert!(!report.verified);
+    let missing = report.of_kind("difference").next().unwrap();
+    assert!(missing.message.contains("2 browsers"), "{report}");
     world.close().await;
 }

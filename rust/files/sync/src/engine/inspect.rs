@@ -101,7 +101,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         operation: &str,
     ) -> Result<(), Error> {
         match aulora_files::hold_in(db, file, revision, Hold::OpenGap, operation).await {
-            Ok(()) | Err(aulora_files::Error::Gone) => Ok(()),
+            Ok(()) | Err(aulora_files::Error::Gone | aulora_files::Error::Lost) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -113,7 +113,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Outcome::Again(self.now() + 1000));
         }
         let mut db = self.pool.acquire().await?;
-        let refused = barred(&mut db, link).await?;
+        let refused = barred(self.files.host(), &mut db, link).await?;
         drop(db);
         let budget = claim.budget(Phase::Job);
         let refused = match refused {
@@ -139,7 +139,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if self.now() > claim.job.deadline {
             return self.failed(claim, &work, DriveError::Timeout).await;
         }
-        match self.look(claim, &work).await {
+        match self.examine(claim, &work).await {
             // The file itself is out of reach: the caller stops the link.
             Err(Error::Drive(error)) => {
                 if lost(error).is_none() {
@@ -272,7 +272,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// One bracketed listing for everything that waits for one, then the revision
     /// in hand.
-    async fn look(&self, claim: &Claim, work: &Work) -> Result<(), Error> {
+    async fn examine(&self, claim: &Claim, work: &Work) -> Result<(), Error> {
         let snapshot = self.bracketed(claim, work).await?;
         // A late completion is no edit to capture, and must be known first.
         self.match_digests(claim, None).await?;

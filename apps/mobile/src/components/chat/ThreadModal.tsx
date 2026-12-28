@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import type { PickedFile } from "../../lib/attachments";
 import type { ChatSurfaceRuntime } from "../../lib/chat-surface";
+import { useComposerDraft } from "../../lib/drafts";
 import { watchThreadFeed } from "../../lib/thread-feed";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -118,6 +119,8 @@ export function ThreadModal(props: ThreadModalProps) {
     [messages, runtime],
   );
 
+  const draft = useComposerDraft(`thread:${root.id}`);
+
   useEffect(() => {
     setReplies([]);
     setDecrypted(new Map());
@@ -221,6 +224,7 @@ export function ThreadModal(props: ThreadModalProps) {
       </Pressable>
       <Composer
         key={`${channelId}:${root.id}`}
+        draft={draft}
         channelId={channelId}
         disabled={
           !hasPermission(permissions, Permission.SendMessages) ||

@@ -31,10 +31,7 @@ secret. It has 256 random bits. The server stores its SHA-256.
 ## Moving an old address
 
 **An address of 1.x goes on working.** It has the ID of the row and the secret, and 1.x stored the SHA-256
-of the secret in hexadecimal digits. The importer needs only
-
-- `webhooks._id` as `id`, `userId` as `user_id`, and `tokenHash` from hexadecimal as `token_hash`
-- `tokenLast4` as `token_hint`, and the rest as it is. A row with `deletedAt` has no hash
-- an account for `userId`, if the import of messages hasn't made one, closed like that of a former member.
+of the secret. [`import.rs`](import.rs) keeps both. Deleted webhooks come along without a secret, because
+their messages need the name.
 
 The operator has to route `/api/webhooks/` of the old public address to this server.

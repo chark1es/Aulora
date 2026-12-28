@@ -1,0 +1,233 @@
+//! The network between the server and the services, with the faults that a
+//! network has. The services are in [`octo`](super::octo) and
+//! [`google`](super::google), written from their public documentation.
+#![allow(dead_code)]
+use super::{bucket::Bucket, google::Google, octo::Octo};
+use aulora_backend::{Exchanging, HttpClient, Reply, Request, Sending, Unreachable};
+use axum::http::HeaderMap;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::Duration,
+};
+
+/// One answer of a service.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub status: u16,
+    pub body: Value,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+impl Answer {
+    pub fn new(status: u16, body: Value) -> Self {
+        Self {
+            status,
+            body,
+            headers: vec![],
+        }
+    }
+    pub fn ok(body: Value) -> Self {
+        Self::new(200, body)
+    }
+    pub fn with(mut self, name: &'static str, value: impl ToString) -> Self {
+        self.headers.push((name, value.to_string()));
+        self
+    }
+}
+
+/// What goes wrong with a request, once.
+pub enum Fault {
+    /// The request never arrives.
+    Lost,
+    /// The service does it, and its answer never arrives.
+    AnswerLost,
+    /// Something else answers.
+    Instead(Answer),
+}
+
+/// A request as a service sees it.
+pub struct Call {
+    pub method: String,
+    /// Without the query.
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+impl Call {
+    fn new(request: &Request) -> (String, Self) {
+        let url = url::Url::parse(&request.url).unwrap();
+        let headers = request.headers.iter();
+        let call = Self {
+            method: request.method.to_string(),
+            path: url.path().to_owned(),
+            query: url.query_pairs().into_owned().collect(),
+            headers: headers
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+            body: request.body.clone(),
+        };
+        (url.host_str().unwrap().to_owned(), call)
+    }
+    pub fn form(&self) -> HashMap<String, String> {
+        assert_eq!(
+            self.headers["content-type"],
+            "application/x-www-form-urlencoded"
+        );
+        url::form_urlencoded::parse(&self.body)
+            .into_owned()
+            .collect()
+    }
+    pub fn json(&self) -> Value {
+        assert_eq!(self.headers["content-type"], "application/json");
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    pub fn bearer(&self) -> Option<&str> {
+        self.headers.get("authorization")?.strip_prefix("Bearer ")
+    }
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
+}
+
+pub fn pkce(verifier: &str) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+#[derive(Default)]
+pub struct Net {
+    now: AtomicI64,
+    pub octo: Mutex<Octo>,
+    pub google: Mutex<Google>,
+    /// The file storage of [`held`](super::held).
+    pub bucket: Bucket,
+    /// Applied to the first request whose `METHOD path` contains the text.
+    faults: Mutex<Vec<(String, Fault)>>,
+    log: Mutex<Vec<String>>,
+    /// Makes every token request slow, so that others arrive meanwhile.
+    pub slow_tokens: Mutex<Option<Duration>>,
+}
+
+impl Net {
+    pub fn set_now(&self, now: i64) {
+        self.now.store(now, Ordering::SeqCst);
+    }
+    pub fn now(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
+    pub fn fail(&self, place: &str, fault: Fault) {
+        self.faults.lock().unwrap().push((place.into(), fault));
+    }
+    /// How many requests so far had this in their `METHOD path?query`.
+    pub fn count(&self, place: &str) -> usize {
+        let log = self.log.lock().unwrap();
+        log.iter().filter(|line| line.contains(place)).count()
+    }
+    /// The requests with this in their line, oldest first.
+    pub fn lines(&self, place: &str) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        let lines = log.iter().filter(|line| line.contains(place));
+        lines.cloned().collect()
+    }
+
+    fn answer(&self, request: &Request) -> Result<Answer, Unreachable> {
+        let (host, call) = Call::new(request);
+        let query = request.url.split_once('?').map_or("", |(_, query)| query);
+        let line = format!("{} {host}{}?{query}", call.method, call.path);
+        self.log.lock().unwrap().push(line.clone());
+        let fault = {
+            let mut faults = self.faults.lock().unwrap();
+            let at = faults.iter().position(|(place, _)| line.contains(place));
+            at.map(|at| faults.remove(at).1)
+        };
+        if let Some(Fault::Lost) = fault {
+            return Err(Unreachable);
+        }
+        if let Some(Fault::Instead(answer)) = fault {
+            return Ok(answer);
+        }
+        let now = self.now();
+        let answer = match host.as_str() {
+            "github.com" | "api.github.com" => self.octo.lock().unwrap().answer(&host, &call, now),
+            "oauth2.googleapis.com" | "www.googleapis.com" => {
+                self.google.lock().unwrap().answer(&call, now)
+            }
+            // LiveKit, the push relay and the licensing server of `held`.
+            "127.0.0.1" => Answer::ok(serde_json::json!({"rooms": []})),
+            _ => panic!("a request to {host}"),
+        };
+        match fault {
+            Some(_) => Err(Unreachable),
+            None => Ok(answer),
+        }
+    }
+}
+
+/// Where the bucket is on the machine of `held`.
+const FILES: &str = "/aulora/";
+
+impl Net {
+    /// The storage answers with bytes, and everyone else with JSON.
+    fn stored(&self, request: &Request) -> Option<Request> {
+        let url = url::Url::parse(&request.url).unwrap();
+        let listing = url.path().trim_end_matches('/') == FILES.trim_end_matches('/');
+        if url.host_str() != Some("127.0.0.1") || !(listing || url.path().starts_with(FILES)) {
+            return None;
+        }
+        let place = &url[url::Position::BeforePath..];
+        let line = format!("{} 127.0.0.1{place}", request.method);
+        self.log.lock().unwrap().push(line);
+        let mut inside = Request::new(request.method.clone(), format!("http://bucket.test{place}"));
+        inside.headers = request.headers.clone();
+        inside.body = request.body.clone();
+        Some(inside)
+    }
+}
+
+impl HttpClient for Net {
+    fn send(&self, request: Request) -> Sending<'_> {
+        Box::pin(async move { Ok(self.exchange(request).await?.0) })
+    }
+
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        Box::pin(async move {
+            let slow = *self.slow_tokens.lock().unwrap();
+            if let Some(time) = slow
+                && (request.url.ends_with("/token") || request.url.ends_with("/access_token"))
+            {
+                tokio::time::sleep(time).await;
+            }
+            if let Some(inside) = self.stored(&request) {
+                return Ok((self.bucket.answer(inside)?, HeaderMap::new()));
+            }
+            let answer = self.answer(&request)?;
+            let mut headers = HeaderMap::new();
+            for (name, value) in &answer.headers {
+                headers.insert(*name, value.parse().unwrap());
+            }
+            let location = answer
+                .headers
+                .iter()
+                .find(|(name, _)| *name == "location")
+                .map(|(_, value)| value.clone());
+            let body = match answer.body {
+                Value::Null => vec![],
+                body => body.to_string().into_bytes(),
+            };
+            let reply = Reply {
+                status: answer.status,
+                location,
+                body,
+            };
+            Ok((reply, headers))
+        })
+    }
+}

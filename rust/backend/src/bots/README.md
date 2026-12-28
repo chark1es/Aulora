@@ -97,7 +97,8 @@ whoever reads logs is trusted with the bot.
 ## For other features
 
 - **Licensing** must not count bots. An account with a row in `bots` is a bot. The authors of webhooks aren't members at all.
-- **People** gets names from `bots.names` and `webhooks.names`. A bot's nickname is its name.
+- **People** shows a bot's name through `set_bot_name`. `bots.names` and `webhooks.names` label messages.
+  As in 1.x a new name is the nickname too, and a moderator can change that afterwards.
 - **Files.** A bot sends uploads like a person, with `AttachFiles`.
 - **The installer** sets the switch, and routes `/bots/`, `/v2/`, `/api/mcp` and `/api/webhooks/` to this
   server. `/bots/runner/` should be reachable only for the runner.
@@ -106,15 +107,19 @@ whoever reads logs is trusted with the bot.
 - **Rotating keys** has to re-seal `bot_files.content` (`bot.file`), `bot_revisions.env` (`bot.env`) and
   `bot_logs.line` (`bot.log`), each with the bot's ID as the record. `bot_events` live only for an hour.
 
-## Tables for the import
+## The import from 1.x
+
+[`import.rs`](import.rs) moves code and tokens. Accounts, permissions and nicknames are parts of identity
+and access.
 
 | 1.x | 2.0 |
 | --- | --- |
-| `bots` | `bots`, with `revision` as it is and `deployed` empty, so that no program starts twice. `tokenHash` goes from hexadecimal to `token_hash`, and the token goes on working. Leave `hostedTokenHash`, `status` and `restartNonce`. One row in `bot_revisions` has the language and `envCiphertext`. Whether it is switched on is `users.disabled_at`, which identity imports. Grants are access's part |
-| `botFiles` | `bot_files`, with the bot's revision as `since`. The sealed content stays as it is, and `bytes` is counted after opening it |
-| `botLogs` | `bot_logs`, by creation time |
-| `botMcpTokens` | `mcp_tokens`, with `tokenHash` from hexadecimal. The tokens go on working |
-| `botEvents`, `botRunner` | Nothing. Events last an hour |
+| `bots` | `bots` and one row in `bot_revisions`, with `revision` as it is. 1.x didn't know who made that state, so it stands under the bot's creator. Variables that can't be read are left out, and the report says so |
+| `tokenHash`, `botMcpTokens` | The same digests, so tokens go on working. An MCP token without any of its bots stays behind and never becomes one for all |
+| `botFiles` | `bot_files`, in that one revision |
+| `botLogs` | `bot_logs`, by the time of each line. They keep what 1.x hadn't blacked out |
+| `status`, `restartNonce`, `hostedTokenHash`, `botEvents`, `botRunner` | Nothing |
 
-Bots that ran in the 1.x runner stand still after the move until a person deploys them. The report
-of the import has to name each of them, so that nobody wonders why a bot is silent.
+**No program starts by itself.** Bots that ran in the 1.x runner stand still after the move until a person
+deploys them. The report has the name of each, under "Good to know". A bot that runs elsewhere goes on
+with its token.

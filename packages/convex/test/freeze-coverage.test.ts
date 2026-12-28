@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import betterAuthTest from "@convex-dev/better-auth/test";
+import { type FunctionReference, getFunctionName } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "../convex/_generated/api";
@@ -27,6 +28,7 @@ const OPEN_FUNCTIONS = [
   "bridge:endCalls",
   "bridge:freeze",
   "bridge:holdJobs",
+  "bridge:pauseJobs",
   "bridge:unfreeze",
   // Reads that Convex only allows in an action.
   "encryptionKeys:prime",
@@ -81,13 +83,33 @@ const FROZEN_CONTEXT = {
   runQuery: () => Promise.resolve("frozen"),
 };
 
-async function isRefused(target: WritingFunction): Promise<boolean> {
+type Outcome = "refused" | "deferred" | "open";
+
+/** `deferred` means that all it did was to schedule itself again. */
+async function outcomeWhileFrozen(name: string, target: WritingFunction): Promise<Outcome> {
+  const scheduled: string[] = [];
+  const scheduler = {
+    runAfter: (_delay: number, reference: FunctionReference<"action", "internal">) => {
+      scheduled.push(getFunctionName(reference));
+      return Promise.resolve("job");
+    },
+  };
   try {
-    await target._handler(FROZEN_CONTEXT, {});
-    return false;
+    await target._handler({ ...FROZEN_CONTEXT, scheduler }, {});
+    return scheduled.length === 1 && scheduled[0] === name ? "deferred" : "open";
   } catch (error) {
-    return error instanceof ConvexError && error.data === FROZEN_MESSAGE;
+    return error instanceof ConvexError && error.data === FROZEN_MESSAGE ? "refused" : "open";
   }
+}
+
+const CONVEX_ROOT = fileURLToPath(new URL("../convex", import.meta.url));
+
+/** The app's source files by path, without generated code. */
+function sources(): [file: string, text: string][] {
+  return readdirSync(CONVEX_ROOT, { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => file.endsWith(".ts") && !file.startsWith("_generated/"))
+    .map((file) => [file, readFileSync(join(CONVEX_ROOT, file), "utf8")]);
 }
 
 beforeEach(() => {
@@ -107,9 +129,29 @@ describe("frozen server", () => {
     expect([...functions.keys()]).toContain("messages:send");
     const open: string[] = [];
     for (const [name, target] of functions) {
-      if (!(await isRefused(target))) open.push(name);
+      if ((await outcomeWhileFrozen(name, target)) === "open") open.push(name);
     }
     expect(open.sort()).toEqual(OPEN_FUNCTIONS);
+  });
+
+  it("defers every action the scheduler starts, so none is lost or cut short", async () => {
+    const functions = await writingFunctions();
+    const deferred: string[] = [];
+    for (const [name, target] of functions) {
+      if ((await outcomeWhileFrozen(name, target)) === "deferred") deferred.push(name);
+    }
+    const calls = /\bscheduler\s*\.run(?:After|At)\([^;]*?\binternal\.(\w+)\.(\w+)/g;
+    const scheduled = sources().flatMap(([, text]) =>
+      [...text.matchAll(calls)].map(([, module, name]) => `${module}:${name}`),
+    );
+    expect(scheduled).toContain("messages:continueThreadMentions");
+    const actions = scheduled.filter((name) => functions.get(name)?.isAction === true);
+    // A cron repeats the licence check every 30 minutes, so losing one is harmless.
+    const expected = new Set(actions.filter((name) => name !== "licenseActions:refresh"));
+    expect(deferred.sort()).toEqual([...expected].sort());
+    // From a cron, such an action would leave a job behind on every run.
+    const crontab = Object.values(crons.crons).map((cron) => cron.name);
+    expect(crontab.filter((name) => deferred.includes(name))).toEqual([]);
   });
 
   it("refuses every HTTP route outside the list", async () => {
@@ -157,15 +199,9 @@ describe("frozen server", () => {
   });
 
   it("lets nothing else write to the Better Auth component", () => {
-    const root = fileURLToPath(new URL("../convex", import.meta.url));
-    const uses = readdirSync(root, { recursive: true, encoding: "utf8" })
-      .map((file) => file.replaceAll("\\", "/"))
-      .filter((file) => file.endsWith(".ts") && !file.startsWith("_generated/"))
-      .flatMap((file) =>
-        [...readFileSync(join(root, file), "utf8").matchAll(/\bcomponents\.\w+(?:\.\w+)*/g)].map(
-          ([use]) => `${file} ${use}`,
-        ),
-      );
+    const uses = sources().flatMap(([file, text]) =>
+      [...text.matchAll(/\bcomponents\.\w+(?:\.\w+)*/g)].map(([use]) => `${file} ${use}`),
+    );
     expect([...new Set(uses)].sort()).toEqual([
       "auth.ts components.betterAuth",
       "auth.ts components.betterAuth.adapter.findMany",

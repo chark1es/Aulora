@@ -9,6 +9,7 @@
 mod account;
 mod audit;
 mod channels;
+mod codes;
 mod directs;
 mod invites;
 mod members;
@@ -32,12 +33,17 @@ pub(crate) use account::{
 #[allow(unused_imports)]
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
-pub(crate) use settings::{require_addon, set_logo};
+pub(crate) use codes::CodeKey;
+#[allow(unused_imports)]
+pub(crate) use settings::{for_legacy, load as settings, require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, participates, readable_channels, readers_of, require,
-    require_owner, viewers_of, visible_channels,
+    Member, allowed, change, effective, enter, hold, look, member, members_among, participant,
+    participates, readable_channels, readers_of, require, require_owner, viewers_of,
+    visible_channels,
 };
+pub(crate) use stream::superseded;
+pub(crate) use views::{browse, members as member_views};
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};
@@ -49,6 +55,11 @@ pub fn module() -> Module {
             200,
             "access",
             include_str!("../../migrations/0200_access.sql"),
+        )
+        .migration(
+            201,
+            "invite codes",
+            include_str!("../../migrations/0201_invite_codes.sql"),
         )
         .stream::<stream::Workspace>()
         .stream::<stream::User>()
@@ -187,7 +198,7 @@ fn channel_changed(ctx: &mut Ctx, channel: &str) {
 
 /// Text that people typed: trimmed, not empty, and short enough. Only a topic
 /// may have more than one line.
-fn text(value: &str, what: &str, max: usize, lines: bool) -> Result<String> {
+pub(crate) fn text(value: &str, what: &str, max: usize, lines: bool) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(Error::invalid(format!("{what} can't be empty.")));
@@ -209,7 +220,12 @@ fn text(value: &str, what: &str, max: usize, lines: bool) -> Result<String> {
 }
 
 /// The same for text that may be missing. Blank counts as missing.
-fn maybe(value: Option<&str>, what: &str, max: usize, lines: bool) -> Result<Option<String>> {
+pub(crate) fn maybe(
+    value: Option<&str>,
+    what: &str,
+    max: usize,
+    lines: bool,
+) -> Result<Option<String>> {
     match value {
         Some(value) if !value.trim().is_empty() => text(value, what, max, lines).map(Some),
         _ => Ok(None),

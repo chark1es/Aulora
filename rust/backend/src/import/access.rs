@@ -2,10 +2,11 @@
 use super::{
     Mask, Ms, Whole,
     decisions::Decisions,
+    from_hex,
     identity::oldest,
     target::{Import, Old, Reference, Target, USER},
 };
-use crate::{Module, Result};
+use crate::{Module, Result, access::CodeKey};
 use aulora_api::{
     Id,
     access::{Addon, EVERYONE, Settings},
@@ -1037,7 +1038,7 @@ struct Invites;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InviteRow {
-    /// SHA-256 of the code, by the same rules as in 2.0.
+    /// SHA-256 of the normalized code. 2.0 stores an HMAC of this.
     code: String,
     created_by: String,
     max_uses: Whole,
@@ -1062,14 +1063,6 @@ type StoredInvite = (
     Option<String>,
     Option<String>,
 );
-
-fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() != 64 || !text.is_ascii() {
-        return None;
-    }
-    let pairs = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16));
-    pairs.collect::<std::result::Result<_, _>>().ok()
-}
 
 impl InviteRow {
     fn stored(&self) -> Option<StoredInvite> {
@@ -1112,6 +1105,8 @@ impl Import for Invites {
     type Row = InviteRow;
 
     async fn store(to: &mut Target, rows: Vec<Old<InviteRow>>) -> Result<()> {
+        let keys = to.keys();
+        let key = CodeKey::load_or_make(&keys, to.db()).await?;
         for Old {
             id,
             created_at,
@@ -1128,13 +1123,13 @@ impl Import for Invites {
             }
             let (kind, code, hint, author, max_uses, uses, expires, revoked, email, note) = invite;
             sqlx::query(
-                "INSERT INTO invites (id, kind, code_hash, hint, created_by, created_at,
+                "INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at,
                     max_uses, uses, expires_at, revoked_at, email, note)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(&id)
             .bind(kind)
-            .bind(code)
+            .bind(key.mac(&code))
             .bind(hint)
             .bind(author)
             .bind(created_at)
@@ -1151,15 +1146,21 @@ impl Import for Invites {
     }
 
     async fn compare(to: &mut Target, rows: Vec<Old<InviteRow>>) -> Result<()> {
+        let keys = to.keys();
+        let key = CodeKey::load_or_make(&keys, to.db()).await?;
         for Old { id, row, .. } in rows {
+            let mut expected = row.stored();
+            if let Some(invite) = &mut expected {
+                invite.1 = key.mac(&invite.1);
+            }
             let stored: Option<StoredInvite> = sqlx::query_as(
-                "SELECT kind, code_hash, hint, created_by, max_uses, uses, expires_at,
+                "SELECT kind, code_mac, hint, created_by, max_uses, uses, expires_at,
                     revoked_at, email, note FROM invites WHERE id = $1",
             )
             .bind(&id)
             .fetch_optional(to.db())
             .await?;
-            if stored.is_none() || stored != row.stored() {
+            if stored.is_none() || stored != expected {
                 to.differs(&id, "the invite isn't the same");
             }
         }

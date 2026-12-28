@@ -3,7 +3,7 @@
 
 mod common;
 
-use aulora_sync::{LinkState, Repicked};
+use aulora_drive_sync::{LinkState, Repicked};
 use common::*;
 
 const U: &str = "synthetic-U";

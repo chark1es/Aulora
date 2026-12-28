@@ -54,14 +54,18 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ),
     // The server and its settings.
     ("server", Parts(&["identity", "access", "files", "admin"])),
-    (
-        "instanceSettings",
-        Parts(&["identity", "files", "people", "admin"]),
-    ),
+    ("instanceSettings", Parts(&["identity", "admin"])),
     ("envOverrides", Parts(&["identity", "admin"])),
     ("emailSettings", Parts(&["identity"])),
     ("encryptionKeys", Parts(&["import"])),
-    ("backups", Parts(&["admin"])),
+    (
+        "backups",
+        Behind("the list of the old stack's backups, which only the old stack can restore"),
+    ),
+    (
+        "backupRunner",
+        Behind("when the old stack's backup runner last checked in"),
+    ),
     ("licenseReportKeys", Parts(&["admin"])),
     ("licenseActivity", Parts(&["admin"])),
     ("licenseUsageMonths", Parts(&["admin"])),
@@ -82,7 +86,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("joinCodes", Behind("codes that have expired")),
     ("rateLimits", Behind("counters")),
     // Members, roles and channels.
-    ("members", Parts(&["access", "people"])),
+    ("members", Parts(&["access", "people", "files"])),
     ("memberRoles", Behind("a copy of what members already say")),
     ("roles", Parts(&["access"])),
     ("categories", Parts(&["access"])),
@@ -94,12 +98,16 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("inviteAllowlist", Parts(&["access"])),
     ("auditLog", Parts(&["access"])),
     // Conversations.
-    ("messages", Parts(&["chat"])),
+    ("messages", Parts(&["chat", "files"])),
     ("threadParticipants", Parts(&["chat"])),
     ("reactions", Parts(&["chat"])),
     ("readStates", Parts(&["chat"])),
-    ("broadcastMentionJobs", Parts(&["chat"])),
-    ("files", Parts(&["files"])),
+    (
+        "broadcastMentionJobs",
+        Behind("each message says by itself that it calls everyone"),
+    ),
+    // The board notes which files are its own.
+    ("files", Parts(&["files", "board"])),
     ("typing", Behind("it lasts for seconds")),
     // People.
     ("userNotes", Parts(&["people"])),
@@ -109,7 +117,8 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
         "notificationDeliveryClaims",
         Behind("nobody is notified twice"),
     ),
-    ("presence", Behind("it starts again when people connect")),
+    // Only what people chose. The rest starts again when they connect.
+    ("presence", Parts(&["people"])),
     // Calls and meetings.
     ("calls", Behind("every call has ended")),
     ("callParticipants", Behind("every call has ended")),
@@ -117,7 +126,10 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("scheduledCalls", Parts(&["meetings"])),
     ("scheduledCallWaiting", Behind("every call has ended")),
     ("callGuestLinks", Parts(&["meetings"])),
-    ("callGuestSessions", Parts(&["meetings"])),
+    (
+        "callGuestSessions",
+        Behind("every call has ended, and 1.x forgets a visit after an hour"),
+    ),
     ("transcriptionSessions", Parts(&["meetings"])),
     ("transcriptSegments", Parts(&["meetings"])),
     ("transcriptSpeakerState", Behind("every call has ended")),
@@ -282,13 +294,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(plan.steps.len() + plan.missing.len(), planned().count());
-        // Identity, access and the import itself have nothing left to do.
-        for (feature, table) in &plan.missing {
-            assert!(
-                !["identity", "access", "import"].contains(feature),
-                "{table}"
-            );
-        }
+        assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+        assert_eq!(plan.steps.len(), planned().count());
     }
 }

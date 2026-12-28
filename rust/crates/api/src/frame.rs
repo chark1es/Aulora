@@ -24,6 +24,12 @@ pub enum Client {
         kind: String,
         data: Value,
     },
+    /// Whether someone is at this device. A new connection counts as active, so
+    /// send it only when it changes: nobody touched the device for five minutes
+    /// or its window is hidden, and then again when they are back.
+    Activity {
+        active: bool,
+    },
     /// Asks for a `Pong`. A page can't see the pings that its browser answers,
     /// so this is how it learns that a quiet connection still works. Any frame
     /// from the server proves the same, so send it only after a silence.

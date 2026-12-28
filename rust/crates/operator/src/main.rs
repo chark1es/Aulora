@@ -1,0 +1,407 @@
+use anyhow::{Context, bail, ensure};
+use aulora_operator::{
+    check,
+    env_file::{EnvFile, is_name},
+    host::{Folder, Host, Machine, ask, ask_secret},
+    import::{self, Step},
+    install::{self, Options, Unfinished},
+    old_env, push, release, service, settings, transcriber,
+    update::{self, Updater},
+    vault,
+    watch::Watcher,
+};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+const USAGE: &str = "\
+usage: auloractl <command> [--dir <folder>]
+
+The installation is in ./aulora unless --dir says otherwise.
+
+  install                  set up a server, or repair one
+      --set NAME=VALUE     answer a question. SETTINGS.md lists every name
+      --answers <file>     the same from a file of NAME=VALUE lines
+      --cert, --key <file> let the bundled proxy use this certificate
+      --calls              add LiveKit
+      --relay              add LiveKit and a call relay
+      --transcriber        add the program that writes transcripts of calls
+      --new-push-keys      end everyone's browser notifications and begin anew
+      --yes                ask nothing, and fail if something is missing
+      --dry-run            show the plan and change nothing
+      --no-start           write the files and stop
+      --release <url>      take the version announced there
+      --local-images <tag> use images that were built on this machine
+  import <folder>          move the export of a 1.x server into an empty database
+      --digest <sha256>    as `bridge export` printed it
+      --old-env <file>     compare the settings with the .env of the 1.x server, and take over
+                           what you allow. It works without a folder too
+      --rehearsal          try it. This database can never become a real server
+      --verify             afterwards: compare the database with the export
+      --accept-rejected <number>  if the report names damaged rows, exactly so many
+      --json               print the whole report
+  check                    look for problems, on this machine and in the server
+  test-mail <address>      send a test mail
+
+  update [--yes]           back up, then install the newest version
+  update --download        fetch it only
+  resume                   finish or undo an update that was interrupted
+  rollback                 go back to the version before the last update
+      --restore-backup     even if that loses what was written since
+  watch                    carry out the updates that owners ask for in the app
+  service install|remove   keep `watch` running
+
+  backup                   make a backup now
+  backup list              list them
+  backup fetch <name>      bring one back from off site
+  restore <name>           try a backup without touching the server
+  restore <name> --replace put it in place of the live data
+      --force              even if the backup isn't whole, or files are lost. Without it you
+                           see which. It works with --undo and rollback too
+  restore --undo           go back to the data from before the last restore
+  restore --forget         give that up. Until then deleted files stay in the storage
+  go-live                  let a restored server send mail again
+
+  transcriber on|off       the program that writes transcripts of calls
+
+  vault setup              move the root key into the bundled Vault
+  vault unseal [--ask]     open it after a restart
+  reload-certificate       after a renewal, also with --cert and --key
+
+  push-keys                make a key pair for browser notifications and print it
+  settings                 every setting, as Markdown
+  release show             check the newest release and print its settings
+  release new-key          make a key for releases of your own
+  release sign <file>      sign one with AULORA_RELEASE_PRIVATE_KEY
+  version";
+
+/// What stands after the command, taken apart.
+#[derive(Default)]
+struct Args {
+    words: Vec<String>,
+    flags: Vec<String>,
+    values: Vec<(String, String)>,
+}
+
+const WITH_VALUE: [&str; 11] = [
+    "--old-env",
+    "--digest",
+    "--accept-rejected",
+    "--dir",
+    "--set",
+    "--answers",
+    "--cert",
+    "--key",
+    "--release",
+    "--local-images",
+    "--url",
+];
+const FLAGS: [&str; 18] = [
+    "--transcriber",
+    "--undo",
+    "--forget",
+    "--rehearsal",
+    "--verify",
+    "--json",
+    "--calls",
+    "--relay",
+    "--yes",
+    "--dry-run",
+    "--no-start",
+    "--new-push-keys",
+    "--download",
+    "--restore-backup",
+    "--replace",
+    "--force",
+    "--ask",
+    "--help",
+];
+
+impl Args {
+    fn parse(all: impl Iterator<Item = String>) -> anyhow::Result<Self> {
+        let mut args = Self::default();
+        let mut all = all;
+        while let Some(arg) = all.next() {
+            let (name, inline) = match arg.split_once('=') {
+                Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
+                _ => (arg.as_str(), None),
+            };
+            if WITH_VALUE.contains(&name) {
+                let value = inline.or_else(|| all.next());
+                let value = value.with_context(|| format!("{name} needs a value"))?;
+                args.values.push((name.to_owned(), value));
+            } else if FLAGS.contains(&arg.as_str()) {
+                args.flags.push(arg);
+            } else {
+                ensure!(!arg.starts_with('-'), "there is no option {arg}\n\n{USAGE}");
+                args.words.push(arg);
+            }
+        }
+        Ok(args)
+    }
+    fn has(&self, flag: &str) -> bool {
+        self.flags.iter().any(|given| given == flag)
+    }
+    fn value(&self, name: &str) -> Option<&str> {
+        let found = self.values.iter().rev().find(|(given, _)| given == name);
+        found.map(|(_, value)| value.as_str())
+    }
+    fn certificate(&self) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
+        match (self.value("--cert"), self.value("--key")) {
+            (Some(chain), Some(key)) => Ok(Some((chain.into(), key.into()))),
+            (None, None) => Ok(None),
+            _ => bail!("--cert and --key belong together"),
+        }
+    }
+
+    fn options(&self) -> anyhow::Result<Options> {
+        let mut answers = match self.value("--answers") {
+            Some(path) => {
+                ensure!(PathBuf::from(path).is_file(), "there is no file {path}");
+                EnvFile::load(path.as_ref())?
+            }
+            None => EnvFile::default(),
+        };
+        for (_, pair) in self.values.iter().filter(|(name, _)| name == "--set") {
+            let (name, value) = pair
+                .split_once('=')
+                .filter(|(name, _)| is_name(name))
+                .context("--set needs NAME=VALUE")?;
+            answers.set(name, value);
+        }
+        Ok(Options {
+            answers,
+            unattended: self.has("--yes"),
+            dry_run: self.has("--dry-run"),
+            no_start: self.has("--no-start"),
+            release: self.value("--release").map(str::to_owned),
+            local_images: self.value("--local-images").map(str::to_owned),
+            certificate: self.certificate()?,
+            calls: self.has("--calls") || self.has("--relay"),
+            relay: self.has("--relay"),
+            transcriber: self.has("--transcriber"),
+            new_push_keys: self.has("--new-push-keys"),
+        })
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("\nerror: {e:#}");
+            // So that a script can tell a server without mail from no server.
+            ExitCode::from(if e.is::<Unfinished>() { 3 } else { 1 })
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    let args = Args::parse(std::env::args().skip(1))?;
+    let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
+    if args.has("--help") || words.is_empty() {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let folder = Folder::new(args.value("--dir").unwrap_or("aulora"));
+    let host = Host::new(folder.path());
+    let updater = Updater {
+        machine: &host,
+        folder: &folder,
+        progress: &|_| {},
+    };
+    let operator = |more: &[&str]| -> anyhow::Result<()> {
+        folder.load()?;
+        let run = ["compose", "run", "--rm", "-T", "operator"];
+        host.show(&[&run[..], more].concat())
+    };
+    match words[..] {
+        ["install"] => {
+            let options = args.options()?;
+            install::run(&host, &folder, &options)?;
+            if options.dry_run || options.no_start {
+                return Ok(());
+            }
+            service::refresh(folder.path())
+        }
+        ["push-keys"] => {
+            let (public, private) = push::new_keys()?;
+            println!("{}={public}\n{}={private}", push::PUBLIC, push::PRIVATE);
+            Ok(())
+        }
+        ["import", export] => {
+            let step = match (args.value("--digest"), args.has("--verify")) {
+                (Some(digest), false) => Step::Copy {
+                    digest: digest.to_owned(),
+                    rehearsal: args.has("--rehearsal"),
+                },
+                (None, true) => Step::Verify {
+                    accept_rejected: args.value("--accept-rejected").map(str::to_owned),
+                },
+                _ => bail!("import needs either --digest <sha256> or --verify"),
+            };
+            let ask: old_env::Ask<'_> = &yes;
+            let old = args.value("--old-env");
+            let old = old.map(|file| (Path::new(file), ask));
+            import::run(
+                &host,
+                &folder,
+                export.as_ref(),
+                &step,
+                args.has("--json"),
+                old,
+            )
+        }
+        ["import"] => {
+            let file = args.value("--old-env");
+            let file = file.context("import needs the folder of an export, or --old-env <file>")?;
+            folder.load()?;
+            let _lock = folder.lock()?;
+            old_env::run(&host, &folder, file.as_ref(), &yes)
+        }
+        ["check"] => {
+            ensure!(
+                check::all(&host, &folder)?,
+                "something is broken, see above"
+            );
+            Ok(())
+        }
+        ["test-mail", to] => {
+            folder.load()?;
+            host.show(&[
+                "compose",
+                "exec",
+                "-T",
+                "server",
+                "/aulora",
+                "test-mail",
+                to,
+            ])
+        }
+        ["update"] => update_now(&updater, &folder, &args),
+        ["resume"] => {
+            let _lock = folder.lock()?;
+            if !updater.resume()? {
+                println!("no update was interrupted");
+            }
+            Ok(())
+        }
+        ["rollback"] => {
+            let _lock = folder.lock()?;
+            updater.rollback(args.has("--restore-backup"), args.has("--force"))
+        }
+        ["watch"] => {
+            folder.load()?;
+            Watcher::new(&host, &folder).run()
+        }
+        ["service", "install"] => {
+            folder.load()?;
+            service::install(folder.path())
+        }
+        ["service", "remove"] => service::remove(folder.path()),
+        ["backup"] => operator(&["backup", "run"]),
+        ["backup", "list"] => operator(&["backup", "list"]),
+        ["backup", "fetch", name] => operator(&["backup", "fetch", name]),
+        ["restore"] if args.has("--undo") => {
+            let _lock = folder.lock()?;
+            folder.load()?;
+            updater.undo_restore(args.has("--force"))
+        }
+        ["restore"] if args.has("--forget") => operator(&["restore", "forget"]),
+        ["restore", name] if args.has("--replace") => {
+            let _lock = folder.lock()?;
+            folder.load()?;
+            updater.restore(name, args.has("--force"))
+        }
+        ["restore", name] => operator(&["restore", name]),
+        ["go-live"] => {
+            folder.load()?;
+            updater.go_live()
+        }
+        ["transcriber", "on"] => {
+            let _lock = folder.lock()?;
+            transcriber::on(&host, &folder)
+        }
+        ["transcriber", "off"] => {
+            let _lock = folder.lock()?;
+            transcriber::off(&host, &folder)
+        }
+        ["vault", "setup"] => {
+            let _lock = folder.lock()?;
+            vault::setup(&host, &folder)
+        }
+        ["vault", "unseal"] => {
+            folder.load()?;
+            let key = args.has("--ask").then(|| ask_secret("The unseal key"));
+            vault::unseal(&host, &folder, key.transpose()?)
+        }
+        ["reload-certificate"] => {
+            let _lock = folder.lock()?;
+            install::renew_certificate(&host, &folder, args.certificate()?.as_ref())
+        }
+        ["settings"] => {
+            print!("{}", settings::markdown());
+            Ok(())
+        }
+        ["release", "show"] => {
+            let url = args.value("--url").unwrap_or(release::MANIFEST_URL);
+            let key = std::env::var("AULORA_RELEASE_PUBLIC_KEY").ok();
+            let release = update::fetch(&host, url, key.as_deref())?;
+            for (name, value) in release.variables() {
+                println!("{name}={value}");
+            }
+            Ok(())
+        }
+        ["release", "new-key"] => {
+            let (private, public) = release::new_key()?;
+            println!("AULORA_RELEASE_PRIVATE_KEY={private}\nAULORA_RELEASE_PUBLIC_KEY={public}");
+            Ok(())
+        }
+        ["release", "sign", file] => {
+            let key = std::env::var("AULORA_RELEASE_PRIVATE_KEY")
+                .context("set AULORA_RELEASE_PRIVATE_KEY")?;
+            let manifest = std::fs::read(file).with_context(|| format!("no file {file}"))?;
+            let signature = release::sign(&manifest, &key)?;
+            std::fs::write(format!("{file}.sig"), signature + "\n")?;
+            println!("wrote {file}.sig");
+            Ok(())
+        }
+        ["version"] => {
+            println!("{}", option_env!("AULORA_VERSION").unwrap_or("development"));
+            Ok(())
+        }
+        _ => bail!("{USAGE}"),
+    }
+}
+
+/// Nobody there to answer is a no.
+fn yes(question: &str) -> bool {
+    ask(question, Some("no")).is_ok_and(|answer| answer == "yes")
+}
+
+fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result<()> {
+    let _lock = folder.lock()?;
+    ensure!(
+        !updater.interrupted()?,
+        "an earlier update was interrupted. Run auloractl resume first"
+    );
+    let release = updater.check()?;
+    let current = updater.current()?;
+    if !release.is_newer_than(&current) {
+        println!("version {current} is the newest");
+        return Ok(());
+    }
+    println!("Version {}\n\n{}\n", release.version, release.notes);
+    if !args.has("--download") && !args.has("--yes") {
+        println!("The server will be away for a few minutes while it is backed up and updated.");
+        let answer = ask("Install it now? yes or no", Some("no"))?;
+        ensure!(answer == "yes", "nothing was changed");
+    }
+    updater.download(release)?;
+    if args.has("--download") {
+        println!("It is ready. Run auloractl update again, or install it from the app");
+        return Ok(());
+    }
+    updater.install()
+}

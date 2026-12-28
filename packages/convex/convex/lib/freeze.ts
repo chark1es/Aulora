@@ -11,6 +11,12 @@ import type { QueryCtx } from "../_generated/server";
 export type FreezePhase = "open" | "draining" | "frozen";
 
 /**
+ * What actions see. `pausing` is the end of `draining`: writes still work, but
+ * a scheduled action waits, so none is halfway when the freeze begins.
+ */
+export type ActionPhase = FreezePhase | "pausing";
+
+/**
  * Released clients queue a send locally when an error reads as an outage (see
  * `isConnectivityError` in `@aulora/core`). "temporarily unavailable" keeps the
  * text in that queue, so a refused message can still be exported.

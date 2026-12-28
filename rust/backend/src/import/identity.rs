@@ -27,7 +27,7 @@ pub(super) fn importers(module: Module) -> Module {
 }
 
 /// 1.x only ever read the oldest row of a table that has one.
-pub(super) fn oldest<T>(to: &mut Target, mut rows: Vec<Old<T>>) -> Option<Old<T>> {
+pub(crate) fn oldest<T>(to: &mut Target, mut rows: Vec<Old<T>>) -> Option<Old<T>> {
     rows.sort_by_key(|row| row.created_at);
     let mut rows = rows.into_iter();
     let first = rows.next();

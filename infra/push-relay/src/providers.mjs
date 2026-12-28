@@ -13,6 +13,7 @@
  */
 
 import { createSign, timingSafeEqual } from "node:crypto";
+import { checkEndpoint, EndpointRefused, postOnce } from "./endpoint.mjs";
 
 export const MOBILE_PLATFORMS = ["ios", "android", "unifiedpush"];
 
@@ -342,29 +343,48 @@ export function createFcmProvider({
   };
 }
 
+function rejectWhenAborted(signal) {
+  return new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
 /**
  * UnifiedPush adapter: the "token" is the device's own push endpoint URL. Fully
- * self-hosted, no Google or Apple in the path.
+ * self-hosted, no Google or Apple in the path. `endpoint.mjs` decides where a
+ * wake may go; `allowedHosts` may use plain HTTP and private addresses.
  */
-export function createUnifiedPushProvider({ fetchImpl = fetch } = {}) {
+export function createUnifiedPushProvider({
+  allowedHosts,
+  resolve,
+  send = postOnce,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
   return {
     name: "unifiedpush",
     async deliver(wake) {
-      let endpoint;
+      // One limit for the lookup, the connection and the answer.
+      const signal = AbortSignal.timeout(timeoutMs);
       try {
-        endpoint = new URL(wake.token);
-      } catch {
-        throw new RelayError("bad-request", "unifiedpush token must be a URL", 400);
+        const { url, addresses } = await Promise.race([
+          checkEndpoint(wake.token, { allowedHosts, resolve }),
+          rejectWhenAborted(signal),
+        ]);
+        const status = await send({
+          url,
+          addresses,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(contentFreePayload(wake)),
+          signal,
+        });
+        return { ok: status >= 200 && status < 300, status };
+      } catch (error) {
+        if (error instanceof EndpointRefused) {
+          // 410, because the Aulora server repeats a wake after any other error.
+          throw new RelayError("endpoint-refused", "endpoint not accepted", 410);
+        }
+        return { ok: false, status: 0 };
       }
-      if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") {
-        throw new RelayError("bad-request", "unifiedpush endpoint must be http(s)", 400);
-      }
-      const response = await fetchImpl(endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(contentFreePayload(wake)),
-      });
-      return { ok: response.ok, status: response.status };
     },
   };
 }

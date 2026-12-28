@@ -42,6 +42,14 @@ regexTarget = "line"
 regexes = ['const SECRET = "test-secret-0123456789-0123456789-0123456789";']
 
 [[allowlists]]
+description = "Made-up token in the tests that check that logs hide secrets, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['infra/docker/install/test/install\.test\.mjs$', 'infra/docker/update/stage\.test\.mjs$']
+regexTarget = "line"
+regexes = ['const token = "0123456789abcdef"\.repeat\(3\);']
+
+[[allowlists]]
 description = "Synthetic opaque member key in a web test fixture, not an authentication secret"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -97,9 +105,44 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "The sample nonce of RFC 6455, section 1.3, in a WebSocket handshake. It protects nothing"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  'rust/deploy/test/install\.sh$',
+  'rust/deploy/test/tls\.sh$',
+]
+regexTarget = "line"
+regexes = ["-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='"]
+
+[[allowlists]]
+description = "A shell call that reads a CI job's own storage password from its .env, not the password"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['rust/deploy/test/backup\.sh$']
+regexTarget = "line"
+regexes = ['--user "aulora:\$\(setting S3_SECRET_KEY\)" "\$@"$']
+
+[[allowlists]]
+description = "Expected TURN password in a unit test, derived from the made-up secret `north`. It opens nothing"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/backend/src/operations/relay\.rs$']
+regexTarget = "line"
+regexes = ['assert_eq!\(password, "nKywGibV6LWkcf4Yv\+6X/4V9IYs="\);']
+
+[[allowlists]]
 description = "Made-up key in the first version of a redaction test, not an authentication secret"
 targetRules = ["stripe-access-token"]
 condition = "AND"
 paths = ['rust/crates/ui-gpui/src/diagnostics/redact\.rs$']
 regexTarget = "line"
 regexes = ['"key sk_live_51H8xYzAbCdEfGh gone"']
+
+[[allowlists]]
+description = "Column names in a view of stored objects, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/backend/migrations/1310_files_server\.sql$']
+regexTarget = "line"
+regexes = ['SELECT o\.key, o\.stored_sha256 AS sha256, o\.stored_length AS bytes FROM file_objects o']

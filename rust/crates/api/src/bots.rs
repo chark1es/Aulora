@@ -20,9 +20,6 @@ pub mod path {
     pub const TOKEN: &str = "/bots/token";
     /// `POST` an [`Ask`](super::Ask) as a bot. Returns [`Events`](super::Events).
     pub const EVENTS: &str = "/v2/bots/events";
-    /// `POST` a [`Call`](crate::Call) of [`SaveFiles`](super::SaveFiles) that is
-    /// too large for [`COMMAND`](crate::COMMAND). It is the same command.
-    pub const SAVE: &str = "/v2/bots/save";
     /// What 1.x bots call instead of Convex. Set `AULORA_CONVEX_URL` to the
     /// workspace's address with this at the end.
     pub const BRIDGE: &str = "/bots/v1";
@@ -320,24 +317,6 @@ pub struct Events {
     pub missed: bool,
 }
 
-macro_rules! requests {
-    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal) -> $output:ty {
-        $($(#[$field_note:meta])* $field:ident: $type:ty,)*
-    })*) => {$(
-        $(#[$note])*
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        pub struct $name {
-            $($(#[$field_note])* pub $field: $type,)*
-        }
-        impl $kind for $name {
-            const NAME: &'static str = $wire;
-            type Output = $output;
-        }
-    )*};
-}
-pub(crate) use requests;
-
 // All of these need `ManageBots`.
 requests! { Command:
     /// It starts switched off and without any permission.
@@ -372,7 +351,10 @@ requests! { Command:
     }
     /// Makes a new revision and returns its number. It doesn't run before
     /// [`Deploy`]. Saving what is there already changes nothing.
-    SaveFiles("bots.save_files") -> i64 {
+    ///
+    /// A request can have [`MAX_LARGE_FRAME`](crate::MAX_LARGE_FRAME) bytes. Each file
+    /// fits, and more than that goes in several. Each of them makes a revision.
+    SaveFiles("bots.save_files", LARGE = true) -> i64 {
         bot: Id,
         #[serde(default)]
         files: Vec<File>,

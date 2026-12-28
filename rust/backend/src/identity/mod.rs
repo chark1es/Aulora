@@ -14,15 +14,21 @@ mod setup;
 mod sign_in;
 mod visit;
 
+pub(crate) use accounts::rename;
 pub(crate) use oidc::Cache;
 pub(crate) use sessions::{confirmed, end_for_bot, start_for_bot};
-pub(crate) use settings::{can_be_saved, group_role_map, offered};
+pub(crate) use settings::{can_be_saved, for_legacy, group_role_map, offered};
 pub use {
     factor::recover_factor,
     setup::{issue_setup_token, seed_owner},
 };
+// Connected accounts go through the browser in the same way.
+pub(crate) use visit::{
+    Params, cookie_name, derived, parse_challenge, provider_error, redirect, send_back, valid_tx,
+    visit_cookie,
+};
 
-use crate::{Address, Error, Job, Module, Result, Run, State, limit};
+use crate::{Address, Error, Job, Module, Result, Run, State, administration, limit};
 use aulora_api::identity::path;
 use axum::{
     Router,
@@ -39,12 +45,12 @@ use std::time::Duration;
 const MINUTE_MS: i64 = 60 * 1000;
 
 /// 256 random bits, for tokens that a client keeps.
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
 }
 
 /// Only for random secrets. What someone could guess needs a fingerprint.
-fn digest(text: &str) -> Vec<u8> {
+pub(crate) fn digest(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
 }
 
@@ -86,8 +92,11 @@ impl FromRequestParts<State> for Client {
             Some(origin) if origin == state.settings().origin.as_str() => Self::Browser,
             Some(_) => return Err(Error::denied()),
         };
-        let per_minute = state
-            .env()
+        let env = {
+            let mut db = state.pool().acquire().await?;
+            administration::environment(state, &mut db).await?
+        };
+        let per_minute = env
             .get("AUTH_RATE_LIMIT_MAX")
             .and_then(|max| max.parse().ok())
             .filter(|max| *max > 0)
@@ -99,7 +108,7 @@ impl FromRequestParts<State> for Client {
 }
 
 /// Keeps answers with secrets in them out of every cache.
-struct Private<T>(T);
+pub(crate) struct Private<T>(pub(crate) T);
 
 impl<T: IntoResponse> IntoResponse for Private<T> {
     fn into_response(self) -> Response {

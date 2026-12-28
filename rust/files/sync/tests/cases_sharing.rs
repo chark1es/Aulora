@@ -3,8 +3,10 @@
 
 mod common;
 
+use aulora_drive_sync::{
+    Call, Chunk, Drive, DriveError, Grantee, LinkState, NewFile, Planted, Role,
+};
 use aulora_files::Choice;
-use aulora_sync::{Call, Chunk, Drive, DriveError, Grantee, LinkState, NewFile, Planted, Role};
 use common::*;
 
 both!(direct_inherited_and_group_readers_all_get_it, |shared| {

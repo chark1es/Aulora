@@ -1,9 +1,9 @@
 //! What a feature's importer works with.
 use super::{
     fields::{clean, milliseconds},
-    source::{Manifest, Source},
+    source::{BATCH_ROWS, Manifest, Source},
 };
-use crate::{Env, Error, Result, State};
+use crate::{Env, Error, Result, Settings, State};
 use aulora_api::Id;
 use aulora_crypto::{Context, Keyring, is_sealed};
 use serde::de::DeserializeOwned;
@@ -43,6 +43,9 @@ pub trait Import: Send + Sync + 'static {
     /// Parts of other tables that must be complete before, as feature and
     /// table. What [`REFERENCES`](Self::REFERENCES) names is added by itself.
     const AFTER: &'static [(&'static str, &'static str)] = &[];
+    /// How many rows share a transaction. Fewer for rows that take long: a run that
+    /// stopped begins with the first row that wasn't committed.
+    const BATCH: usize = BATCH_ROWS;
     /// Fields that name rows of other tables, or people.
     const REFERENCES: &'static [Reference] = &[];
     /// The fields that this part needs. A row that doesn't fit is rejected.
@@ -188,7 +191,8 @@ pub(super) struct Note {
 }
 
 /// The database and everything an importer may know. It can't queue jobs, send
-/// mail or call another server, so an import has no effect outside.
+/// mail or call another server, so an import has no effect outside. Only files go to
+/// the server's own storage.
 pub struct Target {
     pub(super) tx: Transaction<'static, Postgres>,
     source: Arc<Source>,
@@ -218,7 +222,11 @@ impl Target {
     }
     /// The operator's variables, as the server will read them.
     pub fn env(&self) -> Env {
-        self.source.env.clone()
+        self.source.settings.env.clone()
+    }
+    /// For the file storage, and for nothing else that is outside the database.
+    pub(crate) fn settings(&self) -> &Settings {
+        &self.source.settings
     }
     pub fn manifest(&self) -> &Manifest {
         &self.source.manifest
@@ -316,7 +324,7 @@ impl Target {
     /// were rejected before.
     pub async fn table<T: DeserializeOwned>(&mut self, table: &str) -> Result<Vec<Old<T>>> {
         let mut rows = Vec::new();
-        let mut batches = self.source.batches(table, 0);
+        let mut batches = self.source.batches(table, 0, BATCH_ROWS);
         while let Some(batch) = batches.recv().await {
             for (number, text) in batch?.lines {
                 if let Ok(raw) = Raw::parse(number, &text)
@@ -417,6 +425,7 @@ pub(crate) struct Entry {
     pub(super) feature: &'static str,
     pub(super) table: &'static str,
     pub(super) after: &'static [(&'static str, &'static str)],
+    pub(super) batch: usize,
     pub(super) references: &'static [Reference],
     pub(super) store: BatchFn,
     pub(super) finish: FinishFn,
@@ -429,6 +438,7 @@ impl Entry {
             feature: I::FEATURE,
             table: I::TABLE,
             after: I::AFTER,
+            batch: I::BATCH,
             references: I::REFERENCES,
             store: store::<I>,
             finish: finish::<I>,

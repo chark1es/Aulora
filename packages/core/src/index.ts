@@ -29,6 +29,7 @@ export {
 export { blurhashDecode, blurhashEncode } from "./blurhash";
 export * from "./botMcp";
 export * from "./bots";
+export { type BridgePhase, bridgePhase } from "./bridge-phase";
 export * from "./call-addons-access";
 export { summaryMentionIncreased } from "./chat/broadcast-feedback.js";
 export * from "./chat/index";
@@ -146,6 +147,13 @@ export {
 } from "./permissions";
 export * from "./presence-label";
 export * from "./presence-scope";
+export {
+  observeProfileStore,
+  type ProfileHandoff,
+  type ProfileHandoffStore,
+  profileHandoff,
+  withProfileHandoff,
+} from "./profile-handoff";
 export {
   activateProfileInStore,
   activeProfileOf,
