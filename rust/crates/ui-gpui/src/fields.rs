@@ -106,13 +106,14 @@ impl Field {
         self.input.update(cx, |input, cx| input.restore(value, cx));
     }
 
-    /// The same for a text that changed elsewhere while someone is in it: the caret goes to
-    /// this byte, and the lines stay where they are. Undo begins anew, so that it can't bring
-    /// back what somebody else has changed.
-    pub fn set_value_at(&self, value: impl Into<SharedString>, caret: usize, cx: &mut App) {
+    /// The same for a text that changed elsewhere while someone is in it. `chosen` is what is
+    /// selected in the new value, in bytes, or an empty part for the caret. The lines stay
+    /// where they are. Undo begins anew, so that it can't bring back what somebody else has
+    /// changed.
+    pub fn set_value_at(&self, value: impl Into<SharedString>, chosen: Range<usize>, cx: &mut App) {
         let value = value.into();
         self.input
-            .update(cx, |input, cx| input.take_over(value, caret, cx));
+            .update(cx, |input, cx| input.take_over(value, chosen, cx));
     }
 
     /// What is selected, in bytes. An empty part where the caret is if nothing is, and nothing
@@ -407,11 +408,16 @@ mod tests {
         press(&mut v, undo);
         assert_eq!(state(&mut v).0, "one\ntwo");
         // Somebody else changes what is before the caret.
-        v.update(|_, cx| field.set_value_at("ones\ntwo", 5, cx));
+        v.update(|_, cx| field.set_value_at("ones\ntwo", 5..5, cx));
         assert_eq!(state(&mut v), ("ones\ntwo".into(), 5..5));
         // Undo would take their letter away again.
         press(&mut v, undo);
         assert_eq!(state(&mut v).0, "ones\ntwo");
+        // What is selected stays selected, and the next letter takes its place.
+        v.update(|_, cx| field.set_value_at("one\nand two", 8..11, cx));
+        assert_eq!(state(&mut v), ("one\nand two".into(), 8..11));
+        v.simulate_input("x");
+        assert_eq!(state(&mut v).0, "one\nand x");
         // Parts that aren't there, or that split a letter.
         v.update(|_, cx| field.set_value("né", cx));
         v.update(|w, cx| field.replace_and_select(2..90, "o", 1..90, w, cx));
@@ -423,7 +429,7 @@ mod tests {
             });
             assert_eq!(field.selection(cx), None);
             field.replace_and_select(0..1, "x", 0..0, w, cx);
-            field.set_value_at("else", 0, cx);
+            field.set_value_at("else", 0..0, cx);
             assert_eq!(field.value(cx), "n地");
         });
     }

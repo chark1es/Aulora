@@ -1,6 +1,6 @@
 //! One note in a tab: reading it, writing in it, and what others do to it meanwhile.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use aulora_api::{Id, notes::ArchiveNote};
 use aulora_client_chat::document::Tick;
@@ -233,11 +233,13 @@ impl NoteView {
         if let Some(body) = body {
             self.shown = Some(version);
             let old = self.body.value(cx);
-            let end = |field: &Field| field.selection(cx).map_or(0, |chosen| chosen.end);
-            let caret = follow_caret(&old, &body, end(&self.body));
-            let titled = end(&self.title);
-            self.body.set_value_at(body, caret, cx);
-            self.title.set_value_at(title.clone(), titled, cx);
+            let chosen = self.body.selection(cx).unwrap_or_default();
+            let chosen = follow(&old, &body, chosen);
+            self.body.set_value_at(body, chosen, cx);
+            let old = self.title.value(cx);
+            let chosen = self.title.selection(cx).unwrap_or_default();
+            let chosen = follow(&old, &title, chosen);
+            self.title.set_value_at(title.clone(), chosen, cx);
         }
         self.model.update(cx, |model, cx| model.meet(people, cx));
         let title = if there || !title.is_empty() {
@@ -854,16 +856,29 @@ impl NoteView {
     }
 }
 
-/// Where a caret goes when the text around it becomes another one: it keeps its distance to
-/// the end if what changed is before it, and else to the start.
-fn follow_caret(old: &str, new: &str, caret: usize) -> usize {
+/// Where a caret or a selection goes when the text around it becomes another one: it keeps its
+/// distance to the end if what changed is before it, and else to the start. What somebody
+/// else puts right beside a selection isn't part of it, or the next letter would delete it.
+fn follow(old: &str, new: &str, chosen: Range<usize>) -> Range<usize> {
     let same = |(a, b): &(u8, u8)| a == b;
     let before = old.bytes().zip(new.bytes()).take_while(same).count();
-    if caret <= before {
-        return caret;
-    }
-    let after = old.len() - caret.min(old.len());
-    new.len().saturating_sub(after).max(before)
+    let from_end = |at: usize| {
+        let after = old.len() - at.min(old.len());
+        new.len().saturating_sub(after).max(before)
+    };
+    let end = if chosen.end <= before {
+        chosen.end
+    } else {
+        from_end(chosen.end)
+    };
+    let start = if chosen.is_empty() {
+        end
+    } else if chosen.start < before {
+        chosen.start
+    } else {
+        from_end(chosen.start)
+    };
+    start.min(end)..end
 }
 
 impl Focusable for NoteView {
@@ -934,7 +949,7 @@ impl Render for NoteView {
 
 #[cfg(test)]
 mod tests {
-    use super::follow_caret;
+    use super::follow;
 
     #[test]
     fn a_caret_stays_with_its_words_when_others_write() {
@@ -947,7 +962,23 @@ mod tests {
             ("", 7, 0),
             (old, 13, 13),
         ] {
-            assert_eq!(follow_caret(old, new, caret), wanted, "{new}");
+            assert_eq!(follow(old, new, caret..caret), wanted..wanted, "{new}");
         }
+    }
+
+    #[test]
+    fn a_selection_never_takes_in_what_others_write_beside_it() {
+        let old = "one two three";
+        for new in [
+            old,
+            "one and two three",
+            "one two and three",
+            "none two three",
+            "one two three four",
+        ] {
+            assert_eq!(&new[follow(old, new, 4..7)], "two", "{new}");
+        }
+        // It is gone, so only its place is left.
+        assert_eq!(follow(old, "one  three", 4..7), 4..4);
     }
 }

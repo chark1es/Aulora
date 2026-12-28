@@ -852,15 +852,25 @@ pub(super) fn bind(cx: &mut App) {
 }
 
 impl TextInput {
-    /// Takes text that changed elsewhere, and leaves the caret there and the lines where they
-    /// are. Undo forgets what was typed before: it would bring back what somebody else has
-    /// changed since.
-    pub(super) fn take_over(&mut self, value: SharedString, caret: usize, cx: &mut Context<Self>) {
+    /// Takes text that changed elsewhere, and leaves the lines where they are. `chosen` is what
+    /// is selected in it then, or where the caret is. Undo forgets what was typed before: it
+    /// would bring back what somebody else has changed since.
+    pub(super) fn take_over(
+        &mut self,
+        value: SharedString,
+        chosen: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
         if self.content == value || self.marked_range.is_some() {
             return;
         }
-        let caret = value.floor_char_boundary(caret);
-        self.rejoin(value, caret, cx);
+        let reversed = self.selection_reversed;
+        // Most paragraphs are the same, and don't have to be shaped again.
+        let layout = self.last_layout.take();
+        self.rejoin(value, 0, cx);
+        self.last_layout = layout;
+        self.selected_range = self.part(chosen);
+        self.selection_reversed = reversed && !self.selected_range.is_empty();
         self.follow = false;
     }
 

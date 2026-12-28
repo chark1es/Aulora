@@ -408,6 +408,18 @@ fn a_key_shapes_only_its_own_paragraph() {
     }
 }
 
+/// Somebody else writes in the same text.
+#[test]
+fn a_change_from_elsewhere_shapes_only_its_own_paragraph() {
+    let line = "a paragraph of a long note\n";
+    let (mut view, input) = draft(&line.repeat(500));
+    let theirs = format!("{}theirs {}", line.repeat(200), line.repeat(300));
+    let at = theirs.len() - 5;
+    view.update(|_, cx| input.update(cx, |field, cx| field.take_over(theirs.into(), at..at, cx)));
+    compare(&mut view, &input, "a change from elsewhere");
+    assert!(made(&view, &input) <= 1);
+}
+
 #[test]
 fn another_look_is_shaped_as_a_whole() {
     let (mut view, input) = draft(&"two words\n".repeat(20));
