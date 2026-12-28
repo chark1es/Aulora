@@ -209,8 +209,9 @@ impl Small {
 
     /// Gives it the page's own style and theme, and draws the call into it.
     fn furnish(self, window: Window) {
-        // The call can be over by now.
-        if self.open.try_with_value(|_| ()).is_none() {
+        // The call can be over by now, or the workspace has turned it off.
+        let is_over = self.open.try_with_value(|_| ()).is_none();
+        if is_over || !untrack(|| (self.desk.facts.floats)()) {
             let _ = window.close();
             return;
         }
