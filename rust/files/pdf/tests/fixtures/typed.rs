@@ -1,5 +1,6 @@
 //! Pages whose text is written in each way a writer has: fonts of each kind,
 //! every text operator, turned and scaled, in forms and in several streams.
+#![allow(dead_code)]
 
 use crate::fixtures::{File, Form, deflate};
 

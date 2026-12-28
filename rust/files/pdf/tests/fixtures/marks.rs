@@ -1,4 +1,5 @@
 //! Ink and a comment that fit any page of the fixtures.
+#![allow(dead_code)]
 
 use aulora_pdf::{Comment, Ink, Point};
 
