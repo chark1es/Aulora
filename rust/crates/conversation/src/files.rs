@@ -128,7 +128,7 @@ pub struct Part {
     /// Or why the rest doesn't come. Then nothing follows.
     pub bytes: Result<Bytes, String>,
     /// Otherwise the next one comes after [`Talks::wrote`](crate::Talks::wrote). It is never the
-    /// last after [`Talks::go_on`](crate::Talks::go_on).
+    /// last after [`Talks::wrote_and_wants`](crate::Talks::wrote_and_wants).
     pub is_last: bool,
 }
 
