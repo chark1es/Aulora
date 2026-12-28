@@ -1,8 +1,8 @@
 name: Rust recordings
 
 # Makes the three recordings that `benchmark` and `identity-archive` compare with
-# the current code. Start it by hand on the commit that ends a milestone and
-# commit what it uploads. rust/m0b/README.md has the steps and the reasons.
+# the current code. Start it by hand on the commit where a group of milestones
+# has settled, and commit what it uploads. rust/m0b/README.md has the steps and the reasons.
 on:
   workflow_dispatch:
 

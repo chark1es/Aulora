@@ -3,12 +3,12 @@
 Use the [runbook](../server/README.md#trial-registration-and-backend-traces)
 for fresh databases and synthetic fixtures. Run commands from `rust/`.
 
-## Recording at the end of a milestone
+## Recording when a group of milestones has settled
 
 `benchmark` and `identity-archive` compare three recordings with the code: the M0b
 series, the Identity-100 comparison and the licence record. Any change to an app,
 crate, `server`, `m0b`, `licenses` or the lockfile outdates them, so they are made
-once, after the last change of a milestone.
+once, after the last change of a group of milestones and the fixes from its reviews.
 
 1. **Stop merging** into `main` until step 5. A merge that changes one of those paths
    in between makes the series stale, and it can't be repeated on the same commit.
@@ -17,7 +17,7 @@ once, after the last change of a milestone.
 3. Branch from the recorded commit, download the three patches and apply them:
 
    ```sh
-   git switch -c rust/recordings-<milestone> <recorded commit>
+   git switch -c rust/recordings-<name> <recorded commit>
    gh run download <run> --pattern 'recording-*' --dir ~/.cache/aulora-scratch/recordings
    git apply --index --allow-empty ~/.cache/aulora-scratch/recordings/*/*.patch
    ```
