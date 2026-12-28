@@ -363,7 +363,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | First screen of the signed-in client, Wasm | 550 kB (now 546 kB) |
 | Guest page, Wasm | 69.5 kB (now 68 kB) |
 | Guest page, later: the call | 93.6 kB (now 92 kB) |
-| Guest page, when chosen: what covers a room | 7.9 kB (now 7.5 kB) |
+| Guest page, when chosen: what covers a room | 8.4 kB (now 8.2 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |

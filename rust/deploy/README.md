@@ -125,7 +125,7 @@ relay, these phones get no notifications while they sleep, and `auloractl check`
 | Someone else's, such as ours from a store | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` to the relay of whoever published it |
 | Your own | Set `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `APNS_TOPIC` for iPhones, `FCM_PROJECT_ID` and `FCM_SERVICE_ACCOUNT_JSON` for Android, or only one of the two. Then run `auloractl push-relay on` |
 
-- The bundled relay is the program of 1.9.1. Only the server reaches it, inside the deployment.
+- Only the server reaches the bundled relay, inside the deployment.
 - **Phones without Apple and Google need no relay.** The server asks the push server that such a phone names
   through [UnifiedPush](https://unifiedpush.org), and there is nothing to set up. That server hears which server
   sends something and when, and can't read it. It must have a public https address. For one in your own network, such
@@ -148,9 +148,9 @@ graphics card.
 - **Summaries** are written by a service that an owner enters in the app. One in your own network has to be
   in `SUMMARY_ALLOWED_HOSTS`, as `host:port`. One on this machine is `host.docker.internal:<port>`, and has to
   listen on more than `127.0.0.1`. Nobody can allow the addresses where clouds keep their credentials.
-- It is the program of 1.x. Which one 2.0 will use isn't decided. Only the service `transcriber` in the
-  Compose files knows it, so another one is exchanged there. `AULORA_TRANSCRIBER_IMAGE` tries another image
-  that speaks the same protocol.
+- It is [a program in Python](../../infra/transcriber/README.md). Only the service `transcriber` in the Compose
+  files knows it, so another one is exchanged there. `AULORA_SPEECH_IMAGE` takes another image that speaks the same
+  protocol.
 - On Coolify, setting `TRANSCRIBER_TOKEN` turns it on.
 
 ## Bots
@@ -163,7 +163,8 @@ own.
 
 ## Moving from Aulora 1
 
-[Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
+**Only rehearsals work, and nothing else is planned:** a real move needs release 1.9.2, which won't be published.
+[Its guide](../../docs/moving-to-2.md) stays for the code that is there. What the commands do:
 
 - `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, limits, the nightly
   backup, a storage or LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what
@@ -369,7 +370,7 @@ docker compose restart server
    ```sh
    AULORA_TOOLS_IMAGE=<older image> docker compose run --rm operator restore <name> --replace
    ```
-3. In Coolify, set the older `AULORA_VERSION`, its three images and its commit, and deploy.
+3. In Coolify, set the older `AULORA_VERSION`, its five images and its commit, and deploy.
 4. `go-live` and `restart` as above.
 
 Everything that people wrote since that backup is lost. If you deploy the older version first, `setup` says that the

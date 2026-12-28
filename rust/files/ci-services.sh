@@ -8,11 +8,11 @@ set -euo pipefail
 # the disk at each commit takes most of the time.
 docker run -d --name files-pg --shm-size=512m \
   -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
-  postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
+  postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 \
   -c max_connections=500 -c fsync=off -c full_page_writes=off
 docker run -d --name files-s3 -p 127.0.0.1:59000:9000 \
   -e MINIO_ROOT_USER=fixture -e MINIO_ROOT_PASSWORD=fixture-secret --tmpfs /data:mode=1777 \
-  sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 \
+  sourcemation/minio@sha256:49161f4220ddb9326484ec86f167b61cacb16b7e7cb5293da2ebc0a4bfef6982 \
   server /data
 for _ in {1..60}; do
   if docker exec files-pg pg_isready -h 127.0.0.1 -U postgres &&

@@ -1157,17 +1157,17 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
-        "AULORA_TRANSCRIBER_IMAGE",
-        "the one of 1.x",
+        "AULORA_SPEECH_IMAGE",
+        "set by the installer",
         HOST,
-        "Another image for the transcriber, by digest. It has to speak the same protocol.",
+        "The transcriber's image, by digest. Another one has to speak the same protocol, and stays when you update. On Coolify each update sets ours again.",
     ),
     set(
         UPDATES,
-        "AULORA_PUSH_RELAY_IMAGE",
-        "the one of 1.x",
+        "AULORA_PUSH_IMAGE",
+        "set by the installer",
         HOST,
-        "Another image for the push relay, by digest.",
+        "The push relay's image, by digest. Another one stays when you update. On Coolify each update sets ours again.",
     ),
     set(
         UPDATES,
@@ -1672,7 +1672,12 @@ mod tests {
                 .iter()
                 .any(|start| line.starts_with(start))
         };
-        lines.map(str::to_owned).partition(|line| switch(line))
+        // Each file says in its own words where a missing image comes from.
+        let alike = |line: &str| match line.split_once(":?") {
+            Some((image, _)) if image.starts_with("image: ") => format!("{image}:?"),
+            _ => line.to_owned(),
+        };
+        lines.map(alike).partition(|line| switch(line))
     }
 
     #[test]
@@ -1682,8 +1687,7 @@ mod tests {
         assert_eq!(bundled.0, ["profiles: [push-relay]"]);
         assert_eq!(coolify.0, ["deploy:", "replicas: 0${AULORA_PUSH_RELAY:+1}"]);
         let text = bundled.1.join("\n");
-        // The server asks those by itself. The relay of 1.9.1 would ask any address that a
-        // member's app names.
+        // The server asks those by itself.
         assert!(!text.contains("UNIFIEDPUSH"), "{text}");
         assert!(text.contains("mem_limit:") && !text.contains("ports:"));
     }

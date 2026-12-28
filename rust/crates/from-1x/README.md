@@ -67,6 +67,5 @@ Signing out and a session that ends change nothing here. After a deletion in 2.0
 - On a phone each account has keys of its own in 1.x's storage, and the app removes those itself. `Places::web` only
   says there that 1.x was here, and nothing in it is touched.
 
-People who never started 1.9.2 have neither file, and `is_unlisted` says so. What they wrote and never sent is then in the
-old app's web view, which only 1.x can show. `OLDER` says how they get it: 1.9.2 over 2.0, open it once, and 2.0 again. Both
-files are found at the next start.
+**1.9.2 won't be published,** so nearly nobody has these files, and `is_unlisted` says so. What people wrote and never sent
+is then in the old app's web view, which only 1.x can show. `OLDER` says that it is still there, and 2.0 never deletes it.

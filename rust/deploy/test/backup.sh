@@ -249,7 +249,7 @@ before=$(newest)
 step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
   -e MINIO_ROOT_USER=elsewhere -e MINIO_ROOT_PASSWORD=elsewhere-secret \
-  sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 server /data
+  sourcemation/minio@sha256:49161f4220ddb9326484ec86f167b61cacb16b7e7cb5293da2ebc0a4bfef6982 server /data
 # As in the Compose file: it listens before it can store anything.
 wait_for_container aulora-test-store docker exec aulora-test-store bash -c "exec 3<>/dev/tcp/127.0.0.1/9000
   printf 'GET /minio/health/cluster HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3

@@ -36,10 +36,8 @@ pub const UNREADABLE: &str = "The earlier app left unsent messages that this ver
     They are still on this device, in the earlier app’s folder.";
 
 /// Say this if [`Past::is_older`].
-pub const OLDER: &str = "It may also have messages that you never sent. This app can’t read them, \
-    and they are still on this computer. To get them, install Aulora 1.9.2 over this app, open it \
-    once, and then install this one again. Aulora 1.9.2 is at \
-    github.com/chark1es/Aulora/releases/tag/v1.9.2.";
+pub const OLDER: &str = "It may also have messages that you never sent. This app can’t read them. \
+    They are still on this computer, in the earlier app’s folder.";
 
 /// What our own file says.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

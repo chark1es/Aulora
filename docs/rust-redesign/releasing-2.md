@@ -5,6 +5,54 @@ that belongs to a release of 2.x. 1.x goes on with [its own](../releasing.md).
 
 **Nothing has been published with this yet, and it has never run.** The owner decides when it does.
 
+**2.0 is a new product. Nothing of 1.x has to be finished, published or moved before it.** What this page says about 1.x
+only keeps the servers and apps that run it from getting 2.0 by accident.
+
+## The first release, step by step
+
+Begin with a preview, `aulora-2.0.0-rc.1`. It needs no store and no finished platform, and only servers that ask for
+previews hear of it.
+
+1. **A dry run.** `gh workflow run rust-release.yml --ref main`. It needs no setting and no key, and publishes nothing. Its
+   summary says what still stands against a release. **None has run yet**, so expect to repair something here.
+2. **The key.** The artifact `release-files` of that run has `auloractl` for your computer.
+   `auloractl release new-key` prints both halves. [Where they go](#what-only-the-owner-can-provide), with the other settings
+   on GitHub: on 28 December 2026 there was no environment `rust-release`, no variable `AULORA_RELEASE_KEYS` and no rule for
+   tags, and `release-signing` allowed only `main`.
+3. **The platforms.** A dry run builds only what is `"ready": true` in [`parts.json`](../../rust/deploy/release/parts.json).
+   So set that first, for each one that you want to try. It publishes nothing by itself. Then
+   `gh workflow run rust-release.yml --ref main -f signed=true` signs with the real identities. Set it back if that fails.
+4. **What we ship of others.** Before each release, [look for newer versions](#before-each-release-what-is-behind).
+5. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`. [A draft](../release-notes-2.0-draft.md) is there.
+6. **The recordings.** `rust-shell.yml` is red until [they are made again](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled),
+   and no release goes out while it is. Make them last: a change of any app, crate, server or lock file makes them old.
+7. **The tag,** on the commit of `main` with the recordings:
+   `git tag aulora-2.0.0-rc.1 <commit> && git push origin aulora-2.0.0-rc.1`. Never one that [begins with `v2`](#tags).
+8. **Every required workflow on that tag.** They take some hours:
+
+   ```sh
+   for name in $(cd rust/deploy/release && python3 -B -c 'import release; print(*release.WORKFLOWS)'); do
+     gh workflow run "$name" --ref aulora-2.0.0-rc.1
+   done
+   ```
+
+9. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
+   the run, and then agree.
+10. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
+   all five public: `aulora-server`, `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`. Then run the failed
+   job again, and agree again.
+11. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
+    `--set AULORA_UPDATE_CHANNEL=beta`. Without that setting it looks for a finished version, and there is none yet. Then
+    go through [the checks for a first server](first-server-checks.md).
+
+`2.0.0` goes the same way. It also needs all platforms and [the channels in the stores](#the-channels-in-the-stores). And
+**after it is out**, somebody has to do what no workflow does:
+
+- [ ] Upload the phones' packages to the stores. Nothing here does that yet
+- [ ] Turn on [the guides for 2.0](../../apps/docs/README.md) on the website
+- [ ] Lead people to 2.0 from the README of the repository and from the website's page for downloads. Both offer only
+      1.x, and GitHub's "latest" stays 1.x too
+
 ## How it goes
 
 ```sh
@@ -15,14 +63,26 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | Job | What it does |
 | --- | --- |
 | `plan` | Decides whether this may go out, and says everything that stands against it |
-| `images` | `server`, `tools` and `proxy` for amd64 and arm64, on machines of that kind, with an SBOM each |
+| `web` | The web client, once for both processors |
+| `images` | `server`, `tools`, `proxy`, `push` and `speech` for amd64 and arm64, on machines of that kind, with an SBOM each and [the list of their packages](../../rust/deploy/release/sources.py) with the place of each source |
+| `sources` | [Gets the sources](../../rust/deploy/release/collect.py) of everything in the images under the GPL or LGPL, about 900 MB. If one can't be found, a final version stops, and a preview only says so |
 | `programs` | `auloractl` for Linux, macOS and Windows |
 | `inventory` | Compares the licence inventory, then writes the licence texts and an SBOM of our programs |
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
 | `assemble` | Both processors in one image, the manifest, the filled-in scripts, checksums |
 | `try` | Installs exactly these files on both processors |
-| `packages` | Lets a real 1.x app replace itself with [the desktop packages](desktop-packages.md), on each system |
+| `packages` | Installs [the desktop packages](desktop-packages.md) on systems that never had Aulora, and starts the app. Only if `desktop` is ready. That the newest 1.x app can replace itself with them is tried too, and only warns |
 | `publish` | Waits for a person. Signs, pushes, says where it comes from, publishes |
+
+The job `android` does the same with the APK on two emulators, and `rust-ios.yml` starts the app on an empty simulator.
+**The signed package for iPhones is installed by no workflow**, because that needs a real one.
+
+If an app is built without calls, the summary of the run begins with that, and so do the text of the release and the page
+for apps. The desktop has them if `FEATURES` in `rust-release-desktop.yml` names `calls`, and the phones if the
+repository's variable `AULORA_RELEASE_CALLS` is `true`.
+
+`rust-ios-server.yml` tries the iPhone's app against a real server. It isn't among the required workflows, because it has
+never been green. **Once it has been, add it** to `WORKFLOWS` in `release.py`.
 
 A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
 It ends before `publish` and keeps `release-files` and `release-images` for 30 days.
@@ -44,8 +104,7 @@ What is approved is what goes out. The digests of the images are known before an
 
 A version such as `2.0.0-rc.1` is a preview. It may lack platforms, and no app finds it by itself. **Every server
 with `AULORA_UPDATE_CHANNEL=beta` is offered it**, also one that took this setting along from 1.x. The first version
-without an ending needs all platforms, because [2.0 goes out for everyone at once](architecture.md), and it
-needs `RELEASE` in the import, the last release of 1.x.
+without an ending needs all platforms, because [2.0 goes out for everyone at once](architecture.md).
 
 If `publish` fails halfway, **run that job again** ("Re-run failed jobs"), and approve it again. The release stays a
 draft until everything is there. If the version is public already and only a feed is missing, the job compares its
@@ -70,47 +129,35 @@ releases against tags of 2.x.
 | --- | --- |
 | Servers of 2.x | `releases/download/server-stable/aulora-server.json` |
 | Those with `AULORA_UPDATE_CHANNEL=beta` | `releases/download/server-beta/aulora-server.json` |
-| Desktop apps of 2.x, and those of 1.9.2 whose server requires 2.0.0 | `releases/download/apps-stable/latest.json` |
-| People, sent by 1.9.2 or by a moved server | The page `releases/tag/apps-stable` |
+| Whoever sets up a server | The page `releases/tag/server-stable`, or `server-beta` for a preview. It has `install.sh` and `install.ps1` |
+| Desktop apps of 2.x | `releases/download/apps-stable/latest.json` |
+| Whoever wants an app | The page `releases/tag/apps-stable` |
 | Servers of 1.x and all other desktop apps of 1.x | `releases/latest/download/latest.json` |
 
 **A release of 2.x is never GitHub's "latest", a final one neither.** Otherwise every desktop app of 1.x would be
 offered 2.0, although its server may still run 1.x, and 2.0 can't talk to that. `publish` passes
 `--latest=false` everywhere, stops if the latest release isn't one of 1.x, and looks again at the end.
 
-`publish` keeps `apps-stable` and `server-stable` up to date, only for final versions **and in this order**: a 1.9.2 app
-leads people to the apps as soon as its server says that it is a 2.x. It goes on to the servers only once the feed, the page and
+`publish` keeps `apps-stable` and `server-stable` up to date, only for final versions **and in this order**, so that no
+server asks for an app that isn't there. It goes on to the servers only once the feed, the page and
 every package can be fetched. `server-beta` gets every version, final ones too, so it always has the newest. **All three names are
 built into programs that are out. Never rename or delete them.** Until 2.0.0 the page `apps-stable` doesn't exist. Only
 people whose server runs a preview are sent there before.
 
-### Conditions for 1.x
+### So that 1.x goes on undisturbed
 
-- **1.9.2 stays available to everybody**, with `rollout` 100 or without it. Older desktop apps reach 2.0 only through it.
-- **Every later release of 1.x keeps that code**, and is marked as the latest as before.
+None of this has to happen before 2.0. It is for the servers and apps that run 1.x now:
+
 - **No release, tag or image of 1.x is deleted or moved.** Older versions update through them.
-- **The stores keep offering 1.9.2 or newer in the channels of 1.x**, as long as there are servers of 1.x. A build in
-  TestFlight ends after 90 days, so it has to be uploaded again before that.
+- **A later release of 1.x is marked as the latest,** as before.
+- **The stores keep 1.x in its channels** as long as there are servers of 1.x. A build in TestFlight ends after 90 days,
+  so it has to be uploaded again before that.
 
-## What a person sees
+## What a person with 1.x sees
 
-[Beside Aulora 2](../releases.md#beside-aulora-2) is the contract with 1.9.2. In short:
-
-**While the server moves** it requires 2.0.0 but still runs 1.x. Apps from 1.9.2 on say "This server is moving" and
-offer nothing. If the move is called off, nobody has the wrong app.
-
-**Once it has moved**, it says that it is a 2.x, and each app asks for the update. People can export unsent messages
-there.
-
-| System | From 1.9.2 on | Before 1.9.2 |
-| --- | --- | --- |
-| Mac, Windows, AppImage | "Update now" fetches 2.0 from `apps-stable`, restarts, and the workspaces are there. If it fails, "Get Aulora 2" opens the page | "Update now" brings the newest 1.x. The same screen comes again, and then as on the left |
-| Debian package | The same, after the system's question for a password | The same |
-| Android, iPhone, iPad | "Get Aulora 2" opens the page, and from there the channel of 2.x | "Open store" brings the newest 1.x, and then as on the left |
-| Browser | "Reload to update" loads the 2.0 page, because it has the same address | The same |
-
-Everybody signs in again. 2.0 finds the saved workspaces by itself. **Workspaces that haven't moved open only in a
-browser from then on**, which 1.9.2 says before the update.
+**1.9.2 won't be published** (decided on 28 December 2026). So a 1.x app never leads anybody to 2.0. Whoever has one
+installs 2.0 by hand from the page `apps-stable` and signs in at a server of 2.0. Messages that they never sent stay in
+the old app's folder. Their old server and the old apps go on beside it.
 
 A server with a preview such as `2.0.0-rc.1` sends people to `apps-stable` too. Before 2.0.0 that page doesn't exist,
 so give testers their app yourself.
@@ -136,7 +183,7 @@ codes and build numbers have to be above every one that 1.x will still use**, be
 one that it may have. 1.x counts its workflow runs, so begin at 1000000.
 
 The APK of the release is no way out for people who have the app from Google Play: Google signs that one with another key,
-so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
+so they would have to uninstall it first.
 
 ## The other platforms
 
@@ -146,47 +193,95 @@ so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
    is done, but it hasn't run with the real identities yet,
 2. signs them as 1.x did, so that apps update in place. What [desktop packages](desktop-packages.md) and
    [those for phones](phone-packages.md) need,
-3. sets `"ready": true`. From then on a missing or an extra file stops the release.
+3. sets `"ready": true`, tries it with a signed dry run, and sets it back if that fails. While it is set, a missing or an
+   extra file stops the release.
 
 The web client has no artifact of its own. The job `web` builds it once, by the stage `web` of the
 [Dockerfile](../../rust/deploy/Dockerfile), and both processors' images `proxy` contain exactly those files.
 
+## Before each release: what is behind
+
+```sh
+python3 -B rust/deploy/release/behind.py
+```
+
+It names each image that we ship and that has a newer version of the same line, and each package of the transcriber with
+a known hole. It changes nothing.
+
+- **An image:** put the new name and digest into `rust/deploy/Dockerfile`, `compose.yaml` and `compose.coolify.yaml`, and
+  replace the old digest wherever else `git grep` finds it under `rust` and `.github`. `rust/m0b`, `rust/m0c` and
+  `rust/checkpoint_b` keep theirs, because their recordings were made with it. Postgres stays at 17.
+- **nginx or Node:** the build stops until the licence texts of their new packages are there. The top of
+  [`collect.py`](../../rust/deploy/release/collect.py) says how to get them. Delete those that no image has any more.
+- **The transcriber:** change `rust/deploy/speech-requirements.in`, and make the lock with the command at its top. A new
+  numpy also needs a new entry in `BUNDLED` in `collect.py`.
+- **Even the newest image can lag behind Alpine or Debian.** On 28 December 2026 nginx's had OpenSSL as it should be, and
+  BusyBox and zlib one step behind. That goes away with its next image.
+
+Then run `rust-deploy.yml`. The lists in the images make themselves.
+
 ## Notes for a version
 
 `docs/release-notes-aulora-2.0.0.md` has to be there before the tag. It becomes the text of the release and what
-owners read before they update.
+owners read before they update. [The draft](../release-notes-2.0-draft.md) says at its top what has to be looked at again.
 
 ## What only the owner can provide
 
 **On GitHub**
 
-- [ ] The environment `rust-release` with yourself as required reviewer, and tags `aulora-*` as the only refs
-- [ ] A key: `auloractl release new-key`. The private half goes into that environment as the secret
-      `AULORA_RELEASE_PRIVATE_KEY`, and a copy somewhere offline. The public half goes into the repository
-      variable `AULORA_RELEASE_KEYS`. **Whoever loses the private half can't update any server again** except by
-      hand, so put a second public key there from the start, with its private half offline
-- [ ] After the first push: make the packages `aulora-server`, `aulora-tools` and `aulora-proxy` public.
-      GitHub makes them private, and `publish` stops until they aren't
-- [ ] A rule that nobody but you may create or move tags `aulora-*`
-- [ ] A rule that **nobody at all** may create tags `v2*` to `v9*`
-- [ ] The environment `release-signing` allows only `main`. The platforms need it for tags `aulora-*` too
+Everything begins at the repository, under **Settings**.
+
+- [ ] **The environment that asks you.** *Environments → New environment*, name it `rust-release`, *Configure environment*.
+      1. Tick *Required reviewers*, and choose yourself. Leave *Prevent self-review* off, because you start the run too.
+      2. Untick *Allow administrators to bypass configured protection rules*, and press *Save protection rules*.
+      3. Under *Deployment branches and tags*, choose *Selected branches and tags*, then *Add deployment branch or tag
+         rule*. As *Ref type* choose **Tag**, enter `aulora-*`, and press *Add rule*. Nothing else may be in that list.
+- [ ] **The key.** On your own computer, run `auloractl release new-key` twice, with the program from
+      [a dry run](#the-first-release-step-by-step). The second key is the spare one.
+      1. In the environment `rust-release`: *Environment secrets → Add environment secret*, with the name
+         `AULORA_RELEASE_PRIVATE_KEY` and the first private half. Never as a secret of the repository, where every workflow
+         could read it.
+      2. *Secrets and variables → Actions → Variables → New repository variable*, with the name `AULORA_RELEASE_KEYS` and
+         both public halves, with a comma between them and no space.
+      3. Put both private halves somewhere offline. **Whoever loses them can't update any server again** except by hand.
+- [ ] **The tags of 2.x are yours.** *Rules → Rulesets → New ruleset → New tag ruleset*.
+      1. Name it "Releases of 2.x", and set *Enforcement status* to **Active**.
+      2. *Add bypass → Repository admin → Add selected*. Every admin may then make these tags, so look at who is one.
+      3. *Target tags → Add target → Include by pattern*, enter `aulora-*`, *Add inclusion pattern*.
+      4. Tick *Restrict creations*, *Restrict updates* and *Restrict deletions*, then *Create*.
+- [ ] **Nobody makes a tag `v2`.** Another tag ruleset, "Never v2", also **Active**, with **nothing** in the bypass list. The
+      pattern is `v[2-9]*`. Tick *Restrict creations* and *Restrict updates*, then *Create*. Releases of 1.x go on as before.
+- [ ] **The identities of the apps.** *Environments → release-signing → Deployment branches and tags → Add deployment branch
+      or tag rule*, **Tag**, `aulora-*`. It allows only `main` now, which is enough for a signed dry run and not for a release.
+- [ ] **After the first push of the images:** open your profile, *Packages*, and then each of `aulora-server`,
+      `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`: *Package settings → Change visibility → Public*. GitHub
+      makes them private, and `publish` stops until they aren't. A public package can't be made private again
+
+This shows whether it is right, and changes nothing. The first line has to name a reviewer, and the second only `aulora-*`:
+
+```sh
+gh api repos/chark1es/Aulora/environments/rust-release --jq '.protection_rules'
+gh api repos/chark1es/Aulora/environments/rust-release/deployment-branch-policies --jq '.branch_policies[] | .type + " " + .name'
+gh api repos/chark1es/Aulora/rulesets --jq '.[] | .target + " " + .name + " " + .enforcement'
+gh variable list
+```
 
 **Names and accounts**
 
-- [ ] That these three names on ghcr.io and the releases `server-stable`, `server-beta` and `apps-stable` are the right ones.
+- [ ] That these five names on ghcr.io and the releases `server-stable`, `server-beta` and `apps-stable` are the right ones.
       1.x has other names on ghcr.io, so its images aren't touched
 - [ ] Channels for 2.x in the stores: a second group in TestFlight with an invitation, a second closed test on
       Google Play with a group of testers, and [their variables](#the-channels-in-the-stores)
-- [ ] **A new 1.x build in TestFlight before the old one is 90 days old**, for as long as there are servers of 1.x.
-      Otherwise the app stops on every iPhone, and nobody there can get to 2.0. Put the date into your calendar
+- [ ] For people on servers of 1.x: a new 1.x build in TestFlight before the old one is 90 days old. Otherwise their
+      app stops on every iPhone. Put the date into your calendar
 - [ ] The Apple, Google and update keys of 1.x for the apps, as [listed there](../release-credentials.md)
 - [ ] Whether `auloractl` for macOS is signed and notarized. Fetched by `install.sh` it runs without
 
 **Decisions**
 
-- [ ] The version and commit of the last 1.x release, for `RELEASE` in the import
-- [ ] The programs for transcripts and for bots, which are still open
-- [ ] The licences of what our images contain beside our own programs: BusyBox in `proxy` and Debian's
-      packages in `tools` are under the GPL, which asks for an offer of their source. 1.x ships such images
-      too, and nobody has reviewed it
+- [ ] The program for bots, which is still open
+- [ ] **Read [the offer to send people the source](../../rust/deploy/licenses/source-offer.txt)** of what our images
+      contain under the GPL, such as BusyBox and Debian's packages. It is a draft, and it binds you for three years. Fill in
+      an address and remove the first line. No release goes out before that. Each release has a copy of these sources as
+      `aulora-sources-….tar`. Keep it for as long as the offer holds, so for three years after the version was last given out
 - [ ] [The evidence that needs you](execution.md#owner-evidence): real devices, accounts and screen readers

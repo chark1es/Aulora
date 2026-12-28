@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn whoever_skipped_the_last_1x_hears_how_to_get_unsent_messages(cx: &mut TestAppContext) {
+    fn whoever_had_an_older_app_hears_what_is_still_there(cx: &mut TestAppContext) {
         let left = Left::new("older");
         std::fs::remove_dir_all(left.0.join("theirs/migration")).unwrap();
         let places = Places {
@@ -545,10 +545,9 @@ mod tests {
         let page = page(&mut view);
         assert!(page.contains("left no list of your workspaces"), "{page}");
         assert!(page.contains("messages that you never sent"), "{page}");
-        assert!(
-            page.contains("install Aulora 1.9.2 over this app"),
-            "{page}"
-        );
+        assert!(page.contains("still on this computer"), "{page}");
+        // It leads to no other version.
+        assert!(!page.contains("1.9.2"), "{page}");
     }
 
     #[gpui::test]

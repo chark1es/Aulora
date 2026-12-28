@@ -27,7 +27,7 @@ import tarfile
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent
 ROOT = RUST.parent
-IMAGES = ("proxy", "server", "tools")
+IMAGES = ("proxy", "push", "server", "speech", "tools")
 ARCHES = ("amd64", "arm64")
 PROGRAMS = (
     "auloractl-linux-aarch64",
@@ -43,13 +43,18 @@ WORKFLOWS = (
     "rust-crypto.yml",
     "rust-deploy.yml",
     "rust-files.yml",
-    "rust-import-scale.yml",
     "rust-import.yml",
+    "rust-ios.yml",
     "rust-legacy.yml",
+    # The server draws the pages of PDFs with what this tries.
+    "rust-pdf-pages.yml",
     "rust-shell.yml",
     "rust-storage-web.yml",
+    "rust-web-call.yml",
     "rust-web.yml",
 )
+# To be required as soon as it has been green once: rust-ios-server.yml, the iPhone's app
+# against a real server. releasing-2.md says so too.
 ENVIRONMENT = "rust-release"
 # Never "v": installers of 1.x take the highest tag vX.Y.Z, and its servers offer it.
 TAG = "aulora-"
@@ -109,17 +114,6 @@ def parse(version):
     return (*map(int, match.groups()[:3]), before is None, parts)
 
 
-def last_1x(source=None):
-    """The last 1.x release that the import knows, or None until it exists."""
-    path = RUST / "backend/src/import/mod.rs"
-    source = path.read_text() if source is None else source
-    line = re.search(r"pub const RELEASE: [^=]*=\s*([^;]*);", source)
-    if not line:
-        raise Refused("the import no longer says which 1.x release it takes")
-    known = re.search(r'Some\(\(\s*"([^"]+)",\s*"([0-9a-f]{40})",?\s*\)\)', line[1])
-    return known[1] if known else None
-
-
 def versions(tags):
     """Those of 2.x among all tags."""
     return [t for t in tags if t.startswith(TAG) and VERSION.fullmatch(t.removeprefix(TAG))]
@@ -147,6 +141,34 @@ def strays(tags):
 
 def read_parts():
     return json.loads((HERE / "parts.json").read_text())
+
+
+# It is in every image, and beside the files of a release.
+OFFER = HERE.parent / "licenses/source-offer.txt"
+# How people call the apps.
+APPS = {"desktop": "Mac, Windows and Linux", "android": "Android", "ios": "iPhone and iPad"}
+
+
+def silent(parts, env):
+    """The apps of this release that are built without calls. The switch of the desktop is in
+    its workflow, and that of the phones is a variable of the repository."""
+    text = (ROOT / ".github/workflows" / parts["desktop"]["workflow"]).read_text()
+    line = re.search(r'^  FEATURES: "(.*)"$', text, re.M)
+    if not line:
+        raise Refused("the desktop's workflow no longer says whether it has calls")
+    phones = env.get("AULORA_RELEASE_CALLS") == "true"
+    has = {"desktop": bool(re.search(r"\bcalls\b", line[1])), "android": phones, "ios": phones}
+    return [APPS[name] for name in APPS if parts[name]["ready"] and not has[name]]
+
+
+def no_calls(apps):
+    """For whoever approves a release, and for whoever downloads it."""
+    return f"**No calls in the apps for {', '.join(apps)}.** People can join calls in a browser."
+
+
+def offered(text):
+    """Whether the owner has read the offer to send the source, and filled in where to ask."""
+    return "TO BE READ BY THE OWNER" not in text and "[" not in text
 
 
 def decide(facts):
@@ -183,6 +205,10 @@ def decide(facts):
                 f"{name} is {state or 'missing'} on this commit. Run: gh workflow run {name} "
                 f"--ref {tag}"
             )
+    if not facts["offer"]:
+        why.append(
+            "the owner hasn't read rust/deploy/licenses/source-offer.txt. Its first line says what to do"
+        )
     if not facts["reviewers"]:
         why.append(
             f"the environment {ENVIRONMENT} asks nobody. Give it a required reviewer, because "
@@ -210,8 +236,6 @@ def decide(facts):
                 f"{', '.join(shared)} would get 2.x in the channel of 1.x, also where the server hasn't "
                 "moved. If that is meant, set STORES_SERVE_2=true, which keeps 1.x builds away from it"
             )
-        if not facts["last_1x"]:
-            why.append("RELEASE in the import names no last 1.x release, so nobody could move")
     publish = bool(facts["confirmed"])
     if publish and why:
         raise Refused("nothing is published:\n- " + "\n- ".join(why))
@@ -287,10 +311,10 @@ def plan():
         "stores_serve_2": env.get("STORES_SERVE_2") == "true",
         "notes": (ROOT / f"docs/release-notes-{tag}.md").is_file(),
         "checks": checks,
+        "offer": offered(OFFER.read_text()),
         "reviewers": reviewers,
         "keys": env.get("AULORA_RELEASE_KEYS", "").strip(),
         "parts": read_parts(),
-        "last_1x": last_1x(),
     })
     # From the commit, so that a second run writes the same files.
     decided["date"] = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit)
@@ -298,9 +322,13 @@ def plan():
         for name, value in decided.items():
             value = value if isinstance(value, str) else json.dumps(value)
             out.write(f"{name}={value}\n")
+    without = silent(read_parts(), env)
     with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
         kind = "This run publishes" if decided["publish"] else "This is a dry run of"
         out.write(f"# {kind} {tag}\n\n")
+        if without:
+            out.write(f"> [!CAUTION]\n> {no_calls(without)}\n\n")
+            print(f"::warning title=No calls::{no_calls(without).replace('**', '')}")
         if why:
             out.write("It couldn't be published yet:\n\n")
             out.writelines(f"- {reason}\n" for reason in why)
@@ -609,8 +637,9 @@ def feed(version, notes, date, base, part, folder, needs):
     }
 
 
-def page(version, base, release, parts, stores):
-    """What a person sees whom an app or a server of 1.x sent to 2.0."""
+def page(version, base, release, parts, stores, without):
+    """Where people get the apps. It is for those who never had one, and for whoever is sent
+    here by an app or a server of 1.x."""
     rows = [
         (system, f"[Download]({base}/{name.format(version=version)})")
         for system, name in parts["desktop"]["downloads"].items()
@@ -620,9 +649,10 @@ def page(version, base, release, parts, stores):
         for name, system in (("android", "Android"), ("ios", "iPhone and iPad"))
     ]
     return "\n".join([
-        "**Aulora 2 works only with servers that have moved to it.** If your app sent you here, yours "
-        "has. Open workspaces that haven't in a browser until they do.",
+        "**Aulora 2 works only with servers that run Aulora 2.** Does yours still run Aulora 1? Then "
+        "keep the app that you have, or open your workspace in a browser.",
         "",
+        *([no_calls(without), ""] if without else []),
         "| System | |",
         "| --- | --- |",
         *(f"| {system} | {link} |" for system, link in rows),
@@ -631,9 +661,9 @@ def page(version, base, release, parts, stores):
         f"**Oldest systems:** {' · '.join(need['name'] for need in oldest(parts).values())}. On an older "
         "one, keep the app that you have and open your workspace in a browser.",
         "",
-        "Install it over the old app. Your workspaces stay, and you sign in again. **On a computer, "
-        "let the old app update to 1.9.2 first, and open it once.** An older one can't hand over your "
-        "workspaces, or messages that you never sent.",
+        "**Do you have Aulora 1 on this device?** Install this one over it, and sign in again. Send "
+        "what you have written first, because messages that you never sent may not come along. If a "
+        "workspace is missing, add it by its address.",
         "",
         f"This is [Aulora {version}]({release}), which also has the checksums.",
     ]) + "\n"
@@ -656,15 +686,22 @@ def assemble(given, out, facts, parts):
         shutil.copyfile(HERE.parent / name, out / f"aulora-{name}")
     for name in ("LICENSE", "NOTICE", "COMMERCIAL.md"):
         shutil.copyfile(ROOT / name, out / name)
+    shutil.copyfile(OFFER, out / "aulora-source-offer.txt")
     listed = sorted((given / "inventory").iterdir())
     expected = {f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                 for end in ("-licenses.txt", ".cdx.json")}
-    expected |= {f"aulora-{image}-{arch}.spdx.json" for image in IMAGES for arch in ARCHES}
+    expected |= {f"aulora-{image}-{arch}{end}" for image in IMAGES for arch in ARCHES
+                 for end in (".spdx.json", "-packages.txt")}
     missing = expected - {path.name for path in listed}
     if missing:
         raise Refused(f"the inventory lacks {', '.join(sorted(missing))}")
     for path in listed:
         shutil.copyfile(path, out / path.name)
+    archives = sorted(path.name for path in (given / "sources").iterdir())
+    if archives[:1] != ["aulora-sources-1.tar"] or archives[-1] != "aulora-sources.txt":
+        raise Refused(f"the sources of the images are missing: {archives}")
+    for name in archives:
+        shutil.copyfile(given / "sources" / name, out / name)
     absent = []
     for name, part in parts.items():
         if not part["ready"]:
@@ -699,16 +736,32 @@ def assemble(given, out, facts, parts):
                       given / "parts/desktop", oldest(parts))
         (out / "aulora-apps.json").write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n")
     if stable:
-        text = page(version, base, f"{releases}/tag/{tag}", parts, facts["stores"])
+        text = page(version, base, f"{releases}/tag/{tag}", parts, facts["stores"], facts["silent"])
         (out / "aulora-apps.md").write_text(text)
     (out / "RELEASE_NOTES.md").write_text(front(facts, absent))
     sums(out)
 
 
 def front(facts, absent):
-    lines = [facts["notes"].strip(), ""]
+    # Before everything else, so that nobody finds it out in their first call.
+    lines = [no_calls(facts["silent"]), ""] if facts["silent"] else []
+    lines += [facts["notes"].strip(), ""]
     if absent:
         lines += [f"**This is a preview.** It comes without: {', '.join(absent)}.", ""]
+    # Without the setting, a preview would look for a finished version, and there may be none.
+    preview = not parse(facts["version"])[3]
+    lines += [
+        "## Install a server",
+        "",
+        "Download `install.sh`, on Windows `install.ps1`, and run it:",
+        "",
+        "```sh",
+        "sh install.sh" + (" --set AULORA_UPDATE_CHANNEL=beta" if preview else ""),
+        "```",
+        "",
+    ]
+    if preview:
+        lines += ["The setting is for previews. The server is offered the next ones too.", ""]
     lines += [
         "## Check what you download",
         "",
@@ -719,6 +772,13 @@ def front(facts, absent):
         "",
         "`install.sh` and `install.ps1` check the program that they fetch. `auloractl` checks the "
         "signature of `aulora-server.json`, which names each image by its digest.",
+        "",
+        "## Licences",
+        "",
+        "`aulora-…-licenses.txt` has those of the parts inside of our programs, and `aulora-…-packages.txt` the "
+        "packages of the system in each image. The sources of those under the GPL or LGPL are in "
+        "`aulora-sources-….tar`, and `aulora-sources.txt` says what is where. `aulora-source-offer.txt` is our offer "
+        "to send them.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -766,6 +826,7 @@ def main(args):
                 "repo": env["GITHUB_REPOSITORY"],
                 "notes": notes,
                 "stores": {name: env.get(name, "") for both in STORES.values() for name in both},
+                "silent": silent(read_parts(), env),
             }
             assemble(given, out, facts, read_parts())
         case ["sums", folder]:
