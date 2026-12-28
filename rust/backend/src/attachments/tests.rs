@@ -1237,6 +1237,23 @@ async fn sending_a_part_again_and_again_ends_too() {
     // What arrived before is as good as ever.
     world.run("mira", Finish { id }).await.unwrap();
 
+    // Of several that come together only one is the first, although none has arrived yet.
+    world
+        .sql("DELETE FROM attachment_objects WHERE state = 'doomed'")
+        .await;
+    let open = world.start("mira", Place::Own, "image/png", PNG).await;
+    let path = part(&open.unwrap().id, Variant::Original, 0);
+    world
+        .sql(
+            "INSERT INTO attachment_objects (key, record, size, state, changed_at)
+             VALUES ('a/old', '', 4096, 'doomed', 1)",
+        )
+        .await;
+    let put = || world.put(&token, &path, PNG);
+    let mut answers = <[u16; 4]>::from(tokio::join!(put(), put(), put(), put()));
+    answers.sort_unstable();
+    assert_eq!(answers, [204, 409, 409, 409]);
+
     // Without a limit of the storage it is one of time, for each person.
     world
         .sql("UPDATE storage_limits SET quota_bytes = 0; DELETE FROM rate_limits")

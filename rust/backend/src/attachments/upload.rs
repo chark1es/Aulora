@@ -182,17 +182,8 @@ pub(super) async fn receive(
     }
     let user = &caller.user;
     places::check(&mut db, user, user, &row.place, Want::Add, now).await?;
-    let nth = i32::try_from(index).map_err(|_| Error::not_found())?;
-    let replaces: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM attachment_parts
-            WHERE attachment_id = $1 AND variant = $2 AND idx = $3)",
-    )
-    .bind(id.as_str())
-    .bind(variant.as_str())
-    .bind(nth)
-    .fetch_one(&mut *db)
-    .await?;
-    if replaces {
+    let record = format!("{id}:{}:{index}", variant.as_str());
+    if !is_first(&mut db, &record, now).await? {
         throttle(&state, &mut db, &format!("upload.again:{user}"), 1, now).await?;
         // Its own bytes are promised since the start. Only what is deleted grows.
         if let Some(why) = room::refusal(&mut db, 0, now).await? {
@@ -201,7 +192,6 @@ pub(super) async fn receive(
     }
     // The row comes first, so that no object is ever stored that nobody knows of.
     let key = format!("a/{}{:020x}", new_id(now), rand::random::<u64>());
-    let record = format!("{id}:{}:{index}", variant.as_str());
     sqlx::query(
         "INSERT INTO attachment_objects (key, record, size, state, changed_at)
          VALUES ($1, $2, $3, 'staged', $4)",
@@ -244,6 +234,26 @@ pub(super) async fn receive(
     };
     record_part(&state, &caller, stored).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether nobody has sent this part yet, also not in a request that still runs. It is one
+/// statement, so of several that come together only one is the first.
+async fn is_first(db: &mut PgConnection, record: &str, now: i64) -> Result<bool> {
+    let key = format!("upload.part:{record}");
+    match limit::take_hourly(db, now, &key, 1, 1).await {
+        Ok(()) => {}
+        Err(e) if e.code() == Code::RateLimited => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    // It forgets after an hour, and an upload can take longer.
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM attachment_parts p JOIN attachment_objects o USING (key)
+            WHERE p.attachment_id = split_part($1, ':', 1) AND o.record = $1)",
+    )
+    .bind(record)
+    .fetch_one(db)
+    .await?;
+    Ok(!known)
 }
 
 struct Stored {
