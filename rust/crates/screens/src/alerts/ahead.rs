@@ -25,6 +25,12 @@ pub(super) struct Given {
     at: i64,
 }
 
+/// The first moment that has no room any more, if only so many can be given. Nothing if all can.
+fn limit(mut moments: Vec<i64>, room: usize) -> Option<i64> {
+    moments.sort_unstable();
+    moments.get(room).copied()
+}
+
 /// What is known about the reminders of one account.
 enum Ahead {
     /// Nobody may see any of them now, also none that was shown already.
@@ -45,21 +51,21 @@ impl Client {
         }
         let accounts = self.accounts.all().iter();
         let accounts: Vec<(u64, String)> = accounts.map(|own| (own.number, lasting(own))).collect();
-        let most = (MOST / accounts.len().max(1)).max(1);
         let known = accounts.iter().filter_map(|(number, owner)| {
-            let ahead = self.ahead(*number, most, now)?;
+            let ahead = self.ahead(*number, now)?;
             Some((owner.clone(), ahead))
         });
-        let known: Vec<_> = known.collect();
+        let mut known: Vec<_> = known.collect();
         let is_here = |owner: &str| accounts.iter().any(|(_, own)| own == owner);
         if let Some(alerts) = &mut self.alerts {
+            alerts.leave_the_next(&mut known, now.unix);
             alerts.take_back(is_here, &known, &forgotten, now.unix);
             alerts.hand_over(known);
         }
     }
 
     /// Nothing while something is missing that they depend on. Then the system keeps what it has.
-    fn ahead(&self, number: u64, most: usize, now: Now) -> Option<Ahead> {
+    fn ahead(&self, number: u64, now: Now) -> Option<Ahead> {
         let account = self.accounts.account(number)?;
         if account.lists.standing() == Standing::Outside {
             return Some(Ahead::Over);
@@ -93,11 +99,34 @@ impl Client {
             let notice = notices.later(&self.accounts, number, &route, said, at, now)?;
             (at > now.unix).then_some((at, notice))
         });
-        Some(Ahead::There(all.take(most).collect()))
+        Some(Ahead::There(all.collect()))
     }
 }
 
 impl Alerts {
+    /// Leaves the next ones of all accounts together, as many as an iPhone keeps. Those of an
+    /// account that isn't known yet stay with the system, and take their part of the room.
+    fn leave_the_next(&self, known: &mut [(String, Ahead)], now: i64) {
+        let others = self.reminders.values().filter(|one| {
+            let is_known = known.iter().any(|(owner, _)| *owner == one.owner);
+            one.at > now && !is_known
+        });
+        let room = MOST.saturating_sub(others.count());
+        let lists = known.iter().filter_map(|(_, ahead)| match ahead {
+            Ahead::There(all) => Some(all),
+            Ahead::Over => None,
+        });
+        let moments = lists.flatten().map(|(at, _)| *at).collect();
+        let Some(limit) = limit(moments, room) else {
+            return;
+        };
+        for (_, ahead) in known {
+            if let Ahead::There(all) = ahead {
+                all.retain(|(at, _)| *at < limit);
+            }
+        }
+    }
+
     fn take_back(
         &mut self,
         is_here: impl Fn(&str) -> bool,
@@ -152,5 +181,18 @@ impl Alerts {
                 self.out.push(Alert::Later(at, Box::new(notice)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_ones_have_room_whoever_they_belong_to() {
+        assert_eq!(limit(vec![30, 10, 20], 3), None);
+        assert_eq!(limit(vec![30, 10, 20], 2), Some(30));
+        assert_eq!(limit(vec![30, 10, 20], 0), Some(10));
+        assert_eq!(limit(vec![], 0), None);
     }
 }

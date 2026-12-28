@@ -378,7 +378,8 @@ It is in the same module too: the person's own events at Google and the meetings
   is saved goes through the outbox, also without a connection, and stands in the calendar until Google has it.
 - **Reminders** are for the system, because nobody else shows them while the app is stopped. `Alert::Later` gives one
   for a moment and `Alert::TakeBack` takes it away, whenever the event, the settings for notices or the zone change. They
-  reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. Meetings have none: the
+  reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. An event that is
+  moved or deleted elsewhere is still announced at its old time if the app doesn't run before that. Meetings have none: the
   server announces those.
 
 ## Notices

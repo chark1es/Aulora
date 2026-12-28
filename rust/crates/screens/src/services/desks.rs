@@ -183,8 +183,9 @@ impl Desk {
                     out.opens.push((account, pane));
                 }
                 Say::NotOffered { why, .. } => out.tells.push(why),
-                // The system shows the reminders by itself, also while the app is stopped.
-                Say::Remind(_) => {}
+                // The system shows it by itself, also while the app is stopped. Now it has room for
+                // another one.
+                Say::Remind(_) => self.reminds = true,
                 Say::Forget(entry) => {
                     self.forgotten.push(entry.key.mark());
                     self.reminds = true;
