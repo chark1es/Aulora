@@ -82,14 +82,23 @@ impl Outbox {
 
     /// Saves the message and sends it as soon as it is stored. The draft it
     /// came from goes in the same step. An error means that nothing was saved.
-    pub fn send(&self, message: SendMessage, draft: (&str, u64)) -> Result<(), String> {
+    ///
+    /// With `copies`, a reply goes to the channel too, once the server has it.
+    pub fn send(
+        &self,
+        message: SendMessage,
+        copies: bool,
+        draft: (&str, u64),
+    ) -> Result<(), String> {
         let id = new_id();
+        let copy = copies.then(new_id);
         let Some(local) = self.shell.local() else {
             // This tab has no store, which a notice says already.
-            self.send_unsaved(id, message);
+            self.send_unsaved(id, message, copy);
             return Ok(());
         };
-        let saved = local.with(|store| rules::save(store, &id, &message, Some(draft)));
+        let saved =
+            local.with(|store| rules::save(store, &id, &message, copy.as_ref(), Some(draft)));
         self.saved(saved)
     }
 
@@ -98,7 +107,7 @@ impl Outbox {
         let kept = self.shell.local().filter(|_| !self.is_unsaved(&failed.id));
         let Some(local) = kept else {
             self.discard(&failed.id);
-            self.send_unsaved(id, failed.message.clone());
+            self.send_unsaved(id, failed.message.clone(), failed.copy.clone());
             return;
         };
         let saved = local.with(|store| rules::retry(store, &failed.id, &id));
@@ -127,11 +136,12 @@ impl Outbox {
             .with_value(|unsaved| unsaved.list.iter().any(|one| one.id == *id))
     }
 
-    fn send_unsaved(&self, id: Id, message: SendMessage) {
+    fn send_unsaved(&self, id: Id, message: SendMessage, copy: Option<Id>) {
         let stream = format!("chat:{}", message.channel);
         self.unsaved.update_value(|unsaved| {
             unsaved.list.push(Unsent {
                 id,
+                copy: copy.filter(|_| message.thread.is_some()),
                 message,
                 stream: stream.clone(),
                 failed: None,
@@ -161,7 +171,22 @@ impl Outbox {
             outbox.unsaved.update_value(|unsaved| {
                 unsaved.leaving.retain(|id| *id != next.id);
                 match answer {
-                    Ok(_) => unsaved.list.retain(|one| one.id != next.id),
+                    Ok(_) => {
+                        let at = unsaved.list.iter().position(|one| one.id == next.id);
+                        let Some(at) = at else { return };
+                        // As with a store, the copy for the channel takes its place.
+                        let copy = next.copy.clone().map(|id| Unsent {
+                            id,
+                            message: rules::copy_of(&next.message),
+                            copy: None,
+                            stream: next.stream.clone(),
+                            failed: None,
+                        });
+                        unsaved.list.remove(at);
+                        if let Some(copy) = copy {
+                            unsaved.list.insert(at, copy);
+                        }
+                    }
                     Err(failure) => {
                         if let Some(own) = unsaved.list.iter_mut().find(|one| one.id == next.id) {
                             own.failed = Some(failure.message);
@@ -212,8 +237,11 @@ impl Outbox {
         // If something isn't stored yet, `Saved` calls this again.
         let due = local.with(|store| {
             self.rules
-                .with_value(|rules| rules.due(store, epoch, live.clock()))
+                .try_update_value(|rules| rules.due(store, epoch, live.clock()))
         });
+        let due = due.unwrap_or_default();
+        // One can have failed there.
+        self.list();
         let leave = |Next { call, check }: Next| live.transmit(call, check);
         rules::send(due, leave, |id| {
             local.with(|store| store.sent(id.as_str()));

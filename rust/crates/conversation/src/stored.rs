@@ -113,7 +113,7 @@ impl Device {
     fn send(&mut self, own: &str) {
         let message = body(&own[..1], own);
         self.post
-            .send(&mut self.store, &self.shelf, &id(own), &message, None)
+            .send(&mut self.store, &self.shelf, &id(own), &message, None, None)
             .unwrap();
     }
 
@@ -260,6 +260,7 @@ fn a_message_and_the_draft_it_came_from_change_together() {
             &device.shelf,
             &id("o1"),
             &message,
+            None,
             Some(&slot),
         )
         .unwrap();

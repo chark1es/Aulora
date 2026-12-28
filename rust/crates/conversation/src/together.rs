@@ -806,6 +806,83 @@ fn the_last_emojis_stay_on_this_device() {
     assert_eq!(app.talks.recent().emojis(), ["👀", "🎉"]);
 }
 
+impl App {
+    /// Mira answers in the thread of `m1`, and wants it in the channel too.
+    fn reply(&mut self, own: &str, copy: &str) {
+        let slot = Slot::Thread(id("m1"));
+        self.with("c", |talk, now| {
+            talk.typed(slot.clone(), "both".into(), now)
+        });
+        self.with("c", |talk, now| {
+            let copy = Some(id(copy));
+            talk.send(&slot, id(own), copy, &Names::default(), now)
+                .unwrap()
+        });
+    }
+}
+
+#[test]
+fn a_reply_goes_to_the_channel_once_the_server_has_it() {
+    let mut app = App::in_c();
+    app.reply("o1", "o2");
+    assert_eq!(
+        (app.left("chat.send"), app.waits()),
+        (vec!["o1"], vec!["o1"])
+    );
+    // The thread is gone meanwhile.
+    let refuse = |app: &mut App, op: &str| {
+        let error = Failure {
+            code: Code::NotFound,
+            message: "Not here.".into(),
+            retry_after_ms: None,
+        };
+        app.hear(Server::Failed { op: id(op), error });
+    };
+    refuse(&mut app, "o1");
+    app.restart();
+    assert_eq!(
+        (app.left("chat.send"), app.waits()),
+        (vec!["o1"], vec!["o1"])
+    );
+    app.call(|talks, accounts, now| talks.retry(accounts, id("o1"), id("o3"), now));
+    app.arrived("o3");
+    assert_eq!(app.waits(), ["o2"]);
+    let sent = app.calls("chat.send");
+    assert_eq!(sent.last().unwrap()["op"], "o2");
+    let args = &sent.last().unwrap()["args"];
+    assert_eq!(
+        (&args["body"], &args["thread"]),
+        (&json!("both"), &Value::Null)
+    );
+    // That one can fail by itself.
+    refuse(&mut app, "o2");
+    assert!(app.talks.unsent()[0].failed.is_some());
+}
+
+/// Both messages have the file, and the second one has no upload of its own.
+#[test]
+fn a_reply_with_a_file_takes_it_to_the_channel_too() {
+    let mut app = App::in_c();
+    let slot = Slot::Thread(id("m1"));
+    let mut file = None;
+    app.call(|talks, accounts, now| {
+        let name = "tiles.png".into();
+        let (added, step) = talks.add(accounts, &id("c"), &slot, name, now);
+        file = added;
+        step
+    });
+    app.reply("o1", "o2");
+    assert!(app.calls("chat.send").is_empty());
+    app.pick(file.unwrap(), "copy-1");
+    app.arrives("a1");
+    app.arrived("o1");
+    let sent = app.calls("chat.send");
+    let files = |at: usize| &sent[at]["args"]["attachments"];
+    assert_eq!((files(0), files(1)), (&json!(["a1"]), &json!(["a1"])));
+    assert_eq!(sent[1]["op"], "o2");
+    assert_eq!(app.frees, ["copy-1"]);
+}
+
 // Files.
 
 /// One full part and a small one.

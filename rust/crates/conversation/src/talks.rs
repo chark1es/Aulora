@@ -706,7 +706,7 @@ impl Talks {
             talk.wake = out.wake.map(|after| now.ticks + after);
         }
         let own = || channel.clone();
-        // Whether its message, and the copy that comes right after it, wait for files.
+        // Whether its message waits for files.
         let mut held = false;
         step.says
             .extend(out.rows.into_iter().map(|(place, change)| Say::Rows {
@@ -728,21 +728,24 @@ impl Talks {
                 Want::Send {
                     id,
                     message,
+                    copy,
                     slot: Some(slot),
                 } if self.files.is_attached(channel, &slot) => {
                     held = true;
-                    self.files.hold(id, *message, &slot);
+                    self.files.hold(id, *message, copy, &slot);
                     continue;
                 }
                 Want::Send {
                     id,
                     message,
-                    slot: None,
-                } if held => {
-                    self.files.hold_copy(id, *message);
-                    continue;
-                }
-                Want::Send { id, message, slot } => Work::Send { id, message, slot },
+                    copy,
+                    slot,
+                } => Work::Send {
+                    id,
+                    message,
+                    copy,
+                    slot,
+                },
                 Want::Follow(from) => {
                     let stream = format!("chat:{channel}");
                     if let Some((reader, dos)) = accounts.follow(self.number, &stream, from, now)
