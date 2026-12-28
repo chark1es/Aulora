@@ -6,7 +6,8 @@
 #   2. ensures a `BACKUP_TOKEN` deployment secret exists (generating one, and
 #      persisting it to infra/docker/.env, when absent)
 #   3. mints the admin key with the backend's own /convex/generate_key
-#   4. sleeps until BACKUP_HOUR_UTC (default 03:00) every day and runs backup.sh
+#   4. starts runner.mjs, which runs backup.sh every day at BACKUP_HOUR_UTC
+#      (default 03:00) and when an owner requests a backup in Instance admin
 #
 # Backups include encrypted content and sensitive metadata/configuration. The
 # original key is required for recovery. Set BACKUP_RUN_ONCE=1 to run a
@@ -24,7 +25,7 @@ CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-http://convex-backend:3210}"
 CONVEX_PROJECT_DIR="${CONVEX_PROJECT_DIR:-/app/packages/convex}"
 HOST_ENV_FILE="${HOST_ENV_FILE:-/host/.env}"
 BACKUP_DIR="${BACKUP_DIR:-/backup}"
-BACKUP_HOUR_UTC="${BACKUP_HOUR_UTC:-3}"
+export BACKUP_HOUR_UTC="${BACKUP_HOUR_UTC:-3}"
 BACKUP_ENABLED="${BACKUP_ENABLED:-true}"
 
 log() { printf '[backup] %s\n' "$*"; }
@@ -110,16 +111,10 @@ fi
 # while it runs. Provider/keyId/version are non-secret and stay for the manifest.
 unset AULORA_ENCRYPTION_KEY AULORA_KEK_WRAPPED VAULT_TOKEN EKM_PROXY_TOKEN
 
-run_backup() {
-  if ! /app/backup/backup.sh "$1"; then
-    log "the ${1} backup FAILED; the reason is above"
-    return 1
-  fi
-}
-
 if [ "${BACKUP_RUN_ONCE:-0}" = "1" ]; then
-  run_backup manual || exit 1
-  exit 0
+  /app/backup/backup.sh manual && exit 0
+  log "the manual backup FAILED; the reason is above"
+  exit 1
 fi
 
 if [ "$BACKUP_ENABLED" != "true" ]; then
@@ -128,9 +123,4 @@ if [ "$BACKUP_ENABLED" != "true" ]; then
 fi
 
 log "backup runner ready; hour=${BACKUP_HOUR_UTC}:00 UTC, bucket=${BACKUP_BUCKET:-aulora-backups}"
-while :; do
-  DELAY="$(node "$BACKUP_PLAN" delay "$BACKUP_HOUR_UTC")"
-  log "next backup in ${DELAY}s"
-  sleep "$DELAY"
-  run_backup cron || true
-done
+exec node /app/backup/runner.mjs

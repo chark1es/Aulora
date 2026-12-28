@@ -27,6 +27,20 @@ Pass container settings with `-e`. Prefixing a Compose command with a shell vari
 
 A one-off backup exits with an error when it fails.
 
+## Request a backup from the app
+
+**Instance admin → Backups → Request backup now** asks the running backup runner for one backup. It starts within about a minute, or after a backup that is already running. The list shows the request as **Waiting**, **Running**, **Succeeded** or **Failed** with the reason. Clicking again while one is open doesn't add another.
+
+The button is off, with the reason next to it, when nobody would answer the request:
+
+- No runner takes requests. Start it with `docker compose --profile backups up -d`. If it is older than the server, update it too: an older runner still makes the nightly backups, but it doesn't look for requests.
+- The runner hasn't reported for 15 minutes. Check `docker compose logs --tail=100 backup`.
+- The server is frozen for the move to Aulora 2.0.
+
+If the runner disappears after a request, the request ends as failed after 15 to 30 minutes. The runner doesn't take requests with `BACKUP_ENABLED=false`.
+
+Backups on the same `backup-data` volume never run at the same time. A second one, for example from a one-off container, waits for the first.
+
 ## If a backup fails
 
 The workspace owner sees failed backups in **Instance admin → Backups**, with the reason. The panel also shows an error when a whole night passes without any result, for example because the runner is stopped or keeps restarting. For details, run `docker compose logs --tail=100 backup`.

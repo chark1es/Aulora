@@ -1,10 +1,12 @@
+import { userFacingError } from "@aulora/core";
 import { Button, Text } from "@aulora/ui-web";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../../../../../packages/convex/convex/_generated/api";
 import {
   backupProblemText,
+  backupRequestState,
   backupStatusLabel,
   backupStatusTone,
   formatBytes,
@@ -80,8 +82,19 @@ export function OverviewSection({ overview }: { readonly overview: Overview }) {
   );
 }
 
+/** The time, refreshed often enough to notice a runner that went silent. */
+function useMinuteClock(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
 export function BackupsSection({ overview }: { readonly overview: Overview }) {
   const backups = useQuery(api.backups.list, {});
+  const request = backupRequestState(useQuery(api.backups.status, {}), useMinuteClock());
   const updateBackups = useMutation(api.instance.updateBackups);
   const requestBackup = useMutation(api.backups.request);
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +107,7 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
     try {
       await task();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "That did not work.");
+      setError(userFacingError(cause));
     } finally {
       setBusy(false);
     }
@@ -127,7 +140,7 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
             {overview.backups.enabled ? "Disable nightly backups" : "Enable nightly backups"}
           </Button>
           <Button
-            disabled={busy}
+            disabled={busy || !request.allowed}
             onClick={() => {
               void run(() => requestBackup({}));
             }}
@@ -135,6 +148,11 @@ export function BackupsSection({ overview }: { readonly overview: Overview }) {
             Request backup now
           </Button>
         </div>
+        {request.note !== null && (
+          <Text size="sm" tone="secondary" role="status" data-testid="instance-backup-request">
+            {request.note}
+          </Text>
+        )}
         {error !== null && (
           <Text tone="danger" size="sm" role="alert">
             {error}

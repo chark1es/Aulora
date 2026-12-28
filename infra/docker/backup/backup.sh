@@ -30,6 +30,17 @@ BACKUP_PLAN="${BACKUP_PLAN:-/app/backup/backup-plan.mjs}"
 
 log() { printf '[backup] %s\n' "$*"; }
 
+# One backup at a time on this volume, whichever container runs it. The lock is on
+# the directory itself, so it leaves no file, and it ends with this process.
+LOCKED_OUT=0
+if [ -r "$BACKUP_DIR" ] && command -v flock >/dev/null 2>&1; then
+  exec 9< "$BACKUP_DIR"
+  if ! flock -n 9; then
+    log "waiting for another backup to finish"
+    flock -w "${BACKUP_LOCK_WAIT:-21600}" 9 || LOCKED_OUT=1
+  fi
+fi
+
 TS="$(node "$BACKUP_PLAN" timestamp)"
 DB="$(node "$BACKUP_PLAN" db "$INSTANCE_NAME")"
 RUN_DIR="$BACKUP_DIR/$TS"
@@ -52,6 +63,7 @@ record() {
     LOCATION="$LOCATION" \
     MESSAGE="$MESSAGE" \
     TRIGGER="$TRIGGER" \
+    REQUEST_ID="${BACKUP_REQUEST_ID:-}" \
     node "$BACKUP_PLAN" record
   )"
   # Recording is best-effort: a missing token or deployment is logged, not fatal.
@@ -69,6 +81,11 @@ fail() {
 }
 
 log "starting ${TRIGGER} backup ${TS} (database ${DB})"
+
+if [ "$LOCKED_OUT" = 1 ]; then
+  LOCATION=""
+  fail "another backup is still running"
+fi
 
 if ! mkdir -p "$RUN_DIR"; then
   LOCATION=""

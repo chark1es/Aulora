@@ -33,6 +33,7 @@ compose() {
 }
 
 cleanup() {
+  docker rm --force "$PROJECT-loop" >/dev/null 2>&1 || true
   compose down --volumes >/dev/null 2>&1 || true
   if [ "${#VOLUMES[@]}" -gt 0 ]; then
     docker volume rm --force "${VOLUMES[@]}" >/dev/null 2>&1 || true
@@ -199,5 +200,70 @@ reported '"status":"succeeded"' || bad "no success was reported after the guide'
 as_root 'grep -qx old /backup/2026-01-01T00-00-00Z/postgres.dump' \
   || bad "the old backup is gone"
 ok "the guide's command repairs it and keeps the old backup"
+
+step "this image: a request from Instance admin, next to a one-off backup"
+# The loop runs in one container and a one-off backup in another. Both slow
+# backups use the same volume, and pg_dump notes when each begins and ends.
+new_volume requests
+host_after_setup requests
+: > "$WORK/state/dumps"
+chmod 666 "$WORK/state/dumps"
+cat > "$WORK/fake/server.mjs" <<'EOF'
+// Answers the runner like a server with one waiting request.
+import { createServer } from "node:http";
+let waiting = true;
+createServer(async (request, response) => {
+  let text = "";
+  for await (const chunk of request) text += chunk;
+  const { path } = JSON.parse(text);
+  let value = null;
+  if (path === "backups:poll") value = { frozen: false, requested: waiting };
+  if (path === "backups:claim") {
+    value = waiting ? "request1" : null;
+    waiting = false;
+  }
+  response.end(JSON.stringify({ status: "success", value }));
+}).listen(3210, "127.0.0.1");
+EOF
+mkdir "$WORK/fake/slow"
+cat > "$WORK/fake/slow/pg_dump" <<'EOF'
+#!/bin/sh
+echo begin >> /state/dumps
+sleep 15
+/fake/bin/pg_dump "$@"
+echo end >> /state/dumps
+EOF
+chmod -R a+rX "$WORK/fake"
+chmod 755 "$WORK/fake/slow/pg_dump"
+: > "$WORK/state/reports"
+# Not the hour that comes next, so no nightly backup joins in.
+hour="$(( (10#$(date -u +%H) + 12) % 24 ))"
+LOOP="$PROJECT-loop"
+docker run --detach --name "$LOOP" --network none \
+  -v "$VOLUME:/backup" -v "$HOST:/host" \
+  -v "$WORK/fake:/fake:ro" -v "$WORK/state:/state" \
+  -e SETUP_DIR=/fake -e BACKUP_SKIP_UPLOAD=1 -e BACKUP_HOUR_UTC="$hour" \
+  -e CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210 \
+  --entrypoint bash "$NEW" -c 'node /fake/server.mjs &
+    PATH="/fake/slow:/fake/bin:$PATH" exec /app/backup/entrypoint.sh' > /dev/null
+for _ in $(seq 60); do
+  [ -s "$WORK/state/dumps" ] && break
+  sleep 1
+done
+docker logs "$LOOP" > "$WORK/log" 2>&1
+[ -s "$WORK/state/dumps" ] || bad "the request was not picked up within a minute"
+docker run --rm --network none -v "$VOLUME:/backup" -v "$HOST:/host" \
+  -v "$WORK/fake:/fake:ro" -v "$WORK/state:/state" \
+  -e SETUP_DIR=/fake -e BACKUP_RUN_ONCE=1 -e BACKUP_SKIP_UPLOAD=1 \
+  --entrypoint bash "$NEW" -c 'PATH="/fake/slow:/fake/bin:$PATH" exec /app/backup/entrypoint.sh' \
+  > "$WORK/log" 2>&1 || bad "the one-off backup failed"
+grep -q 'waiting for another backup' "$WORK/log" || bad "the two backups did not meet"
+[ "$(tr '\n' ' ' < "$WORK/state/dumps")" = "begin end begin end " ] \
+  || bad "two backups ran at once: $(tr '\n' ' ' < "$WORK/state/dumps")"
+reported '"requestId":"request1"' || bad "the result doesn't name the request"
+docker stop --time 5 "$LOOP" > /dev/null
+[ "$(docker inspect --format '{{.State.ExitCode}}' "$LOOP")" = 0 ] \
+  || bad "the runner did not stop when asked"
+ok "the request ran once, the one-off backup waited for it, and the runner stops cleanly"
 
 printf '\nAll runner image checks passed.\n'

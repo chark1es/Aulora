@@ -396,7 +396,16 @@ export default defineSchema({
     /** Opaque S3 key or label; never a credential. */
     location: v.optional(v.string()),
     message: v.optional(v.string()),
-  }).index("by_started", ["startedAt"]),
+  })
+    .index("by_started", ["startedAt"])
+    // Finds an open request without reading the history.
+    .index("by_trigger_status", ["trigger", "status"]),
+
+  /**
+   * One row: when the backup runner last checked in. A table of its own, so the
+   * check-ins don't refresh queries that read the settings or the run log.
+   */
+  backupRunner: defineTable({ seenAt: v.number() }),
 
   /**
    * Key-version registry for server-side encryption. Rows record which key

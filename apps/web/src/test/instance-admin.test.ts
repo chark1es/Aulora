@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   backupProblemText,
+  backupRequestState,
   backupStatusLabel,
   backupStatusTone,
   composeByteSize,
@@ -74,7 +75,7 @@ describe("labels and tones", () => {
 
   it("labels backup statuses", () => {
     expect(backupStatusLabel("succeeded")).toBe("Succeeded");
-    expect(backupStatusLabel("requested")).toBe("Requested");
+    expect(backupStatusLabel("requested")).toBe("Waiting");
     expect(backupStatusTone("failed")).toBe("danger");
     expect(backupStatusTone("running")).toBe("accent");
   });
@@ -96,6 +97,44 @@ describe("backupProblemText", () => {
     expect(backupProblemText({ kind: "failed", since, message: null })).toContain(
       "docker compose logs backup",
     );
+  });
+});
+
+describe("backupRequestState", () => {
+  const now = Date.UTC(2026, 10, 2, 12);
+  const MINUTE = 60_000;
+  const alive = { runner: { seenAt: now - 5 * MINUTE }, request: null, frozen: false };
+
+  it("allows a request when a runner reported lately", () => {
+    expect(backupRequestState(alive, now)).toEqual({ allowed: true, note: null });
+    expect(backupRequestState(undefined, now)).toEqual({ allowed: false, note: null });
+  });
+
+  it("leaves the button alone on a server that doesn't report its runner", () => {
+    expect(backupRequestState({}, now)).toEqual({ allowed: true, note: null });
+  });
+
+  it.each([
+    ["is missing or too old", { ...alive, runner: { seenAt: null } }, "No backup runner"],
+    [
+      "went silent",
+      { ...alive, runner: { seenAt: now - 16 * MINUTE } },
+      "not reported since 2026-11-02 11:44 UTC",
+    ],
+    ["can't write because of the freeze", { ...alive, frozen: true }, "frozen for the move"],
+  ])("refuses and says why when the runner %s", (_case, status, note) => {
+    const state = backupRequestState(status, now);
+    expect(state.allowed).toBe(false);
+    expect(state.note).toContain(note);
+  });
+
+  it("offers no second request while one is open, except a forgotten old one", () => {
+    const open = (status: "requested" | "running", startedAt: number) =>
+      backupRequestState({ ...alive, request: { status, startedAt } }, now);
+    expect(open("requested", now)).toMatchObject({ allowed: false });
+    expect(open("requested", now).note).toContain("Waiting");
+    expect(open("running", now).note).toContain("running");
+    expect(open("requested", now - 25 * 60 * MINUTE).allowed).toBe(true);
   });
 });
 

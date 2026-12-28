@@ -549,3 +549,22 @@ before the suggestion display limit. Broadcast suggestions and channel-copy mark
 remain permission-gated and hidden in DMs. Deleted message views redact broadcast and
 direct-mention metadata along with text; edits never create new mention markers or
 delivery jobs.
+
+## Backup requests
+
+The backup runner and the server can be updated separately, and all of this is additive.
+
+| Runner | Server | Result |
+| --- | --- | --- |
+| older | newer | Nightly backups and their results work as before. The runner never checks in, so `backups.request` is refused with the reason. Before, it stored a request that nobody answered. |
+| newer | older | `backups:poll` is unknown. The runner logs that once and makes the nightly backups. It sends `requestId` only for a request it got from the server. |
+
+`backups.status` gains `runner`, `request` and `frozen`. A client on an older server finds
+none of them and leaves the button as it was. An expired request is stored as `failed` with a
+message, because older clients and schemas don't know another status.
+
+Polling is one HTTP request every 30 seconds for each runner. The query reads at most two documents
+through an index and no clock, so Convex serves it from its cache until a request or the freeze
+changes. A check-in writes one small row every 5 minutes. That row has its own table, so it only
+refreshes `backups.status`, which the open Backups panel uses. A `settle` job runs every
+15 minutes only while a request is open.

@@ -168,6 +168,11 @@
         "message": "optional"
       }
     },
+    "backupRunner": {
+      "fields": {
+        "seenAt": "required"
+      }
+    },
     "encryptionKeys": {
       "fields": {
         "keyVersion": "required",

@@ -111,7 +111,7 @@ export function backupStatusLabel(status: BackupStatus): string {
     case "failed":
       return "Failed";
     default:
-      return "Requested";
+      return "Waiting";
   }
 }
 
@@ -142,6 +142,61 @@ export function backupProblemText(problem: BackupProblem): string {
   }
   const reason = problem.message ?? "the runner gave no reason; see docker compose logs backup";
   return `The backup of ${since} failed: ${reason}`;
+}
+
+/** The parts of `backups.status` a request depends on. Older servers send none. */
+export interface BackupRunnerStatus {
+  readonly runner?: { readonly seenAt: number | null };
+  readonly request?: { readonly status: BackupStatus; readonly startedAt: number } | null;
+  readonly frozen?: boolean;
+}
+
+export interface BackupRequestState {
+  readonly allowed: boolean;
+  readonly note: string | null;
+}
+
+/** The server applies the same limits; see `convex/lib/backupRequests.ts`. */
+const RUNNER_SILENT_MS = 15 * 60_000;
+const REQUEST_MAX_AGE_MS = 24 * 60 * 60_000;
+
+/** Whether "Request backup now" would be answered, and what to say next to it. */
+export function backupRequestState(
+  status: BackupRunnerStatus | undefined,
+  now: number,
+): BackupRequestState {
+  if (status === undefined) return { allowed: false, note: null };
+  const { runner, request, frozen } = status;
+  // A server from before runners took requests: leave the button as it was.
+  if (runner === undefined) return { allowed: true, note: null };
+  if (frozen === true) {
+    return {
+      allowed: false,
+      note: "Backups can't be requested while this server is frozen for the move to Aulora 2.0.",
+    };
+  }
+  if (runner.seenAt === null) {
+    return {
+      allowed: false,
+      note: "No backup runner takes requests here. Start it, or update it together with the server: docker compose --profile backups up -d",
+    };
+  }
+  if (now - runner.seenAt > RUNNER_SILENT_MS) {
+    return {
+      allowed: false,
+      note: `The backup runner has not reported since ${formatTimestamp(runner.seenAt)}, so it can't take a request. On the server, check: docker compose logs backup`,
+    };
+  }
+  if (request && now - request.startedAt <= REQUEST_MAX_AGE_MS) {
+    return {
+      allowed: false,
+      note:
+        request.status === "running"
+          ? "The requested backup is running."
+          : "Waiting for the backup runner, which looks for requests twice a minute. A backup that is already running finishes first.",
+    };
+  }
+  return { allowed: true, note: null };
 }
 
 /** Deterministic UTC timestamp for display and tests. */
