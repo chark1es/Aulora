@@ -42,7 +42,8 @@ There is no `release` branch to protect: releases are tags, and the repository
 should not keep a branch of that name.
 
 `bridge-rehearsal.yml` only starts by hand. It takes a disposable 1.9.1 server through the
-[move to 2.0](rust-redesign/bridge-rehearsal.md) on the real Compose stack.
+[move to 2.0](rust-redesign/bridge-rehearsal.md) on the real Compose stack, and into a 2.0 server
+built from the branch that you name.
 
 The separate [CLA bot](cla-bot.md) records contributor acceptance and publishes the `CLA` commit status on pull requests. After enabling it, require that status alongside `Required checks`. Its privileged job runs default-branch code without executing the PR's code.
 
