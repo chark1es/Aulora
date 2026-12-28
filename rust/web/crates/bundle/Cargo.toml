@@ -1,0 +1,10 @@
+[package]
+name = "aulora-web-bundle"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-web-theme.workspace = true
+serde_json = "1"
+sha2 = "0.11"
