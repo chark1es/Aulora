@@ -52,6 +52,17 @@ pub enum Mark {
     Comment(Comment),
 }
 
+/// A mark that is in the file already, to be taken off its page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gone {
+    /// The page, from zero.
+    pub page: usize,
+    /// From [`Annotation::name`](crate::Annotation::name).
+    pub name: String,
+    /// What the caller saw in [`Annotation::text`](crate::Annotation::text).
+    pub text: Option<String>,
+}
+
 /// How wide a comment's picture is, in points.
 const PICTURE: f64 = 20.0;
 
@@ -188,11 +199,15 @@ fn few(marks: &[Mark], limits: &Limits) -> Result<(), Refusal> {
 /// Everything that can be judged without reading further into the file.
 pub(crate) fn check(
     marks: &[Mark],
+    gone: &[Gone],
     seen: &Seen,
     pages: &[Page],
     limits: &Limits,
 ) -> Result<(), Refusal> {
     few(marks, limits)?;
+    if gone.len() > limits.highlights {
+        return Err(TOO_MUCH);
+    }
     if seen.page_count != pages.len() {
         return Err(MOVED);
     }
@@ -200,13 +215,17 @@ pub(crate) fn check(
     for page in &seen.pages {
         saw.insert(page.number, page);
     }
+    let known = |number: usize| {
+        let page = pages.get(number).ok_or(MOVED)?;
+        let is_same = saw.get(&number).is_some_and(|saw| same(saw, page));
+        is_same.then_some(page).ok_or(MOVED)
+    };
+    for gone in gone {
+        known(gone.page)?;
+    }
     let mut names = HashSet::new();
     for mark in marks {
-        let page = pages.get(mark.page()).ok_or(MOVED)?;
-        if !saw.get(&mark.page()).is_some_and(|saw| same(saw, page)) {
-            return Err(MOVED);
-        }
-        one(mark, page)?;
+        one(mark, known(mark.page())?)?;
         if !names.insert((mark.page(), mark.name())) {
             return Err(NAME_TAKEN);
         }

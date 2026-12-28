@@ -675,7 +675,7 @@ impl FileView {
         });
         let is_pdf = shown.is_some_and(|it| matches!(it.viewer, Viewer::Pages(_)));
         let comments = is_pdf.then(|| {
-            self.button("comments", "Comments", true, cx, |this, cx| {
+            self.button("comments", "Marks and comments", true, cx, |this, cx| {
                 this.open_side(Beside::Comments, cx);
             })
         });
@@ -860,7 +860,7 @@ impl FileView {
         let name = match self.beside? {
             Beside::History => "Versions",
             Beside::Conflicts => "Decide between versions",
-            Beside::Comments => "Comments",
+            Beside::Comments => "Marks and comments",
         };
         let rows: Vec<Div> = match self.beside? {
             Beside::History => self.history(sheet, account, cx),

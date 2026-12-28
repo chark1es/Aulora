@@ -597,8 +597,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
             .page(cx)
             .contains("Whoever can open the file sees your marks")
     );
-    // Without a selection there is a place at the top of the page. "Comments", which lists them,
-    // begins with the same word.
+    // Without a selection there is a place at the top of the page.
     stage.tab_to("Comment", cx);
     stage.press("enter", cx);
     press_on(&stage, "At the top of page 1", cx);
@@ -606,7 +605,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     type_in(stage.window, "Is it deep?", cx);
     stage.press("enter", cx);
     says(&mut stage, "2 marks aren’t saved yet.", cx);
-    press_on(&stage, "Comments", cx);
+    press_on(&stage, "Marks and comments", cx);
     says(&mut stage, "You, not saved yet, page 1", cx);
 
     press_on(&stage, "Save marks", cx);
@@ -622,6 +621,29 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/view", &about(2, note), cx);
     says(&mut stage, "Mira, page 1", cx);
     assert!(!stage.page(cx).contains("saved yet"));
+
+    // It was a mistake. Nothing leaves before they save, and until then it can stay.
+    press_on(&stage, "Remove: Comment, page 1", cx);
+    says(&mut stage, "It goes once you save your marks.", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("earlier versions keep what you remove")
+    );
+    assert_eq!(stage.focused(cx), "Keep it: Comment, page 1");
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("It goes once"));
+    press_on(&stage, "Remove: Comment, page 1", cx);
+    press_on(&stage, "Save marks", cx);
+    says(&mut stage, "It is being removed.", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    stage.answer("files/pages", &pages, cx);
+    stage.answer("files/view", &about(3, json!([])), cx);
+    says(&mut stage, "Nobody has marked anything on these pages.", cx);
 }
 
 #[gpui::test]

@@ -652,6 +652,47 @@ fn a_mark_says_who_and_when_and_joins_others() {
 }
 
 #[test]
+fn a_mark_is_taken_off_again_unless_somebody_was_faster() {
+    let base = blank(Format::Pdf).unwrap();
+    let comment = |name: &str| Mark::Comment {
+        page: 0,
+        at: Point { x: 100.0, y: 100.0 },
+        text: "Look".into(),
+        color: [1.0, 0.8, 0.0],
+        name: name.into(),
+    };
+    let remove = |name: &str| Mark::Remove {
+        page: 0,
+        name: name.into(),
+        text: Some("Look".into()),
+    };
+    let both = Edits::Pdf(vec![comment("a"), comment("b")]);
+    let both = made(Format::Pdf, &base, None, both).unwrap();
+    let names = |bytes: &[u8]| {
+        let Content::Pdf(pdf) = seen(Format::Pdf, TextKind::Text, bytes) else {
+            panic!("not a PDF");
+        };
+        let marks = pdf.pages[0].annotations.iter();
+        marks.filter_map(|own| own.name.clone()).collect::<Vec<_>>()
+    };
+    let without = Edits::Pdf(vec![remove("a")]);
+    let head = made(Format::Pdf, &both, None, without.clone()).unwrap();
+    assert_eq!(names(&head), ["b"]);
+    // Something else went meanwhile, and that is no reason to stop.
+    let done = made(
+        Format::Pdf,
+        &both,
+        Some(&head),
+        Edits::Pdf(vec![remove("b")]),
+    )
+    .unwrap();
+    assert!(names(&done).is_empty());
+    // The same one went already.
+    let late = made(Format::Pdf, &both, Some(&head), without);
+    assert!(matches!(late, Err(Refusal::Moved(_))), "{late:?}");
+}
+
+#[test]
 fn a_large_document_comes_in_parts_that_join() {
     let long = "x".repeat(400_000);
     let bytes = document(&[&long, "two", &long, &long, "five"]);
