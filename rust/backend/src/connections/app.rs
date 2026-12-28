@@ -36,7 +36,7 @@ use sqlx::PgConnection;
 
 pub(super) const REGISTERED: &str = "/oauth/github/app";
 const WEBHOOK: &str = "/v2/github/webhook";
-const SEALED: &str = "connection.app";
+pub(super) const SEALED: &str = "connection.app";
 /// GitHub gives an hour for the whole way.
 const VISIT_MS: i64 = 60 * MINUTE_MS;
 /// The longest name that GitHub takes. The owner can change it there.

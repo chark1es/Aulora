@@ -89,3 +89,6 @@ pub const CALL_ENGINE: Engine = || {
         open
     })
 };
+pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards { card: CARD };
+part!(board, draw_board, BOARD, feature!(BOARDS));
+part!(card, draw_card, CARD, |_, _| aulora_web_board::card());

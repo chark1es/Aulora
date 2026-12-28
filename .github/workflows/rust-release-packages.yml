@@ -1,0 +1,79 @@
+name: Rust release packages
+
+# Whether an installed 1.x app can replace itself with the desktop packages of a
+# release. docs/rust-redesign/desktop-packages.md explains it.
+#
+# The release workflow calls it with its own files. After a change of the checks it
+# goes from one published 1.x release to the next, which has to work.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the artifact release-files
+        type: string
+        required: true
+  push:
+    paths:
+      - "rust/deploy/release/check-packages.*"
+      - ".github/workflows/rust-release-packages.yml"
+  pull_request:
+    paths:
+      - "rust/deploy/release/check-packages.*"
+      - ".github/workflows/rust-release-packages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, what: signatures debian appimage }
+          - { runner: macos-latest, what: macos }
+          - { runner: windows-latest, what: windows }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WHAT: ${{ matrix.what }}
+      RELEASED: ${{ inputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - if: inputs.version != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-files, path: packages/new }
+      - name: Fetch what 1.x published
+        run: |
+          mkdir -p packages/old packages/new
+          fetch() { gh release download "$1" --dir "$2" --pattern '*.deb*' --pattern '*.AppImage*' --pattern '*.app.tar.gz*' --pattern '*-setup.exe*'; }
+          if [ -n "$RELEASED" ]; then
+            # The one that people have when they come to 2.0.
+            fetch "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" packages/old
+            echo "VERSION=$RELEASED" >> "$GITHUB_ENV"
+          else
+            fetch v1.9.0 packages/old
+            fetch v1.9.1 packages/new
+            echo 'VERSION=1.9.1' >> "$GITHUB_ENV"
+          fi
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - if: runner.os != 'Windows'
+        run: |
+          for part in $WHAT; do
+            bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION"
+          done
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./rust/deploy/release/check-packages.ps1 -Old packages/old -New packages/new -Version $env:VERSION

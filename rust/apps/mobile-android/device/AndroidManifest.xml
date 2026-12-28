@@ -1,15 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Tests itself, so that it runs in its own process and leaves the app alone. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.spwnd.aulora.rustspike.device">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <instrumentation
         android:name=".DeviceTests"
         android:targetPackage="dev.spwnd.aulora.rustspike.device" />
 
-    <application
-        android:extractNativeLibs="false"
-        android:label="Aulora device tests">
+    <application android:label="Aulora device tests">
         <!-- Leaks on purpose, away from the tests. -->
         <activity
             android:name=".LeakyActivity"

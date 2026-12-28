@@ -11,7 +11,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 /// Automatic requeues after Absent. The next Absent fails the operation.
 pub const MAX_RETRIES: u8 = 5;
-/// Largest operation, in bytes.
+/// Largest operation, in bytes. The server closes the connection on a larger
+/// frame, so one would wait here for good and hold up all that come after it.
 pub const MAX_PAYLOAD: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -9,9 +9,6 @@ use google::{Does, Google};
 
 async fn world_of(google: &Google) -> Option<World> {
     let world = world_with(&[("AULORA_DRIVE_ENDPOINT", google.origin.as_str())]).await?;
-    world
-        .sql(r#"UPDATE workspace SET settings = '{"addons": ["drive"]}'"#)
-        .await;
     use_grants(&world.server.state, std::sync::Arc::new(OneConnection));
     connected(&world).await;
     Some(world)
@@ -43,22 +40,26 @@ async fn only_whoever_picked_a_file_hears_of_it_and_for_a_day() {
     let google = Google::start().await;
     put(&google, "plan", "Plan.PDF", &pdf("one"));
     put(&google, "photo", "Harbour.png", b"synthetic");
-    put(&google, "doc", "Notes", b"synthetic");
+    google.create_native("doc", None, "document", "Notes");
+    google.create_native("form", None, "form", "Survey");
     put(&google, "bin", "Old.pdf", &pdf("old"));
-    google.state().files.get_mut("doc").unwrap().mime =
-        "application/vnd.google-apps.document".into();
     google.state().files.get_mut("bin").unwrap().trashed = true;
     let Some(world) = world_of(&google).await else {
         return;
     };
     assert!(seen(&world, "mira").await.is_empty());
-    picks(&world, &["plan", "photo", "doc", "bin", "never-there"]).await;
+    picks(
+        &world,
+        &["plan", "photo", "doc", "form", "bin", "never-there"],
+    )
+    .await;
     let list = seen(&world, "mira").await;
     let of = |id: &str| list.iter().find(|one| one.drive_file == id).unwrap();
     for (id, name, can) in [
         ("plan", Some("Plan.PDF"), PickedUse::Link),
         ("photo", Some("Harbour.png"), PickedUse::Copy),
-        ("doc", Some("Notes"), PickedUse::Nothing),
+        ("doc", Some("Notes"), PickedUse::Google),
+        ("form", Some("Survey"), PickedUse::Nothing),
         ("bin", Some("Old.pdf"), PickedUse::Nothing),
         ("never-there", None, PickedUse::Nothing),
     ] {
@@ -68,7 +69,7 @@ async fn only_whoever_picked_a_file_hears_of_it_and_for_a_day() {
     }
     assert_eq!(
         (list.len(), of("plan").until),
-        (5, world.server.now() + DAY)
+        (6, world.server.now() + DAY)
     );
     assert!(list.iter().all(|one| one.linked.is_none()));
     assert!(seen(&world, "theo").await.is_empty());

@@ -301,13 +301,19 @@ impl Shell {
     }
 
     fn layout(&self, reader: Reader, cx: &App) -> Option<String> {
-        let servers = &self.profile.read(cx).servers;
+        let profile = self.profile.read(cx);
+        let id = |slot: usize| profile.at(slot).map(|server| server.id.clone());
         let kept = match reader {
             Reader::Restart(_) => self.kept_tabs(),
             Reader::Window => None,
         };
         let keep = |tab: Tab| kept.as_ref().is_none_or(|kept| kept.contains(&tab));
-        let mut out = format!("v1 {} {}", servers[self.server].id, self.server_list);
+        // While nobody is signed in, the file goes on naming what waits for them.
+        let waits = || self.absent.first()?.split(' ').next();
+        let shown = id(self.server).or(self.wanted.clone());
+        let shown = shown.or_else(|| Some(waits()?.to_owned().into()));
+        let shown = shown.unwrap_or(NOBODY.into());
+        let mut out = format!("v1 {shown} {}", self.server_list);
         let mut trees = self.trees();
         if reader != Reader::Window && trees.len() > MAX_SERVERS {
             // The one on screen, and those with something open.
@@ -315,16 +321,16 @@ impl Shell {
             trees.truncate(MAX_SERVERS);
         }
         let mut lines = trees.len();
-        let open: HashSet<_> = trees
-            .iter()
-            .map(|tree| servers[tree.0].id.clone())
-            .collect();
+        let open: HashSet<_> = trees.iter().filter_map(|tree| id(tree.0)).collect();
         for (server, workspace, ratio, empty) in trees {
+            let Some(code) = id(server) else {
+                continue;
+            };
             let mut leaves = workspace.root().leaves().into_iter();
             if !empty && !leaves.all(|leaf| keep(leaf.active())) {
                 continue;
             }
-            write!(out, "\n{} {ratio} ", servers[server].id).ok()?;
+            write!(out, "\n{code} {ratio} ").ok()?;
             if empty {
                 out.push('-');
             } else {
@@ -423,6 +429,11 @@ impl Shell {
             return false;
         };
         self.absent = saved.absent;
+        let shown = data.split_whitespace().nth(1).filter(|id| *id != NOBODY);
+        self.wanted = shown
+            .filter(|id| self.server_index(id, cx).is_none())
+            .map(|id| id.to_owned().into());
+        self.server_list = saved.server_list;
         let Some(current) = saved.current else {
             // Nobody is signed in to any of them yet. They open when someone is.
             return true;
@@ -431,7 +442,6 @@ impl Shell {
         self.mru.clear();
         self.open_saved(saved.tabs, cx);
         self.server = current;
-        self.server_list = saved.server_list;
         let selected = saved.sessions.remove(&self.server).unwrap();
         self.sessions = saved.sessions;
         self.workspace = selected.workspace;
@@ -495,7 +505,9 @@ impl Shell {
     /// Opens the tabs of a server that someone chooses, however many there are.
     /// Otherwise it would begin anew, and they would be gone.
     pub(super) fn open_waiting(&mut self, server: usize, cx: &mut Context<Self>) {
-        let id = self.profile.read(cx).servers[server].id.clone();
+        let Some(id) = self.profile.read(cx).at(server).map(|it| it.id.clone()) else {
+            return;
+        };
         let waits = |line: &String| line.split(' ').next() == Some(&*id);
         if !self.sessions.contains_key(&server)
             && let Some(at) = self.absent.iter().position(waits)
@@ -519,6 +531,9 @@ impl Shell {
         }
     }
 }
+
+/// In place of a server that was on screen, if nobody was signed in to any.
+const NOBODY: &str = "-";
 
 struct WindowLayout {
     /// `None` if none of the servers is there.
@@ -550,7 +565,8 @@ impl WindowLayout {
         if header.next()? != "v1" {
             return None;
         }
-        let current = server(header.next()?);
+        let code = header.next()?;
+        let current = server(code);
         let mut full = Vec::new();
         let server_list = header.next()?.parse().ok()?;
         if header.next().is_some() {
@@ -640,7 +656,8 @@ impl WindowLayout {
             // Without the one that was on screen, the first one takes its place.
             _ => sessions.keys().min().copied(),
         };
-        (current.is_some() || !absent.is_empty()).then_some(Self {
+        let something = current.is_some() || !absent.is_empty();
+        (something || code == NOBODY).then_some(Self {
             current,
             server_list,
             sessions,
@@ -872,6 +889,28 @@ mod tests {
                 })
             });
         }
+    }
+
+    #[test]
+    fn signing_out_of_a_waiting_server_forgets_its_tabs() {
+        let (mut v, s) = shell();
+        full(&mut v, &s);
+        let mut without = profile::Profile::default();
+        without.servers.retain(|server| server.id != "NB");
+        for profile in [without, profile::Profile::default()] {
+            v.update(|_, cx| s.update(cx, |s, cx| s.set_profile(profile, cx).unwrap()));
+            v.run_until_parked();
+            v.update(|_, cx| assert!(s.read(cx).absent.is_empty()));
+        }
+        // Whoever signs in again begins anew.
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.switch_server(1, w, cx);
+                let tab = s.workspace.current().active();
+                assert_eq!(s.workspace.current().tabs().len(), 1);
+                assert_eq!(s.views.routes[&tab], INBOX);
+            })
+        });
     }
 
     #[test]

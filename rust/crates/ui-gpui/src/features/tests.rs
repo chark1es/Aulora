@@ -3,11 +3,13 @@
 use super::*;
 use crate::tests::{focused, press, shell, tree};
 use core::prelude::v1::test;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     /// How often a route's restart policy was asked for.
     static ASKED: Cell<usize> = const { Cell::new(0) };
+    /// The server and the phrase that someone looked for.
+    static SOUGHT: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
 }
 
 /// Stands in for a feature with live data. It replaces the sample Board.
@@ -30,6 +32,12 @@ impl Feature for Boards {
             Some("card" | "preview" | "scratch" | "channel") => Some("Loading…".into()),
             Some(_) => None,
         }
+    }
+    fn results(&self) -> Option<Route> {
+        "board/card/found".parse().ok()
+    }
+    fn search(&self, server: &str, phrase: &str, _: &mut App) {
+        SOUGHT.with_borrow_mut(|sought| sought.push(format!("{server}: {phrase}")));
     }
     fn restore(&self, route: &Route) -> Restore {
         ASKED.set(ASKED.get() + 1);
@@ -232,6 +240,57 @@ fn a_registered_feature_replaces_its_sample_in_search() {
     // The sample's own title and one of its cards.
     let launch = names("launch");
     assert!(!launch.contains("Launch board"), "{launch}");
+}
+
+#[test]
+fn the_windows_search_hands_its_phrase_to_a_feature() {
+    let mut rig = rig();
+    let s = rig.s.clone();
+    let look = |rig: &mut Rig| {
+        rig.v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.search
+                    .update(cx, |f, cx| f.restore(" Quiet harbour ".into(), cx));
+                w.focus(&s.search.focus_handle(cx), cx);
+                cx.notify();
+            })
+        });
+        rig.v.run_until_parked();
+        tree(&mut rig.v).to_string()
+    };
+    // The sample has its own.
+    assert!(!look(&mut rig).contains("“Quiet harbour”"));
+    let mut profile = profile::Profile::default();
+    profile.servers[0].live = true;
+    rig.v
+        .update(|_, cx| s.update(cx, |s, cx| s.set_profile(profile, cx).unwrap()));
+    rig.v.run_until_parked();
+    assert!(look(&mut rig).contains("“Quiet harbour”"));
+    press(&mut rig.v, "enter");
+    let sought = SOUGHT.with_borrow_mut(std::mem::take);
+    assert_eq!(sought, ["RS: Quiet harbour"]);
+    assert_eq!(rig.screen(), "board/card/found");
+    let left = rig
+        .v
+        .update(|_, cx| s.read(cx).search.read(cx).content.clone());
+    assert!(left.is_empty());
+}
+
+#[test]
+fn a_screen_can_open_a_place_in_another_one() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let host = rig.host();
+    let to = "board/card/9".parse().unwrap();
+    rig.v
+        .update(|w, cx| host.open_at(&to, "comment-3", Place::NewTab, w, cx));
+    rig.v.run_until_parked();
+    assert_eq!(rig.screen(), "board/card/9");
+    let (s, tab) = (rig.s.clone(), rig.active());
+    rig.v.update(|_, cx| {
+        let place = s.read(cx).screen_anchor(tab, cx);
+        assert_eq!(place.as_deref(), Some("comment-3"));
+    });
 }
 
 #[test]

@@ -1137,6 +1137,57 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_own_call_changes_only_when_the_app_says_so() {
+        let (mut first, mut second) = pair();
+        let asked = Rc::<RefCell<Vec<CallRequest>>>::default();
+        let heard = asked.clone();
+        let shell = first.shell.clone();
+        first.view.update(|_, cx| {
+            cx.subscribe(&shell, move |_, request: &CallRequest, _| {
+                heard.borrow_mut().push(*request);
+            })
+            .detach();
+        });
+        let call = |muted: bool| Call {
+            state: CallState {
+                active: true,
+                muted,
+                deafened: false,
+            },
+            place: "Field work".into(),
+            server: "RS".into(),
+            route: "chat/channel/general".parse().unwrap(),
+            elapsed: Duration::from_secs(3 * 60 + 5),
+        };
+        second.change(|s, _, cx| s.show_call(Some(call(false)), cx));
+        let page = crate::tests::tree(&mut first.view).to_string();
+        let bar = "Return to the call in Field work, 3 minutes 5 seconds";
+        assert!(page.contains(bar), "{page}");
+        // The key, and the tray without any window.
+        first.change(|s, w, cx| {
+            s.run_command("mute", w, cx);
+            assert!(!s.call_state(cx).muted, "not yet");
+            s.call_command("deafen", cx);
+            s.call_command("leave-call", cx);
+            assert!(s.call_state(cx).active);
+        });
+        let all = std::mem::take(&mut *asked.borrow_mut());
+        let expected = [
+            CallRequest::Mute(true),
+            CallRequest::Deafen(true),
+            CallRequest::Leave,
+        ];
+        assert_eq!(all, expected);
+        first.change(|s, _, cx| s.show_call(Some(call(true)), cx));
+        second.change(|s, _, cx| assert!(s.call_state(cx).muted));
+        // From muted it asks for the opposite.
+        first.change(|s, _, cx| s.call_command("mute", cx));
+        assert_eq!(*asked.borrow(), [CallRequest::Mute(false)]);
+        first.change(|s, _, cx| s.show_call(None, cx));
+        second.change(|s, _, cx| assert!(!s.call_state(cx).active));
+    }
+
+    #[test]
     fn a_drop_in_the_middle_joins_a_pane_in_either_window() {
         let (mut first, mut second) = pair();
         // Onto its own pane, nothing happens.

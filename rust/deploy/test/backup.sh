@@ -42,7 +42,7 @@ name=$(newest)
 in_backups "cat /backup/runs/$name/manifest.json" > "$work/manifest"
 grep -q '"files/one"' "$work/manifest"
 for secret in AULORA_ENCRYPTION_KEY POSTGRES_PASSWORD S3_SECRET_KEY; do
-  if grep -qF "$(setting $secret)" "$work/manifest"; then fail "the manifest holds $secret"; fi
+  if grep -qF -- "$(setting $secret)" "$work/manifest"; then fail "the manifest holds $secret"; fi
 done
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = t ]
 aulora doctor | has 'every copy is on the disk'
@@ -126,8 +126,18 @@ server_ready
 proxy_ready
 aulora doctor > "$work/doctor" || true
 if has 'files that people delete stay in the storage' < "$work/doctor"; then fail 'it still warns'; fi
+
+step 'the installer knows a restored copy, and says what comes next'
+before=$(mail_count)
+ctl install --yes | tee "$work/output"
+grep -q 'because it was restored from the backup' "$work/output"
+grep -q '^    auloractl go-live$' "$work/output"
+grep -q '^    auloractl test-mail owner@example.com$' "$work/output"
+[ "$(mail_count)" = "$before" ] || fail 'a held copy sent mail'
 ctl go-live
-aulora test-mail owner@example.com
+ctl test-mail owner@example.com
+[ "$(mail_count)" -gt "$before" ] || fail 'the real server sends nothing'
+ctl install --yes | has 'The relay accepted the mail'
 
 step 'a file from after the backup outlives the cleanup, there and back'
 later=$(printf '%032x' 7)

@@ -69,6 +69,9 @@ pub fn module() -> Module {
             "invite mail",
             include_str!("../../migrations/0202_invite_mail.sql"),
         )
+        .sealed("channels", "name", seal::NAME, "''")
+        .sealed("channels", "topic", seal::TOPIC, "''")
+        .sealed("invite_secret", "sealed", codes::SCOPE, "''")
         .stream::<stream::Workspace>()
         .stream::<stream::User>()
         .job::<audit::Sweep>()

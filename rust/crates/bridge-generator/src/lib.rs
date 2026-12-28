@@ -1,6 +1,6 @@
 //! Generates every Java class in the Android app and its device tests, the
 //! matching Rust JNI declarations, and the shrinker's keep rules, all from one
-//! table for each. JNI can call Java but cannot subclass it, so each stub only
+//! table for each crate that needs some. JNI can call Java but cannot subclass it, so each stub only
 //! forwards an Android callback to Rust.
 //!
 //! Every callback carries the session and screen that created it. Rust looks
@@ -15,10 +15,12 @@ mod device;
 mod render;
 #[cfg(test)]
 mod tests;
+mod ui;
 
 pub use app::APP;
 pub use device::DEVICE;
 pub use render::Source;
+pub use ui::UI;
 
 /// A Java type and the name of its Rust binding. Nested classes use `$`.
 #[derive(Clone, Copy)]
@@ -158,19 +160,37 @@ struct Library {
     fields: &'static [Param],
 }
 
-/// One APK's Java, bindings and keep rules.
+/// One crate's Java classes, their bindings and their keep rules. The crate holds the
+/// Rust functions that the classes call.
 pub struct Bridge {
-    /// The Java package, which is also the APK's.
-    pub package: &'static str,
-    /// The native library that holds the Rust half.
-    pub library: &'static str,
+    /// The Java package.
+    package: &'static str,
     stubs: &'static [Stub],
     libraries: &'static [Library],
 }
 
-impl Bridge {
-    /// The bridge whose Rust half is in `library`.
+/// Everything in one APK.
+pub struct Apk {
+    /// The native library with the Rust half of every bridge.
+    library: &'static str,
+    /// Each with the name of the file for its Rust declarations.
+    bridges: &'static [(&'static str, &'static Bridge)],
+}
+
+const APKS: &[Apk] = &[
+    Apk {
+        library: "aulora_mobile_android",
+        bridges: &[("ui.rs", &UI), ("app.rs", &APP)],
+    },
+    Apk {
+        library: "device_tests",
+        bridges: &[("device.rs", &DEVICE)],
+    },
+];
+
+impl Apk {
+    /// The APK whose Rust half is in `library`.
     pub fn for_library(library: &str) -> Option<&'static Self> {
-        [&APP, &DEVICE].into_iter().find(|b| b.library == library)
+        APKS.iter().find(|apk| apk.library == library)
     }
 }

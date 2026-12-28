@@ -1,0 +1,7 @@
+# For call.py alone, on Python 3.12 and x86-64: LiveKit's own SDK (Apache-2.0), which is the
+# desktop app's in another wrapping, and what it needs. Nothing of it is shipped.
+livekit==1.4.0 --hash=sha256:ee7b808d74800ab0a86537214bf962608091a6b4c14f45ec46b7232dbfdb602d
+aiofiles==25.1.0 --hash=sha256:abe311e527c862958650f9438e859c1fa7568a141b22abcd015e120e86a85695
+numpy==2.5.5 --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507
+protobuf==7.37.1 --hash=sha256:bd78ca54d30a0569dafd4230d20891906145c06a98343e83bf71b186fca81417
+types-protobuf==7.37.0.20261227 --hash=sha256:1ee0f0ff11c320ee7427c581fd06fed15f88068518e6ec247f74524e47f36fb6

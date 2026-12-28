@@ -55,8 +55,8 @@ Never log `body` or `emoji`, and never store them unsealed.
 reactions, read marks and threads in steps. **A deleted channel** can't be read from the commit on, and
 `chat.purge` removes its messages in steps. 1.x had no other retention for messages, so neither has 2.0.
 
-**Rotating keys** has to re-seal `messages.body`, under `Context::message(channel_id)`, and
-`reaction_emojis.emoji`, under `reaction` with the message ID. Both tables have a stable `id` for the sweep.
+**After a change of the root key** `messages.body` and `reaction_emojis.emoji` are sealed again, as the
+module names them. That changes nothing for people, so no event goes out.
 
 ## The import from 1.x
 

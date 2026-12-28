@@ -151,22 +151,50 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 A quote isn't stored with its words, because the quoted message can be deleted without an event about
 the message that quotes it.
 
+## Boards
+
+[`aulora-client-board`](../crates/client-board/README.md) has the rules that every client shares.
+[`features/board`](features/board/src/lib.rs) adds what a browser needs:
+
+- **Moving a card.** By [dragging](features/board/src/drag.rs), with the arrow keys on its handle, or in a
+  dialog. All three make the same move, and a screen reader hears where the card went.
+- **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
+  at a time. After a conflict it goes over the card as it is by then.
+- **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
+  changed it, their text stands beside it.
+
 ## Budget
+
+Most of a view's weight is generic code that the compiler writes again for each use. So take
+[`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
+`parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
+
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 526 kB) |
+| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
 | Guest page, Wasm | 60 kB (now 43 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
-| Later: people and invites | 33 kB (now 30 kB) |
-| Later: settings | 43 kB (now 41 kB) |
-| Later: administration | 65 kB (now 60 kB) |
+| Later: people and invites | 33 kB (now 22 kB) |
+| Later: settings | 43 kB (now 38 kB) |
+| Later: administration | 65 kB (now 50 kB) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: what calls and their stage share | 62 kB (now 60 kB) |
-| Later: what the others share | 50 kB (now 47 kB, and 19 kB before the parser for addresses moved here) |
+| Later: boards | 80 kB (now 76 kB) |
+| Later: one card | 85 kB (now 81 kB) |
+
+What two parts have in common is a file of its own, which only those two load. So there is also a limit for
+what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
+
+| Opened first | Limit, Brotli |
+| --- | --- |
+| Signing in | 660 kB (now 600 kB) |
+| One card, by its link, with its board | 750 kB (now 710 kB) |
+| A call, by its link, with its stage and engine | 750 kB |
+| Any other page | 700 kB (now at most 627 kB, for a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

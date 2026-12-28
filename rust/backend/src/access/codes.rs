@@ -9,9 +9,11 @@ use ring::hmac;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
+pub(super) const SCOPE: &str = "access.invite-codes";
+
 /// What the secret in `invite_secret` is sealed under.
 pub(super) fn context() -> Context {
-    Context::new("access.invite-codes")
+    Context::new(SCOPE)
 }
 
 /// SHA-256 of the normalized code, which is what 1.x stored. Never store it:

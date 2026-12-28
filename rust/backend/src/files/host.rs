@@ -15,8 +15,8 @@ use std::sync::Weak;
 const WORKSPACE: &str = "workspace";
 /// How a channel stands in the log's list of readers. No account has a colon.
 const CHANNEL: &str = "channel:";
-const NAME: &str = "file.log.name";
-const COPY: &str = "file.log.copy";
+pub(super) const NAME: &str = "file.log.name";
+pub(super) const COPY: &str = "file.log.copy";
 
 /// Weak, because the state holds the log and the log holds this.
 pub(super) struct Desk(pub Weak<Inner>);

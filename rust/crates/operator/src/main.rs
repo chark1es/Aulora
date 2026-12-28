@@ -5,7 +5,7 @@ use aulora_operator::{
     host::{Folder, Host, Machine, ask, ask_secret},
     import::{self, Step},
     install::{self, Options, Unfinished},
-    old_env, push, release, service, settings, transcriber,
+    key, old_env, push, release, service, settings, transcriber,
     update::{self, Updater},
     vault,
     watch::Watcher,
@@ -65,6 +65,9 @@ The installation is in ./aulora unless --dir says otherwise.
 
   transcriber on|off       the program that writes transcripts of calls
 
+  key status               every version of the root key, and what needs an older one
+  key remove <version>     take one out of the settings that nothing needs any more
+      --yes                don't ask. Backups from before still need it
   vault setup              move the root key into the bundled Vault
   vault unseal [--ask]     open it after a restart
   reload-certificate       after a renewal, also with --cert and --key
@@ -327,6 +330,15 @@ fn run() -> anyhow::Result<()> {
             let _lock = folder.lock()?;
             transcriber::off(&host, &folder)
         }
+        ["key", "status"] => key::status(&host, &folder),
+        ["key", "remove", version] => {
+            let _lock = folder.lock()?;
+            let agreed = || {
+                let question = "Remove it now? yes or no";
+                Ok(args.has("--yes") || ask(question, Some("no"))? == "yes")
+            };
+            key::remove(&host, &folder, version, &agreed)
+        }
         ["vault", "setup"] => {
             let _lock = folder.lock()?;
             vault::setup(&host, &folder)
@@ -404,4 +416,42 @@ fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result
         return Ok(());
     }
     updater.install()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(words: &[&str]) -> anyhow::Result<Args> {
+        Args::parse(words.iter().map(|word| (*word).to_owned()))
+    }
+
+    #[test]
+    fn a_value_that_looks_like_an_option_stays_a_value() {
+        let given = parse(&[
+            "install",
+            "--set",
+            "SMTP_PASSWORD=--synthetic",
+            "--set=TURN_SECRET=--yes",
+            "--local-images",
+            "--synthetic",
+        ])
+        .unwrap();
+        let options = given.options().unwrap();
+        assert_eq!(options.answers.get("SMTP_PASSWORD"), Some("--synthetic"));
+        assert_eq!(options.answers.get("TURN_SECRET"), Some("--yes"));
+        assert_eq!(options.local_images.as_deref(), Some("--synthetic"));
+        assert!(!options.unattended);
+        // These words go on to a program in a container, which would read an option.
+        for command in [
+            &["test-mail"][..],
+            &["restore"],
+            &["backup", "fetch"],
+            &["import"],
+        ] {
+            for word in ["--synthetic", "-x", "-"] {
+                assert!(parse(&[command, &[word]].concat()).is_err(), "{word}");
+            }
+        }
+    }
 }

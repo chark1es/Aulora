@@ -1,0 +1,240 @@
+//! Requests and the live connection to one server, over a TLS that asks the app whom to
+//! trust.
+
+use std::{ops::Range, sync::Arc, time::Duration};
+
+use aulora_api::{MAX_SERVER_FRAME, Server as Frame, attachments::MAX_THUMBNAIL};
+use aulora_api_client::{Fetch, Origin, Reply, Secret, sign_in::Method};
+use futures_util::{SinkExt as _, StreamExt as _};
+use reqwest::{
+    Body, Client, Response,
+    header::{CONTENT_TYPE, RANGE},
+    redirect::Policy,
+};
+use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::CryptoProvider};
+use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+use tokio_tungstenite::{
+    Connector, connect_async_tls_with_config,
+    tungstenite::{
+        Error, Message,
+        client::IntoClientRequest as _,
+        http::{HeaderValue, StatusCode, header::AUTHORIZATION},
+        protocol::WebSocketConfig,
+    },
+};
+
+use crate::{
+    Ask, Bytes, Refusal,
+    progress::{Moved, Pieces},
+};
+
+const CONNECT: Duration = Duration::from_secs(10);
+const REQUEST: Duration = Duration::from_secs(20);
+/// How long a part of a file may stand still. What has left can wait in the system for a
+/// while on a slow line, and the server needs a moment to store it.
+const SILENCE: Duration = Duration::from_secs(2 * 60);
+/// For what has no other end than that.
+const PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Of an answer that says why there is no file.
+const REASON: usize = 64 * 1024;
+/// How long a connection may take to close politely.
+const GOODBYE: Duration = Duration::from_secs(2);
+
+/// The system's own judgement of certificates. Never one that is less strict than what
+/// other apps on the device do.
+pub trait Trust: ServerCertVerifier {
+    /// Why the last certificate was refused since the last call, if it was. `rustls` only
+    /// passes on that it was.
+    fn refused(&self) -> Option<Refusal>;
+}
+
+pub struct Server {
+    origin: Origin,
+    http: Client,
+    tls: Arc<ClientConfig>,
+    trust: Arc<dyn Trust>,
+}
+
+/// How a live connection ended.
+pub enum End {
+    /// The app closed it.
+    Asked,
+    Closed(Option<Refusal>),
+    Unauthorized,
+}
+
+impl Server {
+    /// `agent` names the app and its version. `trust` makes the judge for this server.
+    pub fn new<T: Trust + 'static>(
+        origin: Origin,
+        agent: &str,
+        trust: impl FnOnce(&CryptoProvider) -> T,
+    ) -> Option<Self> {
+        let builder = ClientConfig::builder();
+        let trust = Arc::new(trust(builder.crypto_provider()));
+        let tls = builder
+            .dangerous()
+            // Not less strict: see `Trust`.
+            .with_custom_certificate_verifier(trust.clone())
+            .with_no_client_auth();
+        let http = Client::builder()
+            .use_preconfigured_tls(tls.clone())
+            // It would lead a password or token to a server that nobody named.
+            .redirect(Policy::none())
+            .connect_timeout(CONNECT)
+            .timeout(REQUEST)
+            .user_agent(agent)
+            .build()
+            .ok()?;
+        Some(Self {
+            origin,
+            http,
+            tls: Arc::new(tls),
+            trust,
+        })
+    }
+
+    /// Why the system refused the certificate since the last call, if it did.
+    pub fn refused(&self) -> Option<Refusal> {
+        self.trust.refused()
+    }
+
+    /// `None` if nobody answered, or nobody that makes sense.
+    pub async fn ask(&self, ask: &Ask, token: Option<&Secret>) -> Option<Reply> {
+        let url = format!("{}{}", self.origin, ask.path);
+        let mut request = match ask.method {
+            Method::Get => self.http.get(url),
+            Method::Post => self.http.post(url),
+        };
+        if let Some(token) = token {
+            request = request.bearer_auth(token.expose());
+        }
+        if let Some(body) = &ask.body {
+            request = request
+                .header(CONTENT_TYPE, "application/json")
+                .body(body.expose().to_owned());
+        }
+        reply(request.send().await.ok()?).await
+    }
+
+    /// Sends a part of a file. The same goes for the answer.
+    pub async fn put(&self, path: &str, bytes: Bytes, token: &Secret) -> Option<Reply> {
+        let request = self.http.put(format!("{}{path}", self.origin));
+        let request = request.bearer_auth(token.expose()).timeout(PATIENCE);
+        let moved = Moved::default();
+        let body = Body::wrap(Pieces::new(bytes.0, moved.clone()));
+        let sent = async { reply(request.body(body).send().await.ok()?).await };
+        moved.within(SILENCE, sent).await?
+    }
+
+    /// The bytes at a path, or this part of them, and the status. Never more than were asked
+    /// for, or than a small picture has. An address of a file is good without a token, so none
+    /// goes with it.
+    pub async fn fetch(&self, path: &str, range: Option<Range<u64>>) -> Option<(u16, Bytes)> {
+        let mut request = self.http.get(format!("{}{path}", self.origin));
+        let mut most = MAX_THUMBNAIL;
+        if let Some(range) = &range {
+            let last = range.end.checked_sub(1)?;
+            request = request.header(RANGE, format!("bytes={}-{last}", range.start));
+            most = range.end - range.start;
+        }
+        let sent = request.timeout(PATIENCE).send();
+        let answer = timeout(SILENCE, sent).await.ok()?.ok()?;
+        let status = answer.status().as_u16();
+        let most = usize::try_from(most).ok()?.max(REASON);
+        Some((status, Bytes(read(answer, most).await?)))
+    }
+
+    /// Runs one live connection until it ends. Closes it once nobody can send any more
+    /// frames.
+    pub async fn live(
+        &self,
+        token: &Secret,
+        mut frames: UnboundedReceiver<String>,
+        received: impl Fn(Frame),
+    ) -> End {
+        let Ok(mut request) = self.origin.socket().into_client_request() else {
+            return End::Closed(None);
+        };
+        let Ok(mut bearer) = HeaderValue::from_str(&format!("Bearer {}", token.expose())) else {
+            return End::Unauthorized;
+        };
+        bearer.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_SERVER_FRAME))
+            .max_frame_size(Some(MAX_SERVER_FRAME));
+        let connector = Some(Connector::Rustls(self.tls.clone()));
+        let connecting = connect_async_tls_with_config(request, Some(config), true, connector);
+        let connected = tokio::select! {
+            connected = timeout(CONNECT, connecting) => connected,
+            // Nobody sends a frame before it is open, so this only ends with the app's
+            // patience.
+            None = frames.recv() => return End::Asked,
+        };
+        let mut socket = match connected {
+            Ok(Ok((socket, _))) => socket,
+            Ok(Err(Error::Http(answer))) if answer.status() == StatusCode::UNAUTHORIZED => {
+                return End::Unauthorized;
+            }
+            _ => return End::Closed(self.refused()),
+        };
+        loop {
+            tokio::select! {
+                frame = frames.recv() => match frame {
+                    Some(text) => {
+                        if socket.send(Message::text(text)).await.is_err() {
+                            return End::Closed(None);
+                        }
+                    }
+                    None => {
+                        let _ = timeout(GOODBYE, socket.close(None)).await;
+                        return End::Asked;
+                    }
+                },
+                message = socket.next() => match message {
+                    Some(Ok(Message::Text(text))) => {
+                        // A frame from a newer server that this can't read is skipped.
+                        if let Ok(frame) = serde_json::from_str(&text) {
+                            received(frame);
+                        }
+                    }
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return End::Closed(None),
+                    // The library answers pings by itself.
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+    }
+}
+
+/// Everything that an answer holds, or nothing if that is too much.
+async fn read(mut answer: Response, most: usize) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(part) = timeout(SILENCE, answer.chunk()).await.ok()?.ok()? {
+        if data.len() + part.len() > most {
+            return None;
+        }
+        data.extend_from_slice(&part);
+    }
+    Some(data)
+}
+
+async fn reply(answer: Response) -> Option<Reply> {
+    let status = answer.status().as_u16();
+    // As much as the server ever sends at once.
+    let data = read(answer, MAX_SERVER_FRAME).await?;
+    let body = String::from_utf8(data).ok()?;
+    Some(Reply { status, body })
+}
+
+impl Fetch for Server {
+    async fn get(&self, path: &str) -> Option<Reply> {
+        let ask = Ask {
+            method: Method::Get,
+            path: path.to_owned(),
+            body: None,
+        };
+        self.ask(&ask, None).await
+    }
+}

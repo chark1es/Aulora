@@ -561,7 +561,7 @@ mod tests {
                 let text = std::fs::read_to_string(&path)
                     .unwrap()
                     .replace("\r\n", "\n");
-                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 if SIGNS.iter().any(|sign| text.contains(sign)) {
                     let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
                     found.push(name.replace('\\', "/"));

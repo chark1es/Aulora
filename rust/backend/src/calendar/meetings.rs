@@ -27,7 +27,7 @@ use aulora_api::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const DRAFT: &str = "calendar.meeting";
+pub(super) const DRAFT: &str = "calendar.meeting";
 
 pub(super) struct Copies;
 
