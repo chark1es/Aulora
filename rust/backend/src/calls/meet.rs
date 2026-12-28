@@ -111,19 +111,20 @@ pub(crate) async fn settle_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
     Ok(())
 }
 
-/// Says in the call that it is being transcribed, or no longer. Returns false if
-/// the call has ended.
+/// Says in the call that this transcript is being written, or no longer. Leaves
+/// another one alone. Returns false if the call has ended. The call stays locked.
 pub(crate) async fn set_transcript(
     ctx: &mut Ctx,
     call: &Id,
-    transcript: Option<&Id>,
+    transcript: &Id,
+    on: bool,
 ) -> Result<bool> {
     let row = store::lock(ctx.db(), call).await?;
     let Some(mut row) = row.filter(|row| !row.over()) else {
         return Ok(false);
     };
-    if row.transcript.as_ref() != transcript {
-        row.transcript = transcript.cloned();
+    if on != (row.transcript.as_ref() == Some(transcript)) {
+        row.transcript = on.then(|| transcript.clone());
         store::save(ctx, &mut row).await?;
     }
     Ok(true)

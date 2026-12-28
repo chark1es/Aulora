@@ -201,7 +201,7 @@ async fn entered(
     let (state, now) = (ctx.state.clone(), ctx.now);
     let call = stream::one(&state, ctx.db(), call, &who.user, now).await?;
     Ok(Entry::Joined {
-        call,
+        call: Box::new(call),
         generation,
         created,
     })

@@ -465,6 +465,14 @@ pub(crate) async fn require(
     allowed(db, user, permission, scope, now).await
 }
 
+/// A member who isn't in a timeout, for what depends on more than a permission.
+/// Keeps the answer true until the command commits.
+pub(crate) async fn present(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
+    let member = enter(db, user, &Scope::Workspace, now).await?;
+    participates(&member, now)?;
+    Ok(member)
+}
+
 /// For what only owners may do.
 pub(crate) async fn require_owner(db: &mut PgConnection, user: &Id, now: i64) -> Result<()> {
     hold(db).await?;

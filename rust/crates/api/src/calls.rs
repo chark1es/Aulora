@@ -144,7 +144,7 @@ pub struct CallChange {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Entry {
     Joined {
-        call: Call,
+        call: Box<Call>,
         /// Of the new seat.
         generation: i64,
         /// Whether this started the call.

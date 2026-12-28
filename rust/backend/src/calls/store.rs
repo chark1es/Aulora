@@ -96,12 +96,12 @@ fn row(raw: PgRow) -> Result<Row> {
     Ok(Row {
         id: id(&raw, "id")?,
         channel: maybe_id(&raw, "channel_id")?,
-        kind: match raw.try_get("kind")? {
+        kind: match raw.try_get::<&str, _>("kind")? {
             "voice" => CallKind::Voice,
             "video" => CallKind::Video,
             _ => return Err(unknown("kind of call")),
         },
-        status: match raw.try_get("status")? {
+        status: match raw.try_get::<&str, _>("status")? {
             "ringing" => CallStatus::Ringing,
             "active" => CallStatus::Active,
             "ended" => CallStatus::Ended,

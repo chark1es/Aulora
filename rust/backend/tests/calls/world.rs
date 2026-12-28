@@ -309,7 +309,7 @@ pub fn joined(entry: Entry) -> (Call, i64) {
     match entry {
         Entry::Joined {
             call, generation, ..
-        } => (call, generation),
+        } => (*call, generation),
         other => panic!("{other:?}"),
     }
 }

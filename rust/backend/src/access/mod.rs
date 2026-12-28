@@ -35,8 +35,8 @@ pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 pub(crate) use settings::{load as settings, require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, readable_channels, readers_of, require, require_owner,
-    viewers_of, visible_channels,
+    Member, allowed, change, effective, present, readable_channels, readers_of, require,
+    require_owner, viewers_of, visible_channels,
 };
 pub(crate) use views::browse;
 
