@@ -47,7 +47,7 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
-    sounds,
+    small, sounds,
     ui::{self, Drawn},
 };
 
@@ -196,6 +196,10 @@ struct Window {
     shape: RefCell<Option<Shape>>,
     /// A call that rings, over all of it.
     card: ui::Card,
+    /// It is the small window over other apps, and whether its screen was built for that.
+    is_small: Cell<bool>,
+    was_small: Cell<bool>,
+    told: small::Told,
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -618,11 +622,19 @@ impl App {
                 to => self.moves.borrow_mut().push(to),
             }
         }
+        let is_small = window.is_small.get();
+        let is_in_call = self.call().is_some_and(|call| call.is_on());
+        if is_small && !(view.shape.call && is_in_call) {
+            // The call is over, or asks something. Whoever opens the app finds out, and nothing
+            // else fits in there.
+            window.host.activity.finish(env)?;
+        }
         let old = window.shape.replace(Some(view.shape.clone()));
-        if old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
+        let is_alike = window.was_small.replace(is_small) == is_small;
+        if is_alike && old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
             window.host.refresh(env)?;
         } else {
-            ui::show(env, &window.host, self, &view)?;
+            ui::show(env, &window.host, self, &view, is_small)?;
             window.card.is_gone();
         }
         if !view.shape.call && !self.stage.borrow().is_empty() {
@@ -634,7 +646,11 @@ impl App {
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
-        let ringing = self.client.borrow().ringing();
+        let wish = self.call().filter(|_| view.shape.call);
+        let wish = wish.as_ref().and_then(small::wish);
+        window.told.follow(env, activity, wish);
+        // There is a notice of it, and the card would cover all of a small window.
+        let ringing = self.client.borrow().ringing().filter(|_| !is_small);
         let spoken = ringing.as_ref().map(ui::ringing_spoken);
         let is_new = window.card.show(env, &window.host, self, ringing)?;
         if let Some(spoken) = spoken.filter(|_| is_new) {
@@ -1393,14 +1409,40 @@ impl App {
     }
 
     pub fn open(self: &Rc<Self>, env: &mut Env, host: Rc<Host>) -> Result<()> {
+        // Android makes a new one for the small window too, if that has another shape.
+        let is_small = small::is_in(env, &host.activity);
         self.windows.borrow_mut().push(Rc::new(Window {
             host,
             shape: RefCell::new(None),
             card: ui::Card::default(),
+            is_small: Cell::new(is_small),
+            was_small: Cell::new(is_small),
+            told: small::Told::default(),
         }));
         self.draw(env)?;
         self.follow_ring(env)?;
         self.load_pictures(env)
+    }
+
+    fn window(&self, id: jlong) -> Option<Rc<Window>> {
+        let windows = self.windows.borrow();
+        let window = windows.iter().find(|window| window.host.id == id)?;
+        Some(window.clone())
+    }
+
+    /// This activity is the small window now, or isn't any more.
+    pub fn small(self: &Rc<Self>, env: &mut Env, id: jlong, is_small: bool) -> Result<()> {
+        match self.window(id) {
+            Some(window) if window.is_small.replace(is_small) != is_small => self.draw(env),
+            _ => Ok(()),
+        }
+    }
+
+    /// Someone goes to another app.
+    pub fn leaves(&self, env: &mut Env, id: jlong) {
+        if let Some(window) = self.window(id).filter(|_| !call::is_asking()) {
+            window.told.leaves(env, &window.host.activity);
+        }
     }
 
     pub fn host(&self, id: jlong) -> Option<Rc<Host>> {

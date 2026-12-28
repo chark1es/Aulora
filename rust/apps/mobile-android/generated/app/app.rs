@@ -210,6 +210,11 @@ jni::bind_java_type! {
             name = "nativeOnStart",
             fn = callbacks::main::on_start,
         },
+        static extern fn on_user_leave_hint {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnUserLeaveHint",
+            fn = callbacks::main::on_user_leave_hint,
+        },
         static extern fn on_stop {
             sig = (session: jlong, owner: MainActivity),
             name = "nativeOnStop",
@@ -219,6 +224,11 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: MainActivity),
             name = "nativeOnDestroy",
             fn = callbacks::main::on_destroy,
+        },
+        static extern fn on_picture_in_picture_mode_changed {
+            sig = (session: jlong, owner: MainActivity, small: jboolean),
+            name = "nativeOnPictureInPictureModeChanged",
+            fn = callbacks::main::on_picture_in_picture_mode_changed,
         },
         static extern fn on_activity_result {
             sig = (session: jlong, owner: MainActivity, code: jint, result: jint, intent: Intent),

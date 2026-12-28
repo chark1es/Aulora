@@ -29,6 +29,12 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnStart(long session, MainActivity self);
 
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        nativeOnUserLeaveHint(session, this);
+    }
+    private static native void nativeOnUserLeaveHint(long session, MainActivity self);
+
     @Override protected void onStop() {
         super.onStop();
         nativeOnStop(session, this);
@@ -40,6 +46,12 @@ public final class MainActivity extends android.app.Activity {
         nativeOnDestroy(session, this);
     }
     private static native void nativeOnDestroy(long session, MainActivity self);
+
+    @Override public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration configuration) {
+        super.onPictureInPictureModeChanged(small, configuration);
+        nativeOnPictureInPictureModeChanged(session, this, small);
+    }
+    private static native void nativeOnPictureInPictureModeChanged(long session, MainActivity self, boolean small);
 
     @Override protected void onActivityResult(int code, int result, android.content.Intent intent) {
         super.onActivityResult(code, result, intent);

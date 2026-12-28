@@ -202,7 +202,7 @@ fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
     seen.map_err(|error| format!("the last color was {last:06x}: {error}"))
 }
 
-/// Her camera comes, stays when someone turns the phone, and goes.
+/// Her camera comes, stays when someone turns the phone or leaves the app, and goes.
 pub fn sees(phone: &Phone) -> Outcome {
     mira("leave")?;
     signed_in(phone)?;
@@ -234,7 +234,32 @@ pub fn sees(phone: &Phone) -> Outcome {
         "the phone wasn’t turned, or the picture stayed where it was"
     );
     phone.rotate(0)?;
-    sees_green(phone, "upright again")?;
+    let place = sees_green(phone, "upright again")?;
+
+    // Behind another app Android keeps her in a small window, with nothing else of ours in it.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    let small = phone.until("the small window", 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        let her = nodes.find(|node| node.label() == HER_CAMERA);
+        Ok(her.filter(|her| her.bounds.width() * 4 < place.bounds.width() * 3))
+    })?;
+    sees_green(phone, "in the small window")?;
+    phone.picture("camera-small")?;
+    ensure!(
+        !phone.shows("Leave call")? && !phone.shows("You")?,
+        "the small window, {:?}, has the whole screen in it",
+        small.bounds
+    );
+    until_she(phone, "the phone’s sound from the small window", is_heard)?;
+    open(phone)?;
+    phone.find("Leave call")?;
+    let large = sees_green(phone, "in the app again")?;
+    ensure!(
+        large.bounds == place.bounds,
+        "she is at {:?} now, and was at {:?}",
+        large.bounds,
+        place.bounds
+    );
     mira("dark")?;
     phone.until("end of her camera", 20, || {
         Ok((!phone.shows(HER_CAMERA)?).then_some(()))

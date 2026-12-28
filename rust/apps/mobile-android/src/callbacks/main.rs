@@ -8,7 +8,7 @@ use jni::{
     errors::Result,
     objects::{JClass, JIntArray, JObjectArray, JString},
     refs::Reference as _,
-    sys::{jint, jlong},
+    sys::{jboolean, jint, jlong},
 };
 
 use crate::{
@@ -95,6 +95,32 @@ pub fn on_start<'local>(
 ) -> Result<()> {
     match app::running() {
         Some(app) => app.shown(env, true),
+        None => Ok(()),
+    }
+}
+
+/// Someone goes to another app, or Android puts a question over this one.
+pub fn on_user_leave_hint<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    if let Some(app) = app::running() {
+        app.leaves(env, id);
+    }
+    Ok(())
+}
+
+pub fn on_picture_in_picture_mode_changed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+    small: jboolean,
+) -> Result<()> {
+    match app::running() {
+        Some(app) => app.small(env, id, small),
         None => Ok(()),
     }
 }

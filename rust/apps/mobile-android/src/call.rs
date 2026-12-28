@@ -34,9 +34,9 @@ const CHANNEL: &str = "calls";
 pub const OPEN: &str = "call";
 // What the service is told, by the app and by the buttons of the notification.
 const BEGIN: &str = "call-begin";
-const MUTE: &str = "call-mute";
-const UNMUTE: &str = "call-unmute";
-const LEAVE: &str = "call-leave";
+pub const MUTE: &str = "call-mute";
+pub const UNMUTE: &str = "call-unmute";
+pub const LEAVE: &str = "call-leave";
 
 // Which question an answer is for.
 const ASKS_MICROPHONE: jint = 2;
@@ -473,6 +473,11 @@ fn tell_outputs(env: &mut Env, manager: &AudioManager) -> Result<()> {
         Some(app) => app.outputs(env, outputs, current.map(|output| output.id)),
         None => Ok(()),
     }
+}
+
+/// Whether one of Android's questions stands over the app. Going there isn't leaving it.
+pub fn is_asking() -> bool {
+    ASKS.get()
 }
 
 /// Someone wants to be heard. Android asks once, and later only in its settings.

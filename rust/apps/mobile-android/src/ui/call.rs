@@ -12,7 +12,7 @@ use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::{FIRST_BUTTON, parts::Line, stage::Stage};
-use crate::{android::*, app::App, call};
+use crate::{android::*, app::App, call, small};
 
 /// As many buttons as there ever are, except for the one of the output: two for one's own camera
 /// are among them. The last one leaves the call, so one too few would keep people in it.
@@ -31,6 +31,8 @@ struct Seat {
 
 pub struct CallScreen {
     app: Rc<App>,
+    /// It is the small window over other apps. That has one picture, and Android's own buttons.
+    is_small: bool,
     base: Base,
     /// The sentences about a transcript. They stand above everything that scrolls, because
     /// nobody hears this person before they could be read.
@@ -57,7 +59,7 @@ impl CallScreen {
         host: &Host,
         app: Rc<App>,
         view: &view::View,
-        number: jint,
+        (number, is_small): (jint, bool),
     ) -> Result<Self> {
         let style = &host.style;
         let palette = style.palette;
@@ -68,6 +70,7 @@ impl CallScreen {
             goes_back: view.shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, palette.bg)?;
+        show_if(env, frame.header.as_ref(), !is_small)?;
         let notice = style.text(env, context, Size::Copy, palette.text, &style.body)?;
         let view: &View = notice.as_ref();
         view.set_background_color(env, argb(palette.accent_soft))?;
@@ -79,7 +82,11 @@ impl CallScreen {
         add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
         let column = LinearLayout::new(env, context)?;
         column.set_orientation(env, VERTICAL)?;
-        style.pad(env, column.as_ref(), 4, 2)?;
+        if is_small {
+            notice.set_max_lines(env, small::LINES)?;
+        } else {
+            style.pad(env, column.as_ref(), 4, 2)?;
+        }
         let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
         let group: &ViewGroup = scroll.as_ref();
         let child: &View = column.as_ref();
@@ -93,6 +100,7 @@ impl CallScreen {
         let people = LinearLayout::new(env, context)?;
         people.set_orientation(env, VERTICAL)?;
         add(env, &column, &people, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        show_if(env, people.as_ref(), !is_small)?;
 
         // Below what scrolls, so that nobody has to scroll past a full call to leave it. On a
         // phone that is held sideways they would take most of the height one below the other.
@@ -106,6 +114,7 @@ impl CallScreen {
         };
         style.pad(env, bar.as_ref(), 4, 1)?;
         add(env, &frame.root, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        show_if(env, bar.as_ref(), !is_small)?;
         let mut buttons = Vec::new();
         for at in 0..BUTTONS {
             let fill = (at == 0).then_some(palette.accent);
@@ -123,6 +132,7 @@ impl CallScreen {
             .add_on_global_layout_listener(env, &listener)?;
         Ok(Self {
             app,
+            is_small,
             notice: Line::new(env, &notice)?,
             state: Line::new(env, &state)?,
             buttons,
@@ -162,6 +172,10 @@ impl CallScreen {
     fn show_pictures(&self, env: &mut Env, host: &Host, call: &Call) -> Result<()> {
         let view: &View = self.scroll.as_ref();
         let tallest = view.get_height(env)?;
+        if self.is_small {
+            let one: Vec<_> = small::one(&call.stage).cloned().into_iter().collect();
+            return self.stage.refresh(env, host, &self.app, &one, tallest);
+        }
         self.stage
             .refresh(env, host, &self.app, &call.stage, tallest)
     }
@@ -242,7 +256,8 @@ impl CallScreen {
     }
 
     fn tell_notice(&self, env: &mut Env, host: &Host) -> Result<()> {
-        let is_shown = self.can_be_read(env, &host.style)?;
+        // Two lines in a small window don't tell anybody all of it.
+        let is_shown = !self.is_small && self.can_be_read(env, &host.style)?;
         self.app.notice_shown(is_shown);
         Ok(())
     }
@@ -305,7 +320,10 @@ impl Screen for CallScreen {
             return Ok(());
         };
         let status = self.app.view().and_then(|view| view.status);
-        self.state.say(env, state(&call, status).as_deref())?;
+        // Nobody is left to be seen in the small window, so it says at least where they are.
+        let is_empty = self.is_small && small::one(&call.stage).is_none();
+        let said = state(&call, status).or_else(|| is_empty.then(|| call.title.clone()));
+        self.state.say(env, said.as_deref())?;
         let notice = call.transcript.map(|about| {
             let sentences = [Some(about.sentence), about.own_voice, about.unheard];
             sentences

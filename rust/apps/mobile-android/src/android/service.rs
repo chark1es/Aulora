@@ -95,3 +95,9 @@ bind! { PendingIntent => "android.app.PendingIntent",
         static fn get_service(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
     },
 }
+
+bind! { RemoteAction => "android.app.RemoteAction",
+    constructors {
+        fn new(icon: Icon, title: JCharSequence, words: JCharSequence, intent: PendingIntent),
+    },
+}

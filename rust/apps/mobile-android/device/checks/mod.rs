@@ -83,7 +83,10 @@ const CALL: &[(&str, Check)] = &[
         "call: two people hear each other, also in the background",
         call::calls,
     ),
-    ("call: the other one’s camera is on the screen", call::sees),
+    (
+        "call: the other one’s camera is on the screen, and in a small window",
+        call::sees,
+    ),
     (
         "call: the phone’s own camera is seen, and goes off with the app",
         call::shows,
