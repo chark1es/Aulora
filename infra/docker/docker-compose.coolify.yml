@@ -753,6 +753,8 @@ services:
       # COOLIFY_SERVER_IP: that is the address Coolify reaches the server on,
       # which can be private, a VPN address or `host.docker.internal`.
       REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      # Not into `command`, where the shell would run what they hold.
+      TURN_REALM: ${TURN_REALM:-aulora}
     # The image's entrypoint evaluates each argument in a shell. `$$` is
     # Compose's escape for a literal `$`, so the secret fallback and the
     # external-address probe run inside the container at start, and nothing
@@ -765,8 +767,8 @@ services:
       - "--lt-cred-mech"
       - "--use-auth-secret"
       - '--static-auth-secret="$${TURN_SECRET:-$$TURN_GENERATED_SECRET}"'
-      - "--realm=${TURN_REALM:-aulora}"
-      - "--server-name=${TURN_REALM:-aulora}"
+      - '--realm="$$TURN_REALM"'
+      - '--server-name="$$TURN_REALM"'
       - "--stale-nonce=600"
       - "--listening-port=3478"
       # No certificate here: Coolify's Traefik cannot terminate TURN TLS.
