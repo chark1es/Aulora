@@ -1,13 +1,18 @@
 //! Choosing microphone, speaker and camera, and how they are used. Everything holds at
 //! once and stays in this browser.
-use crate::desk::{Desk, desk, on_change};
-use aulora_client_calls::devices::{Kind, Level, SIZES, Switch, loudness};
-use aulora_web_call::{Meter, Trouble, devices_of};
+use crate::desk::{Desk, begun, can_share, on_change, own_picture};
+use aulora_client_calls::devices::{
+    BACKGROUNDS, Background, Devices, Kind, Level, NO_ISOLATION, Noise, OWN, RATES, SHARES, SIZES,
+    Switch, loudness,
+};
+use aulora_web_call::{Meter, Trouble, devices_of, named};
 use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use std::time::Duration;
-use web_sys::HtmlInputElement;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{CanvasRenderingContext2d, File, HtmlCanvasElement, HtmlInputElement, ImageBitmap};
 
 /// How often the level is drawn.
 const LOOK: Duration = Duration::from_millis(100);
@@ -194,9 +199,201 @@ fn test(desk: Desk, listed: RwSignal<u32>) -> AnyView {
     .into_any()
 }
 
+/// Taking noise away, with the way to the licence of the network.
+fn noise(desk: Desk) -> AnyView {
+    const ALL: [(Noise, &str, &str); 3] = [
+        (Noise::Kept, "none", "Leave it in"),
+        (Noise::Usual, "usual", "Remove steady noise"),
+        (
+            Noise::Network,
+            "network",
+            "Remove more, such as keys and fans",
+        ),
+    ];
+    // A build without the network doesn't offer it.
+    let has_network = named("quiet").is_some();
+    let offered = ALL
+        .into_iter()
+        .filter(move |(noise, ..)| has_network || *noise != Noise::Network);
+    let options: Named = offered
+        .map(|(_, id, name)| (id.to_owned(), name.to_owned()))
+        .collect();
+    let value = Signal::derive(move || {
+        let now = desk.devices.with(|devices| devices.noise());
+        let found = ALL.iter().find(|(noise, ..)| *noise == now);
+        found.map_or(String::new(), |(_, id, _)| (*id).to_owned())
+    });
+    let choose = Callback::new(move |id: String| {
+        if let Some((noise, ..)) = ALL.into_iter().find(|(_, own, _)| *own == id) {
+            desk.arrange(|devices| devices.set_noise(noise));
+        }
+    });
+    let is_network = move || desk.devices.with(|devices| devices.noise()) == Noise::Network;
+    let isolated = move || desk.devices.with(Devices::wanted_isolation);
+    view! {
+        <Choice label="Noise" options value on_change=choose />
+        <Show when=is_network>
+            <p class="hint">
+                "It runs on this device, and your voice arrives a hundredth of a second later. "
+                <a href="/licences.html" target="_blank">
+                    "Licence of RNNoise"
+                </a>
+            </p>
+            <Show when=isolated>
+                <p class="hint">{NO_ISOLATION}</p>
+            </Show>
+        </Show>
+    }
+    .into_any()
+}
+
+/// The longest side of a person's own picture, and the most that is kept of it: a browser
+/// has room for about five million letters of everything here.
+const SIDE: f64 = 1280.0;
+const LONGEST: usize = 1_200_000;
+
+/// Draws it anew. So it is small, and where it was taken is no longer in it.
+async fn redrawn(file: &File) -> Result<String, JsValue> {
+    let picture = JsFuture::from(window().create_image_bitmap_with_blob(file)?).await?;
+    let picture: ImageBitmap = picture.unchecked_into();
+    let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
+    let scale = (SIDE / width.max(height)).min(1.0);
+    let (width, height) = ((width * scale).round(), (height * scale).round());
+    let canvas: HtmlCanvasElement = document().create_element("canvas")?.unchecked_into();
+    canvas.set_width(width as u32);
+    canvas.set_height(height as u32);
+    let pen = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?;
+    pen.unchecked_into::<CanvasRenderingContext2d>()
+        .draw_image_with_image_bitmap_and_dw_and_dh(&picture, 0.0, 0.0, width, height)?;
+    picture.close();
+    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &0.85.into())
+}
+
+/// What stands behind this person.
+fn background(desk: Desk) -> AnyView {
+    const FIXED: [(&str, &str); 3] = [
+        ("room", "My room, as it is"),
+        ("light", "My room, a little blurred"),
+        ("strong", "My room, blurred"),
+    ];
+    let has_own = RwSignal::new(own_picture().is_some());
+    let problem = RwSignal::new(None::<&str>);
+    let options = Signal::derive(move || {
+        let drawn = BACKGROUNDS.map(|(id, name, _)| (id, name));
+        let own = has_own.get().then_some((OWN, "My own picture"));
+        let all = FIXED.into_iter().chain(drawn).chain(own);
+        all.map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect::<Named>()
+    });
+    let value = Signal::derive(move || match desk.devices.with(Devices::background) {
+        Background::Room => "room".to_owned(),
+        Background::Blur { strong: false } => "light".to_owned(),
+        Background::Blur { strong: true } => "strong".to_owned(),
+        Background::Picture(id) => id,
+    });
+    let choose = Callback::new(move |id: String| {
+        let background = match id.as_str() {
+            "room" => Background::Room,
+            "light" | "strong" => Background::Blur {
+                strong: id == "strong",
+            },
+            _ => Background::Picture(id),
+        };
+        desk.arrange(|devices| devices.set_background(&background));
+    });
+    let pick = move |event: web_sys::Event| {
+        let input: HtmlInputElement = event_target(&event);
+        let Some(file) = input.files().and_then(|files| files.get(0)) else {
+            return;
+        };
+        // The same file can be chosen again.
+        input.set_value("");
+        problem.set(None);
+        spawn_local(async move {
+            problem.try_set(match redrawn(&file).await {
+                Err(_) => Some("This browser can't read that picture."),
+                Ok(picture) if picture.len() > LONGEST => {
+                    Some("That picture is too detailed. Choose another one.")
+                }
+                Ok(picture) if desk.keep_picture(Some(&picture)) => {
+                    has_own.try_set(true);
+                    None
+                }
+                Ok(_) => Some("This browser has no room for the picture."),
+            });
+        });
+    };
+    view! {
+        <Choice label="Background" options value on_change=choose />
+        <p class="hint">
+            "It is made on this device. Nobody else gets your picture without it, and if it stops working, your camera goes off."
+        </p>
+        <label class="field">
+            "Use a picture of mine"
+            <input type="file" accept="image/*" on:change=pick />
+        </label>
+        <p class="problem" role="alert">
+            {move || problem.get()}
+        </p>
+        <Show when=move || has_own.get()>
+            <p>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| {
+                        if desk.keep_picture(None) {
+                            has_own.set(false);
+                        }
+                    }
+                >
+                    "Forget my picture"
+                </button>
+            </p>
+        </Show>
+    }
+    .into_any()
+}
+
+/// How a screen is shared. It holds from the next time.
+fn sharing(desk: Desk) -> AnyView {
+    let sizes: Named = SHARES
+        .iter()
+        .map(|(name, _)| {
+            let shown = if *name == "2160p" { "4K" } else { name };
+            ((*name).to_owned(), shown.to_owned())
+        })
+        .collect();
+    let rates: Named = RATES
+        .iter()
+        .map(|rate| (rate.to_string(), rate.to_string()))
+        .collect();
+    let size = Signal::derive(move || desk.devices.with(|d| d.share_size().0.to_owned()));
+    let rate = Signal::derive(move || desk.devices.with(|d| d.share_rate().to_string()));
+    let resize = Callback::new(move |name: String| desk.arrange(|d| d.set_share_size(&name)));
+    let quicken = Callback::new(move |rate: String| {
+        if let Ok(rate) = rate.parse() {
+            desk.arrange(|devices| devices.set_share_rate(rate));
+        }
+    });
+    let hint = move || match desk.devices.with(|devices| devices.share_rate()) {
+        15 => "15 keeps text sharpest, and needs the least of your connection.",
+        30 => "30 is smooth for most things. Text can get blurry while it moves.",
+        _ => "60 is for films and games. It needs a fast connection.",
+    };
+    view! {
+        <Choice label="Largest picture of a shared screen" options=sizes value=size on_change=resize />
+        <Choice label="Pictures of it in a second" options=rates value=rate on_change=quicken />
+        <p class="hint">{hint} " Both hold from the next time you share."</p>
+        {toggle(desk, ("Share the sound too, where the browser can", Switch::ShareSound))}
+    }
+    .into_any()
+}
+
 /// Reach it only from its part.
 pub fn devices() -> AnyView {
-    let desk = desk();
+    let Some(desk) = begun() else {
+        return ().into_any();
+    };
     let none = || RwSignal::new(Named::new());
     let (microphones, speakers, cameras) = (none(), none(), none());
     let listed = RwSignal::new(0_u32);
@@ -226,9 +423,10 @@ pub fn devices() -> AnyView {
     let size = Signal::derive(move || desk.devices.with(|devices| devices.size().0.to_owned()));
     let resize = Callback::new(move |name: String| desk.arrange(|d| d.set_size(&name)));
     let speaker = can_choose_speaker();
+    // A build without it doesn't offer any.
+    let has_cover = named("cover-program").is_some();
     let sound = [
         ("Remove the echo of my speakers", Switch::NoEcho),
-        ("Remove steady noise", Switch::NoNoise),
         ("Keep my level even", Switch::EvenLevel),
         ("Talk only while I hold the space bar", Switch::PushToTalk),
         ("Join muted", Switch::JoinMuted),
@@ -246,6 +444,7 @@ pub fn devices() -> AnyView {
             </Show>
             {picker(desk, "Microphone", Kind::Microphone, microphones)}
             {test(desk, listed)}
+            {noise(desk)}
             {slider(desk, "My level", Level::Own, "2", "At 100 % it stays as your microphone gives it.")}
             {slider(
                 desk,
@@ -256,7 +455,7 @@ pub fn devices() -> AnyView {
             )}
             <Show when=move || desk.unshaped.get()>
                 <p role="status">
-                    "This browser sends your microphone as it is, without your level and the gate."
+                    "This browser can't do all of that. Something of your level, the gate or the removal of noise doesn't work here."
                 </p>
             </Show>
             {sound.map(|one| toggle(desk, one)).into_iter().collect_view()}
@@ -264,7 +463,9 @@ pub fn devices() -> AnyView {
             {slider(desk, "Level of the others", Level::Others, "1", "In calls, on this device.")}
             {picker(desk, "Camera", Kind::Camera, cameras)}
             <Choice label="Largest picture of my camera" options=sizes value=size on_change=resize />
+            {has_cover.then(|| background(desk))}
             {pictures.map(|one| toggle(desk, one)).into_iter().collect_view()}
+            {can_share().then(|| sharing(desk))}
         </div>
     }
     .into_any()

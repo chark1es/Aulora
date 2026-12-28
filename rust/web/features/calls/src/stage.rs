@@ -2,7 +2,7 @@
 //! is decided in `aulora-client-calls`. Here it is drawn, and each picture is asked
 //! for in the size that it has on the screen.
 use crate::{
-    desk::{Desk, Picture, Size, desk, on_change},
+    desk::{Desk, Picture, Size, begun, on_change},
     person::Manage,
     text,
 };
@@ -52,8 +52,7 @@ pub struct Opened {
 }
 
 pub fn stage() -> AnyView {
-    let desk = desk();
-    let Some(opened) = use_context::<Opened>() else {
+    let (Some(desk), Some(opened)) = (begun(), use_context::<Opened>()) else {
         return ().into_any();
     };
     let id = opened.call;

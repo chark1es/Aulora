@@ -342,6 +342,9 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Guest page, Wasm | 82 kB (now 78 kB) |
 | Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
+| When chosen: the noise network | 160 kB (not measured yet) |
+| When chosen: what finds a person | 211 kB (now 205 kB) |
+| When chosen: what covers a room | 12 kB (not measured yet) |
 | Later: signing in | 31 kB (now 30 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
@@ -368,8 +371,9 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
 | Later: calls | 44 kB (now 43 kB, with moderating) |
-| Later: choosing devices | 18 kB (now 17 kB) |
+| Later: choosing devices | 24 kB (now 23 kB) |
 | With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
+| With the first call: its small window | 15 kB (now 14.5 kB) |
 | With the first call: its stage | 18 kB (now 14 kB) |
 | With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
 | Later: moderating a call | 10 kB (now 9.5 kB) |
@@ -377,7 +381,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
 | Later: planning a meeting | 19.5 kB (now 18 kB) |
 | Later: links for guests | 17 kB (now 16 kB) |
-| Later: one transcript | 36.5 kB (now 35 kB) |
+| Later: one transcript | 38 kB (now 36 kB, with the text beside a call) |
 | Later: the list of transcripts | 20.5 kB (now 20 kB) |
 | Later: settings for transcripts | 17 kB (now 16 kB) |
 | Later: what the parts of meetings share | 52 kB (now 50 kB) |
@@ -542,6 +546,8 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
+| [`crates/quiet`](crates/quiet/src/lib.rs) | RNNoise for microphones, with its [licence](crates/quiet/licenses/RNNOISE.txt). It runs beside the page |
+| [`crates/cover`](crates/cover/src/lib.rs) | Finds the person in front of a camera, by [`crates/person`](../crates/person/README.md). It runs beside the page too, in [`cover.js`](crates/call/src/cover.js) |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
@@ -556,4 +562,5 @@ What else the real server can't show in a test, such as an account that GitHub c
 fake one too: `tests/web-*.spec.mjs`.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
+The [licences](tests/licences.py) of what isn't Cargo code are compared with `Cargo.lock` and with the built client.
 `rust-web.yml` fails when any check fails in any browser.

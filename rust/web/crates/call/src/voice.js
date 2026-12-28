@@ -68,15 +68,67 @@ const HOLD = 0.25;
 const OPENS = 0.005;
 const CLOSES = 0.05;
 
+/** RNNoise, from `crates/quiet`. What goes in comes out clean 480 samples later. */
+class Quiet {
+  constructor(bytes) {
+    // Here it may take its time: nothing is heard yet.
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    this.clean = exports.quiet_clean;
+    this.memory = exports.memory;
+    this.place = exports.quiet_frame();
+    this.heard = new Float32Array(480);
+    this.made = new Float32Array(480);
+    this.at = 0;
+  }
+
+  /** Where it reads and writes. Its memory can grow in every call, and whatever looked into it
+   * before looks at nothing then. */
+  get frame() {
+    if (this.seen?.buffer !== this.memory.buffer) {
+      this.seen = new Float32Array(this.memory.buffer, this.place, this.heard.length);
+    }
+    return this.seen;
+  }
+
+  run(sound) {
+    for (let at = 0; at < sound.length; at++) {
+      this.heard[this.at] = sound[at];
+      sound[at] = this.made[this.at];
+      this.at += 1;
+      if (this.at === this.heard.length) {
+        this.frame.set(this.heard);
+        this.clean();
+        this.made.set(this.frame);
+        this.at = 0;
+        // What isn't a number stays so for ever.
+        if (Number.isNaN(this.made[0])) throw new Error("the network is lost");
+      }
+    }
+  }
+}
+
 registerProcessor(
   "filter",
   class extends AudioWorkletProcessor {
     constructor({ processorOptions }) {
       super();
       this.set(processorOptions);
+      this.quiet = null;
+      try {
+        if (processorOptions.network) this.quiet = new Quiet(processorOptions.network);
+      } catch {
+        // The page hears of it below.
+      }
       this.factor = 0;
       this.left = 0;
       this.port.onmessage = ({ data }) => this.set(data);
+      this.tell();
+    }
+
+    /** That it runs, and whether with the network. A browser goes on with one that has failed,
+     * and plays nothing, so the page waits for this. */
+    tell() {
+      this.port.postMessage({ network: Boolean(this.quiet) });
     }
 
     set({ gain, open }) {
@@ -96,13 +148,21 @@ registerProcessor(
 
     process([channels], [[out]]) {
       if (!channels?.length || !out) return true;
-      let loudest = 0;
       for (let at = 0; at < out.length; at++) {
         let sample = 0;
         for (const channel of channels) sample += channel[at] / channels.length;
         out[at] = sample;
-        loudest = Math.max(loudest, Math.abs(sample));
       }
+      // Before the gate, which then closes on what is left of the noise.
+      try {
+        this.quiet?.run(out);
+      } catch {
+        // Better with its noise than not heard.
+        this.quiet = null;
+        this.tell();
+      }
+      let loudest = 0;
+      for (const sample of out) loudest = Math.max(loudest, Math.abs(sample));
       const wanted = this.lets(loudest, out.length) ? this.gain : 0;
       const step = Math.max(this.gain, 1) / ((wanted > this.factor ? OPENS : CLOSES) * sampleRate);
       for (let at = 0; at < out.length; at++) {

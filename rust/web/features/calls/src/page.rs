@@ -92,28 +92,49 @@ pub fn page(shell: Shell, place: Place, stage: Part, moderate: Part) -> AnyView 
         let goes_on = call().is_some_and(|call| call.status != CallStatus::Ended);
         !inside && goes_on && desk.off().is_none()
     };
+    // Only whoever is in the call has it beside the stage.
+    let readable = move || {
+        let runs = call().and_then(|call| call.transcript);
+        runs.filter(|_| shown.get() == Shown::Stage && (desk.facts.reads)())
+    };
+    let beside = Memo::new(move |_| readable().filter(|_| desk.along.get()));
     let can_end = move || {
         matches!(shown.get(), Shown::People | Shown::Stage) && id.with_value(|id| desk.may_end(id))
     };
     view! {
         <div class="page">
             <h1>{move || title.get()}</h1>
-            {move || match shown.get() {
-                Shown::Stopped => {
-                    view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
-                }
-                Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
-                Shown::People => people(desk, id, manage),
-                Shown::Stage => {
-                    provide_context(Opened { call: id, visible, manage });
-                    piece(shell, stage, "stage")
-                }
-                Shown::Unknown => {
-                    view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
-                        .into_any()
-                }
-                Shown::Loading => view! { <p role="status">"Loading…"</p> }.into_any(),
-            }}
+            <Show when=move || readable().is_some()>
+                <p>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-pressed=move || desk.along.get().to_string()
+                        on:click=move |_| desk.along.update(|along| *along = !*along)
+                    >
+                        "Text of the call"
+                    </button>
+                </p>
+            </Show>
+            <div class:beside=move || beside.with(Option::is_some)>
+                {move || match shown.get() {
+                    Shown::Stopped => {
+                        view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
+                    }
+                    Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
+                    Shown::People => people(desk, id, manage),
+                    Shown::Stage => {
+                        provide_context(Opened { call: id, visible, manage });
+                        piece(shell, stage, "stage")
+                    }
+                    Shown::Unknown => {
+                        view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
+                            .into_any()
+                    }
+                    Shown::Loading => view! { <p role="status">"Loading…"</p> }.into_any(),
+                }}
+                {move || beside.get().map(|id| untrack(|| (desk.facts.text)(id)))}
+            </div>
             <Show when=move || desk.off().is_some() && (!is_stopped() || admin())>
                 <p>{move || sentence()} " " <Show when=admin>{administration()}</Show></p>
             </Show>

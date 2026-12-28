@@ -38,7 +38,13 @@ fn begin(shell: Shell) {
     aulora_web_notices::begin(shell, parts::NOTICES);
     aulora_web_chat::begin(shell, parts::CHAT);
     aulora_web_chat::under_channels(aulora_web_calls::occupants);
-    aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE, parts::CALL_VOICE);
+    aulora_web_calls::begin(
+        shell,
+        facts(),
+        parts::CALL_ENGINE,
+        parts::CALL_VOICE,
+        parts::CALL_COVER,
+    );
     aulora_web_meetings::begin(shell);
 }
 
@@ -67,6 +73,19 @@ fn facts() -> Facts {
         reads: aulora_web_meetings::reads,
         silence: aulora_web_notices::silence,
         declined: aulora_web_notices::declined,
+        floats: || {
+            let about = workspace().about();
+            about.with(|about| about.as_ref().is_none_or(|about| about.pip_video_enabled))
+        },
+        lowers: || {
+            let about = workspace().about();
+            about.with(|about| {
+                about
+                    .as_ref()
+                    .is_none_or(|about| about.video_reduction_enabled)
+            })
+        },
+        text: |id| aulora_web_meetings::along(id, parts::TEXT),
     }
 }
 

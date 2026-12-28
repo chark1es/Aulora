@@ -1,6 +1,7 @@
 //! Everything that happens goes through one queue, so that one step is done
 //! before the next begins. Descriptions of a connection allow nothing else.
 use crate::{sending::Capture, signal::Source};
+use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use core::{
     cell::{Cell, RefCell},
@@ -45,6 +46,8 @@ pub enum Event {
     /// A peer connection is better or worse. The engine looks for itself.
     Health,
     Allow(Vec<String>),
+    /// What everyone in the call can show.
+    Codecs(Vec<VideoCodec>),
     Show {
         who: String,
         source: Source,
@@ -80,6 +83,10 @@ pub enum Event {
     Speaker(String),
     /// What is done to our own voice, if anything is.
     Filter(Filter),
+    /// Not everything is done to it any more.
+    Reshaped,
+    /// Whether our camera leaves out its largest picture.
+    Lower(bool),
     Listen,
     /// What the browser said about playing a track.
     Started {

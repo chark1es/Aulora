@@ -151,6 +151,8 @@ export const test = base.extend({
     await stage(context, "hold");
     await stage(context, "lose");
     await stage(context, "limit", { on: false });
+    await stage(context, "drop");
+    await stage(context, "calls", { on: false });
     await stage(context, "slow");
     await context.close();
   },

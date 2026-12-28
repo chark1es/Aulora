@@ -335,6 +335,11 @@ impl Shell {
         self.rescued
     }
 
+    /// Keeps the page from reloading for a newer client, as during a call.
+    pub fn hold_update(&self, on: bool) {
+        self.worker.hold(on);
+    }
+
     pub(crate) fn worker(&self) -> Worker {
         self.worker
     }

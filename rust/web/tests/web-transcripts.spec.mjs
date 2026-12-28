@@ -65,8 +65,9 @@ const summary = {
 
 /** A workspace whose transcripts the test plays. */
 class Library extends Hall {
-  async opens() {
-    await super.opens({ sections: [["meetings", "available"]], addons: ["transcription"] });
+  async opens(more = {}) {
+    const sections = [["meetings", "available"]];
+    await super.opens({ sections, addons: ["transcription"], ...more });
     await this.library(transcript());
   }
 
@@ -255,4 +256,94 @@ test("the settings show a download, and send only what was changed", async ({ pa
   expect(routes.map(({ args }) => args)).toEqual([
     { ...nothing, language: "German", retentionDays: 90 },
   ]);
+});
+
+test("the newest of a call stands beside it, and follows until somebody scrolls back", async ({
+  page,
+  server,
+}) => {
+  const hall = new Library(server);
+  await hall.opens({ voiceEnabled: true });
+  const person = (user, guest, more = {}) => ({
+    user,
+    generation: 1,
+    identity: `${user}#1`,
+    guest,
+    joinedAt: 0,
+    media: { muted: false, deafened: false, camera: false, sharing: false },
+    silenced: false,
+    client: null,
+    rights: null,
+    ...more,
+  });
+  const call = (version, participants) => ({
+    id: "c1",
+    channel: null,
+    kind: "voice",
+    status: "active",
+    initiator: "mira",
+    version,
+    room: 1,
+    startedAt: Date.now() - 65_000,
+    ringing: [],
+    sharer: null,
+    participants,
+    aloneDeadline: null,
+    aloneTimeoutSeconds: null,
+    endedBecause: null,
+    transcript: "t1",
+    putOut: null,
+    report: false,
+    serverNow: Date.now(),
+  });
+  const ada = person("g1", "Ada");
+  const all = { available: true, calls: [call(1, [ada])] };
+  await hall.stream("calls", all, "calls", all);
+  // Nobody may speak, so no microphone is asked for. There is no LiveKit behind it, but the
+  // seat is there while the engine tries.
+  const rights = { speak: false, camera: false, share: false };
+  await hall.answer("calls.join", {
+    type: "joined",
+    call: call(2, [ada, person("eli", null, { client: "tab", rights })]),
+    generation: 1,
+    created: false,
+  });
+  await hall.answer("calls.relay", null);
+  await hall.answer("calls.grant", {
+    type: "grant",
+    grant: {
+      url: "wss://localhost:38443/livekit",
+      token: "fixture-token",
+      generation: 1,
+      room: 1,
+      expiresAt: 0,
+      serverNow: 0,
+      rights,
+    },
+  });
+  const many = Array.from({ length: 60 }, (_, at) =>
+    line(`m${at}`, `guest:${at % 2}`, at % 2 ? "Ada" : "Ben", at * 2_000, `Part ${at}.`),
+  );
+  await hall.has(transcript(), many);
+  await start(page, "/calls/c1");
+  await button(view(page), "Join").click();
+  await button(view(page), "Text of the call").click();
+  const text = view(page).getByRole("region", { name: "Text of the call" });
+  const newest = text.getByText("Part 59.");
+  await expect(newest).toBeInViewport();
+  const more = line("m60", "guest:0", "Ben", 120_000, "Part 60.");
+  await hall.says([...many, more], more);
+  await expect(text.getByText("Part 60.")).toBeInViewport();
+  // Whoever reads something older isn't moved away from it.
+  const box = text.locator("[tabindex='0']");
+  await box.evaluate((element) => element.scrollTo(0, 0));
+  await expect(text.getByText("Part 0.")).toBeInViewport();
+  const last = line("m61", "guest:1", "Ada", 122_000, "Part 61.");
+  await hall.says([...many, more, last], last);
+  await expect(text.getByText("Part 61.")).toHaveCount(1);
+  await expect(text.getByText("Part 0.")).toBeInViewport();
+  await expect(text.getByRole("link", { name: "Open the whole transcript" })).toHaveAttribute(
+    "href",
+    "/transcripts/t1",
+  );
 });

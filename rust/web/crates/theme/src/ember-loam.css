@@ -799,6 +799,17 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .seat-buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.25rem; }
 /* A long press would select its text, or scroll. */
 .hold { touch-action: none; user-select: none; -webkit-user-select: none; }
+/* The call in a window of its own, above everything else. */
+.floating { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center; gap: 0.25rem; height: 100dvh; padding: 0.5rem; }
+.floating video { width: 100%; height: 100%; object-fit: contain; }
+.floating .letter { align-self: center; }
+/* Safari floats a video only if it is on the page. */
+.floats { position: fixed; bottom: 0; right: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+/* The text of a call stands beside the stage, and below it where there is no room. */
+.beside { display: grid; gap: 1rem; }
+@media (min-width: 64rem) {
+  .beside { grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr); }
+}
 .occupants { padding-left: 1.5rem; font-size: 0.8125rem; }
 .occupants .speaking > span:first-child { font-weight: 600; }
 @media (forced-colors: active) {
@@ -816,9 +827,13 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .of-day > .rows { width: 100%; }
 .of-day h2 { font-size: 1rem; }
 .meeting { display: grid; gap: 0.125rem; min-width: 0; }
+.along { display: grid; align-content: start; gap: 0.5rem; min-width: 0; }
+.along-text { max-height: 60dvh; overflow-y: auto; }
 .turns { display: grid; gap: 0.75rem; }
 /* A long one has thousands of these, and only a few are on the screen. */
 .turns > li { content-visibility: auto; contain-intrinsic-size: auto 4rem; }
+/* Only the newest lines are here, and guessed heights would move its end. */
+.along-text .turns > li { content-visibility: visible; }
 .points { display: grid; gap: 0.25rem; padding-left: 1.25rem; list-style: disc; }
 .meeting-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
 .meeting-facts dt { color: var(--text-muted); }

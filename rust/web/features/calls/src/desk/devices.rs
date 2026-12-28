@@ -4,7 +4,8 @@ use super::Desk;
 use aulora_api::{Id, calls::CallKind};
 use aulora_client_calls::{
     Session,
-    devices::{self, Change, Devices, KEY, Kind, Level, Switch},
+    devices::{self, Background, Change, Devices, KEY, Kind, Level, OWN, OWN_KEY, Switch},
+    network::Network,
 };
 use js_sys::JSON;
 use leptos::prelude::*;
@@ -24,6 +25,12 @@ fn storage() -> Option<Storage> {
 pub(super) fn kept() -> Devices {
     let kept = storage().and_then(|store| store.get_item(KEY).ok().flatten());
     Devices::read(kept.as_deref())
+}
+
+/// The picture that this person put behind themselves, if they have one.
+pub fn own_picture() -> Option<String> {
+    let kept = storage()?.get_item(OWN_KEY).ok()??;
+    kept.starts_with("data:image/").then_some(kept)
 }
 
 /// In the form that a browser takes.
@@ -75,16 +82,49 @@ impl Desk {
         if before.level(Level::Others) != others {
             self.each(|line| line.loudness(others));
         }
-        let films = self
-            .session
-            .with_value(|session| session.as_ref().is_some_and(|s| s.media().camera));
-        if films && before.camera() != after.camera() {
-            self.open_camera();
+        let films = self.films();
+        if films {
+            let was = before.background();
+            if was != after.background() {
+                self.change_background(was == Background::Room);
+            } else if before.camera() != after.camera() {
+                self.open_camera();
+            }
         }
         if before.is(Switch::PushToTalk) != after.is(Switch::PushToTalk) {
             self.held.set(false);
             self.follow_media();
         }
+    }
+
+    /// Keeps a picture and puts it behind this person, or forgets it. False if there is no
+    /// room for it here.
+    pub fn keep_picture(self, picture: Option<&str>) -> bool {
+        let Some(store) = storage() else { return false };
+        let done = match picture {
+            Some(picture) => store.set_item(OWN_KEY, picture),
+            None => store.remove_item(OWN_KEY),
+        };
+        if done.is_err() {
+            return false;
+        }
+        let own = Background::Picture(OWN.into());
+        let is_own = self.devices.with_untracked(|devices| devices.background()) == own;
+        if picture.is_some() && !is_own {
+            self.arrange(|devices| devices.set_background(&own));
+        } else if picture.is_none() && is_own {
+            // Not back to the room by itself.
+            self.arrange(|devices| devices.set_background(&Background::Blur { strong: true }));
+        } else if is_own && self.films() {
+            // Its name is the same, and the picture isn't.
+            self.open_camera();
+        }
+        true
+    }
+
+    fn films(self) -> bool {
+        self.session
+            .with_value(|session| session.as_ref().is_some_and(|s| s.media().camera))
     }
 
     /// Where a new line plays, and how loud.
@@ -98,6 +138,9 @@ impl Desk {
                 line.loudness(others);
             }
         });
+        if self.network.with_value(Network::is_lowered) {
+            line.lower(true);
+        }
     }
 
     /// Somebody comes into a call, and doesn't only get a new line in the same one.
@@ -106,9 +149,14 @@ impl Desk {
             return;
         }
         self.arrived.set_value(Some(call.clone()));
-        let (muted, camera) = self
-            .devices
-            .with_untracked(|devices| (devices.is(Switch::JoinMuted), devices.joins_with_camera()));
+        self.network.set_value(Network::default());
+        self.saving.set(None);
+        let (muted, camera) = self.devices.with_untracked(|devices| {
+            (
+                devices.is(Switch::JoinMuted),
+                devices.is(Switch::JoinWithCamera),
+            )
+        });
         if muted {
             self.mute(true);
         }
@@ -130,8 +178,9 @@ impl Desk {
         let is_out = self
             .session
             .with_value(|session| session.as_ref().and_then(Session::call).is_none());
-        if is_out {
+        if is_out && self.arrived.with_value(Option::is_some) {
             self.arrived.set_value(None);
+            self.saving.set(None);
         }
     }
 

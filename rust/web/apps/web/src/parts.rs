@@ -1,7 +1,7 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
-use aulora_web_calls::{Engine, Kit, MakeWriter, Voices};
+use aulora_web_calls::{Covers, Engine, Kit, MakeCover, MakeWriter, Voices};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
@@ -81,6 +81,9 @@ part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
         |place| aulora_web_meetings::transcript(shell, place),
     )
 });
+part!(transcripts, draw_text, TEXT, |shell, _| {
+    aulora_web_meetings::text(shell)
+});
 part!(doors, draw_doors, DOORS, |_, _| {
     aulora_web_meetings::everywhere(aulora_web_meetings::Dialogs {
         form: PLANNING,
@@ -148,8 +151,9 @@ part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
-    aulora_web_calls::everywhere(shell, DEVICES)
+    aulora_web_calls::everywhere(shell, DEVICES, SMALL)
 });
+part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
 part!(devices, draw_devices, DEVICES, |_, _| {
     aulora_web_calls::devices()
 });
@@ -169,6 +173,13 @@ fn call_voice() -> Result<MakeWriter, SplitLoaderError> {
     Ok(aulora_web_calls::voice())
 }
 pub const CALL_VOICE: Voices = || Box::pin(async { call_voice().await.ok() });
+
+/// What covers the room behind a person, for whoever chose that.
+#[wasm_split(cover, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_cover() -> Result<MakeCover, SplitLoaderError> {
+    Ok(aulora_web_calls::cover())
+}
+pub const CALL_COVER: Covers = || Box::pin(async { call_cover().await.ok() });
 
 /// Sound and pictures, for whoever joins a call. It draws nothing.
 #[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]

@@ -16,20 +16,21 @@ mod page;
 mod person;
 mod ring;
 mod rooms;
+mod small;
 mod stage;
 mod text;
 
 pub use aulora_client_calls::moderate::Powers;
-pub use aulora_web_call::Filter;
-pub use desk::{Facts, Place as Room, begin};
+pub use aulora_web_call::{Covering, Filter, MakeCover, UNCOVERED, cover};
+pub use desk::{Facts, INSIDE, Inside, Place as Room, begin};
 pub use devices::devices;
-pub use line::{Engine, Kit, Line, MakeWriter, Opening, Voices, engine, voice};
+pub use line::{Covers, Engine, Kit, Line, MakeWriter, Opening, Voices, engine, voice};
 pub use moderate::moderate;
 pub use rooms::occupants;
+pub use small::small;
 pub use stage::stage;
 
 use aulora_api::Id;
-use aulora_client_calls::devices::ROOM_SHOWS;
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead_when, piece};
 use aulora_web_ui::Dialog;
 use leptos::{prelude::*, task::spawn_local};
@@ -112,17 +113,18 @@ pub fn no_calls() -> Option<&'static str> {
 }
 
 /// What [`above`] draws. Reach it only from its part. `devices` is the part that draws
-/// [`devices`](devices()), for whoever opens it.
-pub fn everywhere(shell: Shell, devices: Part) -> AnyView {
+/// [`devices`](devices()), for whoever opens it, and `small` the one that draws
+/// [`small`](small()), for whoever is in a call.
+pub fn everywhere(shell: Shell, devices: Part, small: Part) -> AnyView {
     let desk = desk::desk();
     view! {
         {ring::incoming(desk)}
         {bar::notice(desk)}
-        {bar::bar(desk)}
+        {bar::bar(desk, small)}
         {join::strip(desk)}
         {join::question(desk)}
-        <Dialog open=desk.unveiling title="Show your room?">
-            <p>{ROOM_SHOWS}</p>
+        <Dialog open=desk.unveiling title="Your camera is off">
+            <p>{move || desk.uncovered.get().sentence()}</p>
             <div class="actions">
                 <button
                     class="button primary"
@@ -132,7 +134,7 @@ pub fn everywhere(shell: Shell, devices: Part) -> AnyView {
                     "Leave it off"
                 </button>
                 <button class="button" type="button" on:click=move |_| desk.show_room()>
-                    "Turn on the camera anyway"
+                    "Turn it on and show my room"
                 </button>
             </div>
         </Dialog>

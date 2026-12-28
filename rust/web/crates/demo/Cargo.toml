@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 aulora-api.workspace = true
+aulora-client-calls.workspace = true
 aulora-storage.workspace = true
 aulora-web-call.workspace = true
 aulora-web-calls.workspace = true

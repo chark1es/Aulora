@@ -8,6 +8,7 @@ on:
       - "rust/web/crates/call/**"
       - "rust/web/crates/call-trial/**"
       - "rust/web/crates/cover/**"
+      - "rust/web/crates/quiet/**"
       - "rust/crates/person/**"
       - "rust/web/tests/call/**"
       - "rust/web/Cargo.lock"
@@ -55,7 +56,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo clippy --locked -p aulora-web-call -p aulora-web-cover -p aulora-person --all-targets -- -D warnings
         if: ${{ !cancelled() }}
-      - run: cargo clippy --locked -p aulora-web-call -p aulora-web-call-trial -p aulora-web-cover --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked -p aulora-web-call -p aulora-web-call-trial -p aulora-web-cover --features aulora-web-call-trial/cover --target wasm32-unknown-unknown -- -D warnings
         if: ${{ !cancelled() }}
       - run: for file in tests/call/*js; do node --check "$file" || status=1; done; exit "${status:-0}"
         if: ${{ !cancelled() }}
@@ -78,21 +79,36 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-bindgen@0.2.131
-      - run: cargo build --locked --profile web --target wasm32-unknown-unknown -p aulora-web-call-trial
-      - run: >
-          wasm-bindgen --target web --no-typescript --out-name call --out-dir dist/call
-          target/wasm32-unknown-unknown/web/aulora_web_call_trial.wasm
+      # The engine as each call has it, to weigh it, and then with what covers a room. The
+      # client loads that only for whoever chose a background.
+      - run: |
+          build() {
+            cargo build --locked --profile web --target wasm32-unknown-unknown \
+              -p aulora-web-call-trial "${@:2}"
+            wasm-bindgen --target web --no-typescript --out-name call --out-dir "dist/$1" \
+              target/wasm32-unknown-unknown/web/aulora_web_call_trial.wasm
+          }
+          build alone
+          build call --features cover
       # Beside the engine, so that each browser of the trial can say how fast it is.
-      - name: Build what finds a person, with SIMD and without
+      - name: Build the noise network, and what finds a person, with SIMD and without
         run: |
           build() {
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$2 cargo build --locked \
               --profile fast --target wasm32-unknown-unknown -p aulora-web-cover
             cp target/wasm32-unknown-unknown/fast/aulora_web_cover.wasm "dist/call/$1.wasm"
           }
+          cargo build --locked --profile web --target wasm32-unknown-unknown -p aulora-web-quiet
+          cp target/wasm32-unknown-unknown/web/aulora_web_quiet.wasm dist/call/quiet.wasm
           build cover "-C target-feature=+simd128"
           build cover_plain "-C target-feature=-simd128"
           ls -l dist/call
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-alone
+          path: rust/web/dist/alone/
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine
@@ -112,9 +128,13 @@ jobs:
         with:
           name: engine
           path: engine
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-alone
+          path: alone
       - name: Hold the engine to its budget
         shell: bash
-        run: node rust/web/tests/call/size.mjs engine | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node rust/web/tests/call/size.mjs alone engine | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Where the bytes are, for whoever has to save some. It fails only if it can't
   # measure.

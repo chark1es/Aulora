@@ -4,8 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[target.'cfg(target_family = "wasm")'.dependencies]
+[dependencies]
 aulora-api.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
 aulora-client-calls.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true
@@ -16,6 +18,7 @@ workspace = true
 features = [
     "AnalyserNode",
     "AudioContext",
+    "AudioContextOptions",
     "AudioContextState",
     "AudioDestinationNode",
     "AudioNode",
@@ -25,14 +28,20 @@ features = [
     "AudioWorkletNodeOptions",
     "BaseAudioContext",
     "BinaryType",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
     "CloseEvent",
     "DisplayMediaStreamConstraints",
     "Document",
     "Element",
     "GainNode",
     "HtmlAudioElement",
+    "HtmlCanvasElement",
     "HtmlElement",
     "HtmlMediaElement",
+    "HtmlVideoElement",
+    "ImageBitmap",
     "MediaDevices",
     "MediaStream",
     "Location",
@@ -56,6 +65,7 @@ features = [
     "RtcPeerConnectionState",
     "RtcRtpCapabilities",
     "RtcRtpParameters",
+    "RtcRtpReceiver",
     "RtcRtpSender",
     "RtcRtpTransceiver",
     "RtcRtpTransceiverDirection",
@@ -67,5 +77,6 @@ features = [
     "RtcTrackEvent",
     "WebSocket",
     "Window",
+    "Worker",
     "Worklet",
 ]

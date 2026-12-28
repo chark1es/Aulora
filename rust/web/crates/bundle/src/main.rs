@@ -15,6 +15,7 @@ const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
 /// Runs beside the page, so it can't be a part of a program.
 const VOICE: &str = include_str!("../../call/src/voice.js");
+const COVER: &str = include_str!("../../call/src/cover.js");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
 /// Home screens take no drawing. These are store-assets/app-store/icon, smaller.
 const ICONS: [(&str, &[u8]); 3] = [
@@ -153,6 +154,19 @@ impl Output {
         Ok(name)
     }
 
+    /// A program that runs beside the page, if the build has it, and how the client finds
+    /// it: by `named`.
+    fn beside(&mut self, bindings: &Path, name: &str, named: &str) -> io::Result<String> {
+        let file = bindings.join(format!("beside/{name}.wasm"));
+        if !file.exists() {
+            return Ok(String::new());
+        }
+        let program = self.asset(name, "wasm", &stripped(&fs::read(file)?)?)?;
+        Ok(format!(
+            "\n    <meta name=\"{named}\" content=\"/assets/{program}\" />"
+        ))
+    }
+
     /// Writes one entry's module and the script that starts it.
     fn entry(&mut self, name: &str, bindings: &Path) -> io::Result<(String, String)> {
         // Snippets would be extra files that these names can't cover.
@@ -289,6 +303,11 @@ fn build(app: &Path, guest: &Path, licences: &Path, fonts: &Path, root: &Path) -
     let voice = out.asset("voice", "js", VOICE.as_bytes())?;
     let voice = format!("<meta name=\"voice\" content=\"/assets/{voice}\" />");
     let (boot, head) = out.entry("app", app)?;
+    // Noise out of a voice, and something in front of a room. Guests have neither.
+    let quiet = out.beside(app, "quiet", "quiet")?;
+    let program = out.beside(app, "cover", "cover-program")?;
+    let cover = out.asset("cover", "js", COVER.as_bytes())?;
+    let cover = format!("\n    <meta name=\"cover\" content=\"/assets/{cover}\" />{program}");
     // The worker doesn't keep these. Only an installation asks for them.
     let mut icons = Output {
         root: root.into(),
@@ -301,13 +320,17 @@ fn build(app: &Path, guest: &Path, licences: &Path, fonts: &Path, root: &Path) -
         return Err(io::Error::other("there are three icons"));
     };
     let head = format!(
-        "{head}\n    {voice}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />\n    \
+        "{head}\n    {voice}{quiet}{cover}\n    \
+         <link rel=\"manifest\" href=\"/manifest.webmanifest\" />\n    \
          <link rel=\"apple-touch-icon\" href=\"/assets/{touch}\" />"
     );
     let index = page("Aulora", &style, &boot, &head, &sprite());
     fs::write(root.join("index.html"), &index)?;
-    // The worker keeps only what the signed-in client needs.
-    let mut kept: Vec<String> = out.assets.iter().map(|a| format!("/assets/{a}")).collect();
+    // The worker keeps only what the signed-in client needs. Few people choose what runs
+    // beside the page, and the browser keeps it for them.
+    let is_beside = |name: &str| name.starts_with("quiet") || name.starts_with("cover");
+    let kept = out.assets.iter().filter(|name| !is_beside(name));
+    let mut kept: Vec<String> = kept.map(|name| format!("/assets/{name}")).collect();
     let licences = licences::page(&fs::read_to_string(licences)?, &style)?;
     fs::write(root.join(LICENCES), &licences)?;
     kept.push(format!("/{LICENCES}"));
@@ -474,6 +497,38 @@ mod tests {
         };
         let before = licences("1");
         assert_ne!(before, licences("2"), "browsers would keep the old page");
+        let has_quiet = |page: &str| {
+            let page = fs::read_to_string(out.join(page)).unwrap();
+            page.contains("name=\"quiet\"")
+        };
+        assert!(!has_quiet("index.html"));
+        fs::create_dir(app.join("beside")).unwrap();
+        fs::write(app.join("beside/quiet.wasm"), wasm("network")).unwrap();
+        build(&app, &guest, &list, &fonts, &out).unwrap();
+        assert!(has_quiet("index.html") && !has_quiet("guest.html"));
+        let index = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(index.contains("name=\"cover\"") && !index.contains("cover-program"));
+        fs::write(app.join("beside/cover.wasm"), wasm("finds")).unwrap();
+        build(&app, &guest, &list, &fonts, &out).unwrap();
+        let index = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(index.contains("name=\"cover-program\" content=\"/assets/cover."));
+        let guests = fs::read_to_string(out.join("guest.html")).unwrap();
+        assert!(!guests.contains("cover"));
+        assert!(
+            !fs::read_to_string(out.join("sw.js"))
+                .unwrap()
+                .contains("/cover.")
+        );
+        let network = format!(
+            "quiet.{}.wasm",
+            digest(&stripped(&wasm("network")).unwrap())
+        );
+        assert!(out.join("assets").join(&network).exists());
+        assert!(
+            !fs::read_to_string(out.join("sw.js"))
+                .unwrap()
+                .contains(&network)
+        );
         let read = |name: &str| fs::read_to_string(out.join(name)).unwrap();
         let voice = read("index.html");
         let voice = voice

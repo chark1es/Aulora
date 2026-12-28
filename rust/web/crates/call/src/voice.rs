@@ -92,7 +92,7 @@ impl Tap {
         context: &AudioContext,
         stream: &MediaStream,
     ) -> Result<(MessagePort, (MediaStreamAudioSourceNode, AudioWorkletNode)), JsValue> {
-        let module = module().ok_or(JsValue::UNDEFINED)?;
+        let module = named("voice").ok_or(JsValue::UNDEFINED)?;
         JsFuture::from(context.audio_worklet()?.add_module(&module)?).await?;
         // Without a sound output some browsers never answer, so nothing waits for it.
         let _ = context.resume();
@@ -134,10 +134,13 @@ impl Drop for Tap {
     }
 }
 
-/// The page names the file, because its name says what is in it.
-pub fn module() -> Option<String> {
+/// The page names these files, because their names say what is in them.
+#[must_use]
+pub fn named(what: &str) -> Option<String> {
     let document = web_sys::window()?.document()?;
-    let named = document.query_selector("meta[name=voice]").ok()??;
+    let named = document
+        .query_selector(&format!("meta[name={what}]"))
+        .ok()??;
     named.get_attribute("content")
 }
 

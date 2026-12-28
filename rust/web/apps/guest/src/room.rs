@@ -453,7 +453,7 @@ impl Room {
         let wanted = camera_wish(&self.choices.camera_id.borrow());
         spawn_local(async move {
             let (width, height, rate) = CAMERA;
-            let opened = line.camera(&wanted, width, height, rate).await;
+            let opened = line.camera(&wanted, width, height, rate, None).await;
             if !room.is_present(number) {
                 return;
             }

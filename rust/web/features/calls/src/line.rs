@@ -1,6 +1,8 @@
 //! One connection to a call, behind an interface that a test can fill too.
+use crate::desk::{INSIDE, Inside};
+use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
-use aulora_web_call::{Call, Clerk, Page, Source, Voice, Writer};
+use aulora_web_call::{Call, Clerk, Covering, MakeCover, Page, Source, Voice, Writer};
 use js_sys::Array;
 use std::{pin::Pin, rc::Rc};
 use wasm_bindgen::JsValue;
@@ -15,9 +17,17 @@ pub trait Line {
     fn refuse(&self);
     fn leave(&self);
     fn allow(&self, identities: Vec<String>);
+    fn codecs(&self, codecs: Vec<VideoCodec>);
     fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening;
     fn filter(&self, filter: Filter);
-    fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening;
+    /// The last is the size and how many pictures there are in a second.
+    fn camera(
+        &self,
+        constraints: JsValue,
+        covering: Option<Covering>,
+        most: (u32, u32, u32),
+    ) -> Opening;
+    fn lower(&self, lowered: bool);
     fn share(&self, options: JsValue, rate: u32) -> Opening;
     fn show(&self, who: String, picture: Source, width: u32, height: u32);
     fn hide(&self, who: String, picture: Source);
@@ -34,6 +44,8 @@ pub trait Line {
 pub struct Kit {
     /// Makes a connection for a listener.
     pub line: fn(Rc<dyn Page>) -> Rc<dyn Line>,
+    /// What a call does with it.
+    pub inside: Inside,
 }
 /// Loads it. `None` if that failed. Asking again tries again.
 pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Kit>>>>;
@@ -42,6 +54,9 @@ pub type Engine = fn() -> Pin<Box<dyn Future<Output = Option<Kit>>>>;
 pub type MakeWriter = fn(Rc<dyn Clerk>) -> Rc<dyn Writer>;
 /// Loads that, for whoever is in a call with a transcript. `None` if it failed.
 pub type Voices = fn() -> Pin<Box<dyn Future<Output = Option<MakeWriter>>>>;
+
+/// Loads what covers the room behind a person. `None` if it failed.
+pub type Covers = fn() -> Pin<Box<dyn Future<Output = Option<MakeCover>>>>;
 
 struct Real(Rc<Call>);
 
@@ -61,6 +76,9 @@ impl Line for Real {
     fn allow(&self, identities: Vec<String>) {
         self.0.allow(identities);
     }
+    fn codecs(&self, codecs: Vec<VideoCodec>) {
+        self.0.codecs(codecs);
+    }
     fn microphone(&self, constraints: JsValue, filter: Option<Filter>) -> Opening {
         let call = self.0.clone();
         Box::pin(async move {
@@ -73,9 +91,20 @@ impl Line for Real {
     fn filter(&self, filter: Filter) {
         self.0.filter(filter);
     }
-    fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening {
+    fn camera(
+        &self,
+        constraints: JsValue,
+        covering: Option<Covering>,
+        (width, height, rate): (u32, u32, u32),
+    ) -> Opening {
         let call = self.0.clone();
-        Box::pin(async move { call.camera(&constraints, width, height, rate).await })
+        Box::pin(async move {
+            call.camera(&constraints, width, height, rate, covering)
+                .await
+        })
+    }
+    fn lower(&self, lowered: bool) {
+        self.0.lower(lowered);
     }
     fn share(&self, options: JsValue, rate: u32) -> Opening {
         let call = self.0.clone();
@@ -120,5 +149,6 @@ pub fn voice() -> MakeWriter {
 pub fn engine() -> Kit {
     Kit {
         line: |page| Rc::new(Real(Rc::new(Call::new(page, false)))),
+        inside: INSIDE,
     }
 }

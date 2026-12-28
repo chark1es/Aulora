@@ -1,8 +1,14 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
-use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
+use aulora_api::calls::VideoCodec;
+use aulora_client_calls::devices::Uncovered;
+use aulora_web_call::{
+    Behind, Clerk, Covering, MakeCover, Mine, Over, Page, Sound, Source, State, Status, Told,
+    Voice, Writer, codec_name,
+};
 use aulora_web_calls::{
-    Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
+    Covers, Engine, Facts, Filter, INSIDE, Kit, Line, MakeWriter, Opening, Powers, Room, Voices,
+    everywhere,
 };
 use aulora_web_shell::{Draw, Part, Shell, pause};
 use js_sys::{Array, Reflect};
@@ -32,8 +38,15 @@ thread_local! {
     static MISSING: Cell<bool> = const { Cell::new(false) };
     /// What becomes of the part for a voice.
     static VOICE_IS: RefCell<String> = const { RefCell::new(String::new()) };
+    /// What becomes of the part that covers a room, what it was asked to put there, and who
+    /// hears if it stops.
+    static COVER_IS: RefCell<String> = const { RefCell::new(String::new()) };
+    static COVERS: RefCell<Vec<Value>> = const { RefCell::new(vec![]) };
+    static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
     /// What the reader may do about others.
     static MODERATES: Cell<Powers> = const { Cell::new(Powers { silences: false, removes: false }) };
+    /// Whether the workspace allows a small window, and a camera that is made smaller.
+    static ALLOWS: Cell<Option<RwSignal<(bool, bool)>>> = const { Cell::new(None) };
     /// Whether the workspace wants calls.
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
 }
@@ -74,6 +87,10 @@ impl Line for Fake {
     fn allow(&self, identities: Vec<String>) {
         self.note(json!(["allow", identities]));
     }
+    fn codecs(&self, codecs: Vec<VideoCodec>) {
+        let names: Vec<_> = codecs.into_iter().map(codec_name).collect();
+        self.note(json!(["codecs", names]));
+    }
     fn microphone(&self, wanted: JsValue, filter: Option<Filter>) -> Opening {
         self.note(json!(["microphone"]));
         // Only what isn't usual, so that a test that says nothing about it reads the same.
@@ -89,12 +106,36 @@ impl Line for Fake {
         }
         answer(MICROPHONE.with_borrow(Clone::clone))
     }
-    fn camera(&self, _: JsValue, width: u32, height: u32, _: u32) -> Opening {
-        self.note(json!(["camera", width, height]));
+    fn camera(
+        &self,
+        _: JsValue,
+        covering: Option<Covering>,
+        (width, height, _): (u32, u32, u32),
+    ) -> Opening {
+        let covered = if covering.is_some() {
+            "covered"
+        } else {
+            "camera"
+        };
+        self.note(json!([covered, width, height]));
+        // What it covers with is asked only for a real camera.
         answer(PICTURE.with_borrow(Clone::clone))
     }
-    fn share(&self, _: JsValue, rate: u32) -> Opening {
+    fn lower(&self, lowered: bool) {
+        self.note(json!(["lower", lowered]));
+    }
+    fn share(&self, wanted: JsValue, rate: u32) -> Opening {
         self.note(json!(["share", rate]));
+        // Only what isn't usual, like for the microphone.
+        let height = Reflect::get(&wanted, &"video".into())
+            .and_then(|video| Reflect::get(&video, &"height".into()))
+            .and_then(|height| Reflect::get(&height, &"max".into()))
+            .ok()
+            .and_then(|height| height.as_f64());
+        let sound = Reflect::get(&wanted, &"audio".into()).is_ok_and(|sound| sound.is_truthy());
+        if height != Some(1080.0) || !sound {
+            self.note(json!(["share like", height, sound]));
+        }
         answer(PICTURE.with_borrow(Clone::clone))
     }
     fn show(&self, who: String, picture: Source, width: u32, height: u32) {
@@ -114,6 +155,9 @@ impl Line for Fake {
     }
     fn filter(&self, filter: Filter) {
         self.note(json!(["filter", filter.gain, filter.open > 0.0]));
+        if filter.network {
+            self.note(json!(["network"]));
+        }
     }
     fn speaker(&self, id: String) {
         self.note(json!(["speaker", id]));
@@ -142,6 +186,7 @@ const KIT: Kit = Kit {
         });
         Rc::new(Fake(heard))
     },
+    inside: INSIDE,
 };
 
 /// Stands for somebody who speaks without a pause.
@@ -168,10 +213,32 @@ const VOICE: Voices = || {
         VOICE_IS.with_borrow(|is| is.is_empty()).then_some(make)
     })
 };
+
+/// Notes what is put behind the person. The rest is tried with the engine's own trial.
+fn cover(behind: Behind, told: Told) -> Covering {
+    let what = match behind {
+        Behind::Blur { strong } => json!(["blur", strong]),
+        Behind::Colors(colors) => json!(["colors", colors]),
+        Behind::Picture(address) => json!(["picture", address.len()]),
+    };
+    COVERS.with_borrow_mut(|covers| covers.push(what));
+    TOLD.set(Some(told));
+    Rc::new(|_| Box::pin(async { Err(JsValue::UNDEFINED) }))
+}
+
+const COVER: Covers = || {
+    Box::pin(async {
+        while COVER_IS.with_borrow(|is| is == "on its way") {
+            pause(Duration::from_millis(20)).await;
+        }
+        let make: MakeCover = cover;
+        COVER_IS.with_borrow(|is| is.is_empty()).then_some(make)
+    })
+};
 const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
-        let draw: Draw = |shell, _| everywhere(shell, DEVICES);
+        let draw: Draw = |shell, _| everywhere(shell, DEVICES, SMALL);
         Some(draw)
     })
 };
@@ -179,6 +246,13 @@ const EVERYWHERE: Part = || {
 const DEVICES: Part = || {
     Box::pin(async {
         let draw: Draw = |_, _| aulora_web_calls::devices();
+        Some(draw)
+    })
+};
+
+const SMALL: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::small();
         Some(draw)
     })
 };
@@ -228,8 +302,12 @@ pub fn begin(shell: Shell) {
         // The demo has no notices, and so nothing that plays a ringtone.
         silence: |_| {},
         declined: |_| {},
+        floats: || ALLOWS.get().is_none_or(|allows| allows.get().0),
+        lowers: || ALLOWS.get().is_none_or(|allows| allows.get().1),
+        text: |id| view! { <p>{format!("What is said in {id}")}</p> }.into_any(),
     };
-    aulora_web_calls::begin(shell, facts, ENGINE, VOICE);
+    ALLOWS.set(Some(RwSignal::new((true, true))));
+    aulora_web_calls::begin(shell, facts, ENGINE, VOICE, COVER);
 }
 
 pub fn above(shell: Shell) -> AnyView {
@@ -274,6 +352,34 @@ pub fn calls_switched(on: bool) {
 #[wasm_bindgen]
 pub fn voice_is(what: String) {
     VOICE_IS.set(what);
+}
+
+/// Turns off what a workspace can turn off in an emergency.
+#[wasm_bindgen]
+pub fn calls_allowed(floats: bool, lowers: bool) {
+    if let Some(allows) = ALLOWS.get() {
+        allows.set((floats, lowers));
+    }
+}
+
+/// The same for the part that covers a room.
+#[wasm_bindgen]
+pub fn cover_is(what: String) {
+    COVER_IS.set(what);
+}
+
+/// What was put behind the person so far, as JSON.
+#[wasm_bindgen]
+pub fn covered_with() -> String {
+    COVERS.with_borrow(|covers| json!(covers).to_string())
+}
+
+/// The computer can't keep up any more.
+#[wasm_bindgen]
+pub fn cover_is_slow() {
+    if let Some(told) = TOLD.with_borrow(Clone::clone) {
+        told(Uncovered::Slow);
+    }
 }
 
 /// What the reader may do about others from now on. Call it before the page is loaded or

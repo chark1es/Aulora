@@ -2,14 +2,16 @@
 //! engine, so a page may call it from within its own listener.
 use crate::{
     engine::Engine,
-    filter::shape,
+    filter::{network, shape},
     hearing::Sound,
     js,
     mail::{Event, Mail},
+    peer,
     plan::{Over, State},
-    sending::Capture,
+    sending::{Camera, Capture, Covering, Filmed},
     signal::Source,
 };
+use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use core::cell::RefCell;
 use js_sys::Array;
@@ -137,6 +139,17 @@ pub async fn cameras() -> Vec<String> {
     found.into_iter().map(|(id, _)| id).collect()
 }
 
+/// What this browser can show. The server wants to know when somebody enters.
+#[must_use]
+pub fn decodes() -> Vec<VideoCodec> {
+    let mut codecs = peer::shows();
+    // LiveKit gives AV1 to neither Firefox nor Safari, whatever they say.
+    if js::browser().0 != "chrome" {
+        codecs.retain(|codec| *codec != VideoCodec::Av1);
+    }
+    codecs
+}
+
 fn first(tracks: &Array) -> Option<MediaStreamTrack> {
     let track = tracks.get(0);
     (!track.is_undefined()).then(|| track.unchecked_into())
@@ -179,6 +192,12 @@ impl Call {
         self.mail.push(Event::Allow(identities));
     }
 
+    /// What everyone in the call can show. A share is sent in the best of them, and in
+    /// VP8 until this is said.
+    pub fn codecs(&self, codecs: Vec<VideoCodec>) {
+        self.mail.push(Event::Codecs(codecs));
+    }
+
     /// Shows somebody's camera or share, in the pixels that the tile has. 0 is
     /// for a tile that is out of sight. The sound of a share goes on then.
     pub fn show(&self, who: String, picture: Source, width: u32, height: u32) {
@@ -216,8 +235,11 @@ impl Call {
         let wish = self.wish(Source::Microphone);
         let options = MediaStreamConstraints::new();
         options.set_audio(constraints);
-        self.open(Source::Microphone, wish, &options, (0, 0, 0))
-            .await
+        let heard = Filmed {
+            track: opened(&options).await?,
+            shaper: None,
+        };
+        self.take(wish, heard, None, (0, 0, 0))
     }
 
     /// The same through a filter, or without it if this browser has none.
@@ -225,8 +247,24 @@ impl Call {
         let wish = self.wish(Source::Microphone);
         let options = MediaStreamConstraints::new();
         options.set_audio(constraints);
-        let raw = opened(&options).await?;
-        let shaped = shape(&raw, filter).await;
+        let network = if filter.network {
+            network().await
+        } else {
+            None
+        };
+        // Two in a row would make a voice hollow. Without ours the browser's own stays.
+        let own = |on: bool| js::set(constraints, "noiseSuppression", &on.into());
+        if network.is_some() {
+            own(false);
+        }
+        let mut raw = opened(&options).await?;
+        let mut shaped = shape(&raw, filter, network.as_ref(), &self.mail).await;
+        if network.is_some() && shaped.is_none() {
+            raw.stop();
+            own(true);
+            raw = opened(&options).await?;
+            shaped = shape(&raw, filter, None, &self.mail).await;
+        }
         let (track, shaper) = shaped.map_or((raw, None), |(made, shaper)| (made, Some(shaper)));
         let capture = Capture {
             source: Source::Microphone,
@@ -251,37 +289,53 @@ impl Call {
         self.mail.push(Event::Filter(filter));
     }
 
-    /// The same for a camera. The size is the most that it will ever have.
+    /// Whether our camera leaves out its largest picture. It holds for the next camera of
+    /// this call too.
+    pub fn lower(&self, lowered: bool) {
+        self.mail.push(Event::Lower(lowered));
+    }
+
+    /// The same for a camera. The size is the most that it will ever have. With
+    /// `covering`, nobody ever sees the room: if that fails, the camera is off, and the
+    /// error is called [`UNCOVERED`](crate::cover::UNCOVERED).
     pub async fn camera(
         &self,
         constraints: &JsValue,
         width: u32,
         height: u32,
         rate: u32,
+        covering: Option<Covering>,
     ) -> Result<bool, JsValue> {
         let wish = self.wish(Source::Camera);
         let options = MediaStreamConstraints::new();
         options.set_video(constraints);
-        self.open(Source::Camera, wish, &options, (width, height, rate))
-            .await
+        let camera = Camera { options, covering };
+        let filmed = camera.film().await?;
+        self.take(wish, filmed, Some(camera), (width, height, rate))
     }
 
-    async fn open(
+    /// Sends what a device gives, unless something else was wanted in the meantime.
+    fn take(
         &self,
-        source: Source,
         wish: u32,
-        options: &MediaStreamConstraints,
+        filmed: Filmed,
+        again: Option<Camera>,
         (width, height, rate): (u32, u32, u32),
     ) -> Result<bool, JsValue> {
+        let source = if again.is_some() {
+            Source::Camera
+        } else {
+            Source::Microphone
+        };
         let capture = Capture {
             source,
-            track: opened(options).await?,
+            track: filmed.track,
             width,
             height,
             rate,
             ours: true,
-            again: (source == Source::Camera).then(|| options.clone()),
-            shaper: None,
+            again,
+            shaper: filmed.shaper,
         };
         if !self.is_newest(source, wish) {
             capture.stop();

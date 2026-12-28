@@ -1,10 +1,10 @@
 //! Does what the plan and the room say, one event after the other.
 use crate::{
-    call::{self, Mine, Page, Status, Track},
+    call::{Mine, Page, Status, Track},
     hearing::Hearing,
-    js,
+    js, layers,
     mail::{Event, Mail},
-    peer::{Accepted, Peer, configuration},
+    peer::{Accepted, Peer, configuration, sends},
     plan::{Do, Health, Over, Plan},
     room::{News, Room, Step},
     sdp,
@@ -13,6 +13,7 @@ use crate::{
     signal::{self, Join, Known, Relay, Response, Source},
     socket::Socket,
 };
+use aulora_api::calls::VideoCodec;
 use core::cell::RefCell;
 use js_sys::Array;
 use std::rc::Rc;
@@ -114,6 +115,8 @@ pub struct Engine {
     parts: Vec<(String, String)>,
     sending: Vec<Sending>,
     muted: Vec<Source>,
+    /// What everyone in the call can show.
+    codecs: Vec<VideoCodec>,
     playing: Vec<Playing>,
     hearing: Hearing,
     volumes: Vec<(String, f64)>,
@@ -121,6 +124,8 @@ pub struct Engine {
     speaker: String,
     /// Of everybody.
     loudness: f64,
+    /// Our camera leaves out its largest picture.
+    lowered: bool,
     browser: (&'static str, &'static str),
 }
 
@@ -176,12 +181,14 @@ impl Engine {
             parts: Vec::new(),
             sending: Vec::new(),
             muted: Vec::new(),
+            codecs: vec![VideoCodec::Vp8],
             playing: Vec::new(),
             hearing: Hearing::default(),
             volumes: Vec::new(),
             deaf: false,
             speaker: String::new(),
             loudness: 1.0,
+            lowered: false,
             browser: js::browser(),
         }
     }
@@ -268,6 +275,10 @@ impl Engine {
                 let step = self.room.allow(identities);
                 self.carry(step);
             }
+            Event::Codecs(codecs) => {
+                self.codecs = codecs;
+                self.follow_codecs().await;
+            }
             Event::Show { who, source, size } => {
                 let step = self.room.show(&who, source, size);
                 self.carry(step);
@@ -285,6 +296,7 @@ impl Engine {
                     self.stop(source, Mine::Lost).await;
                 }
             }
+            Event::Reshaped => self.report(Source::Microphone, Mine::Off),
             Event::Volume { who, volume } => {
                 self.volumes.retain(|(other, _)| *other != who);
                 self.volumes.push((who, volume));
@@ -303,6 +315,13 @@ impl Engine {
                 self.speaker = id;
                 for playing in &self.playing {
                     self.set_speaker(playing);
+                }
+            }
+            Event::Lower(lowered) => {
+                self.lowered = lowered;
+                let camera = |sending: &&mut Sending| sending.source == Source::Camera;
+                if let Some(sending) = self.sending.iter_mut().find(camera) {
+                    sending.lower(lowered, self.browser.0 == "firefox").await;
                 }
             }
             Event::Filter(filter) => {
@@ -466,7 +485,12 @@ impl Engine {
                 let step = self.room.update(members);
                 self.carry(step);
             }
-            Response::Published { cid, sid, info } => {
+            Response::Published {
+                cid,
+                sid,
+                codec,
+                info,
+            } => {
                 let muted = &self.muted;
                 let Some(sending) = self
                     .sending
@@ -479,6 +503,9 @@ impl Engine {
                 (sending.sid, sending.info) = (sid, info);
                 let quiet = !sending.is_on() || muted.contains(&sending.source);
                 let state = signal::mute(&sending.sid, quiet);
+                if let Some(codec) = codec {
+                    sending.settle(codec);
+                }
                 sending.keep_size().await;
                 self.post(&state);
                 return self.offer(false).await;
@@ -504,7 +531,7 @@ impl Engine {
             }
             Response::Wanted { sid, sizes } => {
                 if let Some(sending) = self.sending.iter_mut().find(|s| s.sid == sid) {
-                    sending.choose(&sizes, self.browser.0 == "firefox").await;
+                    sending.choose(sizes, self.browser.0 == "firefox").await;
                 }
             }
             Response::Speakers(speakers) => {
@@ -606,6 +633,7 @@ impl Engine {
                         sending.stage = Stage::Live;
                     }
                 }
+                self.follow_codecs().await;
                 self.publish();
             }
             Err(_) => return self.plan.broken(js::now()),
@@ -631,11 +659,38 @@ impl Engine {
         };
         let source = sending.source;
         let quiet = self.muted.contains(&source);
-        if let Ok(request) = sending.begin(sender, quiet) {
+        let share = layers::codec(&self.codecs, &sends(), js::is_chromium());
+        // A browser can name a codec and still refuse it for a share.
+        let begun = sending
+            .begin(sender, quiet, share)
+            .or_else(|_| sending.begin(sender, quiet, VideoCodec::Vp8));
+        if let Ok(request) = begun {
             self.post(&request);
         } else {
             self.sending.retain(|sending| sending.source != source);
             self.page.mine(source, Mine::Refused);
+        }
+    }
+
+    /// Moves a running share to VP8 when somebody comes who can't show what it is sent
+    /// in. It stays there, because each move stops the picture for a moment.
+    async fn follow_codecs(&mut self) {
+        let hears = self.socket.is_some() && !self.fresh;
+        let is_unseen = |sending: &Sending| {
+            sending.source == Source::Share
+                && sending.stage == Stage::Live
+                && sending.is_on()
+                && sending.codec != VideoCodec::Vp8
+                && !self.codecs.contains(&sending.codec)
+        };
+        let Some(at) = self.sending.iter().position(is_unseen).filter(|_| hears) else {
+            return;
+        };
+        let old = self.sending.remove(at);
+        // The next offer says that it is gone.
+        self.post(&signal::mute(&old.sid, true));
+        if let Some(capture) = old.again().await {
+            self.send(capture).await;
         }
     }
 
@@ -690,7 +745,9 @@ impl Engine {
                 self.post(&resize);
             }
         } else {
-            self.sending.push(Sending::new(capture, &self.mail));
+            let mut sending = Sending::new(capture, &self.mail);
+            sending.lowered = self.lowered && source == Source::Camera;
+            self.sending.push(sending);
         }
         self.report(source, Mine::Off);
         self.publish();
@@ -719,22 +776,23 @@ impl Engine {
             Some(Sight::Back) => Mine::On,
             Some(Sight::Blind) => Mine::Still,
             Some(Sight::Again) => {
-                if let Some((options, width, height, rate)) = sending.close().await {
+                if let Some((camera, width, height, rate)) = sending.close().await {
                     self.tickets += 1;
                     let ticket = self.tickets;
                     sending.awaits = Some(ticket);
                     let mail = Rc::clone(&self.mail);
                     spawn_local(async move {
-                        let track = call::opened(&options).await.ok();
-                        let capture = track.map(|track| Capture {
+                        // With the same background, or not at all.
+                        let filmed = camera.film().await.ok();
+                        let capture = filmed.map(|filmed| Capture {
                             source: Source::Camera,
-                            track,
+                            track: filmed.track,
                             width,
                             height,
                             rate,
                             ours: true,
-                            again: Some(options),
-                            shaper: None,
+                            again: Some(camera),
+                            shaper: filmed.shaper,
                         });
                         mail.push(Event::Again { ticket, capture });
                     });
@@ -807,9 +865,14 @@ impl Engine {
         let (keep, over) = core::mem::take(&mut self.playing)
             .into_iter()
             .partition(|playing: &Playing| room.owner(&playing.sid).is_some());
-        self.playing = over;
-        self.silence();
         self.playing = keep;
+        for old in over {
+            // A share that moved to another codec is here already.
+            let same = |new: &Playing| new.who == old.who && new.source == old.source;
+            if old.sound.is_none() && !self.playing.iter().any(same) {
+                self.page.picture(&old.who, old.source, None);
+            }
+        }
     }
 
     fn tell(&self, news: Vec<News>) {

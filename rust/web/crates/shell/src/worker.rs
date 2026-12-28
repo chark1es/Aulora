@@ -21,6 +21,10 @@ pub struct Worker {
     registration: StoredValue<Option<ServiceWorkerRegistration>, LocalStorage>,
     ready: RwSignal<bool>,
     unshown: RwSignal<bool>,
+    /// Something goes on that a reload would end.
+    held: RwSignal<bool>,
+    /// Somebody asked for the newer client meanwhile.
+    wanted: RwSignal<bool>,
 }
 
 fn container() -> Option<ServiceWorkerContainer> {
@@ -50,6 +54,8 @@ impl Worker {
             registration: StoredValue::new_local(None),
             ready: RwSignal::new(false),
             unshown: RwSignal::new(false),
+            held: RwSignal::new(false),
+            wanted: RwSignal::new(false),
         }
     }
 
@@ -145,8 +151,39 @@ impl Worker {
         })));
     }
 
-    /// Switches to the newer client. Without one, asks the server again.
+    pub fn is_held(&self) -> bool {
+        self.held.get()
+    }
+
+    /// Whether the page reloads by itself once nothing holds it any more.
+    pub fn is_wanted(&self) -> bool {
+        self.wanted.get()
+    }
+
+    /// Nothing reloads the page from now on, or it may again. Whoever asked meanwhile gets
+    /// it then.
+    pub fn hold(&self, on: bool) {
+        if self.held.get_untracked() == on {
+            return;
+        }
+        self.held.set(on);
+        if !on && self.wanted.get_untracked() {
+            self.wanted.set(false);
+            self.switch();
+        }
+    }
+
+    /// Switches to the newer client, at once or when nothing holds it any more. Without
+    /// one, asks the server again.
     pub fn update(&self) {
+        if self.held.get_untracked() {
+            self.wanted.set(true);
+        } else {
+            self.switch();
+        }
+    }
+
+    fn switch(&self) {
         let registration = self.registration.with_value(Clone::clone);
         spawn_local(async move {
             let Some(registration) = registration else {

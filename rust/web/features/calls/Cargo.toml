@@ -17,20 +17,29 @@ leptos.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wasm-bindgen.workspace = true
+wasm-bindgen-futures = "0.4"
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
 features = [
+    "Blob",
+    "CanvasRenderingContext2d",
+    "CssStyleDeclaration",
     "Document",
     "DomRect",
     "Element",
     "EventTarget",
+    "File",
+    "FileList",
     "GainNode",
+    "HtmlCanvasElement",
     "HtmlElement",
+    "HtmlHeadElement",
     "HtmlInputElement",
     "HtmlLiElement",
     "HtmlMediaElement",
     "HtmlVideoElement",
+    "ImageBitmap",
     "KeyboardEvent",
     "MediaStream",
     "MouseEvent",

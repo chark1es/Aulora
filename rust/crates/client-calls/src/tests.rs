@@ -11,7 +11,7 @@ pub(crate) fn id(text: &str) -> Id {
     Id::new(text).unwrap()
 }
 
-fn row(user: &str, generation: i64) -> Participant {
+pub(crate) fn row(user: &str, generation: i64) -> Participant {
     let rights = Rights {
         speak: true,
         camera: true,
