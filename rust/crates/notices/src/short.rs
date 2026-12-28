@@ -20,10 +20,6 @@ use aulora_api::{
     },
     people,
 };
-use serde::de::{
-    Deserialize, DeserializeOwned, IntoDeserializer,
-    value::{self, StrDeserializer},
-};
 use serde_json::{Map, Value};
 
 /// Reads a value of ours out of JSON.
@@ -91,24 +87,19 @@ macro_rules! words {
     ($($type:ty),* $(,)?) => {$(
         impl $crate::short::Read for $type {
             fn of(data: &serde_json::Value) -> Option<Self> {
-                $crate::short::word(data.as_str()?)
+                aulora_api::read(data)
             }
         }
     )*};
 }
 pub(crate) use words;
 
-pub(crate) fn word<T: DeserializeOwned>(word: &str) -> Option<T> {
-    let word: StrDeserializer<'_, value::Error> = word.into_deserializer();
-    T::deserialize(word).ok()
-}
-
 /// What every client reads anyway, so its code is there already.
 macro_rules! whole {
     ($($type:ty),*) => {$(
         impl Read for $type {
             fn of(data: &Value) -> Option<Self> {
-                Self::deserialize(data).ok()
+                aulora_api::read(data)
             }
         }
     )*};
@@ -490,7 +481,7 @@ object!(Status { choice: "choice" });
 #[cfg(test)]
 pub(crate) mod tests {
     use aulora_api::{Query, board, calls, chat::Mentions, connections, files, meetings};
-    use serde::Serialize;
+    use serde::{Serialize, de::DeserializeOwned};
     use serde_json::json;
     use std::fmt::Debug;
 
