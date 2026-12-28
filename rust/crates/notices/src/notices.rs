@@ -13,7 +13,7 @@ use aulora_api_client::News;
 use aulora_client_chat::unread::Total;
 
 use crate::{
-    Back, Choices, Cue, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
+    Back, Choices, Cue, Edit, Host, Inbox, Notice, Outcome, Place, Settings, Step, View,
     account::{Cx, One, Shared},
     choices::{One as Single, split},
 };
