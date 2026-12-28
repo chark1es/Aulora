@@ -82,6 +82,9 @@ only from its own machine and needs `--node-ip` with that machine's address.
 Warnings go to standard error. `M0E_LOG_FILE=run.log` also keeps what the SDK and
 the engine log in detail. Tokens are cut out, but addresses are not.
 
+`aulora-m0e turn` asks the server's TURN relay for an address and prints it. That
+proves a real allocation, but not that packets pass through it: only a call does.
+
 **Two devices**, 30 minutes for each pair, started within five minutes of each
 other. The measurement begins once both are in:
 

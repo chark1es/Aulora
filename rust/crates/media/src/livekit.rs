@@ -17,8 +17,12 @@ use libwebrtc::{
     audio_frame::AudioFrame,
     audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
     audio_stream::native::NativeAudioStream,
+    data_channel::DataChannelInit,
     native::{apm::AudioProcessingModule, yuv_helper},
-    peer_connection_factory::IceTransportsType,
+    peer_connection::OfferOptions,
+    peer_connection_factory::{
+        IceServer, IceTransportsType, PeerConnectionFactory, RtcConfiguration,
+    },
     stats::RtcStats,
     video_frame::{BoxVideoFrame, I420Buffer, VideoFormatType, VideoFrame, VideoRotation},
     video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
@@ -33,7 +37,7 @@ use livekit::{
     prelude::*,
     rtc_engine::EngineError,
 };
-use livekit_signaling::SignalError;
+use livekit_signaling::{SignalClient, SignalError, SignalOptions};
 use tokio::{sync::mpsc::UnboundedSender, task::AbortHandle};
 
 use crate::{
@@ -101,6 +105,70 @@ impl Transport for LiveKitTransport {
             Ok(joined as Arc<dyn Connection>)
         })
     }
+}
+
+/// Asks the media server's TURN relay for an address, as a call through it does
+/// first, and returns that address. It takes a real allocation with the
+/// credentials that the server hands out, not only an open port. Nothing is sent
+/// through the relay, so a call can still fail behind it.
+pub async fn check_relay(url: &str, token: &str) -> Result<String, String> {
+    let options = SignalOptions::default();
+    let (signal, join, _events) = SignalClient::connect(url, token, options, None)
+        .await
+        // The text can hold the token's URL.
+        .map_err(|_| "the media server didn't let us in")?;
+    let mut config = RtcConfiguration::default();
+    config.ice_transport_type = IceTransportsType::Relay;
+    for server in join.ice_servers {
+        config.ice_servers.push(IceServer {
+            urls: server.urls,
+            username: server.username,
+            password: server.credential,
+        });
+    }
+    let address = allocate(config).await;
+    signal.close().await;
+    address
+}
+
+async fn allocate(config: RtcConfiguration) -> Result<String, String> {
+    let words = |error: libwebrtc::RtcError| error.to_string();
+    let connection = PeerConnectionFactory::default()
+        .create_peer_connection(config)
+        .map_err(words)?;
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let failed = tell.clone();
+    connection.on_ice_candidate(Some(Box::new(move |found| {
+        let _ = tell.send(Ok(found.candidate()));
+    })));
+    connection.on_ice_candidate_error(Some(Box::new(move |error| {
+        let _ = failed.send(Err(format!("{} {}", error.error_code, error.error_text)));
+    })));
+    let _channel = connection
+        .create_data_channel("check", DataChannelInit::default())
+        .map_err(|error| error.to_string())?;
+    let offer = connection
+        .create_offer(OfferOptions::default())
+        .await
+        .map_err(words)?;
+    connection
+        .set_local_description(offer)
+        .await
+        .map_err(words)?;
+    // One server can refuse while another still answers.
+    let mut reason = "TURN didn't answer".to_owned();
+    let found = tokio::time::timeout(CONNECT_TIMEOUT, async {
+        while let Some(answer) = told.recv().await {
+            match answer {
+                Ok(address) => return Some(address),
+                Err(error) => reason = format!("TURN refused: {error}"),
+            }
+        }
+        None
+    })
+    .await;
+    connection.close();
+    found.ok().flatten().ok_or(reason)
 }
 
 /// Keeps the reason but never the text, which can hold the token's URL.

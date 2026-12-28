@@ -1,8 +1,8 @@
 //! What the SDK and the engine log, for a run that failed.
 //!
 //! Warnings go to standard error. With `M0E_LOG_FILE` set, everything down to
-//! debug also goes to that file, except that libwebrtc only warns. Tokens are cut
-//! out of both.
+//! debug also goes to that file. That includes libwebrtc's, which clients leave out
+//! but which says why a connection failed. Tokens are cut out of both.
 
 use std::{
     fs::{File, OpenOptions},
@@ -10,7 +10,6 @@ use std::{
     sync::Mutex,
 };
 
-use aulora_media::logging::Quiet;
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::control::now_ms;
@@ -90,7 +89,7 @@ pub fn start() -> Result<(), String> {
         Some(_) => LevelFilter::Debug,
         None => LevelFilter::Warn,
     });
-    log::set_boxed_logger(Box::new(Quiet(Logger { file }))).map_err(|error| error.to_string())
+    log::set_boxed_logger(Box::new(Logger { file })).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -30,3 +30,5 @@ room:
   empty_timeout: 60
 logging:
   level: debug
+  # What TURN and ICE do, short of a line for every packet.
+  pion_level: debug

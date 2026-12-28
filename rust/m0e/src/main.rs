@@ -14,6 +14,7 @@ use bench::{Bench, Case, Rates, Seat};
 
 const USAGE: &str = "\
 aulora-m0e smoke [--path direct|relay] [--container NAME]
+aulora-m0e turn
 aulora-m0e bench --participants N --media audio|video --path direct|relay --seconds N
                  [--sfu-pid PID] [--sfu-cores N] [--interface NAME] --out DIR
                  [--call NAME --first N --here N]
@@ -89,6 +90,7 @@ async fn run() -> Result<(), String> {
             let relay = options.choice("path", "direct", "relay")?;
             smoke::run(relay, options.0.get("container").cloned()).await
         }
+        "turn" => smoke::turn().await,
         "bench" => {
             let case = options.case()?;
             let first = options.get("first", Some(0))?;

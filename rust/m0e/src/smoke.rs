@@ -13,7 +13,7 @@ use std::{
 use aulora_media::{
     control::{Grant, Refusal, SeatIdentity},
     engine::{Command, Phase, TileKey},
-    livekit::LiveKitTransport,
+    livekit::{LiveKitTransport, check_relay},
     session::Notice,
     share::SourceId,
     synthetic::ColourCamera,
@@ -100,6 +100,19 @@ async fn refused(livekit: &LiveKit, what: &str, token: String) -> Result<(), Str
         }
         other => Err(format!("{what} was not refused: {other:?}")),
     }
+}
+
+/// Proves that the server's TURN relay gives out addresses.
+pub async fn turn() -> Result<(), String> {
+    let livekit = LiveKit::from_env();
+    let seat = SeatIdentity {
+        user: "turn".into(),
+        generation: 1,
+    };
+    let token = livekit.token("m0e-turn", &seat, Duration::from_secs(60));
+    let address = check_relay(&livekit.url, &token).await?;
+    println!("ok: TURN gave us {address}");
+    Ok(())
 }
 
 pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
