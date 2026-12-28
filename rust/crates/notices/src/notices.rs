@@ -386,6 +386,15 @@ impl Notices {
         })
     }
 
+    /// The part of [`Notices::waiting`] that is in channels and conversations, for an app whose
+    /// chat has a number of its own.
+    pub fn in_chat(&self, accounts: &dyn Host, number: u64, now: Now) -> Total {
+        let one = self.ones.get(&number).zip(accounts.account(number));
+        one.map_or_else(Total::default, |(one, account)| {
+            one.in_chat(account, server(accounts, number, now))
+        })
+    }
+
     pub fn badge(&self, accounts: &dyn Host, now: Now) -> Badge {
         if !self.shared.settings.badge {
             return Badge::default();

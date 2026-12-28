@@ -178,7 +178,7 @@ impl Settings {
     }
 
     /// When a new answer from [`Settings::quiet_until`] can be expected.
-    pub(crate) fn next_change(&self, now: i64, zone: i32) -> Option<i64> {
+    pub fn next_change(&self, now: i64, zone: i32) -> Option<i64> {
         self.quiet_until(now, zone).or_else(|| {
             let next = self.hours.next(minute(now, zone))?;
             Some(time(next, zone))
