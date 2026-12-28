@@ -1459,6 +1459,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-calls",
+ "aulora-client-avatars",
  "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-clean",
@@ -1468,7 +1469,10 @@ dependencies = [
  "aulora-conversation",
  "aulora-media",
  "aulora-notices",
+ "aulora-people",
+ "aulora-settings",
  "aulora-storage",
+ "aulora-tokens",
  "serde",
  "serde_json",
 ]

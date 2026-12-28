@@ -1075,7 +1075,7 @@ pub const SETTINGS: &[Setting] = &[
         "BACKUP_RETENTION",
         "7",
         SAVES,
-        "How many whole backups to keep, here and off site. The last one of each day counts for itself, so there can be nearly twice as many.",
+        "How many whole backups to keep, here and off site. The last one of each day counts for itself, so with 7 there can be up to 13. Each has a dump of the database of its own, and stored files are there only once. `auloractl check` says how much they take.",
     ),
     set(
         BACKUPS,
