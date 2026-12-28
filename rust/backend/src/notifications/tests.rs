@@ -1413,6 +1413,7 @@ async fn a_real_call_rings_and_is_missed() {
         ring: None,
         client: id("client-1"),
         takeover: false,
+        decodes: vec![],
     };
     let about = async || {
         let woken = world.ask(&theo, GetWake { wake: None }).await.unwrap();

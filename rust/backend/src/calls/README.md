@@ -33,6 +33,11 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
 
+**Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
+has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a
+client that says nothing. H.264 is never in it, whatever a client says, because the deployment's LiveKit doesn't let
+it through. If that changes, `VideoCodec` and `enabled_codecs` in the deployment change together.
+
 ## When this server can't reach LiveKit
 
 Media can still flow, because the apps have connections of their own. So the server asks them:

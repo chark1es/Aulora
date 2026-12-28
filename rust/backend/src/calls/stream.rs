@@ -86,8 +86,14 @@ async fn show(
     .bind(viewer.as_str())
     .fetch_all(&mut *db)
     .await?;
+    let seats = store::seats(db, &ids).await?;
+    let shown_by_all = |call: &Id| store::common(seats.iter().filter(|seat| seat.call == *call));
+    let mut codecs: HashMap<Id, _> = rows
+        .iter()
+        .map(|row| (row.id.clone(), shown_by_all(&row.id)))
+        .collect();
     let mut participants: HashMap<Id, Vec<Participant>> = HashMap::new();
-    for seat in store::seats(db, &ids).await? {
+    for seat in seats {
         let own = seat.user == *viewer;
         let key = (seat.call.to_string(), seat.user.to_string());
         let guest = seat
@@ -137,6 +143,7 @@ async fn show(
         .into_iter()
         .map(|row| Call {
             put_out: reasons.remove(&row.id),
+            codecs: codecs.remove(&row.id).unwrap_or_default(),
             participants: participants.remove(&row.id).unwrap_or_default(),
             ringing: ringing.remove(&row.id).unwrap_or_default(),
             id: row.id,
