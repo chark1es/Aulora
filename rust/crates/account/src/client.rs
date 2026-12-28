@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_api_client::{
     Connection, Effect, Reader, Reply, Secret,
-    sign_in::{Method, PendingVisit, Session},
+    sign_in::{Method, PendingVisit, Request, Session},
 };
 
 use crate::{
@@ -483,10 +483,19 @@ impl Accounts {
     }
 
     /// The system opened the app with this address. It isn't from this app, so it can
-    /// be anything.
+    /// be anything. [`Told::Returned`] passes on what no sign-in waits for.
     pub fn returned(&mut self, address: &str, now: Now) -> Vec<Do> {
         if !self.ready {
             self.arrived = Some((address.to_owned(), now.unix));
+            return vec![];
+        }
+        if !self
+            .enter
+            .as_ref()
+            .is_some_and(|enter| enter.awaits(address))
+        {
+            let address = Secret::new(address);
+            self.told.push(Told::Returned { address });
             return vec![];
         }
         self.entering(now, |enter, tickets| {
@@ -572,6 +581,12 @@ impl Accounts {
         Id::new(hex(&bytes[..16]))
     }
 
+    /// Fit for a secret that this device makes, such as the code of an invite. Nothing if the
+    /// system has no chance to give.
+    pub fn random(&self) -> Option<[u8; 64]> {
+        (self.chance.bytes)()
+    }
+
     /// Finds out what these people are called, if nobody has asked yet. Afterwards
     /// [`Lists::called`](crate::Lists::called) knows.
     pub fn ask_names(&mut self, number: u64, people: Vec<Id>) -> Vec<Do> {
@@ -633,6 +648,19 @@ impl Accounts {
         Some((ticket, vec![send]))
     }
 
+    /// Sends a request that is no command because it carries something secret, such as a
+    /// password. The answer comes as for [`Accounts::ask`]. Nobody sends it again: without an
+    /// answer it may have worked, so ask the server how things are.
+    pub fn call(&mut self, number: u64, request: Request) -> Option<(u64, Vec<Do>)> {
+        let at = self.accounts.iter().position(|a| a.number == number)?;
+        let asked = Asked::App(number);
+        let send = self.accounts[at].send(request.into(), asked, &mut self.tickets);
+        let Do::Send { ticket, .. } = send else {
+            return None;
+        };
+        Some((ticket, vec![send]))
+    }
+
     /// Sends a part of a file to a path of [`aulora_api::attachments::part`]. The answer comes as
     /// for [`Accounts::ask`], and is empty.
     pub fn put(&mut self, number: u64, path: String, bytes: Bytes) -> Option<(u64, Vec<Do>)> {
@@ -688,7 +716,11 @@ impl Accounts {
         let args = serde_json::to_value(command).ok()?;
         let own = op.clone();
         let out = self.live(number, now, |live, now| {
-            live.command(own, C::NAME, args, now)
+            if C::LARGE {
+                live.large_command(own, C::NAME, args, now)
+            } else {
+                live.command(own, C::NAME, args, now)
+            }
         });
         Some((op, out))
     }
