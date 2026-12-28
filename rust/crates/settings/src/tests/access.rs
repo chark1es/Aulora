@@ -1,7 +1,11 @@
 //! The workspace: rights, roles, channels and members.
 
-use aulora_api::access::{
-    BanUser, GetOverrides, GetSettings, Invites, Kick, Me, MemberView, Role, Scope, UpdateSettings,
+use aulora_api::{
+    access::{
+        Addon, Audit, BanUser, GetOverrides, GetSettings, Invites, Kick, Me, MemberView, Role,
+        Scope, UpdateSettings,
+    },
+    connections::{Service, Setup, SetupLevel},
 };
 
 use super::*;
@@ -503,6 +507,72 @@ fn a_change_without_an_answer_says_that_it_may_have_worked() {
 }
 
 #[test]
+fn a_feature_says_why_it_cannot_work_here() {
+    let page = Page::Workspace;
+    let setup = Setup {
+        service: Service::Github,
+        level: SetupLevel::Off,
+        detail: "No app is registered.".into(),
+        source: None,
+        missing: vec![],
+        callback: String::new(),
+        webhook: None,
+        manage_url: None,
+    };
+    let config = json!({
+        "apiVersion": 2, "version": "2.0.0", "minClientVersion": "2.0.0",
+        "recommendedClientVersion": null, "capabilities": [],
+    });
+    let mut app = App::owner();
+    app.server.insert("access.settings", settings(&[]));
+    app.open(&page);
+    // Nobody reads a reason that isn't certain.
+    assert_eq!(app.settings.equipment().lacks(Addon::Github), None);
+    assert_eq!(app.settings.equipment().no_calls(), None);
+    let setups = serde_json::to_value([setup]).unwrap();
+    app.reply("connections.setup", 200, &setups);
+    app.reply("/v2/config", 200, &config);
+    let github = app.settings.equipment().lacks(Addon::Github).unwrap();
+    assert!(github.contains("No app is registered."), "{github}");
+    let calls = app.settings.equipment().lacks(Addon::ScheduledCalls);
+    assert!(calls.is_some());
+    assert_eq!(app.settings.equipment().lacks(Addon::Notes), None);
+
+    // Only owners may ask what is set up.
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    app.open(&page);
+    assert_eq!(app.count("connections.setup"), 0);
+    assert_eq!(app.count("transcripts.settings"), 0);
+}
+
+#[test]
+fn a_call_has_as_many_people_as_a_server_takes() {
+    let mut app = App::owner();
+    app.server.insert("access.settings", settings(&[]));
+    let page = Page::Workspace;
+    app.open(&page);
+    app.write(&page, Field::CallLimit, "51");
+    app.save(&page);
+    assert_eq!(app.count("access.update_settings"), 0);
+    assert!(app.settings.problem(&page).unwrap().contains("2 to 50"));
+    app.write(&page, Field::CallLimit, " 50 ");
+    app.save(&page);
+    let (_, args) = app.last("access.update_settings");
+    assert_eq!(args["maxCallParticipants"], 50);
+}
+
+#[test]
+fn everybody_whom_the_log_names_is_asked_for() {
+    let entry = json!({
+        "id": "e1", "actor": "mira", "action": "channel.member", "target": "general",
+        "metadata": {"user": "theo", "count": 1}, "at": 1,
+    });
+    let entry = serde_json::from_value(entry).unwrap();
+    assert_eq!(Audit::people(&entry), [id("mira"), id("theo")]);
+}
+
+#[test]
 fn another_account_changes_nothing_here() {
     let mut app = App::owner();
     app.open(&Page::Roles);
@@ -519,4 +589,119 @@ fn another_account_changes_nothing_here() {
     };
     app.call(|settings, accounts, now| settings.told(accounts, &told, now));
     assert!(app.settings.is_busy(&Page::Roles));
+}
+
+#[test]
+fn a_part_of_a_page_saves_only_its_own_fields() {
+    let mut app = App::owner();
+    app.event(
+        "workspace",
+        "channel",
+        fixtures::channel("general", "text", 0),
+    );
+    let mut access = app.workspace["access"].clone();
+    let mut general = fixtures::channel("general", "text", 0);
+    general["permissions"] = serde_json::to_value(Permissions::ALL).unwrap();
+    access["channels"] = json!([general]);
+    app.event("workspace", "access", access);
+    app.server.insert("access.overrides", json!([]));
+    let page = Page::Channel(id("general"));
+    app.open(&page);
+    let allows = Grants {
+        allow: Permissions::of(&[Permission::SendMessages]),
+        ..Grants::default()
+    };
+    app.write(&page, Field::ForRole(id("guest")), &allows.text());
+    app.write(&page, Field::Name, "plans");
+    app.call(|settings, accounts, now| {
+        settings.save_some(accounts, &page, &[Field::Name, Field::About], now)
+    });
+    assert_eq!(app.count("access.update_channel"), 1);
+    assert_eq!(app.count("access.set_overrides"), 0);
+    // The half-made rights are still there, for whoever goes back to them.
+    assert!(
+        app.settings
+            .changed(&page)
+            .contains(&Field::ForRole(id("guest")))
+    );
+}
+
+/// Mira manages one channel, and the server keeps these people out of it.
+fn at_channel(out: &[&str]) -> (App, Page) {
+    let mut app = App::new();
+    let mut channel = fixtures::channel("c", "text", 0);
+    channel["permissions"] = rights(&[Permission::ManageChannels]);
+    app.workspace = fixtures::workspace(&[], &[channel]);
+    app.welcome();
+    app.belongs();
+    app.server.insert("access.overrides", kept_out_of(out));
+    let page = Page::Channel(id("c"));
+    app.open(&page);
+    (app, page)
+}
+
+fn kept_out_of(people: &[&str]) -> Value {
+    let one = |user: &&str| {
+        json!({"target": {"type": "member", "id": user}, "allow": "0",
+            "deny": rights(&[Permission::ViewChannel])})
+    };
+    people.iter().map(one).collect()
+}
+
+#[test]
+fn whoever_is_kept_out_is_added_to_the_newest_list() {
+    let (mut app, page) = at_channel(&["theo"]);
+    let keep = |app: &mut App, user: &str, out: bool| {
+        app.call(|settings, accounts, now| {
+            settings.keep_out(accounts, &id("c"), &id(user), out, now)
+        });
+    };
+    // Somebody else has kept Ana out a moment ago, and nothing has said so here.
+    app.server
+        .insert("access.overrides", kept_out_of(&["theo", "ana"]));
+    keep(&mut app, "sam", true);
+    let (_, args) = app.last("access.block_users");
+    assert_eq!(
+        *args,
+        json!({"channel": "c", "users": ["theo", "ana", "sam"]})
+    );
+
+    // The next one waits for that, because the whole list goes out.
+    keep(&mut app, "lena", true);
+    assert_eq!(app.count("access.block_users"), 1);
+    assert!(app.settings.problem(&page).unwrap().contains("Wait"));
+    let all = kept_out_of(&["theo", "ana", "sam"]);
+    app.server.insert("access.overrides", all);
+    app.done("access.block_users", Value::Null);
+    keep(&mut app, "theo", false);
+    let (_, args) = app.last("access.block_users");
+    assert_eq!(args["users"], json!(["ana", "sam"]));
+    app.done("access.block_users", Value::Null);
+
+    // Nothing to do is no command.
+    keep(&mut app, "ana", true);
+    assert_eq!(app.count("access.block_users"), 2);
+    assert_eq!(app.says.last(), Some(&Say::Done { page }));
+}
+
+#[test]
+fn nobody_is_kept_out_by_a_guess() {
+    let (mut app, page) = at_channel(&["theo"]);
+    let keep = |app: &mut App| {
+        app.call(|settings, accounts, now| {
+            settings.keep_out(accounts, &id("c"), &id("sam"), true, now)
+        });
+    };
+    // The server can't say how things are, so nothing changes.
+    app.server.remove("access.overrides");
+    keep(&mut app);
+    app.refuse("access.overrides", Code::Denied);
+    assert_eq!(app.count("access.block_users"), 0);
+    assert_eq!(app.settings.problem(&page), Some("Not like this."));
+    assert!(!app.settings.is_busy(&page));
+
+    app.cut();
+    keep(&mut app);
+    assert_eq!(app.count("access.block_users"), 0);
+    assert!(app.settings.problem(&page).unwrap().contains("offline"));
 }

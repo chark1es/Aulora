@@ -210,6 +210,11 @@ jni::bind_java_type! {
             name = "nativeOnStart",
             fn = callbacks::main::on_start,
         },
+        static extern fn on_user_leave_hint {
+            sig = (session: jlong, owner: MainActivity),
+            name = "nativeOnUserLeaveHint",
+            fn = callbacks::main::on_user_leave_hint,
+        },
         static extern fn on_stop {
             sig = (session: jlong, owner: MainActivity),
             name = "nativeOnStop",
@@ -219,6 +224,11 @@ jni::bind_java_type! {
             sig = (session: jlong, owner: MainActivity),
             name = "nativeOnDestroy",
             fn = callbacks::main::on_destroy,
+        },
+        static extern fn on_picture_in_picture_mode_changed {
+            sig = (session: jlong, owner: MainActivity, small: jboolean),
+            name = "nativeOnPictureInPictureModeChanged",
+            fn = callbacks::main::on_picture_in_picture_mode_changed,
         },
         static extern fn on_activity_result {
             sig = (session: jlong, owner: MainActivity, code: jint, result: jint, intent: Intent),
@@ -305,6 +315,44 @@ jni::bind_java_type! {
             sig = (session: jlong, screen: jint, decoder: ImageDecoder, info: ImageInfo),
             name = "nativeOnHeaderDecoded",
             fn = callbacks::pictures::on_header_decoded,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub WindowListener => "dev.spwnd.aulora.WindowListener",
+    type_map = {
+        SurfaceHolder => "android.view.SurfaceHolder",
+        SurfaceHolderCallback => "android.view.SurfaceHolder$Callback",
+    },
+    is_instance_of = { SurfaceHolderCallback },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn surface_created {
+            sig = (session: jlong, screen: jint, holder: SurfaceHolder),
+            name = "nativeSurfaceCreated",
+            fn = callbacks::windows::surface_created,
+        },
+        static extern fn surface_destroyed {
+            sig = (session: jlong, screen: jint),
+            name = "nativeSurfaceDestroyed",
+            fn = callbacks::windows::surface_destroyed,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub ScreenListener => "dev.spwnd.aulora.ScreenListener",
+    type_map = {
+        MediaProjectionCallback => "android.media.projection.MediaProjection$Callback",
+    },
+    is_instance_of = { MediaProjectionCallback },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_stop {
+            sig = (session: jlong, screen: jint),
+            name = "nativeOnStop",
+            fn = callbacks::windows::on_stop,
         },
     },
 }

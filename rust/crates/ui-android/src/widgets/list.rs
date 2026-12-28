@@ -150,6 +150,14 @@ impl List {
         })
     }
 
+    /// The screen gets every touch from now on, before the rows do. See [`Screen::touched`].
+    ///
+    /// [`Screen::touched`]: crate::Screen::touched
+    pub fn watch_touches(&self, env: &mut Env, host: &Host, screen: jint) -> Result<()> {
+        let listener = SwipeListener::new(env, host.id, screen)?;
+        self.view.add_on_item_touch_listener(env, &listener)
+    }
+
     pub fn view(&self) -> &View<'static> {
         self.view.as_ref()
     }

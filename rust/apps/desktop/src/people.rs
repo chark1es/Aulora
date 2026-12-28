@@ -10,8 +10,8 @@ pub use self::{
 };
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Standing, Status, Step, Told, Trouble,
-    explain, read,
+    Account, Accounts, Act, Desk, Do, Gone, Happened, Now, Setup, Standing, Status, Step, Told,
+    Trouble, explain, read,
 };
 use aulora_api::{
     Id,
@@ -24,8 +24,8 @@ use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
-use aulora_from_1x::{Part, Past, Places, Work};
-use aulora_media::{control::JoinTarget, engine::Command};
+use aulora_from_1x::{Part, Past, Places, Removal, Work};
+use aulora_media::{control::JoinTarget, engine::Command, video::covers::Own};
 use aulora_preferences::ThemeFile;
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
@@ -47,7 +47,7 @@ use zeroize::Zeroizing;
 
 /// What a server's minimum is compared with. Packages name the version of their release when
 /// they are built. With a fixed one, an updated app would be told to update for ever.
-const VERSION: &str = match option_env!("AULORA_VERSION") {
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
     Some(version) => version,
     None => "2.0.0",
 };
@@ -56,6 +56,8 @@ const VERSION: &str = match option_env!("AULORA_VERSION") {
 pub const TURN: Duration = Duration::from_millis(5);
 
 const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
+const PAST_LOST: &str = "The earlier Aulora app may still have data of this account on this computer. This \
+    app can’t read it now, so it can’t remove it.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
     you quit Aulora.";
 const UNTOLD: &str = "You’re signed out on this computer, but the server couldn’t be told. End the \
@@ -86,6 +88,15 @@ impl SecretVault for KeyStore {
     }
 }
 
+/// Whether the store of an account has words that the server doesn't have. Nothing where nobody
+/// knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unsaved {
+    pub messages: Option<bool>,
+    /// Those of the notebook, and those about people.
+    pub notes: Option<bool>,
+}
+
 const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
     opened. It stays there, and until it can be opened again nothing new is kept.";
 
@@ -114,10 +125,26 @@ pub struct People {
     talking: BTreeMap<u64, Talking>,
     /// The calls of everyone here, and the engine for the one that someone is in.
     calls: Calls,
+    /// The picture that the person has put behind themselves in calls.
+    cover: Own,
     /// Where this app keeps what belongs to no account. Nothing is kept without it.
     folder: Option<PathBuf>,
     /// What the 1.x app has left. Nothing until it is read, and without a folder of our own.
     past: Option<Past>,
+    /// Why nobody will know in this run what 1.x has left: its files or ours can't be read.
+    past_failed: bool,
+    /// Whose each account is, since nobody says so any more once it is gone.
+    whose: BTreeMap<u64, (Id, String)>,
+    /// Deleted before `past` was read.
+    parted: Vec<(Id, String)>,
+    /// What 1.x has of deleted accounts is being removed right now.
+    clears: bool,
+    /// Since the start it was looked for what is still there of earlier deletions.
+    cleared: bool,
+    /// What was said about each deletion, while the rest of the answer is still to come.
+    farewells: Vec<String>,
+    /// Whether 1.x is running. Nothing if nobody can say.
+    pub(crate) earlier_runs: fn() -> Option<bool>,
     /// Those of its messages that are on their way into a draft.
     moving: BTreeSet<String>,
     /// The folder for copies that a player reads.
@@ -266,11 +293,13 @@ impl People {
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
+        let cover = Own::default();
         let people = Self::with_desk(
             Desk::new(setup, tell)?,
             happened,
-            (client, crate::calls::engine()),
+            (client, crate::calls::engine(cover.clone()), cover),
             (own.clone(), copies),
+            crate::earlier::runs,
             cx,
         );
         if let Some(own) = own {
@@ -287,7 +316,10 @@ impl People {
                     Ok(past) => {
                         let _ = this.update(cx, |this, cx| this.found_past(past, cx));
                     }
-                    Err(error) => record(Level::Warning, "from 1.x", error.kind().to_string()),
+                    Err(error) => {
+                        record(Level::Warning, "from 1.x", error.kind().to_string());
+                        let _ = this.update(cx, Self::lost_past);
+                    }
                 })
                 .detach();
             });
@@ -298,7 +330,7 @@ impl People {
     /// A test plays the network, the key store and the server.
     #[cfg(test)]
     pub fn played(cx: &mut App) -> Entity<Self> {
-        Self::played_with(crate::calls::engine(), cx)
+        Self::played_with(crate::calls::engine(Own::default()), cx)
     }
 
     /// The same with these devices for calls.
@@ -307,7 +339,9 @@ impl People {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
         let places = (None, std::env::temp_dir());
-        Self::with_desk(desk, happened, (client(None), hosts), places, cx)
+        let calls = (client(None), hosts, Own::default());
+        // No test looks for an app on the computer that it runs on.
+        Self::with_desk(desk, happened, calls, places, || Some(false), cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -332,8 +366,9 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
-        (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
+        (client, hosts, cover): (Id, Option<aulora_calls::MakeHosts>, Own),
         (folder, copies): (Option<PathBuf>, PathBuf),
+        earlier_runs: fn() -> Option<bool>,
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
@@ -353,8 +388,16 @@ impl People {
             spare: false,
             talking: BTreeMap::new(),
             calls,
+            cover,
             folder,
             past: None,
+            past_failed: false,
+            whose: BTreeMap::new(),
+            parted: vec![],
+            clears: false,
+            cleared: false,
+            farewells: vec![],
+            earlier_runs,
             moving: BTreeSet::new(),
             copies,
             waiting: BTreeMap::new(),
@@ -647,6 +690,11 @@ impl People {
         &self.calls
     }
 
+    /// The picture behind the person in calls. All copies are the same one.
+    pub fn cover(&self) -> Own {
+        self.cover.clone()
+    }
+
     /// For what changes only the calls themselves, such as their settings.
     pub fn calls_mut(&mut self) -> &mut Calls {
         &mut self.calls
@@ -683,8 +731,8 @@ impl People {
         self.talking.get(&number)?.talks.get(channel)
     }
 
-    /// Stands for the messages and changes of an account that the server doesn't have. Nothing
-    /// if it has all of them.
+    /// Stands for the messages and changes of an account that the server doesn't have, and for
+    /// what is written in open conversations. Nothing if there is none.
     pub fn unsent_mark(&self, number: u64) -> Option<u64> {
         let talks = &self.talking.get(&number)?.talks;
         let (unsent, posted) = (talks.unsent(), talks.posted());
@@ -693,7 +741,43 @@ impl People {
         for id in ids.chain(posted.iter().map(|one| &one.id)) {
             id.hash(&mut mark);
         }
-        (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+        let mut writes = false;
+        for text in talks.written() {
+            text.hash(&mut mark);
+            writes = true;
+        }
+        (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+    }
+
+    /// What the store has of that, also in conversations and notes that nobody has open. The
+    /// answer comes from the store's thread, and none comes without a store.
+    pub fn unsaved(&self, number: u64) -> async_channel::Receiver<Unsaved> {
+        let (sender, answer) = async_channel::bounded(1);
+        if let Some(account) = self.accounts().account(number) {
+            // Only the server names the channels, and one of those that are missing can have some.
+            let whole = account.lists.has_all_channels();
+            let own = format!("user:{}", account.kept.user);
+            let channels = account.lists.channels().map(|channel| channel.id.clone());
+            let channels: Vec<Id> = channels.collect();
+            let look = move |store: &mut Store| {
+                let messages = aulora_conversation::has_unsent_words(store, &own, &channels);
+                let notes = aulora_desktop_notes::has_unsaved(store);
+                let about = aulora_desktop_people::has_unsaved(store, &own);
+                Unsaved {
+                    messages: messages.ok().filter(|has| *has || whole),
+                    // One of them is enough to know.
+                    notes: match (notes, about) {
+                        (Ok(true), _) | (_, Ok(true)) => Some(true),
+                        (Ok(false), Ok(false)) => Some(false),
+                        _ => None,
+                    },
+                }
+            };
+            self.desk.store(number, look, move |found| {
+                let _ = sender.try_send(found);
+            });
+        }
+        answer
     }
 
     /// Puts text below what is written in a slot, also of a conversation that no tab shows.
@@ -716,8 +800,101 @@ impl People {
 
     pub fn found_past(&mut self, past: Past, cx: &mut Context<Self>) {
         self.past = Some(past);
-        self.meet_past();
+        for (user, address) in std::mem::take(&mut self.parted) {
+            self.leave_past(&user, &address);
+        }
+        self.meet_past(cx);
         cx.notify();
+    }
+
+    /// Nothing that 1.x has left can be read, so nothing of it can go either.
+    fn lost_past(&mut self, cx: &mut Context<Self>) {
+        self.past_failed = true;
+        if !std::mem::take(&mut self.parted).is_empty() {
+            self.say_of_past(Some(PAST_LOST), cx);
+        }
+    }
+
+    fn leave_past(&mut self, user: &Id, address: &str) {
+        let left = self.past.as_mut().map(|past| past.leave(user, address));
+        if let Some(Err(error)) = left {
+            record(Level::Warning, "from 1.x", error.kind().to_string());
+        }
+    }
+
+    /// An account is gone from here. If somebody deleted it, what 1.x has of it goes too.
+    /// Signing out and a session that ends change nothing of that, because people come back.
+    fn part_with_past(&mut self, number: u64, name: &str, why: Gone, cx: &mut Context<Self>) {
+        let Some((user, address)) = self.whose.remove(&number) else {
+            return;
+        };
+        match why {
+            Gone::SignedOut | Gone::ByServer => return,
+            Gone::Deleted | Gone::PerhapsDeleted => {}
+        }
+        self.farewells.extend(why.farewell(name));
+        if self.past.is_some() {
+            self.leave_past(&user, &address);
+            self.clear_past(cx);
+        } else if self.past_failed {
+            self.say_of_past(Some(PAST_LOST), cx);
+        } else {
+            self.parted.push((user, address));
+        }
+    }
+
+    /// Removes what 1.x has of deleted accounts, one time after the other. Its store can be
+    /// large, so this is away from the interface.
+    fn clear_past(&mut self, cx: &mut Context<Self>) {
+        if self.clears {
+            // Whatever is new is looked for right after that.
+            return;
+        }
+        let Some(leftovers) = self.past.as_ref().and_then(Past::leftovers) else {
+            return self.say_of_past(None, cx);
+        };
+        self.clears = true;
+        let runs = self.earlier_runs;
+        let removes = cx.background_executor().spawn(async move {
+            let (how, words) = match runs() {
+                Some(runs) => {
+                    let how = leftovers.remove(runs);
+                    (how, leftovers.words(how))
+                }
+                None => (Removal::Later, leftovers.where_they_are()),
+            };
+            (leftovers, how, words)
+        });
+        cx.spawn(async move |this, cx| {
+            let (leftovers, how, words) = removes.await;
+            let _ = this.update(cx, |this, cx| {
+                this.clears = false;
+                let Some(past) = &mut this.past else { return };
+                if let Err(error) = past.removed(&leftovers, how) {
+                    record(Level::Warning, "from 1.x", error.kind().to_string());
+                }
+                if past.leftovers().is_some_and(|now| now != leftovers) {
+                    // Somebody has deleted another account meanwhile.
+                    return this.clear_past(cx);
+                }
+                this.say_of_past(words.as_deref(), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What is still there after somebody has deleted an account. Later tries say nothing.
+    fn say_of_past(&mut self, words: Option<&str>, cx: &mut Context<Self>) {
+        let farewells = std::mem::take(&mut self.farewells);
+        let (Some(words), Some(last)) = (words, farewells.last()) else {
+            return;
+        };
+        if self.accounts().all().is_empty() {
+            // The page has room for one thing, and this one belongs to it.
+            self.say(&format!("{last} {words}"), cx);
+        } else {
+            self.say(words, cx);
+        }
     }
 
     /// This part is saved in 2.0, or somebody has a choice of 2.0 already. Until then
@@ -746,13 +923,26 @@ impl People {
         self.past.as_ref()
     }
 
-    /// Whoever is signed in somewhere needs no way there.
-    fn meet_past(&mut self) {
+    /// Whoever is signed in somewhere needs no way there, and their account isn't deleted.
+    fn meet_past(&mut self, cx: &mut Context<Self>) {
+        for account in self.desk.accounts().all() {
+            let kept = &account.kept;
+            let person = (kept.user.clone(), kept.origin.as_str().to_owned());
+            self.whose.insert(account.number, person);
+        }
         let Some(past) = &mut self.past else { return };
         for account in self.desk.accounts().all() {
-            if let Err(error) = past.arrived(account.kept.origin.as_str()) {
-                record(Level::Warning, "from 1.x", error.kind().to_string());
+            // Both, since the second one counts also if the first can't be written down.
+            let arrived = past.arrived(account.kept.origin.as_str()).map(drop);
+            for met in [arrived, past.returned(&account.kept.user)] {
+                if let Err(error) = met {
+                    record(Level::Warning, "from 1.x", error.kind().to_string());
+                }
             }
+        }
+        // Only now is it known who still has an account.
+        if self.desk.accounts().is_ready() && !std::mem::replace(&mut self.cleared, true) {
+            self.clear_past(cx);
         }
     }
 
@@ -820,7 +1010,8 @@ impl People {
                 let text = work.text.clone();
                 let look = move |store: &mut Store| {
                     let draft = Shelf::default().draft(store, &channel, &slot);
-                    draft.contains(&text)
+                    // If nobody can tell, it isn't there yet, and stays in the list.
+                    draft.is_ok_and(|draft| draft.contains(&text))
                 };
                 let asks = this.update(cx, |this, _| {
                     this.desk.store(number, look, move |found| {
@@ -1101,6 +1292,7 @@ impl People {
         match told {
             Told::Ready { lost } => {
                 self.begin_talking(cx);
+                self.meet_past(cx);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
@@ -1114,27 +1306,26 @@ impl People {
                 let id = account.and_then(id_of);
                 self.arrived = self.adding.take().zip(id);
                 self.lifted.clear();
-                self.meet_past();
+                self.meet_past(cx);
                 if let Some(removed) = removed.as_ref().and_then(explain) {
                     self.say(&removed, cx);
                 }
             }
-            Told::Left {
-                number,
-                name,
-                by_server,
-            } => {
+            Told::Left { number, name, why } => {
                 self.names.remove(number);
                 self.waiting.remove(number);
                 self.talking.remove(number);
                 self.follow_calls(cx, Calls::follow_accounts);
+                self.forget_plays(cx);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
-                if *by_server {
-                    let told = format!("You were signed out of {name}. Sign in again to go on.");
-                    self.say(&told, cx);
+                let ended = (*why == Gone::ByServer)
+                    .then(|| format!("You were signed out of {name}. Sign in again to go on."));
+                if let Some(words) = why.farewell(name).or(ended) {
+                    self.say(&words, cx);
                 }
+                self.part_with_past(*number, name, *why, cx);
             }
             // The server takes the account, so it can also say who that is.
             Told::News {
@@ -1167,7 +1358,10 @@ impl People {
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
             // Features hear of these themselves.
-            Told::News { .. } | Told::Fetched { .. } | Told::Returned { .. } => {}
+            Told::News { .. }
+            | Told::Fetched { .. }
+            | Told::Returned { .. }
+            | Told::Version { .. } => {}
         }
     }
 

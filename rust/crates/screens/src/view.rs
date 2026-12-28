@@ -3,16 +3,24 @@
 
 use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
+use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
 
 use crate::{
+    account, arriving,
     asking::{Ask, Pick},
+    board,
     calling::Act,
-    chat::{Does, Room},
+    channels,
+    chat::{Does, Jump, Room},
+    notes,
     paper::Paper,
+    people,
     pictures::Key,
     prose::Prose,
     reacting::in_words,
+    setting,
+    text::Mark,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -21,12 +29,27 @@ pub enum Kind {
     Address,
     Email,
     Password,
+    /// For an account that someone makes.
     NewPassword,
+    /// The one that someone has, beside the next one.
+    CurrentPassword,
+    /// The one that takes its place.
+    ChangedPassword,
     Name,
     Code,
     Invite,
+    /// From the installer of a new server.
+    SetupToken,
+    /// The name of a new workspace.
+    Workspace,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for cards on every board.
+    SearchCards,
+    /// The same for notes.
+    SearchNotes,
+    /// The same for people. The keyboard waits for a tap, because the list is there without it.
+    Find,
 }
 
 impl Kind {
@@ -35,21 +58,47 @@ impl Kind {
             Self::Address => "Server address",
             Self::Email => "Email",
             Self::Password | Self::NewPassword => "Password",
+            Self::CurrentPassword => "Current password",
+            Self::ChangedPassword => "New password",
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
+            Self::SetupToken => "Setup token",
+            Self::Workspace => "Name of the workspace",
             Self::Search => "Search messages",
+            Self::SearchCards => "Search cards",
+            Self::SearchNotes => "Search notes",
+            Self::Find => "Find by name",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        self == Self::Search
+        matches!(
+            self,
+            Self::Search | Self::SearchCards | Self::SearchNotes | Self::Find
+        )
+    }
+
+    /// Whether the keyboard opens with the screen.
+    pub fn opens_keyboard(self) -> bool {
+        self != Self::Find
+    }
+
+    /// Whether nobody may read it over someone's shoulder.
+    pub fn is_secret(self) -> bool {
+        matches!(
+            self,
+            Self::Password | Self::NewPassword | Self::CurrentPassword | Self::ChangedPassword
+        )
     }
 
     /// Whether the app may put it back into its field after a rotation.
     fn may_stay(self) -> bool {
-        matches!(self, Self::Address | Self::Email | Self::Name)
+        matches!(
+            self,
+            Self::Address | Self::Email | Self::Name | Self::Workspace
+        )
     }
 }
 
@@ -72,32 +121,62 @@ pub enum Action {
     SignOut(u64),
     /// The workspace takes this account without an invite.
     Join,
-    /// Asks first.
-    EndSession(u64, String),
     OpenChannel(u64, Id),
     OpenSearch(u64),
+    /// Puts these words into the field of the search.
+    SearchFor(u64, String),
+    /// Shows everything of one kind that the search found, or all kinds again.
+    SearchIn(u64, Option<Scope>),
+    /// Forgets what someone searched for last.
+    ForgetSearches(u64),
     /// Puts what another app shares into the field of this conversation.
     ShareIn(u64, Id),
     MoreResults(u64),
     /// A message with those around it: the channel, and then the message.
     OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
+    /// A button that lies over the messages.
+    Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// The pinned messages of a channel, and more of them.
+    OpenPins(u64, Id),
+    MorePins(u64, Id),
+    /// The threads that someone follows, and more of them.
+    OpenThreads(u64),
+    MoreThreads(u64),
+    /// One of those: its channel, and then its first message.
+    OpenThread(u64, Id, Id),
     /// Something in a call, or to come into one, by its account.
     Call(u64, Act),
     /// The screen of the call that someone is in.
     OpenCall(u64),
+    /// The page with what someone chose for calls on this phone. It is opened in this account,
+    /// and counts for all of them.
+    OpenTuning(u64),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
-    /// What someone wrote for a conversation that is gone.
+    /// Something of a board, by its account.
+    Board(u64, board::Act),
+    /// Something of the notes, by its account.
+    Notes(u64, notes::Act),
+    /// Something of one's own account, or of this phone.
+    Own(u64, account::Act),
+    /// A button below the fields of a page of settings.
+    Setting(u64, setting::Act),
+    /// What someone wrote for something that they can't see any more.
     CopyRescued,
+    /// Something about people, or about channels beside what is said in them.
+    People(u64, people::Act),
+    Channels(u64, channels::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
-    /// Where an entry of that leads.
-    GoTo(u64, Place),
+    /// Where an entry of that leads, with its own ID. It is seen then.
+    GoTo(u64, Place, String),
+    /// Loads older threads there.
+    OlderThreads(u64),
     /// Marks everything there as seen.
     SeeAll(u64),
     /// Brings the system's question about notices, or its settings if it can't ask again.
@@ -114,13 +193,16 @@ pub enum Action {
     Pick(u64, Box<Pick>),
     /// One of those, by its place.
     Chosen(usize),
+    /// Something about coming to 2.0, in the workspace of this account if someone is in one.
+    Arriving(Option<u64>, arriving::Does),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
     pub action: Action,
     pub label: String,
-    /// There is one at most, and it stands out.
+    /// There is one at most, and it stands out. The keyboard can press it, so it is never the
+    /// one that replaces what somebody else wrote.
     pub main: bool,
     /// It takes something away, or can't be undone. Red, and the keyboard never presses it.
     pub is_danger: bool,
@@ -156,12 +238,18 @@ impl Button {
 pub enum Spot {
     Workspaces,
     Channels(u64),
+    Account(u64),
     Devices(u64),
+    Notices(u64),
     Licences(u64),
     Search(u64),
+    Members(u64),
+    Threads(u64),
     ForYou(u64),
     /// Where something from another app goes.
     Sharing,
+    /// Unsent messages of 1.x: this account's, or everybody's.
+    Earlier(Option<u64>),
 }
 
 impl Spot {
@@ -170,10 +258,15 @@ impl Spot {
         match self {
             Self::Workspaces | Self::Sharing => None,
             Self::Channels(number)
+            | Self::Account(number)
             | Self::Devices(number)
+            | Self::Notices(number)
             | Self::Licences(number)
             | Self::Search(number)
+            | Self::Members(number)
+            | Self::Threads(number)
             | Self::ForYou(number) => Some(number),
+            Self::Earlier(number) => number,
         }
     }
 }
@@ -198,8 +291,18 @@ pub struct Shape {
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
+    /// The columns of this board, by its account. The app draws them from
+    /// [`Client::wall`](crate::Client::wall), and `rows` is empty.
+    pub wall: Option<(u64, Id)>,
+    /// A calendar of the phone that begins with this day, `2026-12-28`. The app hands the
+    /// chosen day to [`Client::choose_day`](crate::Client::choose_day).
+    pub day: Option<String>,
     /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
     pub emojis: bool,
+    /// Another number once the client itself has put something into a field, such as from a link.
+    /// It is another screen then, and its fields begin with
+    /// [`Client::typed`](crate::Client::typed) again.
+    pub filled: u64,
     /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
     pub call: bool,
 }
@@ -258,6 +361,9 @@ pub struct Row {
     pub depth: u8,
     /// `detail` is a piece of a longer text, and looks like this.
     pub prose: Option<Prose>,
+    /// How parts of `detail` look, such as the words that a search found. Only without `prose`,
+    /// which has its own.
+    pub marks: Vec<Mark>,
 }
 
 impl Row {
@@ -279,6 +385,13 @@ impl Row {
         let parts = [filled(&title), status, waits, filled(&self.detail)];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
+}
+
+/// What a search can be narrowed to. Messages have no limit of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Conversations,
+    People,
 }
 
 /// What a [`Row::check`] is. The row comes back with the other value after a tap, so the app
@@ -331,6 +444,24 @@ impl Face {
             letters: ends.flat_map(char::to_uppercase).take(2).collect(),
             color: Self::COLORS[sum % Self::COLORS.len()].into(),
             ..Self::default()
+        }
+    }
+
+    /// Beside something that they wrote. Whether they are there now says nothing about that, and
+    /// would stand between their name and the words for whoever listens.
+    pub(crate) fn of_author(self) -> Self {
+        Self {
+            status: None,
+            ..self
+        }
+    }
+
+    /// The generated picture, on `surface-3`. Draw it as long as there is no uploaded one.
+    pub fn drawing(&self) -> Drawing {
+        if self.is_square {
+            avatars::drawing(&self.seed)
+        } else {
+            avatars::drawing(&avatars::person(&self.seed))
         }
     }
 

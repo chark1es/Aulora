@@ -1,8 +1,9 @@
 //! One tab about calls: the call that someone is in, the way into one, or those that go on.
 use super::{
-    Calling, above, before::Before, elapsed, name, pictures::Pictures, place, share::Picker,
+    Calling, above, before::Before, elapsed, name, pictures::Pictures, place, removed::Removed,
+    share::Picker,
 };
-use crate::people::People;
+use crate::{people::People, workspace::place_of};
 use aulora_account::Account;
 use aulora_api::{
     Id,
@@ -21,6 +22,7 @@ use aulora_media::{
     transcriber::{StoppedBecause, TranscriberState},
     transport::Source,
 };
+use aulora_ui_connections::{GuestsView, Hosted};
 use aulora_ui_gpui::{
     features::{self, Host},
     kit::{self, Kind},
@@ -37,6 +39,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beside {
     People,
+    Guests,
     Devices,
 }
 
@@ -57,6 +60,9 @@ pub struct CallsView {
     /// The page before a call shows how someone sounds and looks, too.
     pub(super) tunes: bool,
     beside: Option<Beside>,
+    pub(super) removed: Removed,
+    /// Beside the stage, with whose guests they are.
+    guests: Option<(Hosted, Entity<GuestsView>)>,
     stage: Stage,
     /// Of the button for push-to-talk.
     talk: FocusHandle,
@@ -77,7 +83,10 @@ impl CallsView {
         let pictures = calling.read(cx).pictures.clone();
         let mut follows = vec![
             cx.observe(&people, |_, _, cx| cx.notify()),
-            cx.observe(&calling, |_, _, cx| cx.notify()),
+            cx.observe(&calling, |this, _, cx| {
+                this.follow_guests(cx);
+                cx.notify();
+            }),
             cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.on_release(|this, cx| {
                 // Its tab is closed. Nothing of it may stay open or be loaded.
@@ -120,6 +129,8 @@ impl CallsView {
             meter: None,
             tunes: false,
             beside: None,
+            removed: Removed::default(),
+            guests: None,
             stage: Stage::default(),
             talk: cx.focus_handle().tab_stop(true),
             talking: false,
@@ -162,7 +173,7 @@ impl CallsView {
     }
 
     pub(super) fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.beside = None;
+        (self.beside, self.guests) = (None, None);
         self.meter = None;
         if let Some(picker) = self.picker.take() {
             picker.close(cx);
@@ -176,7 +187,28 @@ impl CallsView {
         if !again {
             self.beside = Some(beside);
             self.run_meter(beside == Beside::Devices, cx);
+            self.follow_guests(cx);
         }
+    }
+
+    /// The panel with the guests goes with the call. Another call has other ones.
+    fn follow_guests(&mut self, cx: &mut Context<Self>) {
+        if self.beside != Some(Beside::Guests) {
+            return;
+        }
+        let hosted = self.calling.read(cx).hosted(cx).cloned();
+        let known = self.guests.as_ref().map(|(hosted, _)| hosted);
+        if known == hosted.as_ref() && hosted.is_some() {
+            return;
+        }
+        let guests = hosted.and_then(|hosted| {
+            let view = GuestsView::open(&self.host, hosted.clone(), cx)?;
+            Some((hosted, view))
+        });
+        if guests.is_none() {
+            self.beside = None;
+        }
+        self.guests = guests;
     }
 
     pub(super) fn act(
@@ -499,6 +531,10 @@ impl CallsView {
                 .child(div().flex().gap_2().children(choice).children(again));
             all.push(notice.into_any_element());
         }
+        if self.live(view, cx).is_some_and(|call| call.unrung) {
+            let words = kit::status(colors, self.id("unrung"), words::UNRUNG, true);
+            all.push(words.into_any_element());
+        }
         if view.alone_seconds.is_some() {
             let stay = self.tells("alone.stay", "Stay", Kind::Other, Command::Stay, cx);
             let notice = div()
@@ -507,6 +543,26 @@ impl CallsView {
                 .gap_2()
                 .child(kit::status(colors, self.id("alone"), words::ALONE, true))
                 .child(div().flex().child(stay));
+            all.push(notice.into_any_element());
+        }
+        let waits = self.calling.read(cx).guests_wait(cx);
+        // The panel says it too, with the answers.
+        if let Some(words) = waits.filter(|_| self.beside != Some(Beside::Guests)) {
+            let show = self.act(
+                "guests.show",
+                "Show guests",
+                Kind::Main,
+                cx,
+                |this, _, cx| {
+                    this.open_panel(Beside::Guests, cx);
+                },
+            );
+            let notice = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(kit::status(colors, self.id("guests.wait"), words, true))
+                .child(div().flex().child(show));
             all.push(notice.into_any_element());
         }
         all.extend(self.background_question(view, cx));
@@ -768,6 +824,57 @@ impl CallsView {
         }))
     }
 
+    /// The way to the transcript of the call that goes on, or of the last one, for whoever may
+    /// read it.
+    fn written(&self, account: &Account, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let transcript = self.calling.read(cx).written(account.number)?;
+        let lists = &account.lists;
+        let has_addon = lists
+            .workspace()
+            .is_some_and(|about| about.addons.contains(&Addon::Transcription));
+        let reads = lists
+            .me()
+            .is_some_and(|me| me.owner || me.permissions.has(Permission::ViewTranscripts));
+        if !has_addon || !reads {
+            return None;
+        }
+        let route = Route::object("meetings", "transcript", transcript.as_str()).ok()?;
+        let (host, id) = (self.host.clone(), self.id("transcript.read"));
+        let button = kit::button(
+            self.host.colors(cx),
+            id,
+            "Open the transcript",
+            Kind::Other,
+            true,
+        );
+        Some(button.on_click(move |event, w, cx| host.open(&route, place_of(event, cx), w, cx)))
+    }
+
+    /// After a call: its transcript, until someone puts this away.
+    fn afterwards(&self, account: &Account, cx: &Context<Self>) -> Option<AnyElement> {
+        let open = self.written(account, cx)?;
+        let close = self.act(
+            "transcript.close",
+            "Close",
+            Kind::Quiet,
+            cx,
+            |this, _, cx| {
+                this.calling
+                    .update(cx, |calling, cx| calling.put_away_transcript(cx));
+            },
+        );
+        let words = "Your last call was transcribed.";
+        let status = kit::status(
+            self.host.colors(cx),
+            self.id("transcript.last"),
+            words,
+            false,
+        );
+        let row = div().flex().gap_2().child(open).child(close);
+        let all = div().flex().flex_col().gap_2().child(status).child(row);
+        Some(all.into_any_element())
+    }
+
     /// For whoever may start one here. Everyone is told once it has begun.
     fn transcript_button(
         &self,
@@ -816,6 +923,7 @@ impl CallsView {
         let calling = self.calling.read(cx);
         let holds = calling.settings(cx).push_to_talk;
         let can_share = calling.screens.is_some();
+        let hosts = calling.hosted(cx).is_some();
         let share = if media.sharing {
             Some(flip("share", "Share screen", true, Command::StopSharing))
         } else {
@@ -879,8 +987,10 @@ impl CallsView {
             ))
             .children(share)
             .child(beside("people", "People", Beside::People))
+            .children(hosts.then(|| beside("guests", "Guests", Beside::Guests)))
             .child(beside("devices", "Devices", Beside::Devices))
             .children(self.transcript_button(view, account, cx))
+            .children(self.written(account, cx))
             .children(on_top)
             .child(
                 self.act("leave", "Leave call", Kind::Other, cx, |this, _, cx| {
@@ -913,6 +1023,7 @@ impl CallsView {
         });
         self.panel("People", cx)
             .children(rows)
+            .children(ends.then(|| self.put_out(account, cx)).flatten())
             .children(end)
             .into_any_element()
     }
@@ -1011,6 +1122,14 @@ impl CallsView {
         }
     }
 
+    /// Whether this person may end the call, and so put people out of it.
+    fn may_end(&self, call: &Call, cx: &gpui::App) -> bool {
+        let lists = self.account(cx).map(|account| &account.lists);
+        let channel = call.channel.as_ref();
+        let channel = lists.zip(channel).and_then(|(lists, id)| lists.channel(id));
+        channel.is_some_and(|channel| channel.permissions.ends_calls())
+    }
+
     fn ask_to_end(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let answers = [
             PromptButton::cancel("Cancel"),
@@ -1039,6 +1158,10 @@ impl CallsView {
         let beside = match (&self.picker, self.beside) {
             (Some(picker), _) => Some(self.picker(picker, cx)),
             (None, Some(Beside::People)) => Some(self.everyone(view, account, cx)),
+            (None, Some(Beside::Guests)) => self.guests.as_ref().map(|(_, guests)| {
+                let panel = self.panel("Guests", cx).child(guests.clone());
+                panel.into_any_element()
+            }),
             (None, Some(Beside::Devices)) => {
                 let panel = self.panel("Devices", cx).child(self.level(cx));
                 let panel = panel.children(self.devices(view, cx));
@@ -1090,22 +1213,27 @@ impl CallsView {
         own.is_none_or(|own| own.0 == channel.as_str())
     }
 
+    /// What the server says about the call of this view.
+    fn live<'a>(&self, view: &CallView, cx: &'a gpui::App) -> Option<&'a Call> {
+        let id = Id::new(view.call.as_ref()?.id.0.as_str())?;
+        let number = self.account(cx)?.number;
+        self.people.read(cx).calls().of(number)?.find(&id)
+    }
+
     /// Before a frame: where everyone stands, what is loaded for it, and whether the notice
     /// about the transcript can be read.
     fn prepare(&mut self, view: Option<&CallView>, w: &mut Window, cx: &mut Context<Self>) {
         let live = view.filter(|view| self.shows(view));
         let mut drawn = HashSet::new();
         if let Some(view) = live {
-            let id = view
-                .call
-                .as_ref()
-                .and_then(|call| Id::new(call.id.0.as_str()));
             let account = self.account(cx);
-            let calls = account.and_then(|it| self.people.read(cx).calls().of(it.number));
-            let call = calls.zip(id).and_then(|(calls, id)| calls.find(&id));
+            let call = self.live(view, cx);
             if let (Some(call), Some(me)) = (call.cloned(), account.map(|it| it.kept.user.clone()))
             {
                 self.stage.look(&call, &me);
+                if self.beside == Some(Beside::People) && self.may_end(&call, cx) {
+                    self.follow_removed(&call, cx);
+                }
             }
             let places = self.stage.places().iter();
             drawn.extend(places.filter_map(|place| Self::picture_of(place, view)));
@@ -1154,6 +1282,7 @@ impl Render for CallsView {
         }
         let view = view.as_ref();
         let mut all = view.map(|view| self.outcome(view, cx)).unwrap_or_default();
+        all.extend(self.afterwards(account, cx));
         all.extend(match &self.before {
             Some(before) => self.entrance(before, account, view, cx),
             None => self.list(account, cx),

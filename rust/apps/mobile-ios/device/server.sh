@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts the real server on this Mac at https://localhost:38443, with a workspace for the
 # checks. A simulator uses the Mac's own network, so it is there too. Only for CI machines,
-# which are thrown away. Files have no storage here.
+# which are thrown away.
 # Usage: apps/mobile-ios/device/server.sh <server binary> <output directory>
 # Afterwards the output directory has ca.pem, the authority that no simulator knows yet, and
 # ids.json, with which act.mjs does something there as one of its people. It also listens on
@@ -33,10 +33,18 @@ export PG_PORT=55432 PSQL=$postgres/psql LC_ALL=en_US.UTF-8
   -o "-p $PG_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=$work" start
 
 "$web/certificate.sh" "$work"
+# The stage gives the server settings of its own, and knows nothing of files. These are made up.
+cat > "$work/aulora" <<WITH_FILES
+#!/bin/sh
+export S3_ENDPOINT_URL=http://127.0.0.1:59000 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret
+exec "$server" "\$@"
+WITH_FILES
+chmod +x "$work/aulora"
+nohup node "$here/bucket.mjs" > "$out/bucket.txt" 2>&1 &
 # The stage serves the web client too, which nobody asks for here.
 mkdir "$work/dist"
 echo '{}' > "$work/dist/headers.json"
-nohup node "$web/real/stage.mjs" "$work/dist" "$work/cert.pem" "$work/key.pem" "$server" \
+nohup node "$web/real/stage.mjs" "$work/dist" "$work/cert.pem" "$work/key.pem" "$work/aulora" \
   > "$out/server.txt" 2>&1 &
 ready=
 for _ in {1..90}; do
@@ -49,7 +57,8 @@ done
 cp "$work/ca.pem" "$out/ca.pem"
 export NODE_EXTRA_CA_CERTS=$out/ca.pem
 node "$people"
-node "$here/sections.mjs" "$out/ids.json"
+node "$(dirname "$people")/photo.mjs" "$work/photo.jpg"
+node "$here/sections.mjs" "$out/ids.json" "$work/photo.jpg"
 nohup node "$here/act.mjs" "$out/ids.json" --listen > "$out/act.txt" 2>&1 &
 for _ in {1..20}; do
   grep -q listens "$out/act.txt" && exit 0

@@ -43,9 +43,10 @@ pub struct Mentions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct System {
-    /// `pin`, or a name that another feature brings.
+    /// `pin`, or a name that another feature brings: `bot.token`, `bot.code` and `bot.rights`
+    /// when a bot leaves a conversation.
     pub kind: String,
-    /// What it speaks of. For `pin`, the pinned message.
+    /// What it speaks of. For `pin`, the pinned message, and for the others the bot.
     pub target: Option<Id>,
 }
 
@@ -242,6 +243,25 @@ pub struct ThreadPage {
     pub next: Option<ThreadCursor>,
 }
 
+/// How far the stream `chat:<channel>` is. Everything in a channel that a search can find or lose
+/// moves it: a message, a reply, an edit and a deletion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Head {
+    pub channel: Id,
+    pub head: i64,
+}
+
+/// Replies in threads that the caller has nothing to do with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LooseReplies {
+    /// Oldest first, by others.
+    pub messages: Vec<Message>,
+    /// Ask again from here.
+    pub seq: i64,
+}
+
 /// Newest first, with the replies of threads and with deleted messages.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -363,6 +383,9 @@ requests! { Query:
         #[serde(default)]
         before: Option<i64>,
     }
+    /// Of every channel that the caller can read. Whoever keeps an index sees here which
+    /// channels have something new for it.
+    Heads("chat.heads") -> Vec<Head> {}
     /// The newest pin first.
     Pins("chat.pins") -> Page<Message> {
         channel: Id,
@@ -384,6 +407,15 @@ requests! { Query:
     Threads("chat.threads") -> ThreadPage {
         #[serde(default)]
         before: Option<ThreadCursor>,
+    }
+    /// What is new in the threads of a channel that the caller neither follows nor left. It is
+    /// for whoever chose [`Level::All`](crate::notifications::Level::All) for this channel, and
+    /// has the newest fifty of the last thousand messages. Without `after` it only says where
+    /// to begin.
+    GetLooseReplies("chat.loose_replies") -> LooseReplies {
+        channel: Id,
+        #[serde(default)]
+        after: Option<i64>,
     }
 }
 

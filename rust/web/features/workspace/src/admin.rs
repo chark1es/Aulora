@@ -20,7 +20,7 @@ use aulora_api::{
 use aulora_client_settings::features::UNCHANGED;
 use aulora_web_identity::{MailPage, SignInPage, run};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
-use aulora_web_ui::{For, Show, TextArea, TextField, Toggle, once_drawn};
+use aulora_web_ui::{For, Show, TextArea, TextField, Toggle, empties, once_drawn};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
@@ -284,14 +284,11 @@ fn menu() -> AnyView {
 
 #[component]
 fn WorkspacePage(shell: Shell) -> impl IntoView {
-    let (name, description) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
-    let filled = StoredValue::new(false);
+    let (name, description) = (Text::new(""), Text::new(""));
     Effect::new(move |_| {
-        // Once, so that someone else's change doesn't take away what is typed.
-        if let Some(about) = workspace().about().get().filter(|_| !filled.get_value()) {
-            filled.set_value(true);
-            name.set(about.name);
-            description.set(about.description);
+        if let Some(about) = workspace().about().get() {
+            name.follow(about.name);
+            description.follow(about.description);
         }
     });
     let settings = Asked::new(shell, GetSettings {}).follow("workspace", &["workspace"]);
@@ -304,12 +301,19 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
     shell.protect(Signal::derive(move || domains.is_changed()));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        let (Some(called), Some(described)) = (name.ready(), description.ready()) else {
+            return shell.tell("Choose first which text to keep.");
+        };
         let command = UpdateWorkspace {
-            name: Some(name.get_untracked()),
-            description: Some(description.get_untracked()),
+            name: Some(called.clone()),
+            description: Some(described.clone()),
             icon_seed: None,
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        run(shell, command, move |()| {
+            name.saved(called);
+            description.saved(described);
+            shell.say("Saved");
+        });
     };
     let read = move |part: fn(&Settings) -> bool| {
         Signal::derive(move || settings.with(part) == Some(true))
@@ -334,8 +338,10 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
     };
     view! {
         <form on:submit=save>
-            <TextField label="Name" value=name />
-            <TextArea label="Description" value=description />
+            <TextField label="Name" value=name.value />
+            {name.meanwhile()}
+            <TextArea label="Description" value=description.value />
+            {description.meanwhile()}
             <button class="button primary" type="submit">
                 "Save"
             </button>
@@ -383,9 +389,8 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
         let command = CreateCategory {
             name: name.get_untracked(),
         };
-        run(shell, command, move |_| {
-            let _ = name.try_set(String::new());
-        });
+        let empty = empties(name);
+        run(shell, command, move |_| empty());
     };
     let editing = RwSignal::new(None::<Id>);
     let (open, deleting) = (RwSignal::new(false), RwSignal::new(false));

@@ -1,0 +1,8 @@
+[package]
+name = "aulora-person"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# No dependencies: the desktop, the phones and a program beside the web client's page build it.
+[dependencies]

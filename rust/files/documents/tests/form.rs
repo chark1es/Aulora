@@ -67,6 +67,37 @@ fn a_workbook_reads_as_sheets_and_formats() {
     assert_eq!(sent["sheets"][1]["name"], "Summary");
 }
 
+#[test]
+fn dates_that_have_only_a_number_say_what_they_are() {
+    let mut book = Book::new(vec![("Data", sheet("", "", ""))]);
+    let as_usual = model(&book.build());
+    assert!(!as_usual.from_1904);
+    book.workbook = "<workbookPr date1904=\"1\"/>".into();
+    assert!(model(&book.build()).from_1904);
+    for (number, expected) in [
+        ("14", Some("yyyy-mm-dd")),
+        ("22", Some("yyyy-mm-dd h:mm")),
+        ("46", Some("[h]:mm:ss")),
+        ("2", Some("0.00")),
+        // A currency, which every system writes in its own way.
+        ("44", None),
+    ] {
+        let mut entries = fixtures::unzip(&budget());
+        let styles = entries.iter_mut().find(|(name, _)| name == "xl/styles.xml");
+        let styles = &mut styles.unwrap().1;
+        let named = format!("<xf numFmtId=\"{number}\" fontId=\"1\"");
+        let text = String::from_utf8(styles.clone()).unwrap();
+        assert!(text.contains("<xf fontId=\"1\""));
+        *styles = text.replacen("<xf fontId=\"1\"", &named, 1).into_bytes();
+        let entries: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_slice()))
+            .collect();
+        let found = model(&fixtures::zip(&entries)).formats;
+        assert_eq!(found[1].number.as_deref(), expected, "{number}");
+    }
+}
+
 fn format(range: &str, format: CellFormat) -> SheetEdit {
     SheetEdit::FormatCells {
         sheet: "Costs".into(),
@@ -410,6 +441,153 @@ fn a_renamed_sheet_is_renamed_wherever_it_is_named() {
     let taken = done(&before, rename("Costs", "SUMMARY"));
     assert_eq!(taken, Err("another sheet has that name"));
     assert!(done(&before, rename("Costs", "COSTS")).is_ok());
+}
+
+/// A form whose lists, small charts, table and shapes all read the sheet `Lists`, as Excel
+/// writes them.
+fn form() -> Book {
+    let newer = "<extLst><ext xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" \
+        xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\">\
+        <x14:dataValidations count=\"1\"><x14:dataValidation type=\"list\"><x14:formula1>\
+        <xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>B2:B9</xm:sqref></x14:dataValidation>\
+        </x14:dataValidations><x14:sparklineGroups><x14:sparklineGroup><x14:sparklines><x14:sparkline>\
+        <xm:f>Lists!A1:C1</xm:f><xm:sqref>C2</xm:sqref></x14:sparkline></x14:sparklines>\
+        </x14:sparklineGroup></x14:sparklineGroups></ext></extLst>";
+    let cells = [
+        row(1, &[worded("A1", "a")]),
+        row(2, &[computed("A2", "Lists!$A$2*2", 4.0)]),
+    ];
+    let lists: Vec<String> = (1..=3)
+        .map(|n| row(n, &[number(&format!("A{n}"), f64::from(n))]))
+        .collect();
+    let mut book = Book::new(vec![
+        ("Form", sheet("", &cells.concat(), newer)),
+        ("Lists", sheet("", &lists.concat(), "")),
+    ]);
+    let table = format!(
+        "<table xmlns=\"{}\" id=\"1\" name=\"T\" displayName=\"T\" ref=\"A1:A2\"><tableColumns>\
+         <tableColumn id=\"1\" name=\"a\"><calculatedColumnFormula>Lists!$A$2*2</calculatedColumnFormula>\
+         </tableColumn></tableColumns></table>",
+        fixtures::workbook::S
+    );
+    let drawing = "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\">\
+        <xdr:absoluteAnchor><xdr:sp macro=\"\" textlink=\"Lists!$A$3\"/><xdr:sp macro=\"\" textlink=\"\"/>\
+        </xdr:absoluteAnchor></xdr:wsDr>";
+    let links = [
+        ("rId1", "table", "../tables/table1.xml"),
+        ("rId2", "drawing", "../drawings/drawing1.xml"),
+    ];
+    book.parts.extend([
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            fixtures::relationships(&links),
+        ),
+        ("xl/tables/table1.xml", table),
+        ("xl/drawings/drawing1.xml", drawing.into()),
+    ]);
+    book.types.extend([
+        (
+            "xl/tables/table1.xml",
+            format!("{MAIN}.spreadsheetml.table+xml"),
+        ),
+        ("xl/drawings/drawing1.xml", format!("{MAIN}.drawing+xml")),
+    ]);
+    book
+}
+
+#[test]
+fn what_stands_beside_the_cells_of_another_sheet_goes_along() {
+    let before = form().build();
+    let texts = |bytes: &[u8]| {
+        let parts = [ONE, "xl/tables/table1.xml", "xl/drawings/drawing1.xml"];
+        parts.map(|name| part(bytes, name)).concat()
+    };
+    let rename = SheetEdit::RenameSheet {
+        sheet: "Lists".into(),
+        name: "All lists".into(),
+    };
+    let after = texts(&done(&before, rename).unwrap());
+    for wanted in [
+        "<xm:f>'All lists'!$A$1:$A$3</xm:f>",
+        "<xm:f>'All lists'!A1:C1</xm:f>",
+        "<calculatedColumnFormula>'All lists'!$A$2*2</calculatedColumnFormula>",
+        "textlink=\"'All lists'!$A$3\"",
+    ] {
+        assert!(after.contains(wanted), "{wanted} in {after}");
+    }
+    assert!(!after.contains("Lists!"));
+    let after = texts(&done(&before, insert_rows("Lists", "2")).unwrap());
+    for wanted in [
+        "<xm:f>Lists!$A$1:$A$4</xm:f>",
+        "<xm:f>Lists!A1:C1</xm:f>",
+        "<calculatedColumnFormula>Lists!$A$3*2</calculatedColumnFormula>",
+        "textlink=\"Lists!$A$4\"",
+        "<xm:sqref>B2:B9</xm:sqref>",
+    ] {
+        assert!(after.contains(wanted), "{wanted} in {after}");
+    }
+}
+
+#[test]
+fn a_sheet_that_only_a_list_to_choose_from_reads_is_not_removed() {
+    let mut book = form();
+    let (_, own) = &mut book.sheets[0];
+    *own = own.replace("<f>Lists!$A$2*2</f>", "");
+    let before = book.build();
+    let remove = |sheet: &str| SheetEdit::RemoveSheet {
+        sheet: sheet.into(),
+    };
+    let used = "something else in the workbook uses that sheet";
+    assert_eq!(done(&before, remove("Lists")), Err(used));
+    assert!(done(&before, remove("Form")).is_ok());
+}
+
+#[test]
+fn a_control_that_reads_the_sheet_stops_its_change() {
+    let mut book = form();
+    let control = "<formControlPr xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" \
+        objectType=\"Drop\" fmlaLink=\"$D$1\" fmlaRange=\"Lists!$A$1:$A$3\"/>";
+    let links = [("rId1", "ctrlProp", "../ctrlProps/ctrlProp1.xml")];
+    book.parts = vec![
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            fixtures::relationships(&links),
+        ),
+        ("xl/ctrlProps/ctrlProp1.xml", control.into()),
+    ];
+    let kind = "application/vnd.ms-excel.controlproperties+xml";
+    book.types = vec![("xl/ctrlProps/ctrlProp1.xml", kind.into())];
+    let before = book.build();
+    let why = "a button or a list on a sheet uses cells of that sheet, which can't be changed yet";
+    assert_eq!(done(&before, insert_rows("Lists", "2")), Err(why));
+    // Below what it reads nothing changes for it.
+    assert!(done(&before, insert_rows("Lists", "9")).is_ok());
+}
+
+#[test]
+fn a_series_that_is_filtered_out_of_a_chart_goes_along() {
+    let mut parts = fixtures::unzip(&budget());
+    let (_, chart) = parts
+        .iter_mut()
+        .find(|p| p.0 == "xl/charts/chart1.xml")
+        .unwrap();
+    let text = String::from_utf8(chart.clone()).unwrap();
+    let end = text.rfind("</").unwrap();
+    let hidden = "<c:extLst xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:ext \
+        xmlns:c15=\"http://schemas.microsoft.com/office/drawing/2012/chart\"><c15:fullRef>\
+        <c15:sqref>Costs!$B$2:$B$6</c15:sqref></c15:fullRef></c:ext></c:extLst>";
+    *chart = [&text[..end], hidden, &text[end..]].concat().into_bytes();
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let rename = SheetEdit::RenameSheet {
+        sheet: "Costs".into(),
+        name: "Year".into(),
+    };
+    let after = done(&fixtures::zip(&parts), rename).unwrap();
+    let chart = part(&after, "xl/charts/chart1.xml");
+    assert!(chart.contains("<c15:sqref>Year!$B$2:$B$6</c15:sqref>"));
 }
 
 #[test]

@@ -61,6 +61,15 @@ impl Column {
         self.pages.sizes.is_empty()
     }
 
+    /// Width and height in points. Nothing for a page that can't be read.
+    pub fn size(&self, page: usize) -> Option<(f32, f32)> {
+        self.pages
+            .sizes
+            .get(page)
+            .copied()
+            .filter(|_| self.readable(page))
+    }
+
     /// False for a page that the server couldn't read. Say so in its place.
     pub fn readable(&self, page: usize) -> bool {
         let size = self.pages.sizes.get(page);
@@ -206,6 +215,7 @@ mod tests {
         let first = &column.pictures(0..1, 1, 0)[0];
         assert_eq!(first.path, "/v2/files/content/t/0/160");
         // One that can't be read has a place all the same.
+        assert_eq!((column.size(0), column.size(2)), (Some((10.0, 10.0)), None));
         assert!(!column.readable(2) && (column.height(2, 595.0) - 842.0).abs() < 0.1);
     }
 

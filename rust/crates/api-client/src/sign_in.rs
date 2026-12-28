@@ -7,8 +7,8 @@
 use aulora_api::{
     Code, Id,
     identity::{
-        Answer, Device, Exchange, Forgot, Mailed, Methods, Password, Register, Removed, Resend,
-        Return, SignIn as Progress, Verify, path,
+        Answer, Claim, Device, Exchange, Forgot, Mailed, Methods, Password, Register, Removed,
+        Resend, Return, Setup, SignIn as Progress, Verify, path,
     },
 };
 
@@ -30,6 +30,9 @@ pub enum Step {
     Asking,
     /// Every way that [`SignIn::methods`] lists.
     Ways,
+    /// Nobody owns this server yet. Whoever has the setup token from its installer can. A page
+    /// asks for that by itself, and never comes here.
+    Claim,
     Register,
     /// A code was mailed to this address.
     Verify {
@@ -74,14 +77,28 @@ pub struct Session {
     pub removed: Option<Removed>,
 }
 
+/// What the first owner of a server enters. It can't be printed.
+pub struct NewOwner<'a> {
+    pub token: &'a str,
+    pub workspace: &'a str,
+    pub name: &'a str,
+    pub email: &'a str,
+    pub password: &'a str,
+}
+
 /// What a request was for.
 #[derive(Debug)]
 enum Purpose {
+    /// Whether someone owns the server.
+    Setup,
+    Claim,
     Methods,
     Progress,
     Mailed,
     Resend,
-    Forgot { email: String },
+    Forgot {
+        email: String,
+    },
 }
 
 #[derive(Debug)]
@@ -90,6 +107,8 @@ pub struct SignIn {
     device: Device,
     back: Return,
     methods: Option<Methods>,
+    /// Nothing until the server has said it.
+    has_owner: Option<bool>,
     step: Step,
     /// What the server gave to go with the next code. It is as good as half of it.
     pass: Option<Secret>,
@@ -105,11 +124,18 @@ impl SignIn {
     /// system browser returns, and [`Return::Web`] is for a page of the web client.
     /// First let [`check`](crate::check) see whether this client can use the server.
     pub fn new(origin: Origin, device: Device, back: Return) -> (Self, Effect) {
-        let mut this = Self {
+        let mut this = Self::at(origin, device, back);
+        let effect = this.look();
+        (this, effect)
+    }
+
+    fn at(origin: Origin, device: Device, back: Return) -> Self {
+        Self {
             origin,
             device,
             back,
             methods: None,
+            has_owner: None,
             step: Step::Asking,
             pass: None,
             visit: None,
@@ -117,15 +143,15 @@ impl SignIn {
             last: 0,
             waiting: None,
             problem: None,
-        };
-        let effect = this.ask();
-        (this, effect)
+        }
     }
 
     /// After the app or page was ended while the browser was elsewhere. The way back
     /// goes to [`SignIn::returned`] as usual.
     pub fn resume(visit: PendingVisit, device: Device) -> (Self, Effect) {
-        let (mut this, effect) = Self::new(visit.origin.clone(), device, visit.back);
+        let mut this = Self::at(visit.origin.clone(), device, visit.back);
+        // Who has been to a provider there knows that it has an owner.
+        let effect = this.ask();
         this.step = Step::Browser;
         this.visit = Some(visit);
         (this, effect)
@@ -162,6 +188,14 @@ impl SignIn {
         Effect::Send(ticket, request)
     }
 
+    /// First whether the server has an owner, except in a page.
+    fn look(&mut self) -> Effect {
+        if self.back == Return::Web || self.has_owner.is_some() {
+            return self.ask();
+        }
+        self.send(Purpose::Setup, Request::get(path::SETUP))
+    }
+
     fn ask(&mut self) -> Effect {
         self.send(Purpose::Methods, Request::get(path::METHODS))
     }
@@ -186,13 +220,16 @@ impl SignIn {
 
     /// Asks for the methods again, if the first try failed.
     pub fn retry(&mut self) -> Option<Effect> {
-        (self.methods.is_none() && !self.is_busy()).then(|| self.ask())
+        (self.methods.is_none() && !self.is_busy()).then(|| self.look())
     }
 
     /// Back to the ways to sign in. False if this is where they are, so that the app
     /// can go back further.
     pub fn back(&mut self) -> bool {
-        if matches!(self.step, Step::Asking | Step::Ways | Step::Done) {
+        if matches!(
+            self.step,
+            Step::Asking | Step::Ways | Step::Claim | Step::Done
+        ) {
             return false;
         }
         self.go(if self.methods.is_some() {
@@ -248,6 +285,36 @@ impl SignIn {
             name: name.trim().to_owned(),
         };
         Some(self.send(Purpose::Mailed, Request::post(path::REGISTER, &body)))
+    }
+
+    /// Takes a server that nobody owns, and signs in to it.
+    pub fn claim(&mut self, owner: &NewOwner<'_>) -> Option<Effect> {
+        if self.step != Step::Claim || self.is_busy() {
+            return None;
+        }
+        // It is pasted from a terminal.
+        let token: String = owner.token.split_whitespace().collect();
+        if token.is_empty() {
+            return self.refuse("Enter the setup token.");
+        }
+        let filled = [owner.workspace, owner.name, owner.email];
+        if filled.iter().any(|text| text.trim().is_empty()) {
+            return self
+                .refuse("Enter a name for the workspace, your name and your email address.");
+        }
+        let least = self.methods.as_ref().map_or(0, |m| m.min_password_length);
+        if owner.password.chars().count() < least {
+            return self.refuse(format!("The password needs at least {least} characters."));
+        }
+        let body = Claim {
+            token,
+            workspace: owner.workspace.trim().to_owned(),
+            email: owner.email.trim().to_owned(),
+            password: owner.password.to_owned(),
+            name: owner.name.trim().to_owned(),
+            device: self.device.clone(),
+        };
+        Some(self.send(Purpose::Claim, Request::post(path::CLAIM, &body)))
     }
 
     /// The mailed code, or the second factor.
@@ -372,11 +439,21 @@ impl SignIn {
             return None;
         }
         let (_, purpose) = self.waiting.take()?;
+        let is_claim = matches!(purpose, Purpose::Claim);
         let result = match purpose {
+            // Without an answer, the next request says what is wrong.
+            Purpose::Setup => {
+                self.has_owner = read::<Setup>(reply).ok().map(|setup| setup.claimed);
+                return Some(self.ask());
+            }
             Purpose::Methods => read::<Methods>(reply).map(|methods| {
                 self.methods = Some(methods);
                 if self.step == Step::Asking {
-                    self.step = Step::Ways;
+                    self.step = if self.has_owner == Some(false) {
+                        Step::Claim
+                    } else {
+                        Step::Ways
+                    };
                 }
                 None
             }),
@@ -390,7 +467,9 @@ impl SignIn {
                 self.step = Step::LinkSent { email };
                 None
             }),
-            Purpose::Progress => read::<Progress>(reply).map(|progress| self.advance(progress)),
+            Purpose::Progress | Purpose::Claim => {
+                read::<Progress>(reply).map(|progress| self.advance(progress))
+            }
         };
         match result {
             Ok(effect) => effect,
@@ -399,6 +478,11 @@ impl SignIn {
                 if failure.code == Code::SignInRequired && self.step == Step::Factor {
                     self.go(Step::Ways);
                     return self.refuse("That took too long. Sign in again.");
+                }
+                // Someone else was faster, so there is only signing in.
+                if is_claim && failure.code == Code::Conflict {
+                    self.has_owner = Some(true);
+                    self.go(Step::Ways);
                 }
                 self.refuse(failure.message)
             }
@@ -507,11 +591,24 @@ mod tests {
     fn ready_for(back: Return) -> SignIn {
         let origin = Origin::parse("chat.example.org").unwrap();
         let (mut flow, effect) = SignIn::new(origin, device(), back);
-        let (ticket, path, _) = sent(Some(effect));
+        let effect = if back == Return::Web {
+            Some(effect)
+        } else {
+            set_up(&mut flow, effect, true)
+        };
+        let (ticket, path, _) = sent(effect);
         assert_eq!(path, "/v2/auth/methods");
         assert!(flow.reply(ticket, methods()).is_none());
         assert_eq!(*flow.step(), Step::Ways);
         flow
+    }
+
+    /// The server says whether it has an owner.
+    fn set_up(flow: &mut SignIn, effect: Effect, claimed: bool) -> Option<Effect> {
+        let (ticket, path, _) = sent(Some(effect));
+        assert_eq!(path, "/v2/setup");
+        let setup = json!({"claimed": claimed, "complete": claimed});
+        flow.reply(ticket, answer(200, setup))
     }
 
     fn session() -> Value {
@@ -727,9 +824,13 @@ mod tests {
         let (mut flow, effect) = SignIn::new(origin, device(), Return::App);
         let (ticket, ..) = sent(Some(effect));
         assert!(flow.retry().is_none());
+        // It says nothing about its owner either, and that alone stops nobody.
+        let (ticket, ..) = sent(flow.reply(ticket, None));
         assert!(flow.reply(ticket, None).is_none());
         assert!(flow.problem().unwrap().contains("reach"));
-        let (ticket, ..) = sent(flow.retry());
+        let (ticket, path, _) = sent(flow.retry());
+        assert_eq!(path, "/v2/setup");
+        let (ticket, ..) = sent(flow.reply(ticket, None));
         let page = Some(Reply {
             status: 502,
             body: "<html>Bad gateway</html>".into(),
@@ -743,6 +844,55 @@ mod tests {
         let page = json!({"type": "session", "user": "u1", "session": "s1"});
         assert!(flow.reply(ticket, answer(200, page)).is_none());
         assert!(flow.problem().is_some() && *flow.step() == Step::Ways);
+    }
+
+    #[test]
+    fn whoever_has_the_setup_token_becomes_the_first_owner() {
+        let new = || {
+            let origin = Origin::parse("chat.example.org").unwrap();
+            let (mut flow, effect) = SignIn::new(origin, device(), Return::App);
+            let (ticket, ..) = sent(set_up(&mut flow, effect, false));
+            assert!(flow.reply(ticket, methods()).is_none());
+            assert_eq!(*flow.step(), Step::Claim);
+            flow
+        };
+        let mut owner = NewOwner {
+            token: "abcd\n  efgh ",
+            workspace: " Ridgeline ",
+            name: "Mira",
+            email: "mira@example.org ",
+            password: "short",
+        };
+        let mut flow = new();
+        assert!(flow.claim(&owner).is_none());
+        assert!(flow.problem().unwrap().contains("12"));
+        owner.password = " long enough pw";
+        let (ticket, path, body) = sent(flow.claim(&owner));
+        assert_eq!(path, "/v2/setup/claim");
+        let expected = json!({"token": "abcdefgh", "workspace": "Ridgeline", "name": "Mira",
+            "email": "mira@example.org", "password": " long enough pw",
+            "device": {"name": "Mira’s phone", "platform": "android"}});
+        assert_eq!(body, expected);
+        assert!(flow.claim(&owner).is_none(), "a second tap sends nothing");
+        // A wrong token can be corrected.
+        let wrong = refused(400, "invalid", "That setup token is wrong.");
+        assert!(flow.reply(ticket, wrong).is_none());
+        assert_eq!(*flow.step(), Step::Claim);
+        assert_eq!(flow.problem(), Some("That setup token is wrong."));
+        let (ticket, ..) = sent(flow.claim(&owner));
+        done(flow.reply(ticket, answer(200, session())));
+
+        // Someone else was faster.
+        let mut flow = new();
+        let (ticket, ..) = sent(flow.claim(&owner));
+        let late = refused(409, "conflict", "This server already has an owner.");
+        assert!(flow.reply(ticket, late).is_none());
+        assert_eq!(*flow.step(), Step::Ways);
+        assert!(flow.problem().unwrap().contains("already has an owner"));
+        // From here one goes back to the address.
+        assert!(!new().back());
+        // Nobody claims a server that has an owner.
+        assert!(ready().claim(&owner).is_none());
     }
 
     #[test]

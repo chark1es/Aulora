@@ -7,6 +7,8 @@ on:
       - "rust/apps/mobile-android/**"
       # The server, which the app signs in to on the emulator.
       - "rust/backend/**"
+      - "rust/apps/mobile-ios/device/act.mjs"
+      - "rust/apps/mobile-ios/device/sections.mjs"
       - "rust/web/tests/real/stage.mjs"
       - "rust/crates/account/**"
       - "rust/crates/api/**"
@@ -30,6 +32,8 @@ on:
       - "rust/apps/mobile-android/**"
       # The server, which the app signs in to on the emulator.
       - "rust/backend/**"
+      - "rust/apps/mobile-ios/device/act.mjs"
+      - "rust/apps/mobile-ios/device/sections.mjs"
       - "rust/web/tests/real/stage.mjs"
       - "rust/crates/account/**"
       - "rust/crates/api/**"

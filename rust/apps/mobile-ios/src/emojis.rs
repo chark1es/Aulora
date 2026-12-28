@@ -16,8 +16,9 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_foundation::{NSArray, NSIndexPath, NSInteger, NSRect, NSString, ns_string};
 use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIBarButtonItem,
-    UIBarPositioningDelegate, UIButton, UIButtonType, UIControlState, UIDeferredMenuElement,
-    UIFontTextStyleTitle1, UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
+    UIBarPositioningDelegate, UIButton, UIButtonType, UIContentSizeCategoryAdjusting,
+    UIControlState, UIDeferredMenuElement, UIFontTextStyleBody, UIFontTextStyleTitle1,
+    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
     UIScrollViewKeyboardDismissMode, UISearchBar, UISearchBarDelegate, UISearchBarStyle,
     UIStackView, UIStackViewDistribution, UITableView, UITableViewCell,
     UITableViewCellSelectionStyle, UITableViewCellSeparatorStyle, UITableViewCellStyle,
@@ -136,6 +137,7 @@ impl EmojiLine {
         if let Some(label) = button.titleLabel() {
             // SAFETY: a constant on every iOS, and the property accepts any font.
             unsafe { label.setFont(Some(&font(UIFontTextStyleTitle1))) };
+            label.setAdjustsFontForContentSizeCategory(true);
         }
         button
     }
@@ -352,7 +354,11 @@ impl Emojis {
         let root = self.view().expect("viewDidLoad has a view");
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let search = UISearchBar::new(mtm);
-        search.setPlaceholder(Some(&string(SEARCH)));
+        // Short enough for the largest letters. The title says what it is for, and VoiceOver
+        // says it too.
+        search.setPlaceholder(Some(ns_string!("Search")));
+        let field = search.searchTextField();
+        field.setAccessibilityLabel(Some(&string(SEARCH)), mtm);
         search.setSearchBarStyle(UISearchBarStyle::Minimal);
         search.setDelegate(Some(ProtocolObject::from_ref(self)));
         let table =
@@ -456,6 +462,11 @@ impl Emojis {
             let button =
                 UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
             button.setAccessibilityLabel(Some(&string(section.name())), mtm);
+            if let Some(label) = button.titleLabel() {
+                // SAFETY: a constant on every iOS, and the property accepts any font.
+                unsafe { label.setFont(Some(&font(UIFontTextStyleBody))) };
+                label.setAdjustsFontForContentSizeCategory(true);
+            }
             let limits = [
                 button
                     .widthAnchor()

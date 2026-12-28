@@ -18,6 +18,8 @@ const IDLE_MS: i64 = DAY_MS;
 /// Longer than any request that stores a part.
 const STAGED_MS: i64 = 60 * 60 * 1000;
 const BATCH: i64 = 200;
+/// After so many objects in a row that couldn't be deleted, the storage is away.
+const GIVE_UP: usize = 5;
 
 /// How long deleted bytes stay in the bucket. A backup of this server has its own copy
 /// of every object, and the lock below keeps deletions away while it is made. So this is
@@ -82,6 +84,7 @@ pub(super) struct Sweep {}
 
 impl Job for Sweep {
     const KIND: &'static str = "attachments.sweep";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(15 * 60));
 
     fn periodic() -> Option<Self> {
@@ -167,6 +170,7 @@ async fn delete(state: &State) -> Result<()> {
     };
     let before = state.now() - GRACE_MS;
     let mut after = String::new();
+    let mut in_a_row = 0;
     loop {
         let keys: Vec<String> = sqlx::query_scalar(
             "SELECT key FROM attachment_objects WHERE state = 'doomed' AND changed_at <= $1
@@ -182,8 +186,16 @@ async fn delete(state: &State) -> Result<()> {
         };
         after.clone_from(last);
         for key in keys {
-            // One that fails stays doomed for the next time.
-            storage.delete(&key).await.map_err(Error::from)?;
+            // One that fails stays doomed for the next time, and the others still go. If
+            // nothing works, the storage is away.
+            if let Err(e) = storage.delete(&key).await {
+                in_a_row += 1;
+                if in_a_row == GIVE_UP {
+                    return Err(Error::from(e));
+                }
+                continue;
+            }
+            in_a_row = 0;
             sqlx::query("DELETE FROM attachment_objects WHERE key = $1 AND state = 'doomed'")
                 .bind(&key)
                 .execute(state.pool())

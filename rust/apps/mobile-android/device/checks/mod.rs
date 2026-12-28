@@ -1,20 +1,27 @@
-//! One file for each part of the M7 trial, and [`server`] for the app with a real server.
+//! One file for each part of the M7 trial, [`server`] and [`boards`] for the app with a real server,
+//! and [`call`] for calls, which only a build with LiveKit has.
 
 mod accessibility;
 mod audio;
+mod boards;
+mod call;
 mod lifecycle;
+mod people;
 mod reopen;
 mod server;
 mod timeline;
 mod typing;
 
-use std::time::Instant;
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use crate::{
     android::{Bundle, Instrumentation},
-    phone::{Outcome, Phone},
+    phone::{APP, Outcome, Phone},
 };
 
 type Check = fn(&Phone) -> Outcome;
@@ -47,11 +54,77 @@ const SERVER: &[(&str, Check)] = &[
         server::sends_a_photo,
     ),
     (
+        "server: a title keeps its place with the largest text",
+        server::keeps_the_title,
+    ),
+    (
+        "server: a note is written, marked and read",
+        server::writes_a_note,
+    ),
+    (
+        "server: a letter takes no longer in a long note",
+        server::types_in_a_long_note,
+    ),
+    (
         "server: a server without calls says so",
         server::explains_calls,
     ),
+    (
+        "boards: a card is made, moved, and found with a swipe",
+        boards::makes_and_moves,
+    ),
+    (
+        "boards: someone decides between two titles",
+        boards::two_write,
+    ),
+    (
+        "boards: a lost board goes, and the words for it stay",
+        boards::loses_it,
+    ),
     ("server: signing out leaves nothing", server::signs_out),
+    (
+        "people: a private note is saved, and a draft survives a restart",
+        people::notes,
+    ),
+    (
+        "people: a conversation is started with someone",
+        people::starts,
+    ),
+    (
+        "channels: one is hidden by a long press, and comes back",
+        people::hides,
+    ),
+    (
+        "channels: a private one is made, and nobody else sees it",
+        people::makes_a_channel,
+    ),
     ("server: someone joins with an invite", server::joins),
+];
+
+/// With LiveKit and someone on the other side.
+const CALL: &[(&str, Check)] = &[
+    (
+        "call: two people hear each other, also in the background",
+        call::calls,
+    ),
+    (
+        "call: the other one’s camera is on the screen, and in a small window",
+        call::sees,
+    ),
+    (
+        "call: the phone’s own camera is seen, and goes off with the app",
+        call::shows,
+    ),
+    (
+        "call: the phone’s own screen is seen, also behind other apps",
+        call::shares,
+    ),
+    ("call: one that comes in is answered", call::answers),
+    // Last, because it takes the longest and only measures.
+    (
+        "call: a screen that a browser shares is on the phone",
+        call::colors,
+    ),
 ];
 
 const TRIAL: &[(&str, Check)] = &[
@@ -143,11 +216,14 @@ const TRIAL: &[(&str, Check)] = &[
 
 /// Fails the check, with what was expected.
 macro_rules! ensure {
-    ($condition:expr, $($message:tt)+) => {
-        if !$condition {
+    ($condition:expr, $($message:tt)+) => {{
+        // By itself, because a comparison with something that isn't a number doesn't hold either,
+        // and Clippy doesn't want that to depend on a `!` before it.
+        let holds: bool = $condition;
+        if !holds {
             return Err(format!($($message)+));
         }
-    };
+    }};
 }
 use ensure;
 
@@ -158,6 +234,7 @@ pub fn run(
 ) -> Result<()> {
     let checks = match suite {
         "server" => SERVER,
+        "call" => CALL,
         "trial" => TRIAL,
         // Nothing to run counts as a failure below.
         _ => &[],
@@ -174,6 +251,13 @@ pub fn run(
                 failed += 1;
                 let file = format!("/data/local/tmp/aulora-failure-{failed}.png");
                 let _ = phone.shell(&format!("screencap -p {file}"));
+                if suite != "trial" {
+                    // A question of Android's can lie over the app. Then Android takes a second to
+                    // clear it away, and ends whatever process the app has by that time, which
+                    // would be the next check's.
+                    let _ = phone.shell(&format!("pm clear {APP}"));
+                    sleep(Duration::from_secs(3));
+                }
                 format!("FAIL {name} ({seconds} s): {error}\n")
             }
         };
@@ -186,6 +270,10 @@ pub fn run(
             let _ = phone.shell(command);
         }
         let _ = phone.night("no");
+        if suite == "call" {
+            // One that failed can have left the phone turned.
+            let _ = phone.rotate(0);
+        }
         if suite == "trial" {
             let _ = phone.reopen("").and_then(|()| phone.rotate(0));
         }

@@ -25,6 +25,7 @@ enum Action {
     People,
     MarkRead,
     CopyLink,
+    Notices,
     Pin,
     Unpin,
     Show,
@@ -44,6 +45,7 @@ impl Action {
             Self::People => "People",
             Self::MarkRead => "Mark as read",
             Self::CopyLink => "Copy link",
+            Self::Notices => "Notifications",
             Self::Pin => "Pin to the list",
             Self::Unpin => "Unpin from the list",
             Self::Show => "Show in the list",
@@ -63,6 +65,7 @@ impl Action {
             Self::People => icons::PEOPLE,
             Self::MarkRead => icons::CHECK,
             Self::CopyLink => icons::LINK,
+            Self::Notices => icons::BELL,
             Self::Show | Self::Hide => icons::EYE,
             Self::Join => icons::PLUS,
             Self::Leave => icons::EXIT,
@@ -85,6 +88,7 @@ pub struct ChannelMenu {
     searching: RwSignal<bool>,
     pins: RwSignal<bool>,
     people: RwSignal<bool>,
+    notices: RwSignal<bool>,
     settings: RwSignal<bool>,
     menu: Menu,
 }
@@ -99,6 +103,7 @@ impl ChannelMenu {
             searching: RwSignal::new(false),
             pins: RwSignal::new(false),
             people: RwSignal::new(false),
+            notices: RwSignal::new(false),
             settings: RwSignal::new(false),
             menu,
         }
@@ -160,6 +165,7 @@ impl ChannelMenu {
             (Action::People, true),
             (Action::MarkRead, true),
             (Action::CopyLink, true),
+            (Action::Notices, true),
             (either(pinned, Action::Unpin, Action::Pin), direct),
             (either(hidden, Action::Show, Action::Hide), true),
             (
@@ -185,6 +191,7 @@ impl ChannelMenu {
             Action::Search => self.searching.set(true),
             Action::Pins => self.pins.set(true),
             Action::People => self.people.set(true),
+            Action::Notices => self.notices.set(true),
             Action::Settings => self.settings.set(true),
             Action::MarkRead => match self.room {
                 Some(room) => room.mark_all_read(),
@@ -276,6 +283,15 @@ impl ChannelMenu {
                             open: self.pins,
                             channel: id.clone(),
                             show,
+                        },
+                    )}
+                    {late_message(
+                        shell,
+                        vec![self.notices],
+                        Late::Notices {
+                            open: self.notices,
+                            channel: id.clone(),
+                            title: Signal::derive(move || self.title()),
                         },
                     )}
                     {late(LateDialog::ChannelPeople {

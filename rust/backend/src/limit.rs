@@ -1,11 +1,12 @@
-use crate::{Error, Result};
+use crate::{Caller, Error, Guesses, Result, State};
 use sqlx::PgConnection;
 
 /// Takes one token from a bucket that holds `burst` and refills at `per_minute`.
 ///
 /// Inside a command, a refused or failed command puts its token back with the
 /// rest of the transaction. To count failures too, such as wrong passwords,
-/// call this on a connection of its own.
+/// call this before the transaction begins, on a connection that you give back
+/// first. Commands and queries only name their [`Guesses`].
 pub async fn take(
     db: &mut PgConnection,
     now: i64,
@@ -14,6 +15,16 @@ pub async fn take(
     per_minute: u32,
 ) -> Result<()> {
     refill(db, now, key, burst, f64::from(per_minute) / 60_000.0).await
+}
+
+/// Counts a try of this account, and gives the connection back.
+pub(crate) async fn guess(state: &State, caller: &Caller, name: Guesses) -> Result<()> {
+    let Some(name) = name else {
+        return Ok(());
+    };
+    let mut db = state.pool().acquire().await?;
+    let key = format!("{name}:{}", caller.user);
+    take(&mut db, state.now(), &key, 10, 1).await
 }
 
 /// Like [`take`], for what may happen only a few times an hour.

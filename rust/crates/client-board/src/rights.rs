@@ -258,6 +258,7 @@ mod tests {
             body: None,
             at: 1,
             updated_at: 1,
+            revision: 0,
         };
         let card = summary("a", "todo");
         let member = person(&[ViewKanban, EditKanban, CommentKanban]);

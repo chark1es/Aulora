@@ -4,12 +4,14 @@
 use super::mentions::names;
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
-    access::{Permission, Permissions, Scope, allowed, require, visible_channels},
-    stored_id,
+    access::{
+        Permission, Permissions, Scope, allowed, readable_channels, require, visible_channels,
+    },
+    notifications, stored_id,
 };
 use aulora_api::{
     Id,
-    chat::{MAX_CHANNELS, MAX_COUNT, MarkRead, ReadMark, Unread, UnreadCounts},
+    chat::{Head, Heads, MAX_CHANNELS, MAX_COUNT, MarkRead, ReadMark, Unread, UnreadCounts},
 };
 use serde_json::json;
 use sqlx::PgConnection;
@@ -18,7 +20,7 @@ use std::collections::HashSet;
 /// Reading marks and counts ask for both, as 1.x did for the first.
 const COUNTED: [Permission; 2] = [Permission::ViewChannel, Permission::ReadHistory];
 
-fn counted(permissions: Permissions) -> bool {
+pub(super) fn counted(permissions: Permissions) -> bool {
     COUNTED
         .iter()
         .all(|permission| permissions.has(*permission))
@@ -80,6 +82,7 @@ impl Handle for MarkRead {
                 seq,
             };
             told(ctx, &user, "read", Some(mark));
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
@@ -164,6 +167,26 @@ pub(super) async fn load(
         },
     )
     .collect()
+}
+
+impl Answer for Heads {
+    async fn run(self, view: &mut View) -> Result<Vec<Head>> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        let channels = readable_channels(view.db(), &user, now).await?;
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT w.id, coalesce(h.head, 0) FROM unnest($1::text[]) AS w(id)
+             LEFT JOIN stream_heads h ON h.stream = 'chat:' || w.id",
+        )
+        .bind(names(&channels))
+        .fetch_all(view.db())
+        .await?
+        .into_iter()
+        .map(|(channel, head)| {
+            let channel = stored_id(channel)?;
+            Ok(Head { channel, head })
+        })
+        .collect()
+    }
 }
 
 impl Answer for UnreadCounts {

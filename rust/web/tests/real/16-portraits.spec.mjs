@@ -80,7 +80,7 @@ test("a picture that doesn't load leaves the generated one", async ({ owner, mem
   await expect(face(page).locator("svg path").first()).toBeAttached();
   await expect(face(page).locator("img")).toHaveCount(0);
   // It gets another try with the next connection.
-  await owner.context.unroute("**/v2/attachments/content/**");
+  await owner.context.unrouteAll({ behavior: "wait" });
   await stage(owner.context, "outage", { on: true, only: "sync" });
   await stage(owner.context, "outage", { on: false });
   await expect(face(page).locator("img")).toBeVisible({ timeout: 30_000 });

@@ -15,7 +15,7 @@ use std::thread;
 use aulora_account::Bytes;
 use aulora_screens::{
     Client,
-    chores::{Done as Helped, Goal, Helper, Loaded, Source},
+    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture, Source},
     copies::Kept,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
@@ -37,6 +37,8 @@ use crate::pick;
 const LARGE: u32 = 4096;
 const NOT_A_PICTURE: &str = "This phone can’t show the picture. Save it to open it in another app.";
 
+const NO_PORTRAIT: &str = "The photo library didn’t hand over this picture. Try again.";
+
 /// An account, and a file or a load of it.
 type Number = (u64, u64);
 
@@ -48,6 +50,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// For the profile of this account, or why there is none.
+    Portrait(u64, Result<Picture, String>),
     /// For a screen with one picture, if that is still there.
     Large(Weak<Look>, Result<Retained<UIImage>, String>),
     /// A file that someone wants to have, with its name.
@@ -77,6 +81,7 @@ impl From<image::About> for About {
 enum Found {
     Taken(Number, PathBuf, Result<About, Lost>),
     Drawn(Number, Option<Drawn>),
+    Portrait(u64, Result<Picture, String>),
 }
 
 /// What a file is: its kind, its shape, and the size of its small picture.
@@ -258,6 +263,30 @@ impl Files {
         };
         pick.progress = Some(progress);
         self.picks.borrow_mut().insert(number, pick);
+    }
+
+    /// Gets a picture for a profile out of the library, or out of iCloud first.
+    pub fn take_portrait(&self, account: u64, name: String, photo: &NSItemProvider) {
+        let (sender, wake) = (self.sender.clone(), self.wake);
+        let ready = RcBlock::new(move |url: *mut NSURL, _: *mut NSError| {
+            // SAFETY: a valid URL or null, for the whole call. Its file is gone after that.
+            let from = unsafe { url.as_ref() }.and_then(|url| url.to_file_path());
+            let opened = from.and_then(|from| Some((fs::File::open(&from).ok()?, from)));
+            let picture = match opened {
+                Some((file, from)) => {
+                    let source = Source::Stream(Box::new(file));
+                    chores::portrait(&name, source, || image::portrait(&from))
+                }
+                None => Err(NO_PORTRAIT.to_owned()),
+            };
+            let _ = sender.send(Found::Portrait(account, picture));
+            turn::wake(wake);
+        });
+        let kind = NSString::from_str(pick::PICTURE);
+        // SAFETY: the block has only what can go to another thread, and it is copied.
+        let _progress = unsafe {
+            photo.loadFileRepresentationForTypeIdentifier_completionHandler(&kind, &ready)
+        };
     }
 
     /// A place for a file that is made here.
@@ -469,6 +498,7 @@ impl Files {
             all.extend(match found {
                 Found::Taken(number, path, about) => self.copy(number, path, about, client, random),
                 Found::Drawn(number, drawn) => self.drawn(number, drawn),
+                Found::Portrait(account, picture) => Some(Done::Portrait(account, picture)),
             });
         }
         for done in self.helper.events() {

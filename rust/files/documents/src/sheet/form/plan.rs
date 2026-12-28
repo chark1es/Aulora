@@ -3,7 +3,7 @@
 
 use super::model::{self, BookModel, RowModel, SheetModel, formats, joined};
 use super::shift::{Moved, Recasting, anchors, movable, placed};
-use super::{ColumnModel, SheetEdit, book as listing, layout, styles};
+use super::{ColumnModel, SheetEdit, beside, book as listing, layout, styles};
 use crate::{
     Expected, Plan, Refusal,
     draft::Draft,
@@ -353,7 +353,7 @@ impl Work<'_, '_, '_> {
         Ok(())
     }
 
-    /// Every formula in a cell, by its sheet.
+    /// Every formula of a sheet, in its cells and beside them, by the sheet.
     fn texts(&self) -> Result<Vec<(usize, String)>, Refusal> {
         let mut found = Vec::new();
         for (at, grid) in self.grids.iter().enumerate() {
@@ -367,6 +367,16 @@ impl Work<'_, '_, '_> {
                     None if matches!(formula.kind, Kind::Table(_)) => {}
                     None => return Err(Refusal("a formula in the workbook can't be read")),
                 }
+            }
+            let part = self.book.sheets[at].part.as_ref();
+            let (Some((xml, _)), Some((part, _))) = (grid, part) else {
+                continue;
+            };
+            let rules = beside::held(xml, "sheet").into_iter();
+            found.extend(rules.map(|held| (at, held.text)));
+            for (kind, part) in beside::parts(&self.draft, &self.draft.parts.name(*part))? {
+                let texts = beside::texts(&self.draft, kind, &part)?.into_iter();
+                found.extend(texts.map(|text| (at, text)));
             }
         }
         Ok(found)

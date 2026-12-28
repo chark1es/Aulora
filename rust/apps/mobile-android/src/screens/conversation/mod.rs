@@ -322,7 +322,7 @@ impl Conversation {
         let Some(body) = self.state.model.borrow().chat.body(position) else {
             return Ok(false);
         };
-        let copied = set_clipboard(env, host.activity.as_ref(), &body).is_ok();
+        let copied = set_clipboard(env, host.activity.as_ref(), &body, false).is_ok();
         if !copied {
             // Android can refuse. That isn't worth closing the app for.
             env.exception_clear();

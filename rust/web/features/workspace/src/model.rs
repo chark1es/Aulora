@@ -307,7 +307,7 @@ impl Workspace {
         Some(known.flatten())
     }
 
-    /// The nickname, or else the account's own name. Tracks them.
+    /// Those of these people's names that more than one of them has. Tracks them.
     pub fn shared_names(&self, people: &[Id]) -> BTreeSet<String> {
         let mut seen = BTreeSet::new();
         let names = people.iter().map(|id| self.name(id));

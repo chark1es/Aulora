@@ -2,6 +2,10 @@
 <!-- Tests itself, so that it runs in its own process and leaves the app alone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- For what somebody else does meanwhile: `does` in checks/server.rs, and the other person in
+         a call. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <instrumentation
         android:name=".DeviceTests"
         android:targetPackage="dev.spwnd.aulora.device" />

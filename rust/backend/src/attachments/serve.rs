@@ -29,11 +29,13 @@ pub(crate) async fn describe(
     ids: &[Id],
     now: i64,
 ) -> Result<Vec<Attachment>> {
-    // Most files of one request are in the same channel.
-    let mut known: HashMap<(String, Id), bool> = HashMap::new();
+    // Most files of one request are in the same channel. An answer holds for every file that
+    // `may_read` can't tell from this one: a message can hold one of them, and not another.
+    let mut known: HashMap<(String, Id, bool, bool), bool> = HashMap::new();
     let mut found = Vec::new();
     for row in store::find(db, ids).await? {
-        let key = (format!("{:?}", row.place), row.uploader.clone());
+        let place = format!("{:?}", row.place);
+        let key = (place, row.uploader.clone(), row.held, row.ready);
         let allowed = match known.get(&key) {
             Some(allowed) => *allowed,
             None => {

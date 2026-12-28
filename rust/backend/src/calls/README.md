@@ -27,6 +27,7 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | What | When |
 | --- | --- |
 | Ringing ends | after 60 seconds |
+| One person makes others ring | 10 calls at once, then 3 a minute. Beyond that a call starts and rings nobody, and `Call::unrung` says so to whoever started it. A voice channel is not counted |
 | Someone alone is disconnected | after 5 minutes, or `AULORA_CALL_ALONE_TIMEOUT_SECONDS` |
 | A seat that LiveKit doesn't have is freed | after 75 seconds, at the next sweep |
 | A call ends because LiveKit doesn't answer | after 5 minutes, if no app is connected to it either |

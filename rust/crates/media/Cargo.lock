@@ -124,6 +124,8 @@ dependencies = [
 name = "aulora-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "aulora-person",
  "block2",
  "cpal",
  "dispatch2",
@@ -133,6 +135,7 @@ dependencies = [
  "libpulse-simple-binding",
  "libwebrtc",
  "livekit",
+ "livekit-net",
  "livekit-signaling",
  "log",
  "nnnoiseless",
@@ -145,18 +148,25 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "reqwest 0.12.28",
+ "ring",
  "rtrb",
  "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "toml",
  "wasapi",
  "windows-core 0.101.0",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "aulora-person"
+version = "0.1.0"
 
 [[package]]
 name = "autocfg"

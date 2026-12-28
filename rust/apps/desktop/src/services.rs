@@ -1,5 +1,10 @@
 //! Connected accounts and GitHub in a whole window, with the keyboard alone.
 use crate::{chat::tests::Stage, desktop::tests::type_in};
+use aulora_account::fixtures;
+use aulora_api::{
+    Code, Failure, Id, Server,
+    access::{Permission, Permissions},
+};
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 
@@ -72,4 +77,209 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     );
     // The server doesn't have it yet, and the page says so.
     assert!(stage.page(cx).contains("Not sent yet"));
+
+    // GitHub refuses it later. Then the words are only here, so they can be copied.
+    done(&stage, "github.comment", json!("m1"), cx);
+    let refused = json!({"state": "failed", "message": "This conversation is locked."});
+    stage.answer("github.sent", &refused, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("This conversation is locked."), "{page}");
+    stage.tab_to("Copy", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Looks good"));
+    // Its page can be closed, and whoever comes back finds it.
+    stage.go("github", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Comments that didn’t arrive"), "{page}");
+    assert!(page.contains("This conversation is locked."), "{page}");
+}
+
+#[gpui::test]
+fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("meetings/transcript/roof", cx);
+    let transcript = json!({
+        "id": "roof", "call": "c1", "channel": null, "meeting": null, "startedBy": "eli",
+        "startedAt": 1_800_000_000_000_i64, "endedAt": 1_800_000_600_000_i64, "status": "ended",
+        "title": "Roof repairs", "lines": 1, "summary": "none", "expiresAt": null,
+        "canEdit": true,
+    });
+    let line = json!({
+        "id": "l1", "speaker": "user:eli", "name": "Eli", "text": "We need new tyles",
+        "startMs": 0, "endMs": 1_000, "confidence": null, "language": null, "edited": false,
+    });
+    let live = json!({"transcript": transcript, "lines": [line]});
+    stage.snapshot("transcript:roof", 1, live, cx);
+    let detail = json!({
+        "transcript": transcript, "summary": null, "summaryModel": null, "summaryAt": null,
+        "summaryEditedAt": null, "summaryError": null, "summariesGoTo": null,
+    });
+    stage.answer("transcripts.get", &detail, cx);
+    let lines = json!({"lines": [line], "next": null});
+    stage.answer("transcripts.lines", &lines, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Roof repairs"), "{page}");
+    assert!(page.contains("We need new tyles"), "{page}");
+    // Whoever reads this has to know whose voices are missing.
+    assert!(page.contains("Whoever joined with a phone app"), "{page}");
+
+    stage.tab_to("Correct what Eli said at 0:00", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Part 1");
+    type_in(stage.window, " today", cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the correction", cx, |this, _| {
+        this.left("transcripts.edit_line").len() == 1
+    });
+    let sent = stage.left("transcripts.edit_line")[0].clone();
+    assert_eq!(sent["args"]["line"], "l1");
+    assert!(sent["args"]["text"].as_str().unwrap().contains("today"));
+    assert!(stage.page(cx).contains("Not saved yet"));
+
+    // It is refused, so the words stay in their field.
+    let error = Failure {
+        code: Code::Denied,
+        message: "You can’t correct this any more.".into(),
+        retry_after_ms: None,
+    };
+    let op = Id::new(sent["op"].as_str().unwrap()).unwrap();
+    stage.hear(Server::Failed { op, error }, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("You can’t correct this any more."), "{page}");
+    assert!(page.contains("today"), "{page}");
+}
+
+/// Mira may do this in a workspace with these addons.
+fn may(stage: &Stage, addons: &[&str], rights: &[Permission], cx: &mut TestAppContext) {
+    let general = fixtures::channel("general", "text", 0);
+    let mut workspace = fixtures::workspace(&[], &[general]);
+    workspace["workspace"]["addons"] = json!(addons);
+    workspace["access"]["me"]["permissions"] = json!(Permissions::of(rights));
+    stage.snapshot("workspace", 2, workspace, cx);
+}
+
+fn follows(stage: &mut Stage, stream: &str, cx: &mut TestAppContext) {
+    let own = |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == *stream;
+    stage.wait(stream, cx, |this, _| this.frames.iter().any(own));
+}
+
+/// The server does the last command with this name.
+fn done(stage: &Stage, name: &str, output: Value, cx: &mut TestAppContext) {
+    let sent = stage.left(name).last().map(|sent| sent["op"].clone());
+    let op = Id::new(sent.unwrap().as_str().unwrap()).unwrap();
+    stage.hear(Server::Done { op, output }, cx);
+}
+
+#[gpui::test]
+fn a_card_is_made_from_a_pull_request_after_reading_who_sees_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let rights = [Permission::ViewKanban, Permission::EditKanban];
+    may(&stage, &["github", "kanban"], &rights, cx);
+    stage.answer("connections.list", &connection("active"), cx);
+    stage.go("github/pull/ridgeline~maps~7", cx);
+    let url = "https://github.com/ridgeline/maps/pull/7";
+    let detail = json!({
+        "item": {
+            "repository": "ridgeline/maps", "number": 7, "kind": "pull", "title": "Faster maps",
+            "state": "open", "draft": false, "url": url, "author": "eli", "labels": [],
+            "updatedAt": "2027-01-15T08:00:00Z",
+        },
+        "body": "", "createdAt": "2027-01-15T08:00:00Z", "assignees": [], "comments": 0,
+        "pull": null,
+    });
+    stage.answer("github/item", &detail, cx);
+    stage.page(cx);
+    stage.tab_to("Make a card", cx);
+    stage.press("enter", cx);
+    let preview = json!({"id": "p1", "private": true, "shared": {
+        "url": url, "title": "Faster maps", "kind": "pull", "state": "open",
+    }});
+    stage.answer("github/preview", &preview, cx);
+    follows(&mut stage, "boards", cx);
+    let boards = json!([
+        {"id": "b1", "name": "Trail", "private": false, "archived": false, "updatedAt": 1},
+    ]);
+    stage.snapshot("boards", 1, boards, cx);
+    follows(&mut stage, "board:b1", cx);
+    let board = json!({
+        "board": {
+            "id": "b1", "name": "Trail", "description": "",
+            "columns": [{"id": "todo", "name": "To do"}, {"id": "done", "name": "Finished"}],
+            "labels": [], "private": false, "members": [], "creator": "mira", "archived": false,
+            "createdAt": 1, "updatedAt": 1, "revision": 1, "damaged": false,
+        },
+        "cards": [],
+    });
+    stage.snapshot("board:b1", 1, board, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Everyone who can see the board will see"),
+        "{page}"
+    );
+    assert!(
+        page.contains("This comes from a private repository."),
+        "{page}"
+    );
+    assert!(stage.left("board.create_card").is_empty());
+    stage.tab_to("Finished", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Make the card", cx);
+    stage.press("enter", cx);
+    stage.wait("the card", cx, |this, _| {
+        !this.left("board.create_card").is_empty()
+    });
+    let args = json!({
+        "board": "b1", "column": "done", "title": "Faster maps", "githubLink": url,
+    });
+    assert_eq!(stage.left("board.create_card")[0]["args"], args);
+    done(&stage, "board.create_card", json!("c7"), cx);
+    // Its page opens.
+    follows(&mut stage, "card:c7", cx);
+}
+
+#[gpui::test]
+fn a_meeting_gets_a_note_after_reading_who_sees_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let rights = [
+        Permission::ViewScheduledCalls,
+        Permission::ViewNotes,
+        Permission::CreateNotes,
+    ];
+    may(&stage, &["scheduledCalls", "notes"], &rights, cx);
+    stage.go("meetings/meeting/m1", cx);
+    follows(&mut stage, "meetings", cx);
+    let start = 1_800_000_000_000_i64 + 3_600_000;
+    let meeting = json!({
+        "id": "m1", "title": "Trail review", "description": "", "startsAt": start,
+        "durationMinutes": 30, "leadMinutes": 5, "opensAt": start - 300_000,
+        "endsAt": start + 1_800_000, "channel": null, "inviteOnly": true, "people": ["mira"],
+        "roles": [], "createdBy": "eli", "status": "scheduled", "locked": false, "call": null,
+        "invited": true, "hosts": false, "early": false, "copied": false,
+    });
+    let all = json!({"meetings": [meeting], "own": [], "waiting": []});
+    stage.snapshot("meetings", 1, all, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Trail review"), "{page}");
+    assert!(
+        page.contains("Everyone who may see notes can read it"),
+        "{page}"
+    );
+    stage.tab_to("Make a note", cx);
+    stage.press("enter", cx);
+    stage.wait("the note", cx, |this, _| {
+        !this.left("meetings.note").is_empty()
+    });
+    assert_eq!(
+        stage.left("meetings.note")[0]["args"],
+        json!({"meeting": "m1"})
+    );
+    done(&stage, "meetings.note", json!("n1"), cx);
+    // Its page opens.
+    stage.wait("the page of the note", cx, |this, _| {
+        this.asked.iter().any(|(_, to)| to.ends_with("/notes.note"))
+            || this.frames.iter().any(|frame| frame["stream"] == "notes")
+    });
 }

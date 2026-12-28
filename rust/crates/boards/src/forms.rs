@@ -50,6 +50,11 @@ impl<S> Default for Forms<S> {
     }
 }
 
+/// Whether there is something in it to lose.
+fn is_worth(form: &Form) -> bool {
+    form.writing.text != form.writing.base
+}
+
 /// How the store keeps one.
 #[derive(Serialize, Deserialize)]
 struct Line<S> {
@@ -191,9 +196,13 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         forms.rescue()
     }
 
+    /// Whether anything here is another text than the one that everybody has.
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.all.values().any(is_worth)
+    }
+
     fn text(&self) -> String {
-        let worth = |form: &Form| form.writing.text != form.writing.base;
-        let lines = self.all.iter().filter(|(_, form)| worth(form));
+        let lines = self.all.iter().filter(|(_, form)| is_worth(form));
         let lines: Vec<Line<S>> = lines
             .map(|(spot, form)| Line {
                 spot: spot.clone(),

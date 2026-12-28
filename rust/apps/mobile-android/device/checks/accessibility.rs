@@ -4,6 +4,13 @@ use super::ensure;
 use crate::phone::{ACTION_CLICK, ACTION_LONG_CLICK, ACTION_SET_TEXT, Node, Outcome, Phone};
 
 pub const BUTTON: &str = "android.widget.Button";
+/// What a screen reader can say of something that takes a tap.
+const ROLES: [&str; 4] = [
+    BUTTON,
+    "android.widget.CheckBox",
+    "android.widget.RadioButton",
+    "android.widget.Switch",
+];
 const FIELD: &str = "android.widget.EditText";
 /// Android's minimum touch target, in dp.
 const TARGET: f32 = 48.;
@@ -16,17 +23,18 @@ pub fn audit(phone: &Phone, screen: &str, expected: &[(&str, &str)]) -> Outcome 
     phone.settled_or_empty()?;
     let least = (TARGET * phone.density()?).floor() as i32;
     let nodes = phone.app()?;
-    let list = nodes.iter().find(|node| node.is_list());
+    let scrolls = |node: &&Node| node.is_list() || node.class == "android.widget.ScrollView";
+    let pages: Vec<&Node> = nodes.iter().filter(scrolls).collect();
     let lines: Vec<&Node> = nodes
         .iter()
         .filter(|node| node.class.ends_with("HorizontalScrollView"))
         .collect();
-    // A row that is partly scrolled away reports only what is in view, and so does a button in
-    // a line that scrolls sideways.
+    // A row that is partly scrolled away reports only what is in view, in a list as on a page
+    // with fields, and so does a button in a line that scrolls sideways.
     let cut = |node: &Node| {
-        let above = list.is_some_and(|list| {
-            list.bounds.contains(node.bounds)
-                && (node.bounds.top <= list.bounds.top || node.bounds.bottom >= list.bounds.bottom)
+        let above = pages.iter().any(|page| {
+            page.bounds.contains(node.bounds)
+                && (node.bounds.top <= page.bounds.top || node.bounds.bottom >= page.bounds.bottom)
         });
         let beside = lines.iter().any(|line| {
             line.bounds.contains(node.bounds)
@@ -55,7 +63,7 @@ pub fn audit(phone: &Phone, screen: &str, expected: &[(&str, &str)]) -> Outcome 
             problem("disabled");
         }
         if node.clickable {
-            if node.class != BUTTON && node.class != FIELD {
+            if node.class != FIELD && !ROLES.contains(&node.class.as_str()) {
                 problem("no role");
             }
             if !node.can(ACTION_CLICK) {

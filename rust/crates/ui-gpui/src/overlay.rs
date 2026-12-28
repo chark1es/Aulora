@@ -717,6 +717,8 @@ impl Shell {
     }
 }
 mod context;
+mod feature;
+pub use feature::{ContextMenu, MenuEntry, asks_for_menu};
 mod render;
 #[cfg(test)]
 pub(crate) use render::TEST_RING;

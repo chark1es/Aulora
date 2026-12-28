@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Pushes the images to the run's registry and signs five releases of them:
-# `previous`, which was written before the others, `first`, `next`, `broken`, whose server never answers, and `unwell`, whose
-# server is ready for a moment only. Only the build job runs this. The private
+# Pushes the images to the run's registry and signs six releases of them:
+# `previous`, which was written before the others, `first`, `next`, `broken`, whose server never answers, `unwell`, whose
+# server is ready for a moment only, and `later`, which is as broken and comes after `next`. Only the build job runs this. The private
 # key is made here and ends with this script.
 set -Eeuo pipefail
 # The command is printed as it is written, so without the key.
@@ -44,6 +44,7 @@ release first "${FROM:?}" first first
 release next "${TO:?}" next next
 release broken "$TO" broken next
 release unwell "$TO" unwell next
+release later "${TO%.*}.99" broken next
 
 # Nobody can sign a release that names an image without its digest.
 loose=$(mktemp)

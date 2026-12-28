@@ -353,6 +353,9 @@ pub enum Reason {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
+    /// The entry itself, as `subject` of a wake and of "For you" has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Id>,
     pub reason: Reason,
     pub item: Item,
 }
@@ -407,8 +410,15 @@ pub struct GetSent {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Sent {
     Sending,
-    Sent { url: String },
-    Failed { message: String },
+    Sent {
+        url: String,
+    },
+    Failed {
+        message: String,
+    },
+    /// GitHub didn't answer, and nobody could find out whether the comment arrived.
+    /// The person looks there, and sends it again or not.
+    Unsure,
 }
 impl Query for GetSent {
     const NAME: &'static str = "github.sent";

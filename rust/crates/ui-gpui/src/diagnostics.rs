@@ -9,9 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod redact;
 mod view;
-pub use redact::redact;
+pub use aulora_client_log::redact;
 pub(super) use view::DiagnosticsFeature;
 
 /// The screen shows them all, so a report has nothing that nobody saw.
@@ -128,7 +127,8 @@ impl Log {
         let mut report = format!(
             "Aulora diagnostics\nVersion {} on {} {}\n\
              Removed where recognized: addresses, links, file paths, IDs and keys\n\n{state}\n",
-            env!("CARGO_PKG_VERSION"),
+            // Packages name the version of the release.
+            option_env!("AULORA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             std::env::consts::OS,
             std::env::consts::ARCH,
         );

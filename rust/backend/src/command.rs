@@ -1,9 +1,12 @@
 //! Commands: at most once for each operation ID, with their events.
-use crate::{Caller, Error, Job, Result, SETTLE, State, hub, jobs, new_id};
+use crate::{
+    Caller, Error, Job, Result, SETTLE, State, hub, jobs, limit, module::CommandEntry, new_id,
+};
 use aulora_api::{Call, Code, EPOCH_MS, Id, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::{collections::BTreeMap, time::Duration};
+use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 /// How far a client's epoch may lie ahead, for servers with different clocks.
 const CLOCK_SKEW_MS: i64 = 60_000;
@@ -18,10 +21,16 @@ pub struct Ctx {
     caller: Option<Caller>,
     events: BTreeMap<String, Vec<(&'static str, Value)>>,
     wakes: Vec<hub::Wake>,
+    /// The account's place at the database. Jobs need none.
+    _turn: Option<OwnedSemaphorePermit>,
 }
 
 impl Ctx {
     pub(crate) async fn begin(state: &State, caller: Option<Caller>) -> Result<Self> {
+        let turn = match &caller {
+            Some(caller) => Some(state.usage().turn(&caller.user).await?),
+            None => None,
+        };
         Ok(Self {
             tx: state.pool().begin().await?,
             state: state.clone(),
@@ -29,6 +38,7 @@ impl Ctx {
             caller,
             events: BTreeMap::new(),
             wakes: Vec::new(),
+            _turn: turn,
         })
     }
 
@@ -144,7 +154,8 @@ pub(crate) async fn publish(
 ) -> Result<()> {
     let count = events.len() as i64;
     let head = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO stream_heads AS h (stream, head) VALUES ($1, $2)
+        "INSERT INTO stream_heads AS h (stream, head)
+         SELECT $1, $2 + streams_from FROM installation
          ON CONFLICT (stream) DO UPDATE SET head = h.head + $2 RETURNING head",
     )
     .bind(stream)
@@ -257,18 +268,47 @@ fn expired() -> Error {
     )
 }
 
+/// A command that is committed, and what its answer has to wait for.
+pub(crate) struct Performed {
+    pub output: Value,
+    /// Nobody may hear of it earlier, see [`not_before`].
+    pub not_before: Option<Instant>,
+    /// It ended the session that sent it, so nothing else may follow it there.
+    pub last: bool,
+}
+
+/// When the answer to a command that has just been committed may leave, if it
+/// takes access away. A reader that was allowed just before the commit stops
+/// writing at its own deadline, so this needs no list of readers.
+pub(crate) fn not_before(state: &State, name: &str) -> Option<Instant> {
+    let entry = state.registry().commands.get(name)?;
+    entry.revokes.then(|| Instant::now() + SETTLE)
+}
+
 /// Runs a command once. A repeat with the same content gets the first answer,
 /// even under another epoch.
 pub async fn execute(state: &State, caller: &Caller, call: &Call) -> Result<Value> {
+    let done = perform(state, caller, call).await?;
+    if let Some(at) = done.not_before {
+        tokio::time::sleep_until(at).await;
+    }
+    Ok(done.output)
+}
+
+/// Like [`execute`], for a caller that has other things to do until the answer
+/// may leave. It must not answer before that.
+pub(crate) async fn perform(state: &State, caller: &Caller, call: &Call) -> Result<Performed> {
     let entry = *state
         .registry()
         .commands
         .get(call.name.as_str())
         .ok_or_else(|| Error::invalid("This server doesn't know that command."))?;
     let content = Content::of(state, &caller.user, call)?;
+    state.usage().change(&caller.user)?;
+    limit::guess(state, caller, entry.guesses).await?;
     let mut tries = 1;
-    let output = loop {
-        match attempt(state, caller, call, &content, entry.run).await {
+    let (output, last) = loop {
+        match attempt(state, caller, call, &content, entry).await {
             Err(e) if e.lost_race() && tries < TRIES => {
                 let pause = rand::random_range(5..40) * u64::from(tries);
                 tokio::time::sleep(Duration::from_millis(pause)).await;
@@ -277,12 +317,12 @@ pub async fn execute(state: &State, caller: &Caller, call: &Call) -> Result<Valu
             result => break result?,
         }
     };
-    if entry.revokes {
-        // A reader that was allowed just before the commit stops writing at its
-        // own deadline, so this needs no list of readers. A repeat waits too.
-        tokio::time::sleep(SETTLE).await;
-    }
-    Ok(output)
+    Ok(Performed {
+        output,
+        // A repeat waits too: the first copy may have committed just now.
+        not_before: not_before(state, &call.name),
+        last,
+    })
 }
 
 /// What a frame says before its arguments. Only its start is looked at, so a
@@ -307,18 +347,14 @@ pub(crate) fn fits(state: &State, frame: &[u8]) -> bool {
         })
 }
 
-type Run = for<'a> fn(
-    &'a mut Ctx,
-    Value,
-) -> std::pin::Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>>;
-
+/// The output, and whether the command ended the session that sent it.
 async fn attempt(
     state: &State,
     caller: &Caller,
     call: &Call,
     content: &Content,
-    run: Run,
-) -> Result<Value> {
+    entry: CommandEntry,
+) -> Result<(Value, bool)> {
     let mut ctx = Ctx::begin(state, Some(caller.clone())).await?;
     let now = ctx.now;
     // First of all, so that a second copy waits here for the first to finish.
@@ -336,13 +372,13 @@ async fn attempt(
     caller.again(ctx.db(), now, true).await?;
     content.check(state, &known)?;
     if let Some(output) = output {
-        return Ok(output);
+        return Ok((output, false));
     }
     if call.epoch < fence {
         return Err(expired());
     }
     check_epoch(call, now)?;
-    let output = run(&mut ctx, call.args.clone()).await?;
+    let output = (entry.run)(&mut ctx, call.args.clone()).await?;
     sqlx::query("UPDATE receipts SET output = $3, created_at = $4 WHERE user_id = $1 AND op = $2")
         .bind(caller.user.as_str())
         .bind(call.op.as_str())
@@ -350,23 +386,33 @@ async fn attempt(
         .bind(now)
         .execute(ctx.db())
         .await?;
+    let last = entry.revokes
+        && match caller.again(ctx.db(), now, false).await {
+            Ok(()) => false,
+            Err(e) if e.code() == Code::SignInRequired => true,
+            Err(e) => return Err(e),
+        };
     ctx.commit().await?;
-    Ok(output)
+    Ok((output, last))
 }
 
 /// What became of an operation. `None` means that nothing was committed and
-/// that no copy from an epoch before `call.epoch` ever will be.
+/// that no copy from an epoch before `call.epoch` ever will be. An output may
+/// have been committed just now, so it has to wait for [`not_before`] as well.
 pub async fn check(state: &State, caller: &Caller, call: &Call) -> Result<Option<Value>> {
     let content = Content::of(state, &caller.user, call)?;
     let mut ctx = Ctx::begin(state, Some(caller.clone())).await?;
     let now = ctx.now;
     check_epoch(call, now)?;
     // Waits for a copy that is still running, then either sees its output or
-    // leaves the fence that stops every later copy.
+    // leaves the fence that stops every later copy. The fence has to outlive every
+    // epoch that it is for, so a receipt without an output is kept from now on.
     let (known, output) = sqlx::query_as::<_, (String, Option<Value>)>(
         "INSERT INTO receipts AS r (user_id, op, digest, fence, created_at)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (user_id, op) DO UPDATE SET fence = greatest(r.fence, $4)
+         ON CONFLICT (user_id, op) DO UPDATE SET fence = greatest(r.fence, $4),
+            created_at = CASE WHEN r.output IS NULL THEN greatest(r.created_at, $5)
+                         ELSE r.created_at END
          RETURNING digest, output",
     )
     .bind(caller.user.as_str())

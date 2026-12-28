@@ -24,8 +24,16 @@ fn views_of_one_conversation_never_overwrite_each_other() -> Result<()> {
     assert_eq!(store.draft("random", "main")?, Draft::default());
     let merged = store.save_draft("design", "main", 1, "both")?;
     assert_eq!(merged, DraftSave::Saved(2));
+    let _ = store.save_draft("design", "thread-1", 0, "a reply")?;
+    let _ = store.save_draft("design", "thread-2", 0, "gone")?;
+    let _ = store.save_draft("design", "thread-2", 1, "")?;
+    let _ = store.save_draft("random", "main", 0, "elsewhere")?;
     drop(store);
-    assert_eq!(device.open()?.draft("design", "main")?.text, "both");
+    let store = device.open()?;
+    assert_eq!(store.draft("design", "main")?.text, "both");
+    let mut all = store.drafts("design")?.texts;
+    all.sort();
+    assert_eq!(all, ["a reply", "both"]);
     Ok(())
 }
 
@@ -120,6 +128,29 @@ fn windows_hold_ids_only() -> Result<()> {
     drop(store);
     let saved = device.open()?.windows()?;
     assert_eq!(saved, [("main".to_owned(), window)]);
+    Ok(())
+}
+
+/// One draft for each thing that is on its way, found again after a restart.
+#[test]
+fn all_drafts_of_a_stream_are_found() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    // More than one page of the backend, and one that is over.
+    for number in 0..300 {
+        let text = format!("job {number}");
+        let saved = store.save_draft("drive:work", &number.to_string(), 0, &text)?;
+        assert_eq!(saved, DraftSave::Saved(1));
+    }
+    let cleared = store.save_draft("drive:work", "7", 1, "")?;
+    assert_eq!(cleared, DraftSave::Saved(2));
+    let other = store.save_draft("file:plan", "changes", 0, "words")?;
+    assert_eq!(other, DraftSave::Saved(1));
+    drop(store);
+    let found = device.open()?.drafts("drive:work")?;
+    assert_eq!((found.texts.len(), found.damaged), (299, false));
+    assert!(!found.texts.contains(&"job 7".to_owned()));
+    assert!(found.texts.contains(&"job 299".to_owned()));
     Ok(())
 }
 

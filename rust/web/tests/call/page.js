@@ -11,9 +11,16 @@ const devices = [];
 let audio;
 /** How often a microphone or camera was asked for. */
 let opened = 0;
+/** What the next microphone gives, if not what the computer has. */
+let speaks = null;
+/** Whether that tone has the overtones of a voice, and how high one is. */
+let hums = false;
+const VOICE = 140;
 /** How many of the next cameras give no pictures. */
 let blind = 0;
 const nevers = [];
+/** Whether the next cameras show somebody in a room with a green wall. */
+let sits = false;
 
 // To find the elements that the engine plays sound with.
 // `stuck` makes a browser that never begins to play, as one may do on a
@@ -30,6 +37,16 @@ window.Audio = class extends window.Audio {
   }
 };
 
+// The engine only says that a room can't be covered. Its thread says why.
+const said = [];
+window.Worker = class extends window.Worker {
+  constructor(...args) {
+    super(...args);
+    this.addEventListener("message", ({ data }) => data?.failed && said.push(data.failed));
+    this.addEventListener("error", (event) => said.push(`an error: ${event.message}`));
+  }
+};
+
 const media = navigator.mediaDevices;
 const camera = media?.getUserMedia?.bind(media);
 if (media) {
@@ -39,6 +56,17 @@ if (media) {
     media[name] = async (options) => {
       if (name === "getUserMedia") {
         opened += 1;
+        if (options.audio && speaks) {
+          const { track } = tone(speaks);
+          speaks = null;
+          devices.push(track);
+          return new MediaStream([track]);
+        }
+        if (options.video && sits) {
+          const { track } = somebody(640, 360);
+          devices.push(track);
+          return new MediaStream([track]);
+        }
         // Live, and without a single picture, as a real camera can be too.
         if (options.video && blind > 0) {
           blind -= 1;
@@ -60,7 +88,8 @@ if (media) {
 
 /**
  * Takes away what the engine does for a shared screen, to see what each of it is
- * worth: `hint`, `keep`, `scale` and `steps`.
+ * worth: `hint`, `keep`, `scale` and `steps`. With `film`, the browser hears that the
+ * movement matters and not the letters.
  */
 let without = [];
 if (window.RTCPeerConnection) {
@@ -69,6 +98,7 @@ if (window.RTCPeerConnection) {
     const encodings = init?.sendEncodings ?? [];
     if (without.length && track.kind === "video" && encodings.length === 1) {
       if (without.includes("hint")) track.contentHint = "";
+      if (without.includes("film")) track.contentHint = "motion";
       if (without.includes("scale")) delete encodings[0].scaleResolutionDownBy;
       if (without.includes("steps")) delete encodings[0].scalabilityMode;
     }
@@ -155,6 +185,11 @@ class Person {
     this.now.mine[source] = state;
   }
 
+  shaped(is) {
+    this.note("shaped", is);
+    this.now.shaped = is;
+  }
+
   sound(sound) {
     this.note("sound", sound);
     this.now.sound = sound;
@@ -198,12 +233,224 @@ function paint(color, width, height) {
   return { track, end: () => (clearInterval(timer), track.stop(), canvas.remove()) };
 }
 
+/** The same numbers in the same order, so that a picture can be drawn again. */
+function dice(seed) {
+  let state = seed + 1;
+  return () => {
+    state = (state * 48_271) % 2_147_483_647;
+    return state / 2_147_483_647;
+  };
+}
+
+const sheet = (width, height) =>
+  Object.assign(document.createElement("canvas"), { width, height }).getContext("2d", {
+    willReadFrequently: true,
+  });
+const grey = (light) => `rgb(${light}, ${light}, ${light})`;
+
+/**
+ * What is on a shared screen, drawn from the number of the picture alone. So whoever
+ * sees it can draw what it should look like. In grey, because a call sends colours in
+ * half the size, which would hide what the codec does.
+ */
+const scenes = {
+  /** Small letters, which go on by a few lines every 30 pictures. */
+  text(width, height) {
+    const page = sheet(width, height);
+    let drawn = -1;
+    return (target, picture) => {
+      const at = Math.floor(picture / 30) * 7;
+      if (at !== drawn) {
+        drawn = at;
+        page.fillStyle = "white";
+        page.fillRect(0, 0, width, height);
+        page.fillStyle = grey(35);
+        page.font = "15px sans-serif";
+        for (let line = 0; line * 22 < height; line += 1) {
+          const roll = dice(at + line);
+          let words = "";
+          while (words.length < 260) {
+            const letter = () => String.fromCharCode(97 + Math.floor(roll() * 26));
+            words += `${Array.from({ length: 2 + Math.floor(roll() * 8) }, letter).join("")} `;
+          }
+          page.fillText(words, 24, 70 + line * 22);
+        }
+      }
+      target.drawImage(page.canvas, 0, 0);
+    };
+  },
+
+  /** Everything moves, as in a film. */
+  motion(width, height) {
+    const side = 512;
+    const tile = sheet(side, side);
+    const roll = dice(1);
+    tile.fillStyle = grey(128);
+    tile.fillRect(0, 0, side, side);
+    for (let each = 0; each < 500; each += 1) {
+      tile.fillStyle = grey(Math.floor(roll() * 255));
+      tile.globalAlpha = 0.5;
+      tile.beginPath();
+      tile.arc(roll() * side, roll() * side, 3 + roll() * 40, 0, Math.PI * 2);
+      tile.fill();
+    }
+    return (target, picture) => {
+      const [left, top] = [(picture * 11) % side, (picture * 5) % side];
+      for (let y = -top; y < height; y += side) {
+        for (let x = -left; x < width; x += side) target.drawImage(tile.canvas, x, y);
+      }
+    };
+  },
+};
+
+/** The number of a picture, as black and white squares along its top, and its opposite. */
+const SQUARE = 40;
+const BITS = 16;
+function number(target, picture) {
+  for (let at = 0; at < BITS * 2; at += 1) {
+    const bit = (picture >> (at % BITS)) & 1;
+    target.fillStyle = (at < BITS) === Boolean(bit) ? "white" : "black";
+    target.fillRect(at * SQUARE, 0, SQUARE, SQUARE);
+  }
+}
+
+/** Reads it again, unless it can't be read. */
+function numbered(pixels, width) {
+  let picture = 0;
+  for (let bit = 0; bit < BITS; bit += 1) {
+    const light = (at) => pixels[((SQUARE / 2) * width + (at + 0.5) * SQUARE) * 4] > 127;
+    if (light(bit) === light(bit + BITS)) return null;
+    if (light(bit)) picture |= 1 << bit;
+  }
+  return picture;
+}
+
+/** A screen with one of the scenes on it. */
+function screen(kind, width, height, rate) {
+  const target = sheet(width, height);
+  target.canvas.style.width = "160px";
+  document.querySelector("#tiles").append(target.canvas);
+  const scene = scenes[kind](width, height);
+  let picture = 0;
+  const draw = () => {
+    picture += 1;
+    scene(target, picture);
+    number(target, picture);
+  };
+  draw();
+  const [track] = target.canvas.captureStream(rate).getVideoTracks();
+  const timer = setInterval(draw, 1000 / rate);
+  return { track, end: () => (clearInterval(timer), track.stop(), target.canvas.remove()) };
+}
+
 /** Pictures of the browser's own false camera, where drawn ones don't work. */
 async function film(width, height) {
   const wanted = { width: { ideal: width }, height: { ideal: height } };
   const stream = await camera({ video: wanted });
   const [track] = stream.getVideoTracks();
   return { track, end: () => track.stop() };
+}
+
+/** The colours of the Android app's check, with a dark and a light one near both ends. */
+const KNOWN = ["000000", "ffffff", "00c800", "808080", "101010", "f0f0f0"];
+
+/** They stand beside each other, each over the whole height. */
+function known() {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });
+  const pen = canvas.getContext("2d");
+  KNOWN.forEach((color, at) => {
+    pen.fillStyle = `#${color}`;
+    pen.fillRect((at * 1280) / KNOWN.length, 0, 1280 / KNOWN.length + 1, 720);
+  });
+  return canvas;
+}
+
+/**
+ * What our apps for desktop and phones see in such a picture. They read each one as BT.601
+ * with light from 16 to 235, whatever it says of itself.
+ */
+async function as_apps_see(frame) {
+  const { format, codedWidth, codedHeight } = frame;
+  const written = `${format} ${JSON.stringify(frame.colorSpace)}`;
+  if (!["I420", "NV12"].includes(format)) return { written, off: null, seen: "it isn't in planes" };
+  const bytes = new Uint8Array(frame.allocationSize());
+  const planes = await frame.copyTo(bytes);
+  const at = (plane, x, y) => bytes[planes[plane].offset + y * planes[plane].stride + x];
+  let off = 0;
+  const seen = KNOWN.map((color, column) => {
+    const x = Math.floor(((column + 0.5) * codedWidth) / KNOWN.length);
+    // Above the head of whoever sits there.
+    const y = Math.floor(codedHeight * 0.06);
+    const [across, down] = [x >> 1, y >> 1];
+    const light = 1.164383 * (at(0, x, y) - 16);
+    const [blue, red] = (
+      format === "I420"
+        ? [at(1, across, down), at(2, across, down)]
+        : [at(1, across * 2, down), at(1, across * 2 + 1, down)]
+    ).map((value) => value - 128);
+    const got = [
+      light + 1.596027 * red,
+      light - 0.391762 * blue - 0.812968 * red,
+      light + 2.017232 * blue,
+    ].map((value) => Math.max(0, Math.min(255, Math.round(value))));
+    const wanted = color.match(/../g).map((part) => Number.parseInt(part, 16));
+    const far = Math.max(...got.map((value, at) => Math.abs(value - wanted[at])));
+    off = Math.max(off, far);
+    return `${color} is ${got.map((value) => value.toString(16).padStart(2, "0")).join("")}, ${far} off`;
+  });
+  return { written, off, seen: seen.join("; ") };
+}
+
+/** The known colours as Chromium sends a canvas: BT.709 over the full range. */
+function as_canvas_goes() {
+  const [codedWidth, codedHeight] = [KNOWN.length * 16, 16];
+  const [size, quarter] = [codedWidth * codedHeight, (codedWidth * codedHeight) / 4];
+  const bytes = new Uint8Array(size + 2 * quarter);
+  const values = KNOWN.map((color) => {
+    const [red, green, blue] = color.match(/../g).map((part) => Number.parseInt(part, 16));
+    const light = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    return [light, (blue - light) / 1.8556 + 128, (red - light) / 1.5748 + 128].map(Math.round);
+  });
+  for (let at = 0; at < size; at += 1) bytes[at] = values[(at % codedWidth) >> 4][0];
+  for (let at = 0; at < quarter; at += 1) {
+    const [, blue, red] = values[(at % (codedWidth / 2)) >> 3];
+    bytes[size + at] = blue;
+    bytes[size + quarter + at] = red;
+  }
+  const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: true };
+  return new VideoFrame(bytes, { format: "I420", codedWidth, codedHeight, timestamp: 0, colorSpace });
+}
+
+/** A drawn head with shoulders before a wall in green, which nobody may ever see. */
+function somebody(width, height) {
+  const canvas = Object.assign(document.createElement("canvas"), { width, height });
+  canvas.style.width = "160px";
+  document.querySelector("#tiles").append(canvas);
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  let step = 0;
+  const round = (color, x, y, wide, high) => {
+    pen.fillStyle = color;
+    pen.beginPath();
+    pen.ellipse(width * x, height * y, width * wide, height * high, 0, 0, Math.PI * 2);
+    pen.fill();
+  };
+  const draw = () => {
+    step += 1;
+    pen.fillStyle = `rgb(${COLORS.green.join(",")})`;
+    pen.fillRect(0, 0, width, height);
+    round("rgb(38, 51, 102)", 0.5, 1.04, 0.27, 0.4);
+    round("rgb(199, 153, 128)", 0.5, 0.38, 0.1, 0.236);
+    // Something has to move, or a browser sends fewer pictures.
+    round("rgb(60, 80, 140)", 0.45 + (step % 10) / 100, 0.85, 0.02, 0.03);
+  };
+  draw();
+  const [track] = canvas.captureStream(RATE).getVideoTracks();
+  const timer = setInterval(() => {
+    if (track.readyState === "live") return draw();
+    clearInterval(timer);
+    canvas.remove();
+  }, 1000 / RATE);
+  return { track };
 }
 
 /** Pictures that a video element shows in some time. */
@@ -245,6 +492,11 @@ function corner(video) {
 
 function tone(hertz) {
   const oscillator = new OscillatorNode(audio, { frequency: hertz });
+  if (hums) {
+    // The overtones of a voice, each quieter than the one below it.
+    const parts = Float32Array.from({ length: 25 }, (_, at) => (at ? 1 / at : 0));
+    oscillator.setPeriodicWave(audio.createPeriodicWave(new Float32Array(25), parts));
+  }
   const volume = new GainNode(audio, { gain: 0.4 });
   const out = audio.createMediaStreamDestination();
   oscillator.connect(volume).connect(out);
@@ -271,6 +523,21 @@ const stats = async (from, type) =>
   [...(await from.getStats()).values()].filter((entry) => entry.type === type);
 
 const kindOf = (source) => (source === "camera" || source === "share" ? "video" : "audio");
+
+/** What brings a picture to somebody. */
+function receiverOf(person, who, source) {
+  const track = person.pictures.get(`${who} ${source}`)?.srcObject.getVideoTracks()[0];
+  const [, receiving] = person.call.connections();
+  return receiving?.getReceivers().find((each) => each.track === track);
+}
+
+/** The numbers about a picture at one end, with the name of its codec. */
+async function measured(end, type) {
+  if (!end) return {};
+  const all = await end.getStats();
+  const entry = [...all.values()].find((each) => each.type === type) ?? {};
+  return { ...entry, codec: all.get(entry.codecId)?.mimeType?.toLowerCase() };
+}
 
 function senderOf(person, source) {
   const [sending] = person.call.connections();
@@ -316,9 +583,14 @@ const trial = {
       paints,
       agent: navigator.userAgent,
       calls: typeof RTCPeerConnection === "function",
+      // Only Chromium lets a page read a picture byte by byte.
+      reads: "MediaStreamTrackProcessor" in window,
+      streams: "MediaStreamTrackGenerator" in window,
+      chromium: "userAgentData" in navigator,
       devices: Boolean(media?.getUserMedia),
       picker: Boolean(media?.getDisplayMedia),
       sound: audio.state,
+      rate: audio.sampleRate,
       inputs: list.filter((device) => device.kind.endsWith("input")).length,
     };
   },
@@ -366,6 +638,28 @@ const trial = {
     if (old) setTimeout(old.end, 1000);
   },
 
+  /** Speaks this tone into a microphone, with this level and a gate that opens there. */
+  async speaks(name, hertz, gain, open) {
+    speaks = hertz;
+    return find(name).call.filtered(true, gain, open, false);
+  },
+
+  /** The same with the network that takes noise away, and a voice that it knows for one. */
+  async hums(name) {
+    speaks = VOICE;
+    hums = true;
+    try {
+      return await find(name).call.filtered({}, 1, 0, true);
+    } finally {
+      hums = false;
+    }
+  },
+
+  /** Without the network, as if it couldn't be loaded, or with a file that isn't one. */
+  async breaks_network(file) {
+    document.querySelector("meta[name=quiet]").content = file;
+  },
+
   /** Sends what another call already sends. */
   async lends(name, to, source, width, height) {
     find(to).call.send(source, find(name).made.get(source).track, width, height, RATE);
@@ -405,6 +699,112 @@ const trial = {
       }),
     );
     return heard.filter((sound) => sound && sound.level > -65);
+  },
+
+  /** The codec in which a picture arrives. */
+  async codec(name, who, source) {
+    const { codec } = await measured(receiverOf(find(name), who, source), "inbound-rtp");
+    return codec ?? null;
+  },
+
+  /** A picture over three seconds: where it is sent, or with `who`, where it arrives. */
+  async flows(name, source, who = null) {
+    const person = find(name);
+    const end = who ? receiverOf(person, who, source) : senderOf(person, source);
+    const type = who ? "inbound-rtp" : "outbound-rtp";
+    const [done, work] = who ? ["framesDecoded", "totalDecodeTime"] : ["framesEncoded", "totalEncodeTime"];
+    const before = await measured(end, type);
+    await later(3_000);
+    const after = await measured(end, type);
+    const more = (key) => (after[key] ?? 0) - (before[key] ?? 0);
+    const count = more(done);
+    return { rate: count / 3, each: count ? (more(work) * 1000) / count : 0, came: more("framesReceived") / 3 };
+  },
+
+  async can_send(kind) {
+    const { codecs } = RTCRtpSender.getCapabilities("video");
+    return codecs.some((codec) => codec.mimeType.toLowerCase() === kind);
+  },
+
+  async can_show(kind) {
+    const { codecs } = RTCRtpReceiver.getCapabilities("video");
+    return codecs.some((codec) => codec.mimeType.toLowerCase() === kind);
+  },
+
+  /** The engine shares in VP9 only in Chromium. So another browser is measured with it too. */
+  async passes_for_chromium() {
+    if (!("userAgentData" in navigator)) {
+      Object.defineProperty(navigator, "userAgentData", { value: {}, configurable: true });
+    }
+  },
+
+  /** Shares a screen whose pictures can be compared with what arrives. */
+  async screens(name, kind, width, height, rate) {
+    const { call, made } = find(name);
+    const picture = screen(kind, width, height, rate);
+    made.set("share", picture);
+    call.send("share", picture.track, width, height, rate);
+  },
+
+  /**
+   * How well somebody sees such a screen, once its first seconds are over: compared
+   * with what was drawn, in decibels, where more is better and 40 looks the same.
+   */
+  async judges(name, who, kind, width, height, milliseconds) {
+    const [wide, high] = [SQUARE * BITS * 2, 400];
+    const [got, right] = [sheet(wide, high), sheet(wide, high)];
+    const scene = scenes[kind](width, height);
+    const read = async () => {
+      const share = senderOf(find(who), "share");
+      const [sends, gets] = [
+        await measured(share, "outbound-rtp"),
+        await measured(receiverOf(find(name), who, "share"), "inbound-rtp"),
+      ];
+      return { at: performance.now(), sends, gets };
+    };
+    await later(5_000);
+    const before = await read();
+    const found = [];
+    let unread = 0;
+    while (performance.now() - before.at < milliseconds) {
+      await later(350);
+      const video = find(name).pictures.get(`${who} share`);
+      if (!video?.videoWidth) continue;
+      // One look for the number and the picture, or they could be of two pictures.
+      const scale = video.videoWidth / width;
+      got.drawImage(video, 0, 0, wide * scale, high * scale, 0, 0, wide, high);
+      const seen = got.getImageData(0, 0, wide, high).data;
+      const picture = numbered(seen, wide);
+      if (picture === null) {
+        unread += 1;
+        continue;
+      }
+      scene(right, picture);
+      const drawn = right.getImageData(0, 0, wide, high).data;
+      let off = 0;
+      const first = (SQUARE + 10) * wide * 4;
+      for (let at = first; at < seen.length; at += 4) off += (seen[at] - drawn[at]) ** 2;
+      const mean = off / ((seen.length - first) / 4);
+      found.push(Math.min(60, 10 * Math.log10(255 ** 2 / Math.max(mean, 0.01))));
+    }
+    const after = await read();
+    const seconds = (after.at - before.at) / 1000;
+    const more = (end, key) => (after[end][key] ?? 0) - (before[end][key] ?? 0);
+    const each = (end, time, pictures) =>
+      ((more(end, time) * 1000) / Math.max(1, more(end, pictures))).toFixed(1);
+    const { sends, gets } = after;
+    return [
+      `${gets.codec ?? "no codec"}, ${gets.frameWidth}x${gets.frameHeight}`,
+      `${(more("gets", "framesDecoded") / seconds).toFixed(1)}/s`,
+      `${Math.round((more("gets", "bytesReceived") * 8) / 1000 / seconds)} kbit/s`,
+      found.length
+        ? `${(found.reduce((all, one) => all + one, 0) / found.length).toFixed(1)} dB, at worst ${Math.min(...found).toFixed(1)}`
+        : "nothing could be compared",
+      `${each("sends", "totalEncodeTime", "framesEncoded")} ms to encode`,
+      `${each("gets", "totalDecodeTime", "framesDecoded")} ms to decode`,
+      `limited by ${sends.qualityLimitationReason ?? "not said"}`,
+      `${found.length} looks, ${unread} not read`,
+    ].join(", ");
   },
 
   /** Which sizes somebody sends: pictures in half a second for each. */
@@ -550,6 +950,25 @@ const trial = {
     senderOf(find(name), source).track.dispatchEvent(new Event("ended"));
   },
 
+  /** Nothing can be done to a voice from now on, as in a browser that can't run it. */
+  async breaks_filter(broken) {
+    const file = broken ? "/missing.js" : "/voice.js";
+    document.querySelector("meta[name=voice]").content = file;
+  },
+
+  /** Leaves while a microphone is still being opened. */
+  async leaves_early(name, hertz) {
+    const opening = trial.speaks(name, hertz, 0.5, 0);
+    find(name).call.leave();
+    return opening;
+  },
+
+  /** Devices that listen or look. One that is muted is on, and does neither. */
+  async busy_devices() {
+    const busy = devices.filter((track) => track.readyState === "live" && track.enabled);
+    return busy.map((track) => track.kind);
+  },
+
   /** Devices that are on, which is what the browser shows its mark for. */
   async open_devices() {
     return devices.filter((track) => track.readyState === "live").map((track) => track.kind);
@@ -565,6 +984,164 @@ const trial = {
     const before = devices.length;
     await find(name).call.share(options, rate);
     return devices.slice(before).map((track) => track.kind);
+  },
+
+  /** How long this browser takes to find a person in a picture. The numbers of a picture
+   * make no difference to that. */
+  async looks(file) {
+    const reply = await fetch(`/engine/${file}.wasm`);
+    if (!reply.ok) throw new Error(`${file} isn't there`);
+    const { instance } = await WebAssembly.instantiate(await reply.arrayBuffer());
+    const { cover_picture: picture, cover_look: look, memory } = instance.exports;
+    const at = picture();
+    const pixels = new Uint8Array(memory.buffer, at, 256 * 144 * 4);
+    for (let byte = 0; byte < pixels.length; byte += 1) pixels[byte] = (byte * 31 + (byte >> 9)) % 256;
+    // A browser makes the code faster while it runs.
+    for (let warm = 0; warm < 15; warm += 1) look();
+    let [count, all, longest] = [0, 0, 0];
+    while (count < 60 && all < 4_000) {
+      const began = performance.now();
+      look();
+      const took = performance.now() - began;
+      [count, all, longest] = [count + 1, all + took, Math.max(longest, took)];
+      if (count % 5 === 0) await later(0);
+    }
+    return { mean: all / count, longest, count };
+  },
+
+  /** A camera whose room is covered: with `true`, or why not. What stops later is noted. */
+  async covers(name, what) {
+    const person = find(name);
+    sits = true;
+    try {
+      const told = (why) => person.note("uncovered", why);
+      return await person.call.covered(true, what === "known" ? known().toDataURL("image/png") : what, told);
+    } catch (error) {
+      return error?.name ?? String(error);
+    } finally {
+      sits = false;
+    }
+  },
+
+  /**
+   * Known colours behind nobody, through the thread itself: how each picture is written, what
+   * an app sees in it, and how long one takes with everything around it.
+   */
+  async cover_writes() {
+    const named = (name) => document.querySelector(`meta[name=${name}]`).content;
+    const worker = new Worker(named("cover"));
+    const picture = await createImageBitmap(known());
+    const wall = new OffscreenCanvas(1280, 720);
+    const pen = wall.getContext("2d");
+    pen.fillStyle = "rgb(190, 190, 190)";
+    pen.fillRect(0, 0, 1280, 720);
+    const COUNT = 60;
+    let made = 0;
+    const readable = new ReadableStream(
+      {
+        pull(controller) {
+          if (made === COUNT) return controller.close();
+          controller.enqueue(new VideoFrame(wall, { timestamp: made * 33_333 }));
+          made += 1;
+        },
+      },
+      { highWaterMark: 1 },
+    );
+    const times = [];
+    let last = null;
+    const all = Promise.withResolvers();
+    const writable = new WritableStream({
+      write(frame) {
+        last?.close();
+        last = frame;
+        times.push(performance.now());
+        if (times.length === COUNT) all.resolve();
+      },
+    });
+    worker.onmessage = ({ data }) => {
+      if (data.failed) all.reject(new Error(data.failed));
+      if (data.slow) all.reject(new Error(`it can't keep up, after ${times.length} pictures`));
+    };
+    worker.onerror = () => all.reject(new Error("the thread stopped"));
+    const stream = { readable, writable };
+    const message = { program: named("cover-program"), behind: { picture }, stream };
+    worker.postMessage(message, [picture, readable, writable]);
+    try {
+      await Promise.race([
+        all.promise,
+        later(30_000).then(() => Promise.reject(new Error(`${times.length} of ${COUNT} pictures came`))),
+      ]);
+      const seen = await as_apps_see(last);
+      const each = (times.at(-1) - times[20]) / (COUNT - 21);
+      return { ...seen, each };
+    } finally {
+      last?.close();
+      worker.terminate();
+    }
+  },
+
+  /** What our apps saw before the cover wrote planes. */
+  async colors_of_canvas() {
+    const frame = as_canvas_goes();
+    try {
+      return await as_apps_see(frame);
+    } finally {
+      frame.close();
+    }
+  },
+
+  /** The same colours as they arrive from somebody over LiveKit. */
+  async colors_from(name, who) {
+    const track = find(name).pictures.get(`${who} camera`)?.srcObject.getVideoTracks()[0];
+    if (!track) return null;
+    const own = track.clone();
+    try {
+      const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
+      const next = await Promise.race([reader.read(), later(3_000)]);
+      if (!next?.value) return null;
+      const seen = await as_apps_see(next.value);
+      next.value.close();
+      return seen;
+    } finally {
+      own.stop();
+    }
+  },
+
+  /** What the threads complained about since the last look. */
+  async threads_said() {
+    return said.splice(0);
+  },
+
+  /** Whether there are graphics at all: one colour, drawn and read again. */
+  async can_draw() {
+    const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
+    if (!gl) return false;
+    gl.clearColor(0, 1, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    // Some are gone right after they came.
+    await later(300);
+    return pixel[1] === 255 && !gl.isContextLost();
+  },
+
+  /** Without the program that finds a person, as if it couldn't be loaded. */
+  async breaks_cover(broken) {
+    const file = broken ? "/engine/missing.wasm" : "/engine/cover.wasm";
+    document.querySelector("meta[name=cover-program]").content = file;
+  },
+
+  /** What somebody sees of it: how green the room is, at its brightest, and the face. */
+  async room_of(name, who) {
+    const video = find(name).pictures.get(`${who} camera`);
+    if (!video?.videoWidth) return null;
+    const pen = Object.assign(document.createElement("canvas"), { width: 64, height: 36 })
+      .getContext("2d", { willReadFrequently: true });
+    pen.drawImage(video, 0, 0, 64, 36);
+    const at = (x, y) => [...pen.getImageData(x, y, 1, 1).data.slice(0, 3)];
+    const green = ([r, g, b]) => g - Math.max(r, b);
+    const walls = [at(2, 2), at(61, 2), at(2, 25), at(61, 25), at(16, 8), at(48, 8)];
+    return { green: Math.max(...walls.map(green)), face: at(32, 14), wide: video.videoWidth };
   },
 
   /** The next cameras are live and give no picture. */
@@ -619,6 +1196,7 @@ const trial = {
   async clear() {
     stuck = false;
     blind = 0;
+    sits = false;
     without = [];
     for (const { room, picture } of theirs.values()) {
       await room.disconnect();

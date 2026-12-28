@@ -1,6 +1,6 @@
 //! Text, fields and buttons, in a column that scrolls.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use aulora_api::attachments::Variant;
 use aulora_screens::{
@@ -16,6 +16,13 @@ use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
 const LARGE: jint = 2048;
+/// The number of the button beside the first password, before those of the form. The next one is
+/// one lower.
+const REVEAL: jint = FIRST_BUTTON - 1;
+const SHOW: &str = "Show password";
+const HIDE: &str = "Hide password";
+/// Of a password that can be read. It is a value of `InputType`.
+const READABLE: jint = 0x1 | 0x90;
 const NO_PICTURE: &str = "This picture can’t be shown here. Save it to open it.";
 
 pub struct Form {
@@ -25,6 +32,35 @@ pub struct Form {
     picture: Option<(Key, Global<ImageView<'static>>)>,
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Buttons,
+    reveals: Vec<Reveal>,
+}
+
+/// Lets someone read the password that they type.
+struct Reveal {
+    field: Global<EditText<'static>>,
+    button: Global<Button<'static>>,
+    is_shown: Cell<bool>,
+}
+
+impl Reveal {
+    fn turn(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let shows = !self.is_shown.replace(!self.is_shown.get());
+        let kind = if shows {
+            READABLE
+        } else {
+            input(Kind::Password).0
+        };
+        let at = cursor(env, &self.field)?;
+        let style = &host.style;
+        let text: &TextView = self.field.as_ref();
+        text.set_input_type(env, kind)?;
+        // Each type brings a font of its own, and forgets the cursor.
+        style.dress(env, text, Size::Copy, style.palette.text, &style.body)?;
+        if let Some(at) = at {
+            restore_cursor(env, &self.field, at)?;
+        }
+        set_text(env, self.button.as_ref(), if shows { HIDE } else { SHOW })
+    }
 }
 
 /// What Android's keyboard should offer, and what a password manager may fill in. The
@@ -36,11 +72,14 @@ fn input(kind: Kind) -> (jint, &'static str) {
     match kind {
         Kind::Address | Kind::Invite => (TEXT | 0x10, ""),
         // It stands above a list instead.
-        Kind::Search => (TEXT, ""),
+        Kind::Search | Kind::SearchCards | Kind::SearchNotes | Kind::Find => (TEXT, ""),
         Kind::Email => (TEXT | 0x20, "username"),
-        Kind::Password => (TEXT | 0x80, "password"),
-        Kind::NewPassword => (TEXT | 0x80, "newPassword"),
+        Kind::Password | Kind::CurrentPassword => (TEXT | 0x80, "password"),
+        Kind::NewPassword | Kind::ChangedPassword => (TEXT | 0x80, "newPassword"),
         Kind::Name => (TEXT | 0x60 | CAPITAL_WORDS, "personName"),
+        Kind::Workspace => (TEXT | CAPITAL_WORDS, ""),
+        // Neither the keyboard nor a password manager should learn it.
+        Kind::SetupToken => (TEXT | NO_SUGGESTIONS, ""),
         // A backup code has letters too.
         Kind::Code => (TEXT | NO_SUGGESTIONS, "2faAppOTPCode"),
     }
@@ -97,6 +136,7 @@ impl Form {
             picture = Some((key, env.new_global_ref(&image)?));
         }
         let mut fields = Vec::new();
+        let mut reveals = Vec::new();
         for kind in &shape.fields {
             let (input_type, autofill) = input(*kind);
             let typed = app.typed(*kind);
@@ -104,6 +144,16 @@ impl Form {
                 style.form_field(env, context, kind.label(), &typed, input_type, autofill)?;
             add(env, &column, &field, MATCH_PARENT, WRAP_CONTENT, 0.)?;
             style.gap_below(env, context, &column)?;
+            if kind.is_secret() {
+                let id = REVEAL - reveals.len() as jint;
+                let button = style.button(env, context, id, SHOW, None, &frame.click)?;
+                add(env, &column, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+                reveals.push(Reveal {
+                    field: env.new_global_ref(&field)?,
+                    button: env.new_global_ref(&button)?,
+                    is_shown: Cell::new(false),
+                });
+            }
             fields.push((*kind, env.new_global_ref(&field)?));
         }
         // Between the fields and the buttons, where someone looks after a tap.
@@ -118,6 +168,7 @@ impl Form {
             picture,
             fields,
             buttons,
+            reveals,
             base: Base::new(env, frame)?,
         })
     }
@@ -173,7 +224,11 @@ impl Screen for Form {
         self.app.act(env, &Action::Back, &Typed::default())
     }
 
-    fn click(&self, env: &mut Env, _: &Host, id: jint, _: &View) -> Result<()> {
+    fn click(&self, env: &mut Env, host: &Host, id: jint, _: &View) -> Result<()> {
+        let mut reveals = self.reveals.iter().zip((0..=REVEAL).rev());
+        if let Some((reveal, _)) = reveals.find(|(_, own)| *own == id) {
+            return reveal.turn(env, host);
+        }
         let Some(action) = self.buttons.action(id) else {
             return Ok(());
         };

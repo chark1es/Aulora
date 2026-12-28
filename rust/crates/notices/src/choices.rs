@@ -2,7 +2,7 @@
 //! channel and conversation, and for Do Not Disturb. `aulora_api::notifications` has the
 //! rules, so the server decides about wakes in the same way.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use aulora_api::{
     Id,
@@ -10,7 +10,7 @@ use aulora_api::{
     people::Choice,
 };
 
-use crate::Roster;
+use crate::{Roster, table::Table};
 
 /// What a choice is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +85,7 @@ pub struct Chosen {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Held {
     workspace: Preference,
-    channels: BTreeMap<Id, Preference>,
+    channels: Table<Id, Preference>,
     dnd: Dnd,
     no_reviews: bool,
     no_connections: bool,
@@ -126,10 +126,9 @@ impl Choices {
         pages.dnd = page.dnd;
         pages.no_reviews = page.no_reviews;
         pages.no_connections = page.no_connections;
-        let channels = page.channels.into_iter();
-        pages
-            .channels
-            .extend(channels.map(|one| (one.channel, one.preference)));
+        for one in page.channels {
+            pages.channels.insert(one.channel, one.preference);
+        }
         if page.next.is_none() {
             self.held = self.pages.take();
         }
@@ -165,6 +164,14 @@ impl Choices {
             apply(&mut held, edit);
         }
         held
+    }
+
+    /// The channels and conversations that are muted now, each by itself. Nothing in it follows
+    /// from the workspace.
+    pub fn muted(&self, now: i64) -> BTreeSet<Id> {
+        let channels = self.current().channels.into_iter();
+        let muted = channels.filter(|(_, own)| own.mute.is_some_and(|mute| mute.applies(now)));
+        muted.map(|(channel, _)| channel).collect()
     }
 
     /// What the person chose as their status.
@@ -203,6 +210,14 @@ impl Choices {
     /// What applies in a channel, or without one in the workspace.
     pub fn effective(&self, channel: Option<&Id>, now: i64) -> Effective {
         self.current().effective(channel, now)
+    }
+
+    /// The channels that someone chose to hear everything of, each by itself.
+    pub(crate) fn whole(&self) -> Vec<Id> {
+        let all = self.current().channels.into_iter();
+        all.filter(|(_, own)| own.level == Some(Level::All))
+            .map(|(channel, _)| channel)
+            .collect()
     }
 
     /// Whether Do Not Disturb keeps this silent.
@@ -269,7 +284,7 @@ impl<T: PartialEq> Same<T> {
 
 fn apply(held: &mut Held, edit: &One) {
     let preference = match edit.place() {
-        Some(Some(channel)) => held.channels.entry(channel.clone()).or_default(),
+        Some(Some(channel)) => held.channels.get_or(channel.clone(), Preference::default),
         _ => &mut held.workspace,
     };
     match edit {

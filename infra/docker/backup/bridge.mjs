@@ -419,24 +419,69 @@ function dumpDatabase(path) {
   }
 }
 
-async function exportFinal() {
+/**
+ * One backup or export at a time on this volume, because the engine makes only one, too. It is
+ * the lock of backup.sh, on the directory itself, and it ends with this process.
+ */
+function lockVolume(volume) {
+  const lock = openSync(volume, "r");
+  const flock = (...args) =>
+    spawnSync("flock", [...args, "3"], { stdio: ["ignore", "inherit", "inherit", lock] });
+  const { error, status: taken } = flock("-n");
+  // Like backup.sh, it goes on without the tool.
+  if (error !== undefined || taken === 0) return;
+  log("waiting for a backup or an export that is still running");
+  if (flock("-w", env.BACKUP_LOCK_WAIT ?? "21600").status !== 0) {
+    throw new Error("another backup or export is still running");
+  }
+}
+
+/** Makes the directory of this export, which nobody else may have made. */
+function claimDirectory(createdAt) {
+  const volume = env.BACKUP_DIR ?? "/backup";
+  const parent = join(volume, "bridge");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  lockVolume(volume);
+  const directory = join(parent, timestamp(createdAt));
+  try {
+    mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    throw new Error(`${directory} belongs to another export. Run "bridge export" again`);
+  }
+  return directory;
+}
+
+/** What the server says now, if the freeze that the export began with has held until now. */
+function readinessDuring(begun) {
   const readiness = call("bridge:readiness");
-  if (readiness.freeze.phase !== "frozen") throw new Error('run "bridge freeze" first');
+  const { id, phase, frozenAt } = readiness.freeze;
+  if (phase !== "frozen" || id !== begun.id || frozenAt !== begun.frozenAt) {
+    throw new Error(
+      "the server was unfrozen during the export, so its parts don't belong together and are " +
+        'deleted. Freeze it, and run "bridge export" again',
+    );
+  }
+  return readiness;
+}
+
+async function exportFinal() {
+  const begun = call("bridge:readiness");
+  if (begun.freeze.phase !== "frozen") throw new Error('run "bridge freeze" first');
   process.umask(0o077);
   const createdAt = Date.now();
-  const directory = join(env.BACKUP_DIR ?? "/backup", "bridge", timestamp(createdAt));
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const directory = claimDirectory(createdAt);
   try {
     log("dumping the database");
     dumpDatabase(join(directory, DATABASE_DUMP));
+    readinessDuring(begun.freeze);
     log("exporting the workspace and its files");
     convex("export", "--include-file-storage", "--path", join(directory, SNAPSHOT));
     log("checking every table and file");
     const manifest = await buildManifest(directory, {
       createdAt,
-      // Read again: the freeze must have held for the whole export.
-      readiness: call("bridge:readiness"),
-      source: await sourceFacts(readiness),
+      readiness: readinessDuring(begun.freeze),
+      source: await sourceFacts(begun),
       providers: call("server:publicConfig").auth.providers,
       jobs: scanJobs().jobs,
       objectStore: objectStore(),
@@ -444,6 +489,8 @@ async function exportFinal() {
     });
     const text = `${JSON.stringify(manifest, null, 2)}\n`;
     const digest = createHash("sha256").update(text).digest("hex");
+    // Only the manifest makes this an export, so this is the last look.
+    readinessDuring(begun.freeze);
     writeFileSync(join(directory, "manifest.json"), text);
     writeFileSync(join(directory, "manifest.sha256"), `${digest}  manifest.json\n`);
     const { usersWithoutSignIn, membersWithoutUser } = manifest.identity;

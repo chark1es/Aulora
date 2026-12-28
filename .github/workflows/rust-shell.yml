@@ -113,7 +113,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # About 20 minutes with a cache, and more than 30 without one.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: rust
@@ -131,6 +132,8 @@ jobs:
         with:
           workspaces: rust
           key: quick-v1
+          # Everyone can read main's caches. There is no room for one of each pull request too.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@0.22.3
@@ -209,6 +212,7 @@ jobs:
         with:
           workspaces: rust
           key: calls-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p aulora-backend --test calls --test meetings --no-run
       - name: Test tokens, revocation, removal and webhooks against LiveKit
         env:
@@ -259,6 +263,7 @@ jobs:
         with:
           workspaces: rust
           key: clean-qualification-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Discard any renderer trees restored from older caches
         shell: bash
         run: rm -rf -- target/qualification
@@ -375,6 +380,7 @@ jobs:
         with:
           workspaces: rust
           key: with-calls-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch libwebrtc and check its digest
         run: |
           directory=$(python crates/media/webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")
@@ -407,6 +413,7 @@ jobs:
         with:
           workspaces: rust
           key: benchmark-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --workspace --all-targets --locked
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:

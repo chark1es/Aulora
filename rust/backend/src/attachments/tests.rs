@@ -473,6 +473,44 @@ async fn a_file_is_read_by_whoever_reads_its_channel() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_file_says_nothing_about_the_others_beside_it() {
+    let Some(world) = world().await else { return };
+    let there = world.upload("mira", Place::Own, "image/png", PNG).await;
+    let deleted = world.upload("mira", Place::Own, "image/png", PNG).await;
+    for (holder, file) in [("m1", &there), ("m2", &deleted)] {
+        world
+            .attach(
+                "mira",
+                holder,
+                channel("secret"),
+                std::slice::from_ref(file),
+            )
+            .await
+            .unwrap();
+    }
+    world.release("m2").await;
+    let open = world.start("mira", channel("secret"), "image/png", PNG);
+    let open = open.await.unwrap().id;
+    let mut ids = [there.clone(), deleted.clone(), open];
+    for _ in 0..ids.len() {
+        ids.rotate_left(1);
+        for (user, mut sees) in [
+            ("theo", vec![there.clone()]),
+            // Whoever uploaded it still has it for a day.
+            ("mira", vec![there.clone(), deleted.clone()]),
+        ] {
+            let (caller, _) = world.server.sign_in(user).await;
+            let found = world.ask(&caller, Get { ids: ids.to_vec() }).await.unwrap();
+            let mut found: Vec<Id> = found.into_iter().map(|file| file.id).collect();
+            found.sort();
+            sees.sort();
+            assert_eq!(found, sees, "{user} asks for {ids:?}");
+        }
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_address_ends_with_its_time_its_session_and_its_account() {
     let Some(world) = world().await else { return };
     let file = world.upload("mira", Place::Own, "image/png", PNG).await;
@@ -1168,6 +1206,103 @@ async fn uploading_and_deleting_again_and_again_ends_too() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_can_begin_many_uploads_at_once_and_some_each_second() {
+    let begun = async |world: &World| {
+        let mut begun = 0;
+        loop {
+            match world.start("mira", Place::Own, "image/png", PNG).await {
+                Ok(_) => begun += 1,
+                Err(refused) => {
+                    assert_eq!(refused.code(), Code::RateLimited);
+                    return begun;
+                }
+            }
+        }
+    };
+    // The clock stands still, so none come back meanwhile.
+    let Some(world) = world().await else { return };
+    assert_eq!(begun(&world).await, 300);
+    // It is only about her, and ten come back each second.
+    let other = world.start("theo", Place::Own, "image/png", PNG).await;
+    other.unwrap();
+    world.server.advance(1_000);
+    assert_eq!(begun(&world).await, 10);
+    world.server.close().await;
+    // What an owner has set stays.
+    let own = [("UPLOAD_RATE_LIMIT", "5")];
+    let Some(world) = world_with(&own).await else {
+        return;
+    };
+    assert_eq!(begun(&world).await, 5);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_a_part_again_and_again_ends_too() {
+    let Some(world) = world().await else { return };
+    let quota = 2048;
+    world
+        .sql(&format!(
+            "UPDATE storage_limits SET quota_bytes = {quota}, max_upload_bytes = 1024"
+        ))
+        .await;
+    let deleted = async || {
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        room::stored(&mut db).await.unwrap().deleted
+    };
+    let bytes = [PNG, &[0; 600]].concat();
+    let size = bytes.len() as i64;
+    let open = world.start("mira", Place::Own, "image/png", &bytes).await;
+    let id = open.unwrap().id;
+    let (_, token) = world.server.sign_in("mira").await;
+    let path = part(&id, Variant::Original, 0);
+    assert_eq!(world.put(&token, &path, &bytes).await, 204);
+    while deleted().await <= quota {
+        assert_eq!(world.put(&token, &path, &bytes).await, 204);
+    }
+    // Everything that was replaced is still in the bucket, and no more gets there.
+    let objects = world.bucket.keys().len();
+    assert_eq!(world.put(&token, &path, &bytes).await, 409);
+    assert_eq!(world.bucket.keys().len(), objects);
+    assert!(deleted().await <= quota + size);
+    // What arrived before is as good as ever.
+    world.run("mira", Finish { id }).await.unwrap();
+
+    // Of several that come together only one is the first, although none has arrived yet.
+    world
+        .sql("DELETE FROM attachment_objects WHERE state = 'doomed'")
+        .await;
+    let open = world.start("mira", Place::Own, "image/png", PNG).await;
+    let path = part(&open.unwrap().id, Variant::Original, 0);
+    world
+        .sql(
+            "INSERT INTO attachment_objects (key, record, size, state, changed_at)
+             VALUES ('a/old', '', 4096, 'doomed', 1)",
+        )
+        .await;
+    let put = || world.put(&token, &path, PNG);
+    let mut answers = <[u16; 4]>::from(tokio::join!(put(), put(), put(), put()));
+    answers.sort_unstable();
+    assert_eq!(answers, [204, 409, 409, 409]);
+
+    // Without a limit of the storage it is one of time, for each person.
+    world
+        .sql("UPDATE storage_limits SET quota_bytes = 0; DELETE FROM rate_limits")
+        .await;
+    for (user, tries) in [("mira", 31), ("theo", 2)] {
+        let open = world.start(user, Place::Own, "image/png", &bytes).await;
+        let path = part(&open.unwrap().id, Variant::Original, 0);
+        let (_, token) = world.server.sign_in(user).await;
+        for _ in 0..tries {
+            assert_eq!(world.put(&token, &path, &bytes).await, 204);
+        }
+        let last = world.put(&token, &path, &bytes).await;
+        assert_eq!(last, if user == "mira" { 429 } else { 204 });
+    }
+    world.server.close().await;
+}
+
 /// The board keeps its own list of what its cards show, and answers for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_of_a_board_lives_as_long_as_a_card_shows_it() {
@@ -1327,5 +1462,24 @@ async fn a_file_that_someone_may_not_read_is_like_one_that_is_not_there() {
     assert_eq!(ask("vera", profile).await.code, Code::Invalid);
     world.sql(&addons("")).await;
     hidden("owner", card, "while boards are off").await;
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_object_that_stays_doesnt_keep_the_others() {
+    let Some(world) = world().await else {
+        return;
+    };
+    for _ in 0..3 {
+        world.upload("mira", Place::Own, "image/png", PNG).await;
+    }
+    world.server.advance(DAY);
+    world.sweep().await;
+    world.server.advance(8 * DAY);
+    world.bucket.fault("DELETE", Fault::Refused);
+    world.sweep().await;
+    assert_eq!(world.bucket.keys().len(), 1);
+    world.sweep().await;
+    assert!(world.bucket.keys().is_empty());
     world.server.close().await;
 }

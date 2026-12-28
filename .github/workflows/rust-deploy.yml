@@ -106,6 +106,9 @@ jobs:
           . deploy/test/wait.sh
           wait_for_container deploy-pg docker exec deploy-pg pg_isready -h 127.0.0.1 -U postgres
           cargo test -p aulora-backend --lib --locked --no-fail-fast -- operations installation
+          # In a process of its own, because it measures that.
+          cargo test -p aulora-backend --lib --locked -- --ignored --exact --nocapture \
+            operations::backup::tests::the_lists_of_a_backup_take_what_the_guide_says
       - name: Bundle two stand-ins for the web client
         working-directory: rust/web
         run: |
@@ -181,6 +184,35 @@ jobs:
           pwsh ./deploy/install.ps1 --help
           if ($LASTEXITCODE -eq 0) { exit 1 }
           exit 0
+      - name: Let it fetch the program, whole and altered
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $place = New-Item -ItemType Directory "$env:RUNNER_TEMP/fetched"
+          $program = "$place/auloractl-windows-x86_64.exe"
+          Copy-Item target/debug/auloractl.exe $program
+          # The digest goes in as a release does it.
+          $fill = "import pathlib, release, sys; place = pathlib.Path(sys.argv[1]); " +
+            "text = release.fill(release.HERE.parent / 'install.ps1', '2.0.0', [place / 'auloractl-windows-x86_64.exe']); " +
+            "(place / 'install.ps1').write_text(text)"
+          $env:PYTHONPATH = "$PWD/deploy/release"
+          python -B -c $fill "$place"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Nothing is published yet, so the file comes from here.
+          $global:From = $program
+          function global:Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+            Copy-Item $global:From $OutFile
+          }
+          $env:AULORA_BIN = "$place/bin"
+          & "$place/install.ps1" --help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path "$place/bin/auloractl.exe")) { exit 1 }
+          Add-Content $program "one more byte"
+          $env:AULORA_BIN = "$place/other"
+          & "$place/install.ps1" --help
+          if ($LASTEXITCODE -eq 0) { exit 1 }
+          if (Get-ChildItem "$place/other") { exit 1 }
+          exit 0
 
   web:
     # The web client, as the release builds it, beside the quick job and not after it.
@@ -198,6 +230,11 @@ jobs:
             exit 1
           }
           grep -E 'assets, [0-9]+ bytes|crates from others' "$RUNNER_TEMP/build.log"
+          # The image is built all the same. The job `size` in rust-web.yml decides about it.
+          if grep -q 'over the budget' "$RUNNER_TEMP/build.log"; then
+            echo '::warning::A part of the web client is over its budget in the image:'
+            grep 'over the budget' "$RUNNER_TEMP/build.log"
+          fi
           find "$RUNNER_TEMP/client" -type f | sort
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -332,9 +369,9 @@ jobs:
             scripts: install roles update service
           - part: update from the version before, back up, damage, restore, Vault
             scripts: upgrade backup vault
-          - part: owner, move from 1.x, TLS, old addresses, calls
+          - part: owner, move from 1.x, Coolify, TLS, old addresses, calls
             # The measurement takes long and decides nothing, so it is started by hand.
-            scripts: owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} tls
+            scripts: owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} coolify tls
           - part: the web client in a browser, and an update under an open page
             scripts: web
             browser: true
@@ -413,9 +450,12 @@ jobs:
       - name: Show what happened
         if: failure()
         run: |
-          cd "$WORK/site"
-          docker compose --profile '*' ps -a
-          docker compose --profile '*' logs --no-color --tail=150
+          for site in "$WORK/site" "$WORK/coolify/aulora"; do
+            if [ ! -d "$site" ]; then continue; fi
+            cd "$site"
+            docker compose --profile '*' ps -a
+            docker compose --profile '*' logs --no-color --tail=150
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && matrix.browser
         with:

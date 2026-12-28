@@ -13,7 +13,8 @@ and which number the app's icon has. It has no view, thread, clock, network or f
 | [`One`](src/account.rs) | One account: what it follows and asks. [`news`](src/account/news.rs) finds what is new, [`offer`](src/account/offer.rs) decides and has the words, [`woken`](src/account/woken.rs) is for pushes |
 | [`Choices`, `Edit`, `Scope`](src/choices.rs) | What someone chose on the server, for a workspace, a channel or all of a category |
 | [`Settings`](src/settings.rs) | What they chose for this device: content, sounds, quiet hours, a pause, the badge |
-| [`Inbox`, `Entry`](src/list.rs) | For you |
+| [`Inbox`, `Entry`](src/list.rs) | For you, from what waits in the chat and from the server's list |
+| [`waits`](src/waits.rs) | Follows the server's list, sends what was seen, and stores the last list for when there is no connection |
 | [`Job`](src/book.rs) | What the device remembers, sealed in the account's store |
 | [`Host`, `Known`, `Roster`](src/host.rs) | What the rules need of whoever has the accounts |
 
@@ -38,7 +39,8 @@ the accounts themselves, such as a name, is told to nobody.
 | `tell(account, route, title, words)` | The app itself has something to say that no server tells of. `take_back(account, route)` ends it, and so does the next start: say it again if it still holds |
 | `declined(account, call)` | They don't want to answer a call, so it isn't a missed one |
 | `list(account, open)` | They have For you open. Only then it asks for the words of messages |
-| `see(account, entry)`, `see_all` | They marked an entry as seen, or all of them |
+| `see(account, entry)`, `see_all` | They marked an entry as seen, or all of them. It counts at once, and on every device |
+| `older(account)` | They want to see older threads. `Inbox::more_threads` says whether there are any |
 | `choose(account, edit)`, `set(settings)` | They changed a choice. The app keeps `Settings` for the device |
 | `zone(minutes)` | At the start, and when the difference to UTC changes |
 
@@ -81,12 +83,16 @@ In that process nobody knows the channels, so the title has only the person's na
 - **What was shown goes** as soon as it is read elsewhere, deleted, over, or not for this person any more.
 - **A choice counts at once,** says that it is being saved, and goes back if the server refuses it. A change from
   another device at the same time isn't lost.
-- **What waits stays honest.** Offline the list has `as_of`. A card from while the app was away has no time,
-  because nobody knows it.
+- **What waits is the same on every device.** Missed calls, cards, meetings, reviews and lost connections are on the
+  server's list, `for_you:<user>`, with what was seen of them, and so are notices of files. A mark that can't be sent now is stored and sent later.
+- **Offline the last list is there,** also after a restart, and says with `as_of` how old it is. Then only what is on
+  the server's list can be marked. Messages have marks of their own, which need a connection.
 
-## What the server doesn't have
+## What each device still knows for itself
 
-There is no inbox on the server. Cards and missed calls are only events, kept for 31 days, and a missed call is
-only known to an app that was connected. Whether they were seen is known to one device. Notes have no notices.
-A reply that names nobody is announced only in threads that someone follows, while the server's push goes to
-everyone who has joined the channel.
+- **Someone at the door of a meeting** is new until a host answers. Nobody can mark that.
+- **Reviews:** only what GitHub asks this person to review is new. The rest of their queue is in the list, and
+  never counts.
+
+A reply that names nobody is announced in threads that someone follows, and in all threads of a channel that they
+set to all messages by itself. That is the rule for pushes, too. Notes have no notices.

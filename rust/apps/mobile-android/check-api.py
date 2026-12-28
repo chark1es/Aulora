@@ -28,6 +28,8 @@ KNOWN = {
     "JCharSequence": "java/lang/CharSequence", "JList": "java/util/List",
 }
 MARK = re.compile(r"#\[jni\(requires = since\((\d+)\)\)\]")
+# Only for Clippy.
+ALLOW = re.compile(r"#\[allow\([^\]]*\)\]")
 OPEN, CLOSE = "([{", ")]}"
 
 
@@ -113,7 +115,7 @@ def signature(text, names):
 
 def member(kind, text, names):
     """What a line binds, as the table names it."""
-    text = MARK.sub("", text).strip().removeprefix("static ").strip()
+    text = ALLOW.sub("", MARK.sub("", text)).strip().removeprefix("static ").strip()
     inner = re.fullmatch(r"(?:fn )?(\w+)\s*\{(.*)\}", text, re.S)
     if inner:
         java = re.search(r'\bname = "([^"]+)"', inner[2])[1]

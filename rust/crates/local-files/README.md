@@ -13,7 +13,7 @@ background executor. The phones have their own way, with copies.
 | `disk::Save::beside(folder, name)` | Saves into a folder under a name that is still free. The name can come from anyone |
 | `disk::told(picked)` | What a file from `look` says about where it was taken, and the same file without that |
 | `disk::look(path)`, `folder::walk(path)` | One file or a whole folder as it is, for a place where people keep their own |
-| `download::{place, write, written, forget}` | A download part by part, which goes on after a restart |
+| `download::{reserve, write, written, forget}` | A download part by part, which goes on after a restart. Each has an unfinished file of its own |
 | `picture::small`, `drawn`, `turned`, `is_picture` | A small picture to send along, and what a window draws |
 
 A file is never copied to send it. `Picked::source` names it with its size and the time of its last change, and finds
@@ -24,6 +24,8 @@ it again after a restart. A file that has changed is another file, so its parts 
 rest out while it reads. Each plan is checked once more before anything leaves. If a file can't be cleaned, `pick` says
 so with `asks`. Then ask with `WARNING`, `SEND` and `REMOVE` before any of it leaves.
 
+**A saved file says that it came from somebody else,** so Windows and macOS ask before they start it.
+
 A saved file gets its name only once all of it is there. If the `Save` is dropped before, nothing is left over. Use
-`download` instead for what has to go on later: its unfinished part stays beside the target, as `<name>.aulora-part`,
-and nothing that is there is ever replaced.
+`download` instead for what has to go on later: write down the place that `reserve` gives before the first part. It stays
+beside the target, as `<name>.aulora-part`, and nothing that is there is ever replaced.

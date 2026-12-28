@@ -68,10 +68,13 @@ narrower circle must name only the people in it.
 ## For you
 
 [`for_you.rs`](for_you.rs) keeps what waits for someone beside the messages: missed calls, meetings, cards,
-reviews and lost connections. It works without any push settings.
+reviews, lost connections and notices about files. It works without any push settings.
 
 - **An entry** has the kind, the ID of the thing, what happened last, who did it and when. There is one for each
   thing, and something new about it makes it unseen again. It has no title and no text.
+- **Missed calls** of one person in one place are one entry with a `count`, so nobody can push everything else off
+  another person's list. It counts from the last time that they looked. `calls::enter` also limits how often one
+  person can make others' devices ring.
 - **Put something there** with `wait_for(ctx, &Entry { .. }, &people)` in the transaction of what happened, beside
   `notify`. `withdraw` for everyone takes it away, such as with a deleted card or at the end of a meeting.
 - **Rights** are asked each time that it is read, once for each kind of thing. So there is nothing to clean up
@@ -97,6 +100,22 @@ back of the queue. The row in `wakes` keeps a device from being woken twice.
 - **The end:** a ring lasts 60 seconds and everything else a day.
 - **The sweep** revives a job that gave up, and removes notices after 29 days and devices that weren't used
   for `DEVICE_RETENTION_DAYS` (180, and 0 keeps them).
+
+## When a notice is over
+
+[`hush.rs`](hush.rs) tells phones to take away what they still show, because it was read on another device or
+taken back. Only a phone that was woken for it hears of it, and browsers never do.
+
+- **What counts as read:** messages in a channel up to its mark, and replies in a thread up to the thread's.
+  `withdraw` covers the rest: deleted messages, calls that stopped ringing, meetings and cards.
+- **It says nothing:** the push has the kind `seen` or `ended` and a random ID. The phone then asks
+  `notifications.seen`, which knows it for a week, and hides those notices. Asking twice does no harm.
+- **Bundled:** it waits 10 seconds, and a phone gets one in 5 minutes at most. Only `ended`, for a call that
+  stopped ringing, leaves at once.
+- **Never in a pause:** the app tells the server its pause and its quiet hours with `notifications.device_quiet`.
+  It gets one push when that is over. During Do Not Disturb the server looks again every 30 minutes.
+- **Never twice:** nothing is sent again, whatever became of it. It is a best effort, and Apple drops some.
+- **An older relay** answers 400, because it doesn't know these kinds. Then nobody gets one for a day.
 
 ## What leaves the server
 
@@ -129,6 +148,10 @@ next one, also for wakes that are waiting for another try. The other variables b
 
 - `POST /v2/push/device` at every start. A session has one device. An address belongs to the last session
   that registered it. Signing out removes the device.
+- After a push of the kind `seen` or `ended`, and when the app opens, ask `notifications.seen` and hide those
+  notices. Show nothing.
+- `notifications.device_quiet` after registering, and whenever the pause, the quiet hours or the phone's time zone
+  change.
 - Decide about sounds, alerts and badges with `Effective` and `Dnd`, like the server.
 - Unread counts are chat's. For a badge, add up its counts and leave out what `Effective` doesn't want.
 - `user:<id>` has the event `notifications` with the channel's ID, or `null` for the workspace.

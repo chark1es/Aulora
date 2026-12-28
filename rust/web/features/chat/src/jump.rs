@@ -4,8 +4,8 @@ use crate::{counts::counts, parts, search::Search};
 use aulora_api::{Id, access::ChannelKind};
 use aulora_client_chat::mentions::suggest;
 use aulora_web_shell::{Route, Section, Shell, piece};
-use aulora_web_ui::{Dialog, For, Icon, fresh_id, icon, icons};
-use aulora_web_workspace::{Finder, talk_to, workspace};
+use aulora_web_ui::{Dialog, For, Icon, composes, fresh_id, icon, icons};
+use aulora_web_workspace::{Finder, Standing, talk_to, workspace};
 use leptos::{ev::KeyboardEvent, prelude::*, task::spawn_local};
 use std::{cell::Cell, cmp::Reverse};
 use wasm_bindgen::JsCast;
@@ -83,8 +83,12 @@ pub(crate) fn begin() {
         if !plain || !key.key().eq_ignore_ascii_case("k") || event.default_prevented() {
             return;
         }
-        // Only for people who are signed in, and never over another dialog.
-        if workspace().me().with_untracked(Option::is_none) {
+        // As soon as the button is there, which can be before the page knows what someone may
+        // do. Only for people who are signed in, and never over another dialog.
+        let account = workspace().shell().account();
+        if account.with_untracked(Option::is_none)
+            || workspace().standing().get_untracked() == Standing::Outside
+        {
             return;
         }
         event.prevent_default();
@@ -197,7 +201,7 @@ fn people(finder: Finder) -> Vec<Entry> {
         directs.flat_map(|one| one.people.clone()).collect()
     });
     known.extend(own);
-    let mut found = finder.people.get();
+    let mut found = finder.found();
     found.retain(|person| !known.contains(person));
     let entry = |person: Id| Entry {
         icon: icons::PERSON,
@@ -254,15 +258,19 @@ fn Choices(shell: Shell) -> impl IntoView {
         all
     });
     let chosen = RwSignal::new(0_usize);
+    // Enter came before the server had said whom it knows by that name.
+    let waits = RwSignal::new(false);
     Effect::new(move |_| {
         typed.track();
         chosen.set(0);
+        waits.set(false);
     });
     let at = Memo::new(move |_| chosen.get().min(all.with(Vec::len).saturating_sub(1)));
     let go = move |at: usize| {
         let Some(entry) = all.with_untracked(|all| all.get(at).cloned()) else {
             return;
         };
+        waits.set(false);
         open.set(false);
         match entry.goal {
             Goal::Route(route) => shell.go(&route),
@@ -278,14 +286,22 @@ fn Choices(shell: Shell) -> impl IntoView {
     let option = move |at: usize| jump.list.with_value(|list| format!("{list}-{at}"));
     let key = move |event: KeyboardEvent| {
         let count = all.with_untracked(Vec::len);
-        if count == 0 || event.is_composing() {
+        if count == 0 || composes(&event) {
             return false;
         }
         let now = at.get_untracked();
         match event.key().as_str() {
             "ArrowDown" => chosen.set((now + 1) % count),
             "ArrowUp" => chosen.set((now + count - 1) % count),
-            "Enter" => go(now),
+            "Enter" => {
+                // Nothing but the search in messages is there yet.
+                let is_alone = count == 1;
+                if is_alone && !untrack(|| finder.is_settled()) {
+                    waits.set(true);
+                } else {
+                    go(now);
+                }
+            }
             _ => return false,
         }
         let place = format!("#{}", option(at.get_untracked()));
@@ -295,6 +311,11 @@ fn Choices(shell: Shell) -> impl IntoView {
         true
     };
     jump.key.set_value(Some(Callback::new(key)));
+    Effect::new(move |_| {
+        if waits.get() && finder.is_settled() {
+            go(at.get_untracked());
+        }
+    });
     Effect::new(move |_| jump.marked.set(Some(option(at.get()))));
     on_cleanup(move || {
         jump.key.set_value(None);

@@ -55,11 +55,13 @@ pub(crate) fn library(notes: Vec<NoteSummary>) -> Library {
             parent: None,
             name: "Trips".into(),
             position: 0,
+            revision: 0,
         }],
         tags: vec![Tag {
             id: id("soon"),
             name: "Soon".into(),
             color: "#3366cc".into(),
+            revision: 0,
         }],
         notes,
         next: None,

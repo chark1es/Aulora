@@ -42,9 +42,10 @@ fn a_note_is_written_saved_and_removed() {
     app.save_note();
     assert_eq!(app.sent.len(), 1);
     let (_, args) = app.last("people.write_note");
-    assert_eq!(args, json!({"about": "theo", "body": "Knows the huts"}));
+    let new = json!({"about": "theo", "body": "Knows the huts", "seen": null});
+    assert_eq!(args, new);
     assert!(app.note().saving);
-    app.done("people.write_note", Value::Null);
+    app.done("people.write_note", json!(START + 1));
     assert_eq!(app.said(), [Say::Saved(id("theo"))]);
     let saved = app.note();
     assert!(!saved.changed && !saved.saving);
@@ -53,7 +54,10 @@ fn a_note_is_written_saved_and_removed() {
     app.write("  ");
     app.save_note();
     let (_, args) = app.last("people.write_note");
-    assert_eq!(args["body"], "");
+    assert_eq!(
+        (&args["body"], &args["seen"]),
+        (&json!(""), &json!(START + 1))
+    );
     app.done("people.write_note", Value::Null);
     assert!(!app.note().changed);
 }
@@ -64,10 +68,34 @@ fn words_that_are_typed_while_it_is_saved_stay_unsaved() {
     app.write("one");
     app.save_note();
     app.write("one two");
-    app.done("people.write_note", Value::Null);
+    app.done("people.write_note", json!(START + 1));
     let still = app.note();
     assert_eq!((still.text.as_str(), still.changed), ("one two", true));
     assert_eq!(still.meanwhile, None);
+    app.save_note();
+    assert_eq!(app.last("people.write_note").1["seen"], START + 1);
+}
+
+/// The other device was faster, and nobody has heard of it here yet.
+#[test]
+fn a_save_that_the_server_refuses_shows_the_other_words() {
+    let mut app = opened(Some("old"));
+    app.write("mine");
+    app.save_note();
+    assert_eq!(app.last("people.write_note").1["seen"], START);
+    app.fail("people.write_note", Code::Conflict);
+    assert_eq!(app.asked(), ["people.note"]);
+    let theirs = json!({"about": "theo", "body": "theirs", "updatedAt": START + 5});
+    app.answer("people.note", 200, &theirs);
+    let seen = app.note();
+    assert_eq!((seen.text.as_str(), seen.changed), ("mine", true));
+    assert_eq!(seen.meanwhile.as_deref(), Some("theirs"));
+    // Now they know what they replace.
+    app.people.insist_note(&id("theo"));
+    app.save_note();
+    assert_eq!(app.last("people.write_note").1["seen"], START + 5);
+    app.done("people.write_note", json!(START + 6));
+    assert!(!app.note().changed);
 }
 
 #[test]

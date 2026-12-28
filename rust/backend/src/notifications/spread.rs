@@ -3,7 +3,7 @@
 //! and goes to the back of the queue, so that a call to everyone in a large
 //! workspace doesn't hold up anybody else's message.
 use super::{
-    for_you,
+    for_you, hush,
     push::{self, Kind, Outcome, Push, Wake},
     wakes::{self, Candidate, Reached, Reason},
 };
@@ -29,6 +29,9 @@ const AT_ONCE: i64 = 25;
 /// Batches of requests before other jobs get their turn.
 const ROUNDS: usize = 4;
 const MAX_ATTEMPTS: i32 = 12;
+/// After so many wakes in a row without an answer, a browser's address gets none for a while.
+const UNANSWERED: i32 = 3;
+const LEFT_ALONE_MS: i64 = 15 * 60 * 1000;
 const FIRST_PAUSE_MS: i64 = 2_000;
 const LONGEST_PAUSE_MS: i64 = 60 * 60 * 1000;
 
@@ -76,6 +79,7 @@ pub(super) fn kind_name(kind: NoticeKind) -> &'static str {
         NoticeKind::Card => "card",
         NoticeKind::Review => "review",
         NoticeKind::Connection => "connection",
+        NoticeKind::File => "file",
     }
 }
 
@@ -88,6 +92,7 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
         "card" => NoticeKind::Card,
         "review" => NoticeKind::Review,
         "connection" => NoticeKind::Connection,
+        "file" => NoticeKind::File,
         _ => return Err(anyhow::anyhow!("a stored notice is of an unknown kind").into()),
     })
 }
@@ -149,6 +154,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
     match people {
         None => {
             for_you::forget(ctx, &subjects).await?;
+            hush::withdrawn(ctx, &subjects, None).await?;
             sqlx::query("DELETE FROM notices WHERE subject = ANY($1)")
                 .bind(subjects)
                 .execute(ctx.db())
@@ -156,6 +162,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
         }
         Some(people) => {
             let people: Vec<&str> = people.iter().map(Id::as_str).collect();
+            hush::withdrawn(ctx, &subjects, Some(&people)).await?;
             sqlx::query(
                 "UPDATE notices SET withdrawn = withdrawn || $2::text[] WHERE subject = ANY($1)",
             )
@@ -228,6 +235,7 @@ pub(super) struct Deliver {
 
 impl Job for Deliver {
     const KIND: &'static str = "notifications.deliver";
+    const LANE: crate::Lane = crate::Lane::Push;
 
     async fn run(self, run: &Run) -> Result<()> {
         write_page(run, &self.notice).await?;
@@ -297,6 +305,8 @@ async fn write_page(run: &Run, id: &Id) -> Result<()> {
 struct Claimed {
     device: String,
     attempts: i32,
+    /// How often in a row the address didn't answer before this.
+    unanswered: i32,
     wake: Wake,
 }
 
@@ -309,7 +319,17 @@ struct Batch {
     push: Arc<Push>,
 }
 
-type Due = (String, String, String, String, String, Option<String>, i32);
+type Due = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i32,
+    i32,
+    i64,
+);
 
 /// Takes the wakes that are due, and decides for each person at this moment
 /// whether they may see it and want to hear of it.
@@ -326,7 +346,8 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
         return Ok(nothing);
     };
     let due = sqlx::query_as::<_, Due>(
-        "SELECT w.device_id, d.user_id, d.kind, d.address, w.reason, w.place, w.attempts
+        "SELECT w.device_id, d.user_id, d.kind, d.address, w.reason, w.place, w.attempts,
+            d.unanswered, d.silent_until
          FROM wakes w JOIN devices d ON d.id = w.device_id AND d.user_id = w.user_id
          WHERE w.notice_id = $1 AND w.state = 'waiting' AND w.next_at <= $2
          ORDER BY w.next_at, w.device_id LIMIT $3 FOR UPDATE OF w",
@@ -340,7 +361,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
         return Ok(nothing);
     }
     let mut reached = HashMap::new();
-    for (_, user, _, _, reason, place, _) in &due {
+    for (_, user, _, _, reason, place, ..) in &due {
         reached.insert(
             user.clone(),
             Reached {
@@ -352,10 +373,10 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     let wanted = wakes::wanted(ctx.db(), &notice, &reached, now).await?;
     let found = due.len();
     let (mut sent, mut dropped, mut wakes) = (Vec::new(), Vec::new(), Vec::new());
-    for (device, user, kind, sealed, _, _, attempts) in due {
+    for (device, user, kind, sealed, _, _, attempts, unanswered, silent_until) in due {
         let kind = Kind::parse(&kind).filter(|kind| push.reaches(*kind));
         let address = kind
-            .filter(|_| wanted.contains(&user))
+            .filter(|_| wanted.contains(&user) && silent_until <= now)
             .and_then(|kind| Some((kind, address(&run.state, &device, &sealed)?)));
         let Some((kind, address)) = address else {
             dropped.push(device);
@@ -365,6 +386,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
         wakes.push(Claimed {
             device,
             attempts: attempts + 1,
+            unanswered,
             wake: Wake {
                 notice: id.clone(),
                 about: notice.kind,
@@ -388,7 +410,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     Ok(Batch { found, wakes, push })
 }
 
-fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
+pub(super) fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
     let context = super::devices::context(device);
     match state.keys().open_string(&context, sealed) {
         Ok(address) => Some(address),
@@ -435,10 +457,30 @@ fn pause(attempts: i32) -> i64 {
 async fn record(state: &State, claimed: &Claimed, outcome: Outcome) -> Result<()> {
     let (notice, device) = (claimed.wake.notice.as_str(), claimed.device.as_str());
     match outcome {
+        Outcome::Done if claimed.unanswered > 0 => {
+            sqlx::query("UPDATE devices SET unanswered = 0, silent_until = 0 WHERE id = $1")
+                .bind(device)
+                .execute(state.pool())
+                .await?;
+        }
         Outcome::Done => {}
+        // Each try costs everybody else's wakes some seconds, so such an address is left
+        // alone for a while. It isn't forgotten, because its service can have trouble.
+        Outcome::Unsure => {
+            sqlx::query(
+                "UPDATE devices SET unanswered = unanswered + 1,
+                    silent_until = CASE WHEN unanswered + 1 >= $2 THEN $3 ELSE silent_until END
+                 WHERE id = $1",
+            )
+            .bind(device)
+            .bind(UNANSWERED)
+            .bind(state.now() + LEFT_ALONE_MS)
+            .execute(state.pool())
+            .await?;
+        }
         Outcome::Later if claimed.attempts < MAX_ATTEMPTS => {
             sqlx::query(
-                "UPDATE wakes SET state = 'waiting', next_at = $4
+                "UPDATE wakes SET state = 'waiting', over = false, next_at = $4
                  WHERE notice_id = $1 AND device_id = $2 AND state = 'sent' AND attempts = $3",
             )
             .bind(notice)
@@ -574,6 +616,14 @@ impl Job for Sweep {
             "DELETE FROM notices WHERE ctid = ANY(ARRAY(
                 SELECT ctid FROM notices WHERE created_at <= $1 LIMIT $2))",
             over,
+        )
+        .await?
+        {}
+        while forget(
+            &run.state,
+            "DELETE FROM gone_notices WHERE ctid = ANY(ARRAY(
+                SELECT ctid FROM gone_notices WHERE at < $1 LIMIT $2))",
+            now - hush::KEEP_MS,
         )
         .await?
         {}

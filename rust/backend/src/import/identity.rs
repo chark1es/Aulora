@@ -665,7 +665,8 @@ impl Import for Mail {
             return Ok(());
         };
         let smtp = row.provider == "smtp";
-        if !smtp && row.resend_api_key_ciphertext.is_none() {
+        // 1.x keeps the key when an owner switches mail off.
+        if row.provider == "none" || (!smtp && row.resend_api_key_ciphertext.is_none()) {
             let why = if row.provider == "none" {
                 "mail was switched off. 2.0 reads the environment instead, and needs a relay"
             } else {

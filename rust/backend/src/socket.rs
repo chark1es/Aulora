@@ -7,8 +7,17 @@
 //! command answers only after the longer [`SETTLE`](crate::SETTLE). This
 //! assumes that no process is paused between its deadline check and the write
 //! for longer than the difference.
+//!
+//! That answer waits beside the loop, not in it, so whoever sent the command
+//! goes on hearing from everyone else. Answers can therefore overtake each
+//! other. Clients match them by the ID of the operation.
+//!
+//! **Catching up.** A stream sends one batch at a time, and then everything else gets its
+//! turn: commands, other streams and answers. So a long absence in one channel holds up
+//! nothing. A stream that is too far behind starts over from now.
 use crate::{
     Caller, Error, Result, State, View, command, hub::Wake, module::Event, people::Connection,
+    usage::Place,
 };
 use aulora_api::{Client, Code, Id, MAX_LARGE_FRAME, MAX_SERVER_FRAME, Server};
 use axum::{
@@ -18,7 +27,7 @@ use axum::{
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
     task::Poll,
 };
@@ -27,7 +36,7 @@ use tokio::{
         Receiver,
         error::{RecvError, TryRecvError},
     },
-    time::{Duration, Instant, MissedTickBehavior, interval_at, timeout_at},
+    time::{Duration, Instant, MissedTickBehavior, interval_at, sleep_until, timeout_at},
 };
 
 /// How long one batch may take from before its check to its last byte.
@@ -38,16 +47,27 @@ const TICK: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(75);
 const MAX_SUBSCRIPTIONS: usize = 256;
 const BATCH: i64 = 100;
+/// Whoever has missed more events than this gets a snapshot, as if they were gone. Reading
+/// them all would take longer, and few of them still say something.
+const MAX_REPLAY: i64 = 5_000;
+/// So many answers of revoking commands may wait. With more, the socket reads
+/// nothing until one has left. Everything else goes on.
+const MAX_HELD: usize = 16;
 const SIGNALS_PER_SECOND: u32 = 20;
 
-pub(crate) fn upgrade(ws: WebSocketUpgrade, state: State, caller: Caller) -> Response {
+pub(crate) fn upgrade(
+    ws: WebSocketUpgrade,
+    state: State,
+    caller: Caller,
+    place: Place,
+) -> Response {
     ws.max_message_size(MAX_LARGE_FRAME)
         .max_frame_size(MAX_LARGE_FRAME)
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SERVER_FRAME + 1024)
         .on_upgrade(move |ws| async move {
             // An error here only means that the socket closed.
-            let _ = Peer::new(ws, state, caller).run().await;
+            let _ = Peer::new(ws, state, caller, place).run().await;
         })
 }
 
@@ -55,6 +75,16 @@ struct Subscription {
     cursor: Option<i64>,
     /// Just before the snapshot that last proved access.
     proven: Instant,
+    /// The client waits to hear that it has everything.
+    announce: bool,
+}
+
+/// The answer of a committed command that takes access away. If the socket
+/// closes first, it is dropped, and the receipt still knows it.
+struct Held {
+    at: Instant,
+    op: Id,
+    output: Value,
 }
 
 struct Peer {
@@ -62,6 +92,11 @@ struct Peer {
     state: State,
     caller: Caller,
     subscriptions: BTreeMap<String, Subscription>,
+    /// Streams with more to send, in turn, and each once.
+    behind: VecDeque<String>,
+    place: Place,
+    /// The oldest first, which is also the first that is due.
+    held: VecDeque<Held>,
     heard: Instant,
     signals: (Instant, u32),
     connection: Connection,
@@ -82,7 +117,7 @@ struct Dirty {
 }
 
 impl Peer {
-    fn new(ws: WebSocket, state: State, caller: Caller) -> Self {
+    fn new(ws: WebSocket, state: State, caller: Caller, place: Place) -> Self {
         let now = Instant::now();
         Self {
             connection: Connection::new(&state, &caller),
@@ -90,6 +125,9 @@ impl Peer {
             state,
             caller,
             subscriptions: BTreeMap::new(),
+            behind: VecDeque::new(),
+            place,
+            held: VecDeque::new(),
             heard: now,
             signals: (now, 0),
         }
@@ -108,8 +146,9 @@ impl Peer {
         let mut tick = interval_at(Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            let due = self.held.front().map(|held| held.at);
             tokio::select! {
-                input = self.ws.recv() => {
+                input = self.ws.recv(), if self.held.len() < MAX_HELD => {
                     self.heard = Instant::now();
                     match input {
                         Some(Ok(Message::Text(text))) => self.input(&text).await?,
@@ -120,6 +159,15 @@ impl Peer {
                 wake = wakes.recv() => {
                     let dirty = self.gather(wake, &mut wakes)?;
                     self.refresh(dirty).await?;
+                }
+                () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                    self.release().await?;
+                }
+                // The others are asked as often, because one of all that are ready is taken.
+                () = std::future::ready(()), if !self.behind.is_empty() => {
+                    if let Some(stream) = self.behind.pop_front() {
+                        self.pull(&stream).await?;
+                    }
                 }
                 _ = tick.tick() => {
                     if self.heard.elapsed() > SILENCE {
@@ -174,17 +222,12 @@ impl Peer {
     }
 
     async fn refresh(&mut self, dirty: Dirty) -> anyhow::Result<()> {
-        let streams: Vec<String> = if dirty.all {
-            // Also without subscriptions, a revoked session must end.
-            if let Err(e) = View::open(&self.state, &self.caller).await {
-                self.unless_signed_out(e).await?;
-            }
-            self.subscriptions.keys().cloned().collect()
+        if dirty.all {
+            self.check_all().await?;
         } else {
-            dirty.streams.into_iter().collect()
-        };
-        for stream in streams {
-            self.pull(&stream, false).await?;
+            for stream in dirty.streams {
+                self.pull(&stream).await?;
+            }
         }
         for wake in dirty.signals {
             self.pass_on(&wake).await?;
@@ -192,11 +235,79 @@ impl Peer {
         Ok(())
     }
 
+    /// Checks the session and every subscription in one transaction. A device follows up to
+    /// some hundred streams, and mostly nothing has changed in any of them. Only one that is
+    /// refused, or that has news, is asked by itself, and that closes it or sends the news.
+    async fn check_all(&mut self) -> anyhow::Result<()> {
+        let streams: Vec<String> = self.subscriptions.keys().cloned().collect();
+        let proven = Instant::now();
+        let found = match Self::examine(&self.state, &self.caller, &streams).await {
+            Ok(found) => found,
+            Err(e) => {
+                // Also without subscriptions, a revoked session must end.
+                self.unless_signed_out(e).await?;
+                // Something else is wrong, perhaps with only one of them.
+                for stream in &streams {
+                    self.pull(stream).await?;
+                }
+                return Ok(());
+            }
+        };
+        for (stream, (is_allowed, head)) in streams.iter().zip(found) {
+            let Some(subscription) = self.subscriptions.get_mut(stream) else {
+                continue;
+            };
+            if is_allowed && subscription.cursor == Some(head) {
+                subscription.proven = proven;
+            } else if !is_allowed || !self.behind.contains(stream) {
+                self.pull(stream).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// For each of these streams, whether it may still be followed, and its last event.
+    async fn examine(
+        state: &State,
+        caller: &Caller,
+        streams: &[String],
+    ) -> Result<Vec<(bool, i64)>> {
+        let mut view = View::open(state, caller).await?;
+        if streams.is_empty() {
+            return Ok(Vec::new());
+        }
+        let heads: Vec<(String, i64)> =
+            sqlx::query_as("SELECT stream, head FROM stream_heads WHERE stream = ANY($1)")
+                .bind(streams)
+                .fetch_all(view.db())
+                .await?;
+        let heads: HashMap<String, i64> = heads.into_iter().collect();
+        let mut kinds: BTreeMap<&str, (Vec<usize>, Vec<String>)> = BTreeMap::new();
+        for (at, stream) in streams.iter().enumerate() {
+            let (prefix, key) = stream.split_once(':').unwrap_or((stream, ""));
+            let (places, keys) = kinds.entry(prefix).or_default();
+            places.push(at);
+            keys.push(key.to_owned());
+        }
+        let mut found: Vec<(bool, i64)> = streams
+            .iter()
+            .map(|stream| (false, heads.get(stream).copied().unwrap_or(0)))
+            .collect();
+        for (prefix, (places, keys)) in kinds {
+            let (entry, _) = state.registry().stream(prefix)?;
+            let allowed = (entry.allowed)(&mut view, &keys).await?;
+            for (at, is_allowed) in places.into_iter().zip(allowed) {
+                found[at].0 = is_allowed;
+            }
+        }
+        Ok(found)
+    }
+
     async fn input(&mut self, text: &str) -> anyhow::Result<()> {
         if !command::fits(&self.state, text.as_bytes()) {
             let op = command::head(text.as_bytes()).and_then(|head| Id::new(head["op"].as_str()?));
             return match op {
-                Some(op) => self.answer(op, Err(Error::too_large())).await,
+                Some(op) => self.answer(op, Err(Error::too_large()), None).await,
                 None => self.send(&Server::Invalid).await,
             };
         }
@@ -205,12 +316,23 @@ impl Peer {
         };
         match frame {
             Client::Command(call) => {
-                let result = command::execute(&self.state, &self.caller, &call).await;
-                self.answer(call.op, result.map(Some)).await
+                match command::perform(&self.state, &self.caller, &call).await {
+                    Ok(done) => {
+                        let output = Ok(Some(done.output));
+                        self.answer(call.op, output, done.not_before).await?;
+                        if done.last {
+                            return self.farewell().await;
+                        }
+                        Ok(())
+                    }
+                    Err(e) => self.answer(call.op, Err(e), None).await,
+                }
             }
             Client::Check(call) => {
                 let result = command::check(&self.state, &self.caller, &call).await;
-                self.answer(call.op, result).await
+                // Otherwise asking would tell of a change before its answer does.
+                let not_before = command::not_before(&self.state, &call.name);
+                self.answer(call.op, result, not_before).await
             }
             Client::Subscribe { stream, cursor } => {
                 if self.subscriptions.len() >= MAX_SUBSCRIPTIONS
@@ -219,13 +341,21 @@ impl Peer {
                     let error = Error::invalid("Too many subscriptions on one connection.");
                     return self.close(stream, error).await;
                 }
-                let proven = Instant::now();
-                let subscription = Subscription { cursor, proven };
+                let subscription = Subscription {
+                    cursor,
+                    proven: Instant::now(),
+                    announce: true,
+                };
                 self.subscriptions.insert(stream.clone(), subscription);
-                self.pull(&stream, true).await
+                if !self.place.subscriptions(self.subscriptions.len()) {
+                    let error = Error::rate_limited(TICK.as_millis() as u64);
+                    return self.close(stream, error).await;
+                }
+                self.pull(&stream).await
             }
             Client::Unsubscribe { stream } => {
                 self.subscriptions.remove(&stream);
+                self.place.subscriptions(self.subscriptions.len());
                 Ok(())
             }
             Client::Signal { stream, kind, data } => self.signal(stream, kind, data).await,
@@ -239,9 +369,22 @@ impl Peer {
         }
     }
 
-    async fn answer(&mut self, op: Id, result: Result<Option<Value>>) -> anyhow::Result<()> {
+    /// Answers an operation. An output waits until `not_before`. That nothing
+    /// was committed, or why, tells of no change and goes out at once.
+    async fn answer(
+        &mut self,
+        op: Id,
+        result: Result<Option<Value>>,
+        not_before: Option<Instant>,
+    ) -> anyhow::Result<()> {
         let reply = match result {
-            Ok(Some(output)) => Server::Done { op, output },
+            Ok(Some(output)) => match not_before {
+                Some(at) => {
+                    self.held.push_back(Held { at, op, output });
+                    return Ok(());
+                }
+                None => Server::Done { op, output },
+            },
             Ok(None) => Server::Absent { op },
             Err(e) => Server::Failed {
                 op,
@@ -249,6 +392,37 @@ impl Peer {
             },
         };
         self.send(&reply).await
+    }
+
+    /// Sends the answers that have waited long enough. The session can have
+    /// ended meanwhile, so it is checked again as for every other delivery.
+    async fn release(&mut self) -> anyhow::Result<()> {
+        while let Some(held) = self.held.pop_front_if(|held| held.at <= Instant::now()) {
+            let proven = Instant::now();
+            let Held { op, output, .. } = held;
+            let reply = match View::open(&self.state, &self.caller).await.map(drop) {
+                Ok(()) => Server::Done { op, output },
+                Err(e) => Server::Failed {
+                    op,
+                    error: self.unless_signed_out(e).await?,
+                },
+            };
+            self.send_by(&reply, proven + WRITE).await?;
+        }
+        Ok(())
+    }
+
+    /// After a command that ended this very session. The device still learns
+    /// that its own commands are done, and nothing else: nothing is read or
+    /// delivered any more.
+    async fn farewell(&mut self) -> anyhow::Result<()> {
+        self.subscriptions.clear();
+        self.behind.clear();
+        while let Some(Held { at, op, output }) = self.held.pop_front() {
+            sleep_until(at).await;
+            self.send(&Server::Done { op, output }).await?;
+        }
+        self.unless_signed_out(Error::sign_in()).await.map(drop)
     }
 
     async fn signal(&mut self, stream: String, kind: String, data: Value) -> anyhow::Result<()> {
@@ -327,31 +501,35 @@ impl Peer {
         (entry.authorize)(&mut view, key).await
     }
 
-    /// Sends everything new on one stream.
-    async fn pull(&mut self, stream: &str, announce: bool) -> anyhow::Result<()> {
-        while let Some(subscription) = self.subscriptions.get(stream) {
-            let proven = Instant::now();
-            let cursor = subscription.cursor;
-            let batch = match Self::read(&self.state, &self.caller, stream, cursor).await {
-                Ok(batch) => batch,
-                Err(e) => return self.close(stream.into(), e).await,
+    /// Sends the next batch of one stream, and puts it in line if there is more.
+    async fn pull(&mut self, stream: &str) -> anyhow::Result<()> {
+        let Some(subscription) = self.subscriptions.get(stream) else {
+            return Ok(());
+        };
+        let proven = Instant::now();
+        let (cursor, announce) = (subscription.cursor, subscription.announce);
+        let batch = match Self::read(&self.state, &self.caller, stream, cursor).await {
+            Ok(batch) => batch,
+            Err(e) => return self.close(stream.into(), e).await,
+        };
+        for frame in &batch.frames {
+            self.send_by(frame, proven + WRITE).await?;
+        }
+        if announce && !batch.more {
+            let ready = Server::Ready {
+                stream: stream.into(),
+                cursor: batch.cursor,
             };
-            for frame in &batch.frames {
-                self.send_by(frame, proven + WRITE).await?;
-            }
-            let cursor = Some(batch.cursor);
-            self.subscriptions
-                .insert(stream.into(), Subscription { cursor, proven });
-            if !batch.more {
-                if announce {
-                    let ready = Server::Ready {
-                        stream: stream.into(),
-                        cursor: batch.cursor,
-                    };
-                    self.send_by(&ready, proven + WRITE).await?;
-                }
-                return Ok(());
-            }
+            self.send_by(&ready, proven + WRITE).await?;
+        }
+        let subscription = Subscription {
+            cursor: Some(batch.cursor),
+            proven,
+            announce: announce && batch.more,
+        };
+        self.subscriptions.insert(stream.into(), subscription);
+        if batch.more && !self.behind.iter().any(|one| one == stream) {
+            self.behind.push_back(stream.into());
         }
         Ok(())
     }
@@ -370,7 +548,7 @@ impl Peer {
             .fetch_optional(view.db())
             .await?
             .unwrap_or(0);
-        if let Some(after) = cursor.filter(|c| (0..=head).contains(c))
+        if let Some(after) = cursor.filter(|c| (0..=head).contains(c) && head - c <= MAX_REPLAY)
             && let Some(events) = since(view.db(), stream, after, head).await?
         {
             let data = match events.is_empty() {
@@ -408,6 +586,7 @@ impl Peer {
 
     async fn close(&mut self, stream: String, error: Error) -> anyhow::Result<()> {
         self.subscriptions.remove(&stream);
+        self.place.subscriptions(self.subscriptions.len());
         let error = self.unless_signed_out(error).await?;
         self.send(&Server::Closed { stream, error }).await
     }

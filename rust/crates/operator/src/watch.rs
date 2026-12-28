@@ -2,7 +2,7 @@
 //! It listens on nothing. It asks the server inside its container.
 use crate::{
     host::{Folder, Machine},
-    update::{Stage, Updater},
+    update::Updater,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -130,11 +130,20 @@ impl<'a> Watcher<'a> {
             folder: self.folder,
             progress: &|_| {},
         };
-        matches!(updater.journal(), Ok(Some(journal)) if journal.stage == Stage::Ready)
+        matches!(updater.waiting(), Ok(Some(_)))
     }
 
     fn handle(&self, request: &str) {
-        self.tell(|report| report.error = None);
+        self.tell(|report| {
+            report.error = None;
+            // From the first word on, because the page stops asking once nothing goes on.
+            report.phase = match request {
+                "check" => Phase::Checking,
+                "download" => Phase::Downloading,
+                "install" => Phase::Installing,
+                _ => report.phase,
+            };
+        });
         let result = self.act(request);
         let phase = if self.waiting() {
             Phase::Ready
@@ -178,6 +187,20 @@ impl<'a> Watcher<'a> {
         }
     }
 
+    /// Docker may still be starting, so this tries it a few times. Somebody who works on it by
+    /// hand holds the lock.
+    fn resume(&self, updater: &Updater) {
+        for left in (0..5).rev() {
+            let resumed = self.folder.lock().and_then(|_lock| updater.resume());
+            let Err(e) = resumed else { return };
+            self.machine.say(&format!("resume: {e:#}"));
+            if left == 0 || !updater.interrupted().unwrap_or(true) {
+                return;
+            }
+            self.machine.pause(Duration::from_secs(60));
+        }
+    }
+
     pub fn run(&self) -> ! {
         self.machine
             .say("Waiting for requests from the server's owners");
@@ -187,10 +210,7 @@ impl<'a> Watcher<'a> {
             folder: self.folder,
             progress: &|_| {},
         };
-        let resumed = self.folder.lock().and_then(|_lock| updater.resume());
-        if let Err(e) = resumed {
-            self.machine.say(&format!("resume: {e:#}"));
-        }
+        self.resume(&updater);
         if self.waiting() {
             self.tell(|report| report.phase = Phase::Ready);
         }
@@ -272,6 +292,49 @@ mod tests {
         let report = watcher.report.borrow().clone();
         assert_eq!((report.phase, report.error), (Phase::Idle, None));
         assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.1.0"));
+    }
+
+    #[test]
+    fn the_first_word_about_a_request_says_that_it_is_under_way() {
+        for (request, phase) in [
+            ("check", "checking"),
+            ("download", "downloading"),
+            ("install", "installing"),
+        ] {
+            let fake = world(Rc::new(RefCell::new(vec![request])));
+            let (place, private) = installed(false);
+            publish(&fake, &private);
+            Watcher::new(&fake, &place.0).turn();
+            let told = fake.told.borrow();
+            let first: Report = serde_json::from_str(&told[0]).unwrap();
+            assert_eq!(first.phase.name(), phase);
+        }
+    }
+
+    #[test]
+    fn what_was_interrupted_is_tried_again_after_a_start() {
+        let (place, _) = installed(false);
+        let path = place.0.state().join("update.json");
+        std::fs::create_dir_all(place.0.state()).unwrap();
+        for (failures, left) in [(2, false), (99, true)] {
+            std::fs::write(&path, r#"{"work":"away","what":"a restore","backup":null}"#).unwrap();
+            let still = std::cell::Cell::new(failures);
+            let fake = Fake::new(move |call| {
+                if call.contains("up -d") && still.get() > 0 {
+                    still.set(still.get() - 1);
+                    anyhow::bail!("Docker isn't running");
+                }
+                Ok(String::new())
+            });
+            let updater = Updater {
+                machine: &fake,
+                folder: &place.0,
+                progress: &|_| {},
+            };
+            Watcher::new(&fake, &place.0).resume(&updater);
+            assert_eq!(path.exists(), left);
+            assert_eq!(fake.count("up -d"), if left { 5 } else { 3 });
+        }
     }
 
     #[test]

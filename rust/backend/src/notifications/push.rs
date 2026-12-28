@@ -3,6 +3,7 @@
 use crate::{
     Answer, Env, Reply, Request, Result, State, Undelivered, View,
     administration::{self, PushRelay},
+    new_id,
     outbound::{Hosts, public_url},
 };
 use aulora_api::{
@@ -187,7 +188,19 @@ impl Push {
             Kind::Web => self.vapid.as_ref()?.request(wake, now)?,
             // The operator may have changed the list since it registered.
             kind if !self.takes(kind, &wake.address) => return None,
-            _ => phone(self.relay.as_ref()?, wake),
+            kind => {
+                let about = match wake.about {
+                    NoticeKind::Ring => "call",
+                    _ => "message",
+                };
+                phone(
+                    self.relay.as_ref()?,
+                    about,
+                    &wake.notice,
+                    kind,
+                    &wake.address,
+                )
+            }
         };
         request.timeout = TIMEOUT;
         request.max_reply = MAX_REPLY;
@@ -203,6 +216,23 @@ impl Push {
             Kind::Web => web_outcome(result),
             _ => relay_outcome(result),
         }
+    }
+
+    /// Tells a phone that some of its notices are over, without saying which. `ended` is for a
+    /// call that stopped ringing, which can't wait until the phone is awake. Returns whether
+    /// the relay understood it. What became of it otherwise doesn't matter.
+    pub async fn hush(&self, state: &State, kind: Kind, address: &str, ended: bool) -> bool {
+        let relay = self.relay.as_ref().filter(|_| self.takes(kind, address));
+        let Some(relay) = relay else {
+            return true;
+        };
+        let about = if ended { "ended" } else { "seen" };
+        let mut request = phone(relay, about, &new_id(state.now()), kind, address);
+        request.timeout = TIMEOUT;
+        request.max_reply = MAX_REPLY;
+        let reply = state.outbound().deliver(request).await;
+        // What the push service refuses arrives as 502.
+        !matches!(reply, Ok(reply) if reply.status == 400)
     }
 }
 
@@ -253,20 +283,16 @@ impl Vapid {
 }
 
 /// Asks the relay to wake a phone.
-fn phone(relay: &PushRelay, wake: &Wake) -> Request {
-    let kind = match wake.about {
-        NoticeKind::Ring => "call",
-        _ => "message",
-    };
+fn phone(relay: &PushRelay, about: &str, id: &Id, kind: Kind, address: &str) -> Request {
     let body = json!({
         // The app says what it is about. An older relay reads this as 1.
         "v": 2,
-        "kind": kind,
+        "kind": about,
         "serverId": relay.server,
         "channelId": NO_CHANNEL,
-        "messageId": wake.notice,
-        "platform": wake.kind.platform(),
-        "token": wake.address,
+        "messageId": id,
+        "platform": kind.platform(),
+        "token": address,
     });
     Request::post(
         format!("{}/v1/wake", relay.url),
@@ -280,6 +306,8 @@ fn phone(relay: &PushRelay, wake: &Wake) -> Request {
 pub(super) enum Outcome {
     /// It arrived, or it may have. Either way it isn't sent again.
     Done,
+    /// The same, but the address didn't answer in time.
+    Unsure,
     /// It certainly didn't arrive.
     Later,
     /// The address doesn't exist any more.
@@ -306,8 +334,13 @@ fn missing(error: Undelivered) -> Outcome {
     }
 }
 
+/// The address is one that the browser named, so its silence says something about it.
 fn web_outcome(result: Result<Reply, Undelivered>) -> Outcome {
-    result.map_or_else(missing, |reply| service(reply.status))
+    match result {
+        Ok(reply) => service(reply.status),
+        Err(Undelivered::Unknown) => Outcome::Unsure,
+        Err(e) => missing(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -377,7 +410,7 @@ mod tests {
             assert_eq!(web_outcome(reply(status, "")), outcome, "{status}");
         }
         assert_eq!(web_outcome(Err(Undelivered::NotSent)), Outcome::Later);
-        assert_eq!(web_outcome(Err(Undelivered::Unknown)), Outcome::Done);
+        assert_eq!(web_outcome(Err(Undelivered::Unknown)), Outcome::Unsure);
         assert_eq!(relay_outcome(Err(Undelivered::Unknown)), Outcome::Done);
     }
 

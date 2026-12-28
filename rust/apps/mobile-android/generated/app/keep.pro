@@ -2,6 +2,7 @@
 -keep class dev.spwnd.aulora.ui.RowHolder { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.RowAdapter { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ScrollListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.ui.SwipeListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ButtonListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.CopyListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.SearchListener { <init>(...); native <methods>; }
@@ -21,6 +22,7 @@
     void addItemDecoration(androidx.recyclerview.widget.RecyclerView$ItemDecoration);
     void addOnScrollListener(androidx.recyclerview.widget.RecyclerView$OnScrollListener);
     void clearOnScrollListeners();
+    void addOnItemTouchListener(androidx.recyclerview.widget.RecyclerView$OnItemTouchListener);
     void stopScroll();
     android.view.View findContainingItemView(android.view.View);
     int getChildAdapterPosition(android.view.View);
@@ -58,6 +60,8 @@
 }
 -keep class androidx.recyclerview.widget.RecyclerView$OnScrollListener {
 }
+-keep class androidx.recyclerview.widget.RecyclerView$OnItemTouchListener {
+}
 -keep class dev.spwnd.aulora.SpikeActivity { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.VoiceService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.AudioFocusListener { <init>(...); native <methods>; }
@@ -68,6 +72,8 @@
 -keep class dev.spwnd.aulora.NetworkListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.EngineNotice { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PictureListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.WindowListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.ScreenListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PushService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.TokenListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.NoticeReceiver { <init>(...); native <methods>; }

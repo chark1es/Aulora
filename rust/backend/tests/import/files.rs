@@ -469,3 +469,42 @@ async fn without_a_storage_nothing_is_written() {
     world.import(&real(&digest)).await.unwrap();
     world.close().await;
 }
+
+/// The bytes are looked for by these rows, so without one nobody would miss them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_whose_stored_file_is_unknown_is_noticed() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let digest = with_files(&picture(100)).write(&world.directory);
+    world.import(&real(&digest)).await.unwrap();
+    let rows = "SELECT attachment_id FROM attachment_imports ORDER BY attachment_id, variant";
+    let known: Vec<String> = sqlx::query_scalar(rows)
+        .fetch_all(&world.pool)
+        .await
+        .unwrap();
+    assert!(known.len() > 3);
+    world
+        .sql("CREATE TABLE kept AS TABLE attachment_imports")
+        .await;
+    for (id, table) in [("photo", "files"), ("logo", "server"), ("face", "members")] {
+        world
+            .sql(&format!(
+                "DELETE FROM attachment_imports WHERE attachment_id = '{id}'"
+            ))
+            .await;
+        let report = world.verify(0).await.unwrap();
+        let mut notes = report.of_kind("difference");
+        assert!(
+            notes.any(|note| note.table == table && note.message.contains("which stored file")),
+            "{id}: {report}"
+        );
+        world
+            .sql(&format!(
+                "INSERT INTO attachment_imports SELECT * FROM kept WHERE attachment_id = '{id}'"
+            ))
+            .await;
+    }
+    assert!(world.verify(0).await.unwrap().verified);
+    world.close().await;
+}

@@ -236,6 +236,9 @@ pub struct Workbook {
     /// Cells that hold something or have a format, sheet by sheet, row by row. A sheet
     /// can come more than once.
     pub cells: Vec<Cells>,
+    /// Its days are counted from 1 January 1904, as old programs for the Mac did. Otherwise
+    /// day 61 is 1 March 1900. Only the format of a cell says that a number is a day.
+    pub from_1904: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,7 +343,8 @@ pub enum Horizontal {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct CellFormat {
-    /// As Excel writes it, such as `0.00` or `yyyy-mm-dd`.
+    /// As Excel writes it, such as `0.00` or `yyyy-mm-dd`. A date whose order each system
+    /// decides by itself comes with the year first.
     pub number: Option<String>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
@@ -686,7 +690,7 @@ pub struct Quad {
     pub bottom_right: Point,
 }
 
-/// Something to add to a page. The server adds who and when. `name` is the client's: 1
+/// Something to add to a page, or to take off it again. The server adds who and when. `name` is the client's: 1
 /// to 128 letters and digits that nothing else on the page has. Colours are red, green
 /// and blue from 0 to 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -722,6 +726,15 @@ pub enum Mark {
         text: String,
         color: [f64; 3],
         name: String,
+    },
+    /// Takes off a mark that the file has already, whoever made it. `name` and `text` are those
+    /// of its [`Annotation`]. If it is gone or says something else by now, nothing is saved. The
+    /// file's earlier versions keep it.
+    Remove {
+        page: usize,
+        name: String,
+        #[serde(default)]
+        text: Option<String>,
     },
 }
 

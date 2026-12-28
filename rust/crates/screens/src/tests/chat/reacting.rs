@@ -81,7 +81,7 @@ fn the_picker_never_takes_a_reaction_back() {
     own.reactions = serde_json::from_value(reactions).unwrap();
     let mut phone = Phone::with(vec![own]);
     let said = phone.rows()[0].spoken(None);
-    let words = "thumbs up 1  thumbs up, medium skin tone 2 with yours";
+    let words = "thumbs up 1 reaction. thumbs up, medium skin tone 2 reactions, with yours";
     assert!(said.ends_with(words), "{said}");
     phone.opens_picker();
     phone.out.clear();

@@ -78,10 +78,9 @@ mod tests {
             let has = |name: &str| notices.parts.iter().any(|part| part.name == name);
             assert!(has("DM Sans") && has("SQLite") && has("ring"), "{system}");
             assert_eq!(has("jni"), system == "android");
-            // What people get on a desktop can make calls. The phones follow.
-            let calls = !matches!(system, "android" | "ios");
+            // What people get can make calls on every system.
             for name in ["WebRTC", "libvpx (in WebRTC)", "rnnoise (in WebRTC)"] {
-                assert_eq!(has(name), calls, "{system}: {name}");
+                assert!(has(name), "{system}: {name}");
             }
             assert!(!has("ffmpeg (in WebRTC)") && !has("openh264 (in WebRTC)"));
         }

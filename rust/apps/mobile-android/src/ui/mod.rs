@@ -1,14 +1,20 @@
 //! The kinds of screen that draw what `aulora-screens` describes: a form, a list, the messages
-//! of a conversation, all emojis, and texts that stay.
+//! of a conversation, all emojis, texts that stay, a board, and a calendar.
 
+mod avatar;
 mod call;
+mod day;
 mod emoji;
 mod form;
 mod list;
+mod message;
 mod paper;
 mod parts;
+mod ring;
 mod row;
+mod stage;
 mod talk;
+mod wall;
 
 use std::rc::Rc;
 
@@ -25,15 +31,40 @@ const FIRST_BUTTON: jint = 100;
 const CLIPBOARD_SERVICE: &str = "clipboard";
 
 pub use paper::At;
+pub use ring::{Card, spoken as ringing_spoken};
+pub use stage::Drawn;
 
-/// Replaces what the activity shows.
-pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Result<()> {
+/// Replaces what the activity shows. `is_small` if it is the small window over other apps.
+pub fn show(
+    env: &mut Env,
+    host: &Host,
+    app: &Rc<App>,
+    view: &view::View,
+    is_small: bool,
+) -> Result<()> {
     let app = app.clone();
     host.show(env, |env, number| {
         let screen: Rc<dyn Screen> = if let Some(room) = &view.shape.room {
             Rc::new(talk::Talk::new(env, host, app, view, room, number)?)
+        } else if let Some((account, board)) = &view.shape.wall {
+            Rc::new(wall::Wall::new(
+                env,
+                host,
+                app,
+                view,
+                (*account, board),
+                number,
+            )?)
+        } else if let Some(first) = &view.shape.day {
+            Rc::new(day::Day::new(env, host, app, view, first, number)?)
         } else if view.shape.call {
-            Rc::new(call::CallScreen::new(env, host, app, view, number)?)
+            Rc::new(call::CallScreen::new(
+                env,
+                host,
+                app,
+                view,
+                (number, is_small),
+            )?)
         } else if view.shape.emojis {
             Rc::new(emoji::Emojis::new(env, host, app, view, number)?)
         } else if view.shape.paper.is_some() {
@@ -58,14 +89,23 @@ pub fn is_same(old: &view::Shape, new: &view::Shape) -> bool {
             }
 }
 
-/// Android can refuse, such as while the app isn't in front.
-pub fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+/// Android can refuse, such as while the app isn't in front. `is_secret` keeps what is copied
+/// out of the preview that Android shows of it.
+pub fn set_clipboard(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> Result<()> {
+    // The value of `ClipDescription.EXTRA_IS_SENSITIVE`. Before Android 13, nothing reads it.
+    const SENSITIVE: &str = "android.content.extra.IS_SENSITIVE";
     let name = env.new_string(CLIPBOARD_SERVICE)?;
     let service = context.get_system_service(env, &name)?;
     let clipboard = env.cast_local::<ClipboardManager>(service)?;
     let label = env.new_string("Message")?;
     let text = env.new_string(text)?;
     let clip = ClipData::new_plain_text(env, &label, &text)?;
+    if is_secret {
+        let extras = PersistableBundle::new(env)?;
+        let name = env.new_string(SENSITIVE)?;
+        extras.put_boolean(env, &name, true)?;
+        clip.get_description(env)?.set_extras(env, &extras)?;
+    }
     clipboard.set_primary_clip(env, &clip)
 }
 

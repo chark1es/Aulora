@@ -1,7 +1,7 @@
 # Registry records are locked checksums and published license expressions.
 # policy-checked denotes expression review against deny.toml, not a source audit.
 # Notice paths are relative to each exact Cargo package.
-assets_sha256 = "7d35bf258578b6a08d5472fe0a71a8c838c88cdea2afbfdee892092b58583968"
+assets_sha256 = "397da85e09d40b302f032bf7f0857ca5e48ca3203b3302835b0f1ef04dceb9ea"
 crates = [
   { name = "accesskit", version = "0.24.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d3b7f7f85a7e5f68090000ed7622545829afd484d210358702ae4cb97dd0c320", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "accesskit_atspi_common", version = "0.19.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -369,6 +369,7 @@ crates = [
   { name = "memmap2", version = "0.9.12", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "memoffset", version = "0.9.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "mime", version = "0.3.18", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "minisign-verify", version = "0.3.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "miniz_oxide", version = "0.8.9", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316", license = "MIT OR Zlib OR Apache-2.0", notices = "LICENSE, LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "miniz_oxide", version = "0.9.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c", license = "MIT OR Zlib OR Apache-2.0", notices = "LICENSE, LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "mio", version = "1.2.6", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -883,7 +884,7 @@ review = "reviewed"
 
 [[component]]
 name = "Ember Loam"
-source = "mockups/rust-app/01-ember-loam.html and 01g-ember-loam.html (feature, waveform, headphones and hangup icons), plus the original copy icon in crates/ui-gpui/assets/copy.svg"
+source = "mockups/rust-app/01-ember-loam.html and 01g-ember-loam.html (feature, waveform, headphones and hangup icons), plus the original icons copy.svg, bell-off.svg and mic-off.svg in crates/ui-gpui/assets"
 version = "SVG set pinned by assets_sha256"
 license = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Aulora-Commercial"
 notices = "LICENSE and COMMERCIAL.md"
@@ -1260,6 +1261,15 @@ notices = "LICENSE and NOTICE in the Gradle distribution"
 obligations = "Build tools for the Android packages only. They bring about 230 libraries of their own, such as gRPC, netty and protobuf for the plugin's test tools. Nothing of them is in the app."
 review = "reviewed"
 included = false
+
+[[component]]
+name = "Selfie Segmenter weights"
+source = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite"
+version = "landscape, float16, pinned by digest in crates/person/data/convert.py"
+license = "Apache-2.0"
+notices = "crates/person/licenses/SELFIE_SEGMENTER.txt"
+obligations = "Ship the notice, which has the licence and says what we changed, with every client that contains crates/person. A fixed network of 213 kB inside the program, worked out by our own code: no runtime and no download. 1.x ships the same model."
+review = "reviewed"
 
 [[component]]
 name = "Unicode emoji data"

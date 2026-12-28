@@ -244,7 +244,7 @@ async fn each_right_opens_only_its_own_commands() {
         // Someone else's comment.
         (
             "board.edit_comment",
-            json!({"comment": comment, "body": "x"}),
+            json!({"comment": comment, "revision": 0, "body": "x"}),
         ),
         ("board.delete_comment", json!({"comment": comment})),
     ];
@@ -342,7 +342,7 @@ async fn a_private_board_is_missing_for_everyone_else() {
         ("board.add_comment", json!({"card": card, "body": "x"})),
         (
             "board.edit_comment",
-            json!({"comment": comment, "body": "x"}),
+            json!({"comment": comment, "revision": 0, "body": "x"}),
         ),
         ("board.delete_comment", json!({"comment": comment})),
         ("board.archive", json!({"board": board, "archived": true})),
@@ -360,6 +360,16 @@ async fn a_private_board_is_missing_for_everyone_else() {
     }
     let get = || GetCard { card: card.clone() };
     assert_eq!(code(ask(&server, "theo", get()).await), Code::NotFound);
+    let titles = || CardTitles {
+        cards: vec![card.clone(), id("missing")],
+    };
+    assert!(ask(&server, "theo", titles()).await.unwrap().is_empty());
+    let known = CardTitle {
+        card: card.clone(),
+        board: board.clone(),
+        title: read(&server, &card).await.summary.title,
+    };
+    assert_eq!(ask(&server, "mira", titles()).await.unwrap(), [known]);
     let find = || SearchCards {
         text: "secret".into(),
         ..everything()
@@ -874,22 +884,37 @@ async fn comments_are_paged_moderated_and_limited() {
         AND stream IN ('user:nobody', 'user:stranger')";
     assert_eq!(count(&server, told).await, 0);
 
-    let change = |body: &str| EditComment {
+    let change = |revision: i64, body: &str| EditComment {
         comment: first.clone(),
+        revision,
         body: body.into(),
     };
     let remove = || DeleteComment {
         comment: first.clone(),
     };
-    assert_eq!(code(run(&server, "theo", change("x")).await), Code::Denied);
+    assert_eq!(
+        code(run(&server, "theo", change(0, "x")).await),
+        Code::Denied
+    );
     assert_eq!(code(run(&server, "theo", remove()).await), Code::Denied);
-    assert_eq!(code(run(&server, "mira", change(" ")).await), Code::Invalid);
+    assert_eq!(
+        code(run(&server, "mira", change(0, " ")).await),
+        Code::Invalid
+    );
     assert_eq!(
         code(run(&server, "mira", say(&card, &"x".repeat(10_001))).await),
         Code::Invalid
     );
     server.advance(1000);
-    run(&server, "mira", change("Look here")).await.unwrap();
+    assert_eq!(run(&server, "mira", change(0, "Look")).await.unwrap(), 1);
+    // Mira's other device hasn't seen that, so its words don't take the place of these.
+    let late = run(&server, "mira", change(0, "Never mind")).await;
+    assert_eq!(code(late), Code::Conflict);
+    let (a, b) = tokio::join!(
+        run(&server, "mira", change(1, "Look here")),
+        run(&server, "mira", change(1, "Look here"))
+    );
+    assert!(a.is_ok() != b.is_ok());
     let page = |before| Comments {
         card: card.clone(),
         before,
@@ -898,6 +923,7 @@ async fn comments_are_paged_moderated_and_limited() {
     let edited = found.comments.iter().find(|c| c.id == first).unwrap();
     assert_eq!(edited.body.as_deref(), Some("Look here"));
     assert!(edited.updated_at > edited.at);
+    assert_eq!(edited.revision, 2);
     // `boss` can't comment, but can moderate. Two at once delete it once.
     let (a, b) = tokio::join!(
         run(&server, "boss", remove()),
@@ -1139,6 +1165,7 @@ async fn a_board_is_followed_and_resumed_without_a_gap() {
     assert_eq!(vera.next().await, Some(Server::Pong));
     let edit = EditComment {
         comment: comment.clone(),
+        revision: 0,
         body: "Hello again".into(),
     };
     run(&server, "mira", edit).await.unwrap();

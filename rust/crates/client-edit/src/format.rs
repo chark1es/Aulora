@@ -53,7 +53,7 @@ fn marks(runs: &[Run], given: &TextFormat) -> Marks {
 }
 
 /// What a style says, with the styles that it stands on.
-fn given(styles: &[Style], id: Option<&String>) -> TextFormat {
+pub fn given(styles: &[Style], id: Option<&String>) -> TextFormat {
     let mut all = TextFormat::default();
     let mut next = id;
     // A file can have styles that stand on each other in a circle.
@@ -279,6 +279,7 @@ pub fn at_cell(content: &Content, table: &Table, (row, column): (usize, usize)) 
         return vec![];
     }
     let own = table.get(row, column);
+    let own = own.as_deref();
     let marks = own.map(|cell| cell.marks).unwrap_or_default();
     let change = |format| {
         let range = name_of(row, column);

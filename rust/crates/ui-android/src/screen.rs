@@ -7,7 +7,7 @@ use jni::{
     Env,
     errors::Result,
     refs::Global,
-    sys::{jint, jlong},
+    sys::{jfloat, jint, jlong},
 };
 
 use crate::{
@@ -98,6 +98,15 @@ pub trait Screen {
 
     fn scrolled(&self, _: &mut Env) -> Result<()> {
         Ok(())
+    }
+
+    /// A finger on a list that asked for this, with [`List::watch_touches`]. `action` is a
+    /// value of `MotionEvent.ACTION_*`, and the place is in pixels. True if the rows should
+    /// get nothing more of this touch.
+    ///
+    /// [`List::watch_touches`]: crate::widgets::List::watch_touches
+    fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<bool> {
+        Ok(false)
     }
 
     fn laid_out(&self, _: &mut Env, _: &Host) -> Result<()> {

@@ -2,7 +2,7 @@
 use super::{
     Permission, Permissions, Scope, audit,
     policy::{self, Person},
-    require,
+    require, someone_changed,
     store::{Place, enter, kind, participates},
     user_stream, views,
 };
@@ -215,6 +215,105 @@ pub(super) async fn leave(ctx: &mut Ctx, channel: &Id, user: &Id) -> Result<()> 
         json!({"user": user}),
     )
     .await
+}
+
+/// A bot leaves these conversations. The people there keep what was written, and whoever
+/// writes to the bot again gets a new conversation. [`bot_left`] tells them later, because
+/// there can be many.
+pub(crate) async fn bot_leaves(
+    ctx: &mut Ctx,
+    bot: &Id,
+    channels: &[Id],
+    by: &Id,
+    change: &str,
+) -> Result<()> {
+    if channels.is_empty() {
+        return Ok(());
+    }
+    let channels = views::ids(channels);
+    // So that the same people don't find it again.
+    sqlx::query("UPDATE channels SET dm_key = dm_key || ':left:' || id WHERE id = ANY($1)")
+        .bind(&channels)
+        .execute(ctx.db())
+        .await?;
+    sqlx::query(
+        "INSERT INTO bot_farewells (channel_id, bot_id, changed_by, change)
+         SELECT c, $2, $3, $4 FROM unnest($1::text[]) c",
+    )
+    .bind(&channels)
+    .bind(bot.as_str())
+    .bind(by.as_str())
+    .bind(change)
+    .execute(ctx.db())
+    .await?;
+    sqlx::query("DELETE FROM channel_members WHERE user_id = $2 AND channel_id = ANY($1)")
+        .bind(&channels)
+        .bind(bot.as_str())
+        .execute(ctx.db())
+        .await?;
+    someone_changed(ctx, bot);
+    Ok(())
+}
+
+/// A bot that has left a conversation, which doesn't say so yet.
+pub(crate) struct Farewell {
+    pub channel: Id,
+    pub bot: Id,
+    pub by: Id,
+    pub change: String,
+}
+
+/// The next one, if there is any. Call it until there is none, once in each transaction.
+/// Call `change` first, write the line in between, and then [`Farewell::told`].
+pub(crate) async fn bot_left(ctx: &mut Ctx) -> Result<Option<Farewell>> {
+    let row: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT channel_id, bot_id, changed_by, change FROM bot_farewells WHERE NOT told
+         ORDER BY channel_id, bot_id LIMIT 1 FOR UPDATE",
+    )
+    .fetch_optional(ctx.db())
+    .await?;
+    row.map(|(channel, bot, by, change)| {
+        Ok(Farewell {
+            channel: stored_id(channel)?,
+            bot: stored_id(bot)?,
+            by: stored_id(by)?,
+            change,
+        })
+    })
+    .transpose()
+}
+
+impl Farewell {
+    /// Where nobody else is left to talk to, nobody can write any more.
+    pub(crate) async fn told(self, ctx: &mut Ctx) -> Result<()> {
+        sqlx::query("UPDATE bot_farewells SET told = true WHERE channel_id = $1 AND bot_id = $2")
+            .bind(self.channel.as_str())
+            .bind(self.bot.as_str())
+            .execute(ctx.db())
+            .await?;
+        let closed =
+            sqlx::query("UPDATE channels SET archived = true WHERE id = $1 AND kind = 'dm'")
+                .bind(self.channel.as_str())
+                .execute(ctx.db())
+                .await?;
+        let people: Vec<String> =
+            sqlx::query_scalar("SELECT user_id FROM channel_members WHERE channel_id = $1")
+                .bind(self.channel.as_str())
+                .fetch_all(ctx.db())
+                .await?;
+        announce(ctx, &self.channel, &people);
+        if closed.rows_affected() == 0 {
+            // A group goes on, and nobody in it may do more or less than before.
+            return Ok(());
+        }
+        // Nobody may talk in there now, so its call ends. Only they have to check that: a
+        // bot can leave many conversations, and everybody would check everything for each.
+        for person in people {
+            let person = stored_id(person)?;
+            ctx.access_changed(Some(&person));
+        }
+        Ok(())
+    }
 }
 
 impl Handle for PinDirect {

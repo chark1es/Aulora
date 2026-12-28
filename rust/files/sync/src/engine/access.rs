@@ -21,7 +21,7 @@ pub(crate) const DISCONNECTED: &str = "the grant was disconnected";
 pub(crate) const PICK_AGAIN: &str = "pick this file again in Drive to go on";
 const NOT_EDITOR: &str = "the grant holder can no longer edit the file";
 const TRASHED: &str = "the Drive file is in the trash";
-const MOVED: &str = "the Drive file moved";
+pub(crate) const MOVED: &str = "the Drive file moved";
 const READ_ONLY: &str = "Drive does not allow changes";
 const GONE: &str = "the Drive file is gone or no longer shared";
 const LOST: &str = "access to the Drive file was lost";
@@ -110,6 +110,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn stop(&self, claim: &Claim, reason: &str) -> Result<(), Error> {
         let (mut db, link) = self.fenced(claim).await?;
         store::halt(&mut db, &link.id, LinkState::Stopped, reason, self.now()).await?;
+        if reason == AUDIENCE {
+            self.tell_of_audience(&mut db, &link).await?;
+        }
         self.commit(db, "stop the link").await
     }
 }

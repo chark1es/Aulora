@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     rc::Rc,
 };
 
@@ -22,15 +21,30 @@ use jni::{
 };
 
 use super::{
-    parts::{Buttons, Line, Names, mark},
+    message::{self, BODY, DAY, FILES, Ids, NEW, NOTES, PICTURE, STATE},
+    parts::{Buttons, Line, Names, Waiting, mark},
+    row::{Faces, turn},
     written,
 };
-use crate::{android::*, app::App};
+use crate::{
+    android::*,
+    app::{App, Goal},
+};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;
 const CANCEL_BUTTON: jint = 101;
 const ATTACH_BUTTON: jint = 102;
+const ALSO_SWITCH: jint = 103;
+/// What can be pressed in a message.
+const IDS: Ids = Ids {
+    row: ROW,
+    quote: 104,
+    reaction: 105,
+    replies: 106,
+};
+/// The first of the buttons that lie over the list.
+const FIRST_JUMP: jint = 150;
 /// The first of the buttons beside the title. The others follow in their order.
 const FIRST_ACTION: jint = 50;
 /// The first of the names that are offered. The others follow in their order.
@@ -50,16 +64,11 @@ const FIELD: jint = 40_000;
 /// Rows from the start of the list at which older ones are loaded.
 const NEAR: usize = 10;
 
-// The parts of a row, from the top.
-const DAY: jint = 0;
-const NEW: jint = 1;
-const HEAD: jint = 2;
-const QUOTE: jint = 3;
-const BODY: jint = 4;
-const PICTURE: jint = 5;
-const FILES: jint = 6;
-const NOTES: jint = 7;
-const STATE: jint = 8;
+const ALSO: &str = "Also send to channel";
+
+// Values of `Gravity`.
+const TOP: jint = 0x30;
+const BOTTOM_CENTER: jint = 0x51;
 
 /// The longest side of a picture among the messages, in dp.
 const PREVIEW: f32 = 240.;
@@ -106,8 +115,13 @@ pub struct Talk {
     file_height: Cell<jint>,
     attach: Global<Button<'static>>,
     may_attach: Cell<bool>,
-    /// Rows whose picture isn't there yet, by their IDs.
-    pictures: RefCell<HashMap<jlong, (Wanted, Global<ImageView<'static>>)>>,
+    pictures: Waiting,
+    faces: Faces,
+    /// Over the list, such as the one that leads to the newest messages.
+    jumps: Buttons,
+    /// Whether a reply goes to the channel too, where there is that choice.
+    also: Cell<Option<bool>>,
+    also_switch: Global<Switch<'static>>,
     /// Where the caret was, as it was said.
     caret: Cell<Option<jint>>,
     field: Global<EditText<'static>>,
@@ -143,7 +157,7 @@ impl Talk {
             goes_back: true,
         };
         let frame = Frame::new(env, host, number, &heading, palette.chat)?;
-        let actions = Buttons::new(env, host, number, &frame.header, (FIRST_ACTION, false))?;
+        let actions = Buttons::in_header(env, host, number, (&frame, &heading), FIRST_ACTION)?;
         actions.show(env, host, &view.shape.buttons)?;
         let line = |env: &mut Env, column: &LinearLayout, color: Color| -> Result<Line> {
             let text = style.text(env, context, Size::Ui, color, &style.body)?;
@@ -153,7 +167,9 @@ impl Talk {
             Line::new(env, &text)
         };
         let status = line(env, &frame.root, palette.accent_text)?;
-        let list = List::new(env, host, number, &frame.root, "Messages", true)?;
+        let (stage, over) = new_stage(env, host, &frame.root)?;
+        let list = List::new(env, host, number, &stage, "Messages", true)?;
+        let jumps = Buttons::new(env, host, number, &over, (FIRST_JUMP, true))?;
         let typing = line(env, &frame.root, palette.text_muted)?;
         let refusal = line(env, &frame.root, palette.text_muted)?;
 
@@ -187,6 +203,17 @@ impl Talk {
         add(env, &composer, &file_scroll, MATCH_PARENT, 0, 0.)?;
 
         let names = Names::new(env, host, &composer, FIRST_NAME, &frame.click)?;
+        let also_switch = Switch::new(env, context)?;
+        let text: &TextView = also_switch.as_ref();
+        style.dress(env, text, Size::Ui, palette.text, &style.body)?;
+        set_text(env, text, ALSO)?;
+        let own: &View = also_switch.as_ref();
+        own.set_id(env, ALSO_SWITCH)?;
+        own.set_on_click_listener(env, &frame.click)?;
+        own.set_minimum_height(env, style.px(TARGET))?;
+        style.pad(env, own, 4, 0)?;
+        show_if(env, own, false)?;
+        add(env, &composer, &also_switch, MATCH_PARENT, WRAP_CONTENT, 0.)?;
 
         let bar = LinearLayout::new(env, context)?;
         bar.set_gravity(env, GRAVITY_BOTTOM)?;
@@ -229,7 +256,11 @@ impl Talk {
             file_height: Cell::new(0),
             attach: env.new_global_ref(&attach)?,
             may_attach: Cell::new(false),
-            pictures: RefCell::default(),
+            pictures: Waiting::default(),
+            faces: Faces::default(),
+            jumps,
+            also: Cell::new(None),
+            also_switch: env.new_global_ref(&also_switch)?,
             caret: Cell::new(None),
             field: env.new_global_ref(&field)?,
             button: env.new_global_ref(&button)?,
@@ -251,6 +282,26 @@ impl Talk {
     fn said(&self, env: &mut Env, view: &View) -> Result<Option<Said>> {
         let position = self.list.position(env, view)?;
         Ok(position.and_then(|position| self.app.said(&self.room, position)))
+    }
+
+    /// Something in a message, other than all of it.
+    fn press(&self, env: &mut Env, id: jint, view: &View) -> Result<()> {
+        let Some(said) = self.said(env, view)? else {
+            return Ok(());
+        };
+        let action = if id == IDS.quote {
+            said.quote.and_then(|quote| quote.tap)
+        } else if id == IDS.replies {
+            said.replies.map(|(_, action)| action)
+        } else {
+            let text = env.new_cast_local_ref::<TextView>(view)?;
+            let text = text_of(env, &text)?;
+            message::pressed(&text, &said.reactions).and_then(|reaction| reaction.tap.clone())
+        };
+        match action {
+            Some(action) => self.app.act(env, &action, &Typed::default()),
+            None => Ok(()),
+        }
     }
 
     fn file(&self, at: jint) -> Option<u64> {
@@ -370,12 +421,12 @@ impl Talk {
         &self,
         env: &mut Env,
         host: &Host,
-        row: &ViewGroup,
+        column: &ViewGroup,
         (id, said): (jlong, &Said),
     ) -> Result<()> {
-        self.pictures.borrow_mut().remove(&id);
-        let view = row.get_child_at(env, PICTURE)?;
+        let view = column.get_child_at(env, PICTURE)?;
         let view = env.cast_local::<ImageView>(view)?;
+        self.pictures.release(env, &view)?;
         let first = said
             .files
             .iter()
@@ -402,24 +453,7 @@ impl Talk {
             return view.set_image_bitmap(env, &**picture);
         }
         view.set_image_bitmap(env, Bitmap::null())?;
-        let view = env.new_global_ref(&view)?;
-        self.pictures.borrow_mut().insert(id, (wanted, view));
-        Ok(())
-    }
-
-    /// Pictures that have come since their rows were filled. The rows stay as they are.
-    fn show_pictures(&self, env: &mut Env) -> Result<()> {
-        let mut waiting = self.pictures.take();
-        let mut shown = Vec::new();
-        for (id, (wanted, view)) in &waiting {
-            if let Some(picture) = self.app.picture(wanted) {
-                view.set_image_bitmap(env, &**picture)?;
-                shown.push(*id);
-            }
-        }
-        waiting.retain(|id, _| !shown.contains(id));
-        self.pictures.replace(waiting);
-        Ok(())
+        self.pictures.wait(env, id, wanted, &view)
     }
 
     fn file_line(&self, env: &mut Env, host: &Host, at: jint) -> Result<FileLine> {
@@ -516,13 +550,27 @@ impl Talk {
                     self.writes.set(true);
                     self.list.soon(env)?;
                 }
-                // The app has done these itself.
+                // `App::draw` has done these itself: it opens the store's page, and has 1.x's
+                // files and sign-ins removed.
+                Hint::Store | Hint::Leave1x { .. } => {}
+                // And these.
                 Hint::Say(_)
                 | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Share(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Choose(..)
                 | Hint::Microphone
+                | Hint::Camera
+                | Hint::Float
+                | Hint::Screen
+                | Hint::Cue(..)
+                | Hint::Tick
+                | Hint::KeepCalls(_)
                 | Hint::Rested => {}
             }
         }
@@ -541,6 +589,36 @@ impl Talk {
         };
         Ok((!same).then_some(day))
     }
+}
+
+/// Room for the list, and a card over its end that is only there while something is in it.
+fn new_stage<'local>(
+    env: &mut Env<'local>,
+    host: &Host,
+    root: &LinearLayout,
+) -> Result<(LinearLayout<'local>, LinearLayout<'local>)> {
+    let style = &host.style;
+    let context: &Context = host.activity.as_ref();
+    let stage = FrameLayout::new(env, context)?;
+    add(env, root, &stage, MATCH_PARENT, 0, 1.)?;
+    let group: &ViewGroup = stage.as_ref();
+    let under = LinearLayout::new(env, context)?;
+    under.set_orientation(env, VERTICAL)?;
+    let layout = FrameLayoutParams::new(env, MATCH_PARENT, MATCH_PARENT, TOP)?;
+    let child: &View = under.as_ref();
+    group.add_view(env, child, &layout)?;
+    let edge = LinearLayout::new(env, context)?;
+    style.pad(env, edge.as_ref(), 2, 2)?;
+    let layout = FrameLayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT, BOTTOM_CENTER)?;
+    let child: &View = edge.as_ref();
+    group.add_view(env, child, &layout)?;
+    let card = LinearLayout::new(env, context)?;
+    let border = Some((1., style.palette.control));
+    let shape = style.rounded(env, argb(style.palette.surface_1), border)?;
+    let view: &View = card.as_ref();
+    view.set_background(env, &shape)?;
+    add(env, &edge, &card, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+    Ok((under, card))
 }
 
 fn part(env: &mut Env, row: &ViewGroup, part: jint, text: Option<&str>) -> Result<()> {
@@ -575,6 +653,9 @@ impl Screen for Talk {
             room += style.px(LINE);
         }
         if !self.names.is_empty() {
+            room += style.px(TARGET);
+        }
+        if self.also.get().is_some() {
             room += style.px(TARGET);
         }
         room + self.file_height.get()
@@ -636,7 +717,19 @@ impl Screen for Talk {
                 Some(said) => self.does(env, &said, Does::Choose),
                 None => Ok(()),
             },
-            ATTACH_BUTTON => self.app.attach(env, &self.room),
+            ATTACH_BUTTON => self.app.attach(env, &Goal::Message(self.room.clone())),
+            ALSO_SWITCH => {
+                let is_on = self.also.get().unwrap_or_default();
+                self.app.also(env, &self.room, !is_on)?;
+                // Android has turned it already, whatever came of it.
+                let is_on = self.also.get().unwrap_or_default();
+                self.also_switch.set_checked(env, is_on)
+            }
+            _ if [IDS.quote, IDS.reaction, IDS.replies].contains(&id) => self.press(env, id, view),
+            FIRST_JUMP..FIRST_NAME => match self.jumps.action(id) {
+                Some(action) => self.app.act(env, &action, &Typed::default()),
+                None => Ok(()),
+            },
             FIRST_ACTION..ROW => match self.actions.action(id) {
                 Some(action) => self.app.act(env, &action, &Typed::default()),
                 None => Ok(()),
@@ -693,63 +786,15 @@ impl Screen for Talk {
         host: &Host,
         _: &ViewGroup,
     ) -> Result<View<'local>> {
-        let style = &host.style;
-        let palette = style.palette;
-        let context: &Context = host.activity.as_ref();
-        let row = LinearLayout::new(env, context)?;
-        row.set_orientation(env, VERTICAL)?;
+        let row = message::build(env, host, self.number, IDS)?;
         let view: &View = row.as_ref();
-        full_width(env, view)?;
-        style.pad(env, view, 4, 1)?;
-        view.set_minimum_height(env, style.px(TARGET))?;
-        // In the order of the numbers above.
-        for (size, color, font) in [
-            (Size::Ui, palette.text_muted, &style.strong),
-            (Size::Ui, palette.accent_text, &style.strong),
-            (Size::Ui, palette.accent_text, &style.strong),
-            (Size::Ui, palette.text_muted, &style.body),
-            (Size::Copy, palette.text, &style.body),
-            (Size::Ui, palette.text, &style.body),
-            (Size::Ui, palette.text_muted, &style.body),
-            (Size::Ui, palette.text_muted, &style.body),
-        ] {
-            // Only the message itself has links.
-            let text = if matches!(size, Size::Copy) {
-                let text: TextView = MessageText::new(env, context)?.into();
-                style.dress(env, &text, size, color, font)?;
-                text.set_link_text_color(env, argb(palette.accent_text))?;
-                text
-            } else {
-                style.text(env, context, size, color, font)?
-            };
-            hide(env, &text)?;
-            add(env, &row, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-            if matches!(size, Size::Copy) {
-                let picture = ImageView::new(env, context)?;
-                let view: &View = picture.as_ref();
-                // The row says what it is.
-                view.set_important_for_accessibility(env, IMPORTANT_FOR_ACCESSIBILITY_NO)?;
-                // Until it has come, and if it can't.
-                view.set_background_color(env, argb(palette.surface_1))?;
-                add(env, &row, &picture, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-            }
-        }
-        let quote = {
-            let parts: &ViewGroup = row.as_ref();
-            let quote = parts.get_child_at(env, QUOTE)?;
-            env.cast_local::<TextView>(quote)?
-        };
-        quote.set_max_lines(env, 2)?;
-        let end = TruncateAt::end(env)?;
-        quote.set_ellipsize(env, &end)?;
-        view.set_id(env, ROW)?;
         let click = ButtonListener::new(env, host.id, self.number)?;
         view.set_on_click_listener(env, &click)?;
         let copy = CopyListener::new(env, host.id, self.number)?;
         view.set_on_long_click_listener(env, &copy)?;
         describe(env, view, "Show what you can do", Some("Copy message"))?;
         // In front, because the background marks what names this person.
-        let touch = style.row_feedback(env)?;
+        let touch = host.style.row_feedback(env)?;
         view.set_foreground(env, &touch)?;
         Ok(row.into())
     }
@@ -770,16 +815,16 @@ impl Screen for Talk {
         part(env, &parts, DAY, day.as_deref())?;
         part(env, &parts, NEW, said.fresh.then_some("New"))?;
         let has_head = !said.joined || said.fresh || day.is_some();
-        let head = match &time {
-            Some(time) => format!("{} · {time}", said.author),
-            None => said.author.clone(),
-        };
-        part(env, &parts, HEAD, has_head.then_some(head.as_str()))?;
-        let quote = said.quote.as_ref();
-        let quote = quote.map(|(author, text)| format!("↪ {author}: {text}"));
-        part(env, &parts, QUOTE, quote.as_deref())?;
-        let body = parts.get_child_at(env, BODY)?;
-        let body = env.cast_local::<TextView>(body)?;
+        let id = self.row_id(at);
+        let (place, column) = message::parts(env, &parts)?;
+        // The day can begin between two messages of the same person.
+        let face = said.face.as_ref().filter(|_| has_head);
+        self.faces.show(env, host, &self.app, &place, (id, face))?;
+        message::indent(env, host, &column, face.is_some())?;
+        let head = has_head.then_some(&said);
+        message::show_head(env, host, &column, head, time.as_deref())?;
+        message::show_quote(env, host, &column, said.quote.as_ref())?;
+        let body = message::text_at(env, &column, BODY)?;
         let marks: Vec<Mark> = said.marks.iter().map(|one| mark(palette, one)).collect();
         set_rich_text(env, &host.style, &body, said.words(), &marks)?;
         let color = match said.text {
@@ -788,7 +833,7 @@ impl Screen for Talk {
         };
         body.set_text_color(env, argb(color))?;
         show_if(env, body.as_ref(), !said.words().is_empty())?;
-        self.show_picture(env, host, &parts, (self.row_id(at), &said))?;
+        self.show_picture(env, host, &column, (id, &said))?;
         let files = said.files.iter().map(|file| (&file.name, &file.detail));
         let files = files.chain(said.going.iter().map(|file| (&file.name, &file.detail)));
         let files = files.map(|(name, detail)| match detail.as_str() {
@@ -798,20 +843,23 @@ impl Screen for Talk {
         let files = files.collect::<Vec<_>>().join("\n");
         part(
             env,
-            &parts,
+            &column,
             FILES,
             (!files.is_empty()).then_some(files.as_str()),
         )?;
         let notes = (!said.notes.is_empty()).then(|| said.notes.join(" · "));
-        part(env, &parts, NOTES, notes.as_deref())?;
+        part(env, &column, NOTES, notes.as_deref())?;
+        let ids = (self.number, IDS.reaction);
+        message::show_reactions(env, host, ids, &column, &said.reactions)?;
+        let replies = said.replies.as_ref().map(|(words, _)| words.as_str());
+        message::show_replies(env, host, &column, replies)?;
         let (state, color) = match &said.state {
             State::Here => (None, palette.text_muted),
             State::Sending => (Some("Sending…".to_owned()), palette.text_muted),
             State::Failed(why) => (Some(format!("Not sent. {why}")), palette.danger),
         };
-        part(env, &parts, STATE, state.as_deref())?;
-        let view = parts.get_child_at(env, STATE)?;
-        let view = env.cast_local::<TextView>(view)?;
+        part(env, &column, STATE, state.as_deref())?;
+        let view = message::text_at(env, &column, STATE)?;
         view.set_text_color(env, argb(color))?;
         let spoken = said.spoken(time.as_deref());
         let spoken = day.map_or(spoken.clone(), |day| format!("{day}. {spoken}"));
@@ -825,8 +873,6 @@ impl Screen for Talk {
     }
 
     fn row_leaves(&self, env: &mut Env, id: jlong, row: &View) -> Result<()> {
-        // Its views show another message next.
-        self.pictures.borrow_mut().remove(&id);
         self.list.row_leaves(env, id, row)
     }
 
@@ -884,7 +930,9 @@ impl Screen for Talk {
             return Ok(());
         };
         let changed = self.show_rows(env, host, board.keys)?;
-        self.show_pictures(env)?;
+        self.pictures.arrive(env, &self.app)?;
+        self.faces.arrive(env, &self.app)?;
+        self.jumps.show(env, host, &board.jumps)?;
         self.follow(env, host)?;
         self.typing.say(env, board.typing.as_deref())?;
         let field = board.field;
@@ -896,6 +944,13 @@ impl Screen for Talk {
         let own: &View = self.field.as_ref();
         resized |= self.names.show(env, own, field.offers)?;
         resized |= self.show_files(env, host, field.files)?;
+        let also = self.also.replace(field.also);
+        if also != field.also {
+            show_if(env, self.also_switch.as_ref(), field.also.is_some())?;
+            let is_on = field.also.unwrap_or_default();
+            turn(env, &host.style, &self.also_switch, is_on)?;
+            resized |= also.is_some() != field.also.is_some();
+        }
         if self.may_attach.replace(field.may_attach) != field.may_attach {
             show_if(env, self.attach.as_ref(), field.may_attach)?;
         }

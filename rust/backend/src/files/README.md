@@ -207,9 +207,15 @@ if the file in Drive is another one by then. Google Docs, Sheets and Slides have
 The engine's jobs run in the server's queue: `files.drive` once a minute, and `files.drive.now` after a
 save or a decision. The engine has claims and a journal of its own, so two turns at once do no harm.
 
-A file in a channel can only be linked, and its readers only be approved, by somebody who manages the
-workspace: everybody in the channel then writes to that Drive file in the name of the account's holder.
-When a file's readers change, the link stops until somebody approves the new ones.
+A file in a channel can only be linked by somebody who manages the workspace: everybody in the channel
+then writes to that Drive file in the name of the account's holder. When a file's readers change, the link
+stops until **that holder** approves the new ones, and in a channel they have to manage the workspace too. They
+get a notice of the kind `access`, and only they get the `audience` that approving takes.
+
+**Who counts as a reader** of a file in a channel: in a private one, or one that only some roles see, each person
+who sees it, and whether they may add files (`access::insiders_of`). So somebody who comes in stops the link. In a
+channel that everybody in the workspace sees, it is the channel as such, or each new member would stop it. The
+terms that are shown before linking say so. A timeout ends by itself and changes nothing.
 
 The adapter has HTTP connections of its own. An upload to Drive must never be sent twice by any layer,
 and the server's shared client can't promise that.

@@ -8,7 +8,7 @@ use aulora_api::{
         SetToken, Source, SwitchBot, Undeploy, UpdateBot,
     },
 };
-use aulora_client_settings::{May, Why, secret};
+use aulora_client_settings::{May, Why, secret, words};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{Show, Toggle};
@@ -226,6 +226,7 @@ impl Page {
             )
         };
         let content = view! {
+            <p class="hint">{words::NOT_THROUGH_A_BOT}</p>
             <ul role="list" class="rows">
                 {shown}
             </ul>

@@ -170,6 +170,38 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect(words(theirs)).toHaveCount(0);
 });
 
+withNotes("the same note in two tabs of one person loses nothing of either", async ({ owner, write }) => {
+  const { id, title } = await write("Two tabs", "one\ntwo\nthree");
+  const [first, second] = [await owner.open(`/notes/${id}`), await owner.open(`/notes/${id}`)];
+  for (const page of [first, second]) {
+    await expect(heading(page)).toHaveText(title);
+    await press(view(page), "Edit");
+  }
+  // Without waiting for each other. The whole text is one part, so whichever is saved second
+  // is asked, and nothing goes without an answer.
+  const written = new Map([
+    [first, "ONE\ntwo\nthree"],
+    [second, "one\ntwo\nTHREE"],
+  ]);
+  for (const [page, body] of written) await words(page).fill(body);
+  const asks = (page) => view(page).getByText(/^Someone else has changed this meanwhile/);
+  await expect.poll(async () => (await asks(first).count()) + (await asks(second).count())).toBe(1);
+  const asked = (await asks(first).count()) === 1 ? first : second;
+  const other = asked === first ? second : first;
+  await expect(words(asked)).toHaveValue(written.get(asked));
+  expect(await text(owner, id)).toBe(written.get(other));
+  // It shows what the other one wrote, so both can be put together.
+  const theirs = asked === first ? "THREE" : "ONE";
+  await expect(view(asked).getByRole("list", { name: "Changes" })).toContainText(theirs);
+  await words(asked).fill("ONE\ntwo\nTHREE");
+  await press(view(asked), "Keep mine");
+  await expect.poll(() => text(owner, id)).toBe("ONE\ntwo\nTHREE");
+  for (const page of [first, second]) {
+    await expect(words(page)).toHaveValue("ONE\ntwo\nTHREE");
+    await expect(asks(page)).toHaveCount(0);
+  }
+});
+
 withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
   const { id, title } = await write("Ledger", "ten\ntwenty");
   await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });
@@ -237,4 +269,50 @@ withNotes("notes are found by their words, and dragged into a folder", async ({ 
   await expect(view(page).getByText("You can't see any notes.")).toBeVisible();
   await expect(view(page).getByText(title)).toHaveCount(0);
   await owner.run("access.set_addon", { addon: "notes", enabled: true });
+});
+
+withNotes("a folder that someone else renamed is not renamed unseen", async ({ owner, write }) => {
+  await write("Anything");
+  const word = randomUUID().slice(0, 8);
+  const folder = await owner.run("notes.create_folder", { name: `Trips ${word}` });
+  const page = await owner.open("/notes");
+  await press(places(page), `Actions for the folder Trips ${word}`);
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill(`Journeys ${word}`);
+  await owner.run("notes.rename_folder", { folder, revision: 0, name: `Walks ${word}` });
+  await expect(dialog.getByText(`Walks ${word}`)).toBeVisible();
+  await expect(name).toHaveValue(`Journeys ${word}`);
+  // The key does no more than the button, which isn't there now.
+  await name.press("Enter");
+  await expect(dialog.getByText(`Walks ${word}`)).toBeVisible();
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await expect(place(page, `Journeys ${word}`)).toBeVisible();
+  // One that hasn't seen that changes nothing.
+  const late = { folder, revision: 1, parent: null };
+  await expect(owner.run("notes.move_folder", late)).rejects.toThrow();
+  await owner.run("notes.delete_folder", { folder });
+});
+
+withNotes("a tag that someone else changed keeps what only they changed", async ({ owner, write }) => {
+  await write("Anything");
+  const word = randomUUID().slice(0, 8);
+  const tag = await owner.run("notes.create_tag", { name: `Soon ${word}`, color: "#c2410c" });
+  const page = await owner.open("/notes");
+  await press(places(page), `Actions for the tag Soon ${word}`);
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill(`Later ${word}`);
+  const theirs = { tag, revision: 0, name: `Never ${word}`, color: "#1d4ed8" };
+  await owner.run("notes.update_tag", theirs);
+  await expect(dialog.getByText(`Never ${word}`)).toBeVisible();
+  await expect(name).toHaveValue(`Later ${word}`);
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await press(places(page), `Actions for the tag Later ${word}`);
+  await expect(dialog.getByLabel("Color")).toHaveValue("#1d4ed8");
+  await press(dialog, "Close");
+  await expect(owner.run("notes.update_tag", theirs)).rejects.toThrow();
+  await owner.run("notes.delete_tag", { tag });
 });

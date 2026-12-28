@@ -16,11 +16,12 @@ use std::{
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Part, Read};
+use aulora_conversation::Part;
+pub use aulora_settings::Picture;
 
 use crate::{
     copies::{Copies, Kept},
-    files::{Chore, Lost},
+    files::{Chore, Lost, Read},
     stores::Desk,
 };
 
@@ -31,6 +32,7 @@ const LARGEST_STREAM: u64 = 4 * 1024 * 1024 * 1024;
 const LARGEST: usize = 16 * 1024 * 1024;
 const TOO_LARGE: &str = "This picture is too large.";
 const NO_ROOM: &str = "This phone has no room for it.";
+const UNREADABLE: &str = "This picture can’t be read. Choose another one.";
 const CUT: &str = "It didn’t arrive in one piece. Try again.";
 
 /// What someone picked, for [`Helper::take`].
@@ -226,6 +228,38 @@ impl Helper {
     pub fn forget(&self, path: PathBuf) {
         self.order(Order::Forget(path));
     }
+}
+
+/// Makes a picture for someone's profile, without the place where it was taken, for
+/// [`Client::portrait`](crate::Client::portrait). Call it in a thread of its own.
+///
+/// `redraw` makes a smaller JPEG of the same picture, with the phone's own means. That is only
+/// wanted if the picture is too large, if browsers don't know it, or if it can't be cleaned.
+pub fn portrait(
+    name: &str,
+    source: Source,
+    redraw: impl FnOnce() -> Option<Vec<u8>>,
+) -> Result<Picture, String> {
+    let read = |stream: &mut dyn Stream| {
+        let mut bytes = vec![];
+        // One more tells that it is too large.
+        let read = stream.take(Picture::LARGEST + 1).read_to_end(&mut bytes);
+        read.map(|_| bytes).map_err(|_| UNREADABLE.to_owned())
+    };
+    let bytes = match source {
+        Source::Stream(mut stream) => read(&mut stream),
+        Source::File(path) | Source::Picture(path, _) => {
+            let bytes = File::open(&path).map_err(|_| UNREADABLE.to_owned());
+            let bytes = bytes.and_then(|mut file| read(&mut file));
+            let _ = fs::remove_file(path);
+            bytes
+        }
+    };
+    let made = bytes.and_then(|bytes| Picture::new(name, bytes).map_err(str::to_owned));
+    made.or_else(|why| {
+        let redrawn = redraw().ok_or(why)?;
+        Picture::new(name, redrawn).map_err(str::to_owned)
+    })
 }
 
 fn take_file(
@@ -623,5 +657,35 @@ mod tests {
         helper.carry_out(part(0, b"", true));
         wait(&helper);
         assert!(!copies.join(MIRA).exists() && !loads.join(MIRA).exists());
+    }
+
+    /// A made-up photo with this between its beginning and its drawing.
+    fn jpeg(notes: &[u8]) -> Vec<u8> {
+        [
+            &[0xff, 0xd8][..],
+            notes,
+            &[0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0],
+            &[0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0],
+            &[1; 9],
+            &[0xff, 0xd9],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_portrait_is_only_drawn_again_if_it_has_to_be() {
+        let from = |bytes: &[u8]| Source::Stream(Box::new(io::Cursor::new(bytes.to_vec())));
+        let good = portrait("me.jpg", from(&jpeg(&[])), || panic!("it was fine"));
+        assert!(good.is_ok());
+        // Nobody can tell what is in this one, and it says nothing once it is drawn again.
+        let raw = b"II*\0 straight from a camera";
+        let redrawn = portrait("me.dng", from(raw), || Some(jpeg(&[])));
+        assert_eq!(redrawn.ok(), Picture::new("me.dng", jpeg(&[])).ok());
+        let refused = portrait("me.dng", from(raw), || None);
+        assert_eq!(refused, Err(Picture::UNCLEANABLE.to_owned()));
+        // One that is far too large isn't read to its end.
+        let large = Source::Stream(Box::new(io::repeat(1)));
+        let refused = portrait("me.jpg", large, || None);
+        assert_eq!(refused, Err(Picture::UNFIT.to_owned()));
     }
 }

@@ -1,5 +1,8 @@
 //! Carries out what [`Connection`] decides, in a page.
-use crate::{Connection, Effect, Fetch, Link, News, Reply, decode};
+use crate::{
+    Connection, Effect, Fetch, Link, News, Reply, decode,
+    log::{self, Level},
+};
 use aulora_api::{Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
 use aulora_api_client::{
     Reader,
@@ -58,14 +61,32 @@ impl Http {
         body: Option<&str>,
         limit: u32,
     ) -> Option<Reply> {
+        self.send_as(None, method, path, body, limit).await
+    }
+
+    async fn send_as(
+        &self,
+        bearer: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        limit: u32,
+    ) -> Option<Reply> {
         let options = self.options(method, limit);
         if let Some(body) = body {
             let headers = Headers::new().ok()?;
             headers.set("content-type", "application/json").ok()?;
+            if let Some(bearer) = bearer {
+                headers
+                    .set("authorization", &format!("Bearer {bearer}"))
+                    .ok()?;
+            }
             options.set_headers_headers(&headers);
             options.set_body_opt_str(Some(body));
         }
-        Self::fetch(path, &options).await
+        let reply = Self::fetch(path, &options).await;
+        log::answered(path, reply.as_ref().map(|reply| reply.status));
+        reply
     }
 
     fn options(&self, method: &str, limit: u32) -> RequestInit {
@@ -113,6 +134,11 @@ impl Http {
         Q::Output::deserialize(&output).map_err(|_| unreadable())
     }
 
+    /// The same for a caller that has the query only as its name and its JSON.
+    pub async fn ask_by_name(&self, name: &str, args: &Value) -> Result<Value, Failure> {
+        self.ask_as(name, args.to_string()).await
+    }
+
     /// The part that is the same for every query, for a caller that has it once
     /// for all of its own.
     pub async fn ask_as(&self, name: &str, body: String) -> Result<Value, Failure> {
@@ -132,6 +158,11 @@ impl Http {
         }
     }
 
+    /// The same with its answer.
+    pub async fn obtain<T: DeserializeOwned>(&self, request: &Request) -> Result<T, Failure> {
+        answered(self.carry(request).await)
+    }
+
     /// The same for a caller that only wants to know why it failed.
     pub async fn finish(&self, request: &Request) -> Result<(), Failure> {
         answered(self.carry(request).await)
@@ -146,6 +177,18 @@ impl Http {
     ) -> Result<T, Failure> {
         let body = serde_json::to_string(body).map_err(|_| unreadable())?;
         answered(self.send("POST", path, Some(&body), CALL_LIMIT).await)
+    }
+
+    /// The same for a guest, who has no session and proves themselves with a token.
+    pub async fn call_as<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, Failure> {
+        let body = serde_json::to_string(body).map_err(|_| unreadable())?;
+        let sent = self.send_as(Some(token), "POST", path, Some(&body), CALL_LIMIT);
+        answered(sent.await)
     }
 
     /// What is at an address that the server gave out, as text. `None` if it
@@ -450,6 +493,22 @@ impl Live {
         }
     }
 
+    /// Follows a stream for someone who hears it through [`Live::watch`], with everything
+    /// else. Give the reader back to [`Live::unfollow`].
+    pub fn follow(&self, stream: &str, from: Option<i64>) -> Option<Reader> {
+        let mut reader = None;
+        self.act(|c, _| {
+            let (new, effects) = c.subscribe(stream, from);
+            reader = Some(new);
+            effects
+        });
+        reader
+    }
+
+    pub fn unfollow(&self, reader: Reader) {
+        self.act(|c, now| c.unsubscribe(reader, now));
+    }
+
     pub fn signal(&self, stream: &str, kind: &str, data: Value) {
         self.act(|c, _| c.signal(stream, kind, data));
     }
@@ -486,7 +545,13 @@ impl Live {
                 c.command(op, name, args, now)
             }
         });
-        answered.await.unwrap_or_else(|_| Err(unreadable()))
+        let answer = answered.await.unwrap_or_else(|_| Err(unreadable()));
+        if let Err(failure) = &answer {
+            // Its message can have words of the workspace in it.
+            let text = format!("command/{name}: {:?}", failure.code);
+            log::record(Level::Warning, "command", &text);
+        }
+        answer
     }
 
     /// Sends a stored operation once and as it is, or asks what became of it.
@@ -630,7 +695,20 @@ impl Live {
             News::Absent { .. } => {}
             News::Delayed { stream, .. } => self.update(stream, &StreamUpdate::Delayed),
             News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
-            News::Link(_) | News::OtherAccount { .. } => {}
+            News::Link(link) => {
+                // It tries again and again, which would fill the log.
+                let state = match link {
+                    Link::Offline => "offline",
+                    Link::Online => "online",
+                    Link::SignedOut => "nobody is signed in",
+                    Link::Suspended => "the session belongs to another account",
+                    Link::Connecting => "",
+                };
+                if !state.is_empty() {
+                    log::record(Level::Info, "connection", state);
+                }
+            }
+            News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {
@@ -641,6 +719,9 @@ impl Live {
     fn answer(&self, op: &Id, result: Result<Value, Failure>) {
         if let Some(waiting) = self.waiting(op) {
             let _ = waiting.send(result);
+        } else if let Err(failure) = result {
+            let text = format!("something that waited to be sent: {:?}", failure.code);
+            log::record(Level::Warning, "command", &text);
         }
     }
 

@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use aulora_account::{Accounts, Now, Status};
 use aulora_api::Id;
 use aulora_api_client::Secret;
+use aulora_desktop_people::Model as Known;
 use aulora_feature::HostAccount as _;
 use aulora_settings::{Area, Field, Filter, How, Page, Rescued, Say, Settings, Step};
 use aulora_ui_gpui::{
@@ -13,12 +14,19 @@ use aulora_ui_gpui::{
     kit::{self, Kind, Row},
 };
 use gpui::{
-    AnyElement, AnyView, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, PromptButton, PromptLevel, ScrollHandle, SharedString, Subscription, Window, div,
-    prelude::*,
+    AnyElement, AnyView, App, ClipboardItem, Context, Entity, EntityId, FocusHandle, Focusable,
+    KeyDownEvent, Modifiers, PromptButton, PromptLevel, ScrollHandle, SharedString, Subscription,
+    Window, div, prelude::*,
 };
 
-use crate::{ACCOUNT, form::Form, listed, model::Model, page_at, pages};
+use crate::{
+    ACCOUNT,
+    form::Form,
+    listed,
+    model::Model,
+    page_at,
+    pages::{self, Compared},
+};
 
 const NOBODY: &str = "Nobody is signed in here.";
 /// The field of the dialog that asks whether it's really this person.
@@ -43,6 +51,12 @@ pub(crate) struct View {
     pub host: Host,
     feature: &'static str,
     pub model: Option<Entity<Model>>,
+    /// The people of the account, for their pictures.
+    pub known: Option<Entity<Known>>,
+    /// Whom this frame shows with a picture, and whom the last one showed.
+    pub faces: Vec<Id>,
+    looks: Vec<Id>,
+    own: EntityId,
     /// Nothing until it is known what this person may see.
     page: Option<Page>,
     /// Where Back goes, for a page about one thing.
@@ -52,6 +66,8 @@ pub(crate) struct View {
     typed: BTreeMap<String, Typed>,
     /// Choices of this tab, such as the kind of a new channel.
     picked: BTreeMap<&'static str, String>,
+    /// What a revision of a bot changes.
+    pub compared: Option<Rc<Compared>>,
     /// Words that nobody can save any more.
     lost: Vec<Rescued>,
     /// What came of the last change, if there is more to say than that it's saved.
@@ -88,12 +104,17 @@ impl View {
             host,
             feature,
             model: None,
+            known: None,
+            faces: vec![],
+            looks: vec![],
+            own: cx.entity_id(),
             page,
             behind: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             typed: BTreeMap::new(),
             picked: BTreeMap::new(),
+            compared: None,
             lost: vec![],
             notice: None,
             spoken: "".into(),
@@ -109,13 +130,16 @@ impl View {
             return cx.notify();
         };
         let model = Model::of(&access, cx);
+        let known = Known::of(&access, cx);
         self.follows = vec![
+            cx.observe(&known, |_, _, cx| cx.notify()),
             cx.observe(&model, |this, _, cx| this.follow(cx)),
             cx.subscribe(&model, |this, _, say, cx| this.hear(say, cx)),
             cx.on_release(|this, cx| this.leave(cx)),
         ];
         model.update(cx, |model, _| model.views += 1);
         self.model = Some(model);
+        self.known = Some(known);
         if let Some(moved) = self.moved.take() {
             self.take_over(&moved, cx);
         }
@@ -129,6 +153,12 @@ impl View {
 
     /// The tab is gone.
     fn leave(&mut self, cx: &mut App) {
+        // Or it would draw this again.
+        self.follows.clear();
+        if let Some(known) = self.known.take() {
+            let own = self.own;
+            known.update(cx, |known, cx| known.look_away(own, cx));
+        }
         let (page, model) = (self.page.take(), self.model.take());
         if let Some(model) = model {
             model.update(cx, |model, cx| {
@@ -140,6 +170,18 @@ impl View {
                 }
             });
         }
+    }
+
+    /// Has the pictures loaded of everybody who is on the page now.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let seen = std::mem::take(&mut self.faces);
+        let Some(known) = self.known.clone().filter(|_| seen != self.looks) else {
+            return;
+        };
+        self.looks.clone_from(&seen);
+        let own = self.own;
+        // Not while this draws, because the answer draws it again.
+        cx.defer(move |cx| known.update(cx, |known, cx| known.look(own, seen, cx)));
     }
 
     pub fn page(&self) -> Option<&Page> {
@@ -211,6 +253,7 @@ impl View {
         self.behind = behind;
         self.typed.clear();
         self.picked.clear();
+        self.compared = None;
         self.lost.clear();
         self.notice = None;
         self.scroll.set_offset(gpui::Point::default());
@@ -343,13 +386,33 @@ impl View {
         }
     }
 
-    /// Sends everything on this page that isn't saved.
-    pub fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.page.clone() {
-            self.drive(cx, |settings, accounts, now| {
+    /// Sends everything on this page that isn't saved, also a password that is only typed.
+    pub fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.page.clone() {
+            Some(Page::Mail) => pages::save_mail(self, w, cx),
+            Some(Page::Transcripts) => pages::save_transcripts(self, w, cx),
+            Some(page) => self.drive(cx, |settings, accounts, now| {
                 settings.save(accounts, &page, now)
-            });
+            }),
+            None => {}
         }
+    }
+
+    /// The same, and it stays there.
+    pub fn typed_secret(&self, key: &str, cx: &App) -> Option<Secret> {
+        let typed = self.value(key, cx);
+        (!typed.trim().is_empty()).then(|| Secret::new(typed))
+    }
+
+    /// What is typed in a field for a secret. It is gone from the field. Nothing if it is empty.
+    pub fn take_typed(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Secret> {
+        let typed = self.has_input(key) && !self.value(key, cx).trim().is_empty();
+        typed.then(|| self.take_secret(key, w, cx))
     }
 
     pub fn write(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
@@ -437,6 +500,15 @@ impl View {
     pub fn unpick(&mut self, key: &str, cx: &mut Context<Self>) {
         self.picked.remove(key);
         cx.notify();
+    }
+
+    /// Whether this text was changed here and isn't saved.
+    pub fn is_unsaved(&self, field: &Field, cx: &App) -> bool {
+        let model = self.model.as_ref().zip(self.page());
+        model.is_some_and(|(model, page)| {
+            let changed = model.read(cx).settings.changed(page);
+            changed.contains(field)
+        })
     }
 
     /// For something new. Nothing if this computer has no chance to give.
@@ -720,6 +792,7 @@ impl Render for View {
             self.wanted = Some(if proves { Wanted::Proof } else { Wanted::Page });
         }
         let body = self.body(w, cx);
+        self.look(cx);
         self.put_focus(w, cx);
         let name = if self.feature == ACCOUNT {
             "Account"

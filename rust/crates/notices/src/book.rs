@@ -1,19 +1,24 @@
 //! What a device remembers of an account's notices, sealed in the account's store: what was
-//! decided already, what the system shows, and what someone has seen.
+//! decided already, and what the system shows.
 
 use aulora_api::Id;
 use aulora_storage::{DraftSave, Store};
 use serde::{Deserialize, Serialize};
 
-use crate::{Kind, Place};
+use crate::{
+    Place,
+    short::{self, Read, object},
+    table::sort,
+    waits::Kept,
+};
 
 /// Under the person's own stream, so it goes away with everything else of the account.
 const SLOT: &str = ":notices";
+const LIST: &str = ":for-you";
 /// How the IDs of notices from the app itself begin.
 pub(crate) const OWN: &str = "own:";
 const DECIDED: usize = 600;
 const SHOWN: usize = 64;
-const ITEMS: usize = 100;
 /// The same card can have news again after this time. A phone hears of one change twice, in
 /// a push and on its connection, with less between them.
 const CARD_AGAIN: i64 = 60_000;
@@ -32,33 +37,13 @@ pub(crate) struct Shown {
     #[serde(default)]
     pub until: Option<i64>,
 }
-
-/// Something that the server only says once, so this device has to remember it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Item {
-    pub id: String,
-    pub kind: Kind,
-    pub place: Place,
-    /// Who did it.
-    pub who: Option<Id>,
-    /// What they did.
-    pub deed: Deed,
-    /// When this device heard of it.
-    pub at: i64,
-    /// It happened while the app was away, so nobody knows when.
-    #[serde(default)]
-    pub late: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Deed {
-    Assigned,
-    Mentioned,
-    Commented,
-    Called,
-}
+object!(Shown {
+    id: "id",
+    place: "place",
+    at: "at",
+    seq: "seq" or 0,
+    until: "until",
+});
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -70,10 +55,13 @@ pub(crate) struct Book {
     /// Each thing is decided once, whether it was shown or not. With the time.
     pub decided: Vec<(String, i64)>,
     pub shown: Vec<Shown>,
-    pub items: Vec<Item>,
-    /// What isn't in the chat and was seen, and when.
-    pub seen: Vec<(String, i64)>,
 }
+object!(Book default {
+    since: "since",
+    cursor: "cursor",
+    decided: "decided",
+    shown: "shown",
+});
 
 fn set(list: &mut Vec<(String, i64)>, id: &str, at: i64) {
     match list.iter_mut().find(|(own, _)| own == id) {
@@ -85,7 +73,7 @@ fn set(list: &mut Vec<(String, i64)>, id: &str, at: i64) {
 /// Keeps the newest.
 fn cut(list: &mut Vec<(String, i64)>) {
     if list.len() > DECIDED {
-        list.sort_by_key(|(_, at)| *at);
+        sort(list, |a, b| a.1 < b.1);
         list.drain(..list.len() - DECIDED);
     }
 }
@@ -121,25 +109,6 @@ impl Book {
         gone.into_iter().map(|one| one.id).collect()
     }
 
-    /// The newest about one thing takes the place of the older ones.
-    pub fn add(&mut self, item: Item) {
-        self.items.retain(|one| one.id != item.id);
-        self.items.push(item);
-        if self.items.len() > ITEMS {
-            self.items.remove(0);
-        }
-    }
-
-    pub fn is_seen(&self, id: &str, at: i64) -> bool {
-        let found = self.seen.iter().find(|(own, _)| own == id);
-        found.is_some_and(|(_, seen)| *seen >= at)
-    }
-
-    pub fn see(&mut self, id: &str, at: i64) {
-        set(&mut self.seen, id, at);
-        cut(&mut self.seen);
-    }
-
     /// What another process of this app decided stays decided, and what it shows can be taken
     /// away.
     pub fn join(&mut self, other: Self) {
@@ -153,10 +122,6 @@ impl Book {
             set(&mut self.decided, &id, at);
         }
         cut(&mut self.decided);
-        for (id, at) in other.seen {
-            set(&mut self.seen, &id, at);
-        }
-        cut(&mut self.seen);
         self.since = self.since.max(other.since);
     }
 
@@ -166,16 +131,15 @@ impl Book {
         let shown = self.shown.iter().filter(|one| !one.id.starts_with(OWN));
         let ledger = Self {
             cursor: None,
-            items: vec![],
             shown: shown.cloned().collect(),
             ..self.clone()
         };
-        serde_json::to_string(&ledger).unwrap_or_default()
+        written(&ledger).unwrap_or_default()
     }
 
     /// Nothing in it if this version can't read it.
     pub fn of_ledger(text: &str) -> Self {
-        serde_json::from_str(text).unwrap_or_default()
+        short::read(text).unwrap_or_default()
     }
 }
 
@@ -191,6 +155,7 @@ pub struct Job {
 pub(crate) enum Work {
     Open,
     Keep(Box<Book>),
+    KeepList(Box<Kept>),
 }
 
 /// What came of a [`Job`], for [`Notices::back`](crate::Notices::back).
@@ -199,13 +164,30 @@ pub struct Back {
     pub(crate) account: u64,
     /// Nothing if the store can't be read now.
     pub(crate) book: Option<Box<Book>>,
+    pub(crate) list: Box<Kept>,
 }
 
-fn read(store: &Store, stream: &str) -> Option<(u64, Book)> {
-    let draft = store.draft(stream, SLOT).ok()?;
+/// Always through a value, so that the code of each type is there once.
+fn written(what: &impl Serialize) -> Option<String> {
+    Some(serde_json::to_value(what).ok()?.to_string())
+}
+
+fn read<T: Default + Read>(store: &Store, stream: &str, slot: &str) -> Option<T> {
+    let draft = store.draft(stream, slot).ok()?;
     // Without an older one, or with one that this version can't read, it starts anew.
-    let book = serde_json::from_str(&draft.text).unwrap_or_default();
-    Some((draft.revision, book))
+    Some(short::read(&draft.text).unwrap_or_default())
+}
+
+/// If it can't be saved, everything still works until the app ends. Then something may be
+/// announced once more, or an older list is there for a moment.
+fn keep(store: &mut Store, stream: &str, slot: &str, what: &impl Serialize) {
+    let Ok(draft) = store.draft(stream, slot) else {
+        return;
+    };
+    if let Some(text) = written(what) {
+        let saved = store.save_draft(stream, slot, draft.revision, &text);
+        debug_assert!(!matches!(saved, Ok(DraftSave::Conflict(_))));
+    }
 }
 
 impl Job {
@@ -213,21 +195,17 @@ impl Job {
     pub fn run(self, store: &mut Store) -> Option<Back> {
         let stream = format!("user:{}", self.me);
         match self.work {
-            Work::Open => Some(Back {
-                account: self.account,
-                book: read(store, &stream).map(|(_, book)| Box::new(book)),
-            }),
-            Work::Keep(book) => {
-                // If it can't be saved, everything still works until the app ends. Then
-                // something may be announced once more.
-                let (revision, _) = read(store, &stream)?;
-                if let Ok(text) = serde_json::to_string(&book) {
-                    let saved = store.save_draft(&stream, SLOT, revision, &text);
-                    debug_assert!(!matches!(saved, Ok(DraftSave::Conflict(_))));
-                }
-                None
+            Work::Open => {
+                return Some(Back {
+                    account: self.account,
+                    book: read(store, &stream, SLOT).map(Box::new),
+                    list: read(store, &stream, LIST).unwrap_or_default(),
+                });
             }
+            Work::Keep(book) => keep(store, &stream, SLOT, &*book),
+            Work::KeepList(list) => keep(store, &stream, LIST, &*list),
         }
+        None
     }
 
     /// The same for a process that can't have the store, because the app has it: the one that
@@ -243,9 +221,11 @@ impl Job {
                 Apart::Back(Back {
                     account: self.account,
                     book: Some(Box::new(book)),
+                    list: Box::default(),
                 })
             }
             Work::Keep(book) => Apart::Write(book.ledger()),
+            Work::KeepList(_) => Apart::Nothing,
         }
     }
 
@@ -253,7 +233,7 @@ impl Job {
     /// but it says which messages there were, so protect the file like the app's others.
     pub fn ledger(&self) -> Option<String> {
         match &self.work {
-            Work::Open => None,
+            Work::Open | Work::KeepList(_) => None,
             Work::Keep(book) => Some(book.ledger()),
         }
     }
@@ -267,6 +247,8 @@ pub enum Apart {
     /// Put this into the process's own file, in place of what was there. The app hands it to
     /// [`Notices::reopened`](crate::Notices::reopened).
     Write(String),
+    /// This is only for a store.
+    Nothing,
 }
 
 #[cfg(test)]
@@ -288,6 +270,23 @@ mod tests {
             seq: 0,
             until: None,
         }
+    }
+
+    #[test]
+    fn it_is_read_as_serde_reads_it() {
+        use crate::short::tests::agree;
+        let shown = shown("card:k");
+        let one = serde_json::to_value(&shown).unwrap();
+        assert!(agree::<Shown>(&[one]) > 3);
+        let book = Book {
+            since: 3,
+            cursor: Some(4),
+            decided: vec![("message:a".into(), 5)],
+            shown: vec![shown],
+        };
+        let whole = serde_json::to_value(&book).unwrap();
+        assert!(agree::<Book>(&[whole, serde_json::json!({})]) > 5);
+        assert_eq!(short::read(&written(&book).unwrap()), Some(book));
     }
 
     #[test]
@@ -318,23 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn news_about_a_card_makes_it_new_again() {
-        let mut book = Book::default();
-        book.see("card:k", 5);
-        assert!(book.is_seen("card:k", 5));
-        assert!(!book.is_seen("card:k", 6));
-        // An older mark doesn't undo a newer one.
-        book.see("card:k", 1);
-        assert!(book.is_seen("card:k", 5));
-    }
-
-    #[test]
     fn what_another_process_decided_stays_decided() {
         let mut book = Book::default();
         book.decide("message:a", 1);
         let mut other = Book::default();
         other.decide("message:b", 2);
-        other.see("card:k", 3);
         // Of the two, only the first is news. The other was hidden here meanwhile.
         other.show(shown("message:b"));
         other.show(shown("message:a"));
@@ -343,6 +330,5 @@ mod tests {
         assert_eq!(book.shown.len(), 1);
         assert_eq!(book.shown[0].id, "message:b");
         assert!(book.is_decided("message:a", 9) && book.is_decided("message:b", 9));
-        assert!(book.is_seen("card:k", 3));
     }
 }

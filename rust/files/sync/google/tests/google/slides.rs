@@ -36,6 +36,8 @@ pub struct Slide {
     pub elements: Vec<Element>,
     /// What Google's API doesn't show and must never be lost.
     pub animations: u32,
+    /// What the speaker reads.
+    pub notes: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +216,7 @@ impl Presentation {
                 layout: "layout_title".into(),
                 elements: boxes.collect(),
                 animations: 1,
+                notes: "",
             }
         });
         Self {
@@ -463,6 +466,7 @@ impl Presentation {
                     id,
                     layout: layout.into(),
                     animations: 0,
+                    notes: "",
                 };
                 self.slides.insert(index, slide);
             }
@@ -512,8 +516,11 @@ impl Presentation {
     fn json(&self) -> Value {
         let slides = self.slides.iter().map(|slide| {
             let elements: Vec<Value> = slide.elements.iter().map(Element::json).collect();
+            let mut notes = Element::shape("notes", slide.notes);
+            notes.placeholder = Some("BODY");
             json!({"objectId": slide.id, "pageElements": elements, "slideProperties":
-                {"layoutObjectId": slide.layout, "masterObjectId": self.master(slide)}})
+                {"layoutObjectId": slide.layout, "masterObjectId": self.master(slide),
+                    "notesPage": {"pageElements": [notes.json()]}}})
         });
         let layouts = self.layouts.iter().map(|(id, master)| {
             json!({"objectId": id, "layoutProperties":

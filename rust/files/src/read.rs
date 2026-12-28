@@ -122,13 +122,24 @@ impl<S: ObjectStore> Files<S> {
         after: i64,
     ) -> Result<Vec<Revision>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        self.reader(&mut db, actor, file, false).await?;
+        self.history_in(&mut db, actor, file, after).await
+    }
+
+    /// The same in a transaction that the caller has open already.
+    pub async fn history_in(
+        &self,
+        db: &mut PgConnection,
+        actor: &Actor,
+        file: &str,
+        after: i64,
+    ) -> Result<Vec<Revision>, Error> {
+        self.reader(db, actor, file, false).await?;
         let query = format!("{REVISION} AND v.id>$2 ORDER BY v.id LIMIT $3");
         let rows = sqlx::query_as::<_, RevisionRow>(&query)
             .bind(file)
             .bind(after)
             .bind(PAGE)
-            .fetch_all(&mut *db)
+            .fetch_all(db)
             .await?;
         Ok(rows.into_iter().map(revision).collect())
     }

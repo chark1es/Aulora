@@ -11,6 +11,7 @@ import { networkInterfaces } from "node:os";
 import { dirname, extname, join } from "node:path";
 
 const here = import.meta.dirname;
+const BESIDE = join(here, "../../crates/call/src");
 export const PORT = 38500;
 const LIVEKIT = { host: "127.0.0.1", port: 7880 };
 // Public test values, the same as in livekit.yaml.
@@ -254,11 +255,13 @@ export class Stage {
     const path = url.pathname === "/" ? "/page.html" : url.pathname;
     const engine = path.match(/^\/engine\/([\w.]+)$/);
     const theirs = path === "/livekit-client.mjs";
-    if (!engine && !theirs && !["/page.html", "/page.js"].includes(path)) {
+    // Parts of the engine, but files of their own beside the page.
+    const beside = ["/voice.js", "/cover.js"].includes(path);
+    if (!engine && !theirs && !beside && !["/page.html", "/page.js"].includes(path)) {
       return reply.writeHead(404).end();
     }
     try {
-      const file = engine ? join(this.dist, engine[1]) : theirs ? livekitClient() : join(here, path);
+      const file = engine ? join(this.dist, engine[1]) : theirs ? livekitClient() : join(beside ? BESIDE : here, path);
       const body = readFileSync(file);
       reply.writeHead(200, {
         "content-type": TYPES[extname(file)] ?? "application/octet-stream",

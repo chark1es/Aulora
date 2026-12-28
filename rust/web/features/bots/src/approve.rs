@@ -6,7 +6,7 @@ use aulora_api::{
     bots::{Deploy, GetSource, Source},
 };
 use aulora_client_settings::{
-    bot::{FileChange, changes},
+    bot::{FileChange, changes, variables},
     words::RIGHTS,
 };
 use aulora_web_notes::Changes;
@@ -28,6 +28,8 @@ pub struct Approve {
     revision: RwSignal<i64>,
     found: RwSignal<Option<Pair>>,
     problem: RwSignal<Option<String>>,
+    /// The revision that somebody has just let run here.
+    pressed: StoredValue<Option<i64>>,
 }
 
 fn file(change: FileChange<'_>) -> AnyView {
@@ -63,15 +65,7 @@ impl Pair {
         };
         let languages = runs.filter(|runs| runs.revision.language != next.revision.language);
         let language = languages.map(|_| view! { <p>"It is written in another language."</p> });
-        let mut variables: Vec<String> = vec![];
-        for one in next.env.iter().filter(|one| one.changed) {
-            variables.push(format!("{} is new or has another value", one.name));
-        }
-        for one in runs.iter().flat_map(|runs| &runs.env) {
-            if next.env.iter().all(|other| other.name != one.name) {
-                variables.push(format!("{} is gone", one.name));
-            }
-        }
+        let variables = variables(runs, next);
         let variables = (!variables.is_empty())
             .then(|| view! { <p>{format!("Variables: {}.", variables.join(", "))}</p> });
         view! {
@@ -93,9 +87,18 @@ impl Approve {
             revision: RwSignal::new(0),
             found: RwSignal::new(None),
             problem: RwSignal::new(None),
+            pressed: StoredValue::new(None),
         };
         // Somebody else can deploy meanwhile. Then the comparison is another.
         let runs = Memo::new(move |_| page.bot.with(|bot| bot.as_ref()?.deployed));
+        // The server answers seconds after everybody has heard of it, because the bot can lose
+        // conversations. Until then the dialog would stand in front of a page that says that
+        // all is done. Before the next effect, which would compare once more.
+        Effect::new(move |_| {
+            if let Some(revision) = runs.get() {
+                own.done(revision);
+            }
+        });
         Effect::new(move |_| {
             let (open, next, runs) = (own.open.get(), own.revision.get(), runs.get());
             own.found.set(None);
@@ -140,7 +143,19 @@ impl Approve {
         Ok(Pair { next, runs })
     }
 
+    /// This revision runs now. Says so once, if it was let run here.
+    fn done(self, revision: i64) {
+        if self.pressed.try_get_value().flatten() == Some(revision) {
+            self.pressed.set_value(None);
+            self.open.set(false);
+            self.page
+                .shell
+                .say(format!("Revision {revision} is deployed"));
+        }
+    }
+
     pub fn look(self, revision: i64) {
+        self.pressed.set_value(None);
         self.revision.set(revision);
         self.open.set(true);
     }
@@ -181,10 +196,8 @@ impl Approve {
                 bot: page.id(),
                 revision,
             };
-            page.all.then(command, move |()| {
-                self.open.try_set(false);
-                page.shell.say(format!("Revision {revision} is deployed"));
-            });
+            self.pressed.set_value(Some(revision));
+            page.all.then(command, move |()| self.done(revision));
         };
         let title = Signal::derive(move || format!("Revision {}", self.revision.get()));
         let off = move || {

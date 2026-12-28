@@ -1,0 +1,444 @@
+//! One's own camera, in a call with a made-up room and a camera that counts who has it open.
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use aulora_calls::fixtures::{self, Room as Seats};
+use aulora_media::{
+    audio::device::{Device, DeviceError},
+    camera::{CameraHost, CameraSink, OpenCamera},
+    control::SeatIdentity,
+    engine::{Hosts, TileKey},
+    transport::{Source, TrackKey},
+    video::{Layer, Planes},
+};
+
+use super::*;
+use crate::{
+    calling::{Act, Sound},
+    camera::{BACK, FRONT},
+};
+
+/// Remembers which cameras were opened, and how many are open now.
+#[derive(Clone, Default)]
+struct Eyes {
+    open: Arc<AtomicUsize>,
+    all: Arc<Mutex<Vec<String>>>,
+}
+
+pub(super) struct Opened(pub Arc<AtomicUsize>);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl CameraHost for Eyes {
+    fn devices(&self) -> Vec<Device> {
+        vec![]
+    }
+
+    fn open(&self, id: Option<&str>, _: Layer, _: CameraSink) -> Result<OpenCamera, DeviceError> {
+        self.all.lock().unwrap().push(id.unwrap_or("any").into());
+        self.open.fetch_add(1, Ordering::SeqCst);
+        Ok(OpenCamera {
+            broken: Default::default(),
+            keep: Box::new(Opened(Arc::clone(&self.open))),
+        })
+    }
+}
+
+impl Eyes {
+    fn are_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+    }
+}
+
+impl Phone {
+    /// Goes on until this is so. The engine has threads of its own.
+    pub(super) fn until(&mut self, what: &str, mut is_so: impl FnMut(&mut Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !is_so(self) {
+            assert!(Instant::now() < end, "{what} never came");
+            thread::sleep(Duration::from_millis(5));
+            self.call(Client::calls_work);
+        }
+    }
+
+    pub(super) fn camera(&mut self, act: Act) {
+        self.act(&Action::Call(self.account, act));
+    }
+
+    fn sees_camera(&self) -> bool {
+        let call = self.client.call();
+        call.and_then(|call| call.camera)
+            .is_some_and(|own| own.is_on)
+    }
+
+    /// Something happened to the call.
+    pub(super) fn changed(&mut self, call: Value) {
+        self.tell("calls", "call", json!({"id": "c1", "call": call}));
+    }
+}
+
+/// Mira and Theo are in a call, and connected. Nobody knows yet what 1.x has left.
+fn connected() -> (Phone, Eyes) {
+    let eyes = Eyes::default();
+    let own = eyes.clone();
+    let phone = in_a_call(
+        move |hosts| Hosts {
+            camera: Arc::new(own.clone()),
+            ..hosts
+        },
+        Client::with_camera,
+    );
+    (phone, eyes)
+}
+
+/// The same with whatever devices, for an app that can do this with them.
+pub(super) fn in_a_call(
+    devices: impl Fn(Hosts) -> Hosts + Send + 'static,
+    can: impl FnOnce(&mut Client),
+) -> Phone {
+    let make = fixtures::hosts(Seats::default());
+    let hosts = move |control| devices(make(control));
+    let mut phone = Phone::new();
+    phone.call(|client, now| client.shown(true, now));
+    let channels = ["voice", "general"].map(|name| {
+        let mut channel = channel(name, "voice", 0);
+        channel["permissions"] = json!(Permissions::ALL);
+        channel
+    });
+    phone.may(&[], &channels);
+    let wake = || {};
+    phone
+        .client
+        .with_calls(id("this-app"), Some(Box::new(hosts)), wake);
+    can(&mut phone.client);
+    phone.call(Client::calls_work);
+    let theo = fixtures::call(1, &[("theo", 1)]);
+    phone.hear(snapshot(
+        "calls",
+        json!({"available": true, "calls": [theo]}),
+    ));
+    phone.act(&Action::Call(phone.account, Act::Join(id("voice"))));
+    phone.until("the wish to join", |phone| {
+        !phone.left("calls.start").is_empty()
+    });
+    let join = phone.left("calls.start").remove(0);
+    let entered = fixtures::call(2, &[("theo", 1), ("mira", 4)]);
+    let joined = json!({"type": "joined", "call": entered, "generation": 4, "created": false});
+    phone.done(&join, joined);
+    let grant = json!({"type": "grant", "grant": {
+        "url": "wss://calls.example.org", "token": "t", "generation": 4, "room": 1,
+        "expiresAt": 9_000_000, "serverNow": 1_000,
+        "rights": {"speak": true, "camera": true, "share": true},
+    }});
+    phone.until("the question for a grant", |phone| {
+        phone.answer("/v2/query/calls.grant", grant.clone())
+    });
+    let relay = json!({"urls": ["turn:relay.example.org"], "username": "u", "credential": "p",
+        "ttlSeconds": 3_600, "expiresAt": 3_600});
+    phone.until("the question for a relay", |phone| {
+        phone.answer("/v2/query/calls.relay", relay.clone())
+    });
+    phone.until("the call", |phone| {
+        let call = phone.client.call();
+        call.is_some_and(|call| call.is_on() && call.state.is_none())
+    });
+    phone.client.hints();
+    phone
+}
+
+/// Mira and Theo with Mira's camera on. Nothing was ever hidden.
+fn filming() -> (Phone, Eyes) {
+    let (mut phone, eyes) = connected();
+    assert!(phone.client.calls_from_1x(None));
+    phone.camera(Act::Camera(true));
+    assert_eq!(phone.client.hints(), [Hint::Camera]);
+    phone.call(|client, now| client.camera(true, now));
+    phone.until("the camera", |phone| eyes.are_open() && phone.sees_camera());
+    (phone, eyes)
+}
+
+#[test]
+fn the_camera_goes_off_on_every_way_out() {
+    type Way = (&'static str, fn(&mut Phone));
+    let ways: [Way; 10] = [
+        ("they turn it off", |phone| phone.camera(Act::Camera(false))),
+        ("they leave", |phone| phone.camera(Act::Leave)),
+        ("the call ends", |phone| phone.changed(Value::Null)),
+        ("someone puts them out", |phone| {
+            phone.changed(fixtures::call(3, &[("theo", 1)]));
+        }),
+        ("they join with another device", |phone| {
+            // The same person with a newer seat, which isn't this app's.
+            phone.changed(fixtures::call(3, &[("theo", 1), ("mira", 5)]));
+        }),
+        ("they may not show themselves any more", |phone| {
+            let mut call = fixtures::call(3, &[("theo", 1), ("mira", 4)]);
+            call["participants"][1]["rights"]["camera"] = false.into();
+            phone.changed(call);
+        }),
+        ("something else takes the sound", |phone| {
+            phone.call(|client, now| client.call_sound(Sound::Ended, now));
+        }),
+        ("they join another call", |phone| {
+            phone.camera(Act::Join(id("general")));
+            phone.until("the second wish to join", |phone| {
+                phone.left("calls.start").len() == 2
+            });
+            let join = phone.left("calls.start").remove(1);
+            let mut entered = fixtures::call(1, &[("mira", 1)]);
+            (entered["id"], entered["channel"]) = ("c2".into(), "general".into());
+            let joined = json!({"type": "joined", "call": entered, "generation": 1,
+                "created": true});
+            phone.done(&join, joined);
+        }),
+        ("they sign out", |phone| {
+            phone.act(&Action::SignOut(phone.account));
+        }),
+        ("they go to another app", |phone| {
+            phone.call(|client, now| client.shown(false, now));
+        }),
+    ];
+    for (why, goes) in ways {
+        let (mut phone, eyes) = filming();
+        goes(&mut phone);
+        phone.until(why, |phone| !eyes.are_open() && !phone.sees_camera());
+        // It doesn't come back by itself, not even with the app.
+        phone.call(|client, now| client.shown(true, now));
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            phone.call(Client::calls_work);
+        }
+        assert!(!eyes.are_open() && !phone.sees_camera(), "{why}");
+        assert_eq!(eyes.all.lock().unwrap().len(), 1, "{why}");
+    }
+}
+
+#[test]
+fn whoever_left_the_app_is_told_that_their_camera_is_off() {
+    let (mut phone, _) = filming();
+    phone.call(|client, now| client.shown(false, now));
+    phone.call(|client, now| client.shown(true, now));
+    let said = status(&mut phone.client);
+    assert!(said.starts_with("Your camera went off"), "{said}");
+}
+
+/// The `choices.json` of somebody who chose this for calls in 1.x.
+fn chose(voice: &Value) -> String {
+    json!({"format": "aulora-choices-handoff", "version": 1, "voice": voice}).to_string()
+}
+
+/// As both apps say what 1.x has left.
+fn left_by_1x(phone: &mut Phone, text: Option<&str>) {
+    phone.call(|client, now| client.choices_from_1x(text, now).0);
+}
+
+#[test]
+fn nobody_shows_a_hidden_room_without_being_asked() {
+    let effect = |effect: &str| Some(Some(chose(&json!({"backgroundEffect": effect}))));
+    // What 1.x has left, and whether the camera asks. Only two reasons let it go on at once.
+    let cases = [
+        ("it hasn't been read yet", None, true),
+        ("there was no 1.x", Some(None), false),
+        ("it can't be read", Some(Some(String::new())), true),
+        (
+            "it makes no sense",
+            Some(Some("{\"voice\": 7}".into())),
+            true,
+        ),
+        ("they hid their room", effect("blur"), true),
+        ("they hid it behind a picture", effect("image"), true),
+        ("they hid it in an unknown way", effect("later"), true),
+        ("they hid nothing", effect("none"), false),
+        ("they chose nothing", Some(Some(chose(&Value::Null))), false),
+    ];
+    for (why, left, asks) in cases {
+        let (mut phone, eyes) = connected();
+        if let Some(left) = &left {
+            left_by_1x(&mut phone, left.as_deref());
+        }
+        phone.client.hints();
+        phone.camera(Act::Camera(true));
+        let is_asked = view(&mut phone.client).shape.title == "Turn on the camera?";
+        assert_eq!(is_asked, asks, "{why}");
+        let asks_system = phone.client.hints().contains(&Hint::Camera);
+        assert_eq!(asks_system, !asks, "{why}");
+        if !asks {
+            continue;
+        }
+        // "Leave it off" is the first button, and it does that.
+        phone.press("Leave it off");
+        assert!(view(&mut phone.client).shape.call);
+        // Also if the app asked the system anyway, nothing opens.
+        phone.call(|client, now| client.camera(true, now));
+        phone.camera(Act::Camera(true));
+        phone.press("Turn on the camera anyway");
+        assert!(!eyes.are_open(), "the system wasn't asked yet");
+        assert!(phone.client.hints().contains(&Hint::Camera));
+        phone.call(|client, now| client.camera(true, now));
+        phone.until("the camera", |phone| eyes.are_open() && phone.sees_camera());
+        // The answer stays, also over what 1.x has left, which may only be known by now.
+        assert!(phone.client.call_settings().background_shown);
+        let blur = chose(&json!({"backgroundEffect": "blur"}));
+        left_by_1x(&mut phone, Some(&blur));
+        assert!(phone.client.call_settings().background_shown);
+        phone.camera(Act::Camera(false));
+        phone.camera(Act::Camera(true));
+        assert!(view(&mut phone.client).shape.call, "nobody is asked twice");
+    }
+}
+
+#[test]
+fn an_open_question_says_only_what_is_known() {
+    let blur = chose(&json!({"backgroundEffect": "blur"}));
+    for (left, hid) in [(None, false), (Some(blur), true)] {
+        let (mut phone, eyes) = connected();
+        let says_hid = |phone: &mut Phone| {
+            let shape = view(&mut phone.client).shape;
+            assert_eq!(shape.title, "Turn on the camera?");
+            shape.text.unwrap().starts_with("You hid your background")
+        };
+        phone.camera(Act::Camera(true));
+        assert!(!says_hid(&mut phone), "nobody knows that yet");
+        left_by_1x(&mut phone, left.as_deref());
+        assert_eq!(says_hid(&mut phone), hid);
+        assert!(!phone.client.hints().contains(&Hint::Camera));
+        assert!(!eyes.are_open());
+        phone.press("Turn on the camera anyway");
+        assert!(phone.client.hints().contains(&Hint::Camera));
+    }
+}
+
+#[test]
+fn a_refusal_says_where_to_change_it() {
+    let (mut phone, eyes) = connected();
+    phone.client.calls_from_1x(None);
+    phone.camera(Act::Camera(true));
+    phone.call(|client, now| client.camera(false, now));
+    assert!(status(&mut phone.client).contains("in this phone’s settings"));
+    // An answer that comes when nobody waits for it any more opens nothing.
+    phone.camera(Act::Camera(true));
+    phone.camera(Act::Leave);
+    phone.call(|client, now| client.camera(true, now));
+    phone.until("the end", |phone| phone.client.call().is_none());
+    assert!(!eyes.are_open() && eyes.all.lock().unwrap().is_empty());
+}
+
+#[test]
+fn only_the_front_camera_is_a_mirror() {
+    let (mut phone, eyes) = filming();
+    let mirrors = |phone: &Phone| phone.client.engine_settings().mirror_camera;
+    assert!(mirrors(&phone));
+    phone.camera(Act::TurnAround);
+    phone.until("the other camera", |_| eyes.all.lock().unwrap().len() == 2);
+    assert_eq!(*eyes.all.lock().unwrap(), [FRONT, BACK]);
+    assert!(!mirrors(&phone));
+    let names: Vec<_> = phone.client.call().unwrap().buttons();
+    let names: Vec<_> = names.into_iter().map(|(_, name)| name).collect();
+    assert!(names.contains(&"Use the front camera"), "{names:?}");
+    // The next call begins at the front again.
+    phone.camera(Act::Leave);
+    phone.until("the end", |phone| phone.client.call().is_none());
+    let next = phone.client.engine_settings().camera_device_id;
+    assert_eq!(next.as_deref(), Some(FRONT));
+}
+
+/// See `seeing`: a sink that the engine still has would go on getting pictures.
+#[test]
+fn others_are_not_loaded_while_the_app_is_in_the_background() {
+    let (mut phone, _) = connected();
+    let theo = TileKey::Remote(TrackKey {
+        seat: SeatIdentity("xtheo1".into()),
+        source: Source::Camera,
+    });
+    let kept = Arc::new(());
+    let look = |phone: &mut Phone| {
+        let wanted = [(theo.clone(), (320, 240))];
+        phone.client.see(&wanted, |_| {
+            let own = Arc::clone(&kept);
+            Box::new(move |_: Planes<'_>| {
+                let _ = &own;
+            })
+        });
+    };
+    look(&mut phone);
+    assert_eq!(Arc::strong_count(&kept), 2);
+    // The app says nothing about the pictures here, and they end all the same.
+    phone.call(|client, now| client.shown(false, now));
+    assert_eq!(Arc::strong_count(&kept), 1);
+    look(&mut phone);
+    assert_eq!(Arc::strong_count(&kept), 1);
+    phone.call(|client, now| client.shown(true, now));
+    look(&mut phone);
+    assert_eq!(Arc::strong_count(&kept), 2);
+}
+
+#[test]
+fn a_small_window_keeps_its_one_picture_in_the_background() {
+    let (mut phone, _) = connected();
+    let mut call = fixtures::call(3, &[("theo", 1), ("mira", 4), ("ana", 1)]);
+    for at in [0, 2] {
+        call["participants"][at]["media"]["camera"] = true.into();
+    }
+    phone.changed(call);
+    let pictures = |phone: &Phone| -> Vec<TileKey> {
+        let stage = phone.client.call().unwrap().stage.into_iter();
+        stage.filter_map(|one| one.picture).collect()
+    };
+    phone.until("both pictures", |phone| pictures(phone).len() == 2);
+    let has_button = |phone: &Phone| {
+        let buttons = phone.client.call().unwrap().buttons();
+        buttons.iter().any(|(act, _)| *act == Act::Float)
+    };
+    assert!(!has_button(&phone), "this app has no such window yet");
+    phone.client.with_small_window();
+    assert!(has_button(&phone));
+    let kept = [Arc::new(()), Arc::new(())];
+    let look = |phone: &mut Phone| {
+        let all = pictures(phone);
+        let wanted: Vec<_> = all.iter().map(|tile| (tile.clone(), (320, 240))).collect();
+        phone.client.see(&wanted, |tile| {
+            let at = all.iter().position(|own| own == tile).unwrap();
+            let own = Arc::clone(&kept[at]);
+            Box::new(move |_: Planes<'_>| {
+                let _ = &own;
+            })
+        });
+    };
+    let loaded = || kept.each_ref().map(|own| Arc::strong_count(own) == 2);
+    look(&mut phone);
+    assert_eq!(loaded(), [true, true]);
+    phone.client.floats(true);
+    phone.call(|client, now| client.shown(false, now));
+    assert_eq!(loaded(), [true, false]);
+    look(&mut phone);
+    assert_eq!(loaded(), [true, false]);
+    // The workspace turns such windows off, because something is wrong with them.
+    let mut about = workspace(&[], &[])["workspace"].take();
+    about["pipVideoEnabled"] = false.into();
+    phone.tell("workspace", "workspace", about.clone());
+    assert!(!phone.client.may_float() && !has_button(&phone));
+    look(&mut phone);
+    assert_eq!(loaded(), [false, false]);
+    about["pipVideoEnabled"] = true.into();
+    phone.tell("workspace", "workspace", about);
+    assert!(phone.client.may_float() && has_button(&phone));
+    look(&mut phone);
+    assert_eq!(loaded(), [true, false]);
+    // Somebody closes it while they are in another app.
+    phone.client.floats(false);
+    assert_eq!(loaded(), [false, false]);
+    phone.call(|client, now| client.shown(true, now));
+    look(&mut phone);
+    assert_eq!(loaded(), [true, true]);
+}

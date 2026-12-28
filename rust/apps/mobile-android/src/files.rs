@@ -22,7 +22,7 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
-    chores::{Done as Helped, Goal, Helper, Loaded, Source},
+    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::shrink,
 };
@@ -85,6 +85,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// For the profile of this account, or why there is none.
+    Portrait(u64, std::result::Result<Portrait, String>),
     Saved,
     /// Whose file it was, its load, and why it isn't there.
     Unsaved(u64, u64, String),
@@ -334,6 +336,21 @@ impl Files {
         }
     }
 
+    /// Makes a picture for a profile of a file that another app has.
+    pub fn take_portrait(&self, account: u64, from: Global<Uri<'static>>) {
+        let desk = self.desk.clone();
+        let begun = thread::Builder::new()
+            .name("portrait".into())
+            .spawn(move || {
+                let picture = desk.portrait(&from);
+                desk.tell(Done::Portrait(account, picture));
+            });
+        if begun.is_err() {
+            let none = Err(NO_PORTRAIT.to_owned());
+            self.desk.tell(Done::Portrait(account, none));
+        }
+    }
+
     fn copy(&self, ready: Ready) {
         let key = (ready.account, ready.file);
         let Some(helper) = &self.helper else {
@@ -372,6 +389,9 @@ impl About {
     }
 }
 
+const NO_PORTRAIT: &str = "This picture can’t be read. Choose another one.";
+/// The longest side of a picture for a profile that is drawn again. Nobody sees it larger.
+const PORTRAIT: jint = 1024;
 /// A picture that is larger than this goes as it is, without a small one.
 const LARGEST_PICTURE: u64 = 32 << 20;
 /// The longest side of a small picture, in pixels.
@@ -393,6 +413,24 @@ impl Desk {
             Ok(file.map(|file| (about, file)))
         });
         opened.ok().flatten()
+    }
+
+    fn portrait(&self, from: &Uri) -> std::result::Result<Portrait, String> {
+        let read = self.open(from).and_then(|(about, file)| {
+            let mut bytes = Vec::new();
+            file.take(LARGEST_PICTURE).read_to_end(&mut bytes).ok()?;
+            Some((about.name.unwrap_or_else(|| "Picture".into()), bytes))
+        });
+        let (name, bytes) = read.ok_or_else(|| NO_PORTRAIT.to_owned())?;
+        let source = Source::Stream(Box::new(io::Cursor::new(bytes.clone())));
+        chores::portrait(&name, source, || {
+            with_env(|env| {
+                let picture = decode(env, &bytes, PORTRAIT, true)?;
+                let format = CompressFormat::jpeg(env)?;
+                compress(env, &picture, &format, 85)
+            })
+            .ok()
+        })
     }
 
     /// Opens a file. A picture is read at once, for a small one that others see first.

@@ -1,0 +1,132 @@
+// Whoever types is quicker than the server. What comes late fills only what nobody has touched.
+import { expect, test, view } from "./people.mjs";
+
+const field = (scope, name) => scope.getByRole("textbox", { name, exact: true });
+const unique = (name) => `${name}-${Date.now().toString(36)}`;
+const OTHERS = "Somebody else has changed this meanwhile.";
+
+/** Answers to this question wait, until the function that comes back is called. */
+async function hold(person, question) {
+  let letThrough;
+  const gate = new Promise((open) => (letThrough = open));
+  await person.context.route(`**/v2/query/${question}`, async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return letThrough;
+}
+
+test("the page for mail leaves alone what is typed before it knows what is saved", async ({
+  owner,
+}) => {
+  const saved = await owner.ask("mail.settings");
+  const letThrough = await hold(owner, "mail.settings");
+  const page = await owner.open("/admin/mail");
+  const sender = field(view(page), "Sender");
+  await sender.fill("Trail desk <trail@example.test>");
+  await expect(field(view(page), "Host")).toHaveValue("");
+  letThrough();
+  await expect(field(view(page), "Host")).toHaveValue(saved.host);
+  await expect(field(view(page), "Port")).toHaveValue(String(saved.port));
+  await expect(view(page).getByLabel("Encryption")).toHaveValue(saved.tls);
+  await expect(sender).toHaveValue("Trail desk <trail@example.test>");
+  // Nobody else has changed anything, so nobody has to choose.
+  await expect(view(page).getByText(OTHERS)).toHaveCount(0);
+});
+
+test("a profile leaves alone what is typed before it is here", async ({ member }) => {
+  const theo = await member("Theo Park");
+  await theo.run("people.set_bio", { bio: "Keeps the huts" });
+  await theo.run("people.set_status_text", { text: "On the ridge", until: null });
+  const profile = await hold(theo, "people.profile");
+  const status = await hold(theo, "people.status");
+  const page = await theo.open("/settings");
+  await field(view(page), "About you").fill("Keeps the maps");
+  // The name was there before, and the status text isn't touched.
+  await expect(field(view(page), "Name")).toHaveValue("Theo Park");
+  profile();
+  status();
+  await expect(field(view(page), "Status text")).toHaveValue("On the ridge");
+  await expect(field(view(page), "About you")).toHaveValue("Keeps the maps");
+});
+
+test("a note and a nickname stay while something else about the person comes", async ({
+  owner,
+  member,
+}) => {
+  const theo = await member(unique("Theo"));
+  await owner.run("people.write_note", { about: theo.user, body: "Knows the boat house" });
+  const ranger = unique("ranger");
+  const role = await owner.run("access.create_role", { name: ranger, permissions: "0" });
+  const note = await hold(owner, "people.note");
+  const page = await owner.open(`/people/${theo.user}`);
+  const nickname = field(view(page), "Nickname in this workspace");
+  await nickname.fill("The one with the keys");
+  await field(view(page), "Your private note").fill("Has the keys");
+  note();
+  await owner.run("access.assign_role", { user: theo.user, role });
+  await expect(view(page).getByRole("checkbox", { name: ranger })).toBeChecked();
+  await expect(nickname).toHaveValue("The one with the keys");
+  await expect(field(view(page), "Your private note")).toHaveValue("Has the keys");
+  // Saving would replace a note that they haven't seen, so it stands beside theirs.
+  await expect(view(page).getByText("Knows the boat house")).toBeVisible();
+
+  // This one is about the same words, so both stand there.
+  await owner.run("access.set_nickname", { user: theo.user, nickname: "Keys" });
+  await expect(view(page).getByText(OTHERS)).toBeVisible();
+  await expect(nickname).toHaveValue("The one with the keys");
+  await view(page).getByRole("button", { name: "Take theirs" }).click();
+  await expect(nickname).toHaveValue("Keys");
+});
+
+test("saving one value for signing in leaves the next one alone", async ({ owner }) => {
+  const page = await owner.open("/admin/sign-in");
+  const own = (key) => page.getByRole("textbox", { name: new RegExp(`^${key} \\(`) });
+  const value = (key) => view(page).locator(own(key));
+  // What `has` gets is looked for inside each item, so it can't start at the view.
+  const row = (key) => view(page).getByRole("listitem").filter({ has: own(key) });
+  try {
+    await value("GOOGLE_CLIENT_ID").fill("not saved yet");
+    await value("GITHUB_CLIENT_ID").fill("synthetic-client");
+    await row("GITHUB_CLIENT_ID").getByRole("button", { name: "Save", exact: true }).click();
+    await expect(value("GITHUB_CLIENT_ID")).toHaveAccessibleName("GITHUB_CLIENT_ID (set here)");
+    await expect(value("GITHUB_CLIENT_ID")).toHaveValue("synthetic-client");
+    await expect(value("GOOGLE_CLIENT_ID")).toHaveValue("not saved yet");
+  } finally {
+    await owner.post("/v2/admin/sign-in", { clear: ["GITHUB_CLIENT_ID"] });
+  }
+});
+
+test("an exception never takes the place of those that aren't here yet", async ({
+  owner,
+  newChannel,
+}) => {
+  const channel = await newChannel("cellar");
+  const scope = { type: "channel", id: channel };
+  const [cook, guest] = [unique("cook"), unique("guest")];
+  const make = (name) => owner.run("access.create_role", { name, permissions: "0" });
+  const roles = { cook: await make(cook), guest: await make(guest) };
+  // `PinMessages` and `AddReactions`.
+  const [pin, react] = [String(1n << 20n), String(1n << 17n)];
+  const refused = (role, deny) => ({ target: { type: "role", id: role }, allow: "0", deny });
+  const letThrough = await hold(owner, "access.overrides");
+  const page = await owner.open(`/chat/${channel}`);
+  await view(page).getByRole("button", { name: "Channel menu" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Channel settings" }).click();
+  await expect(dialog.getByRole("heading", { name: "Exceptions for roles and people" })).toBeVisible();
+  const add = dialog.getByRole("combobox", { name: "Add an exception for a role" });
+  await expect(add).toHaveCount(0);
+  letThrough();
+  await add.selectOption({ label: cook });
+  // Meanwhile somebody else refuses something to both.
+  const overrides = [refused(roles.cook, react), refused(roles.guest, react)];
+  await owner.run("access.set_overrides", { scope, overrides });
+  await dialog.getByRole("combobox", { name: "Pin messages" }).selectOption({ label: "Refused" });
+  await dialog.getByRole("button", { name: "Save this exception" }).click();
+  await expect(dialog.getByRole("button", { name: "Save this exception" })).toHaveCount(0);
+  const now = await owner.ask("access.overrides", { scope });
+  const of = (role) => now.find((one) => one.target.id === role);
+  expect(of(roles.guest).deny).toBe(react);
+  expect(BigInt(of(roles.cook).deny)).toBe(BigInt(react) | BigInt(pin));
+});

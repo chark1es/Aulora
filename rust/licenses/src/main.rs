@@ -164,6 +164,7 @@ const REVIEWED: &[&str] = &[
     "Firebase Cloud Messaging",
     "Google Play services",
     "Gradle and the Android Gradle Plugin",
+    "Selfie Segmenter weights",
     "Unicode emoji data",
     "gemoji",
     "Blobatar",

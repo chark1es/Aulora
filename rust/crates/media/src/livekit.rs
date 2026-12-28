@@ -6,6 +6,8 @@
 //! for a new grant, so the token that LiveKit refreshed is never used to get
 //! back in.
 
+pub mod trust;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},

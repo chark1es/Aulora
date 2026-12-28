@@ -213,6 +213,20 @@ const equal = (what, one, two) => {
   }
 };
 
+/** How far a colour may be off in an app, in steps of 255. A shared screen may be as much. */
+const CLOSE = 8;
+
+/** What is on in a tab, once the engine has done what it was told. */
+const devices = (tab, wanted) =>
+  until(
+    `on are ${wanted.join(" and ") || "no devices"}`,
+    async () => {
+      const on = await tab.run("open_devices");
+      return JSON.stringify(on) === JSON.stringify(wanted) || on;
+    },
+    5_000,
+  );
+
 /** What both ends say about a picture that stands still, and what helps. */
 async function why(room, viewer, sender, source = "camera", nudges = true) {
   const lines = [];
@@ -261,6 +275,35 @@ const explained = (room, viewer, sender, source, nudges) => async (error) => {
   throw new Error(`${error.message}\n${await why(room, viewer, sender, source, nudges)}`);
 };
 
+/**
+ * Covers a camera. False where a browser has no graphics to do it with, and then nobody may
+ * get a picture. With graphics, it has to work.
+ */
+async function covers(room, sender, viewer, what) {
+  const tab = room.seats.get(sender);
+  const draws = await tab.run("can_draw");
+  await tab.run("threads_said");
+  const done = await room.do(sender, "covers", what);
+  if (draws) {
+    if (done === true) return true;
+    throw new Error(`the room isn't covered: ${done}, ${JSON.stringify(await tab.run("threads_said"))}`);
+  }
+  const stopped = async () =>
+    done === "Uncovered" || (await room.do(sender, "log")).some((line) => line[1] === "uncovered");
+  await until(`${sender} hears that the room can't be covered`, stopped);
+  const nothing = async () => {
+    const seen = await room.do(viewer, "room_of", room.id(sender));
+    return seen === null || seen;
+  };
+  await stays(`${viewer} gets no picture`, nothing, 3_000);
+  return false;
+}
+
+/** Adds to a failure what the thread that covers a room complained about. */
+const with_threads = (tab) => async (error) => {
+  throw new Error(`${error.message}. The thread said ${JSON.stringify(await tab.run("threads_said"))}`);
+};
+
 const scenarios = {
   async "join and leave"(room) {
     await room.enter(["a", "b"]);
@@ -292,6 +335,106 @@ const scenarios = {
       await room.state(name, "left");
       equal("devices still on", await room.seats.get(name).run("open_devices"), []);
     }
+  },
+
+  async "a voice with a level of its own, and a gate"(room) {
+    await room.enter(["a", "b"]);
+    const level = async () => (await room.do("b", "hears"))[0]?.level ?? null;
+    /** The same tone, this many decibels below the first. */
+    const quieter = (what, first, by) =>
+      until(what, async () => {
+        const now = await level();
+        return (now !== null && Math.abs(first - by - now) <= 3) || { first, now };
+      });
+    equal("the microphone", await room.do("a", "speaks", TONES.a, 1, 0), true);
+    await room.hears("b", ["a"]);
+    await pause(500);
+    const first = await level();
+    await room.call("a", "filter", 0.25, 0);
+    await quieter("a is quieter", first, 12);
+    // The tone is lower than this gate, so nothing of it is sent.
+    await room.call("a", "filter", 1, 0.9);
+    await room.hears("b", []);
+    await room.call("a", "filter", 1, 0.1);
+    await room.hears("b", ["a"]);
+    await quieter("a is as loud as at first", first, 0);
+    await room.call("a", "mute", "microphone", true);
+    await room.hears("b", []);
+    const tab = room.seats.get("a");
+    equal("what listens while muted", await tab.run("busy_devices"), []);
+    await room.call("a", "mute", "microphone", false);
+    await room.hears("b", ["a"]);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    await devices(tab, []);
+  },
+
+  async "a filtered microphone is off once another takes its place, or it is turned off"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    const speak = (gain) => room.do("a", "speaks", TONES.a, gain, 0);
+    await speak(0.5);
+    await room.hears("b", ["a"]);
+    await devices(tab, ["audio"]);
+    // Another one with a filter, and then one without.
+    await speak(1.5);
+    await devices(tab, ["audio"]);
+    await room.call("a", "microphone", true);
+    await devices(tab, ["audio"]);
+    await speak(0.5);
+    await room.call("a", "stop", "microphone");
+    await devices(tab, []);
+    await speak(0.5);
+    await devices(tab, ["audio"]);
+    await stage.room("RemoveParticipant", { room: room.name, identity: room.id("a") });
+    await room.state("a", "removed");
+    await devices(tab, []);
+  },
+
+  async "a filtered microphone is off after a move, and on another device"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await room.do("a", "speaks", TONES.a, 0.5, 0);
+    await room.hears("b", ["a"]);
+    // The next room is connected before the old one is left.
+    const next = new Room(room.tabs);
+    next.seats.set("a", tab);
+    stage.expect(next.id("a"), next.name, room.id("a"));
+    await next.do("a", "open", { allow: [room.id("b")], identity: room.id("a") });
+    await next.state("a", "connected");
+    await next.do("a", "speaks", TONES.a, 0.5, 0);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    await devices(tab, ["audio"]);
+    // The same person in the same room once more, as on another device.
+    const other = new Room(room.tabs);
+    other.seats.set("a", tab);
+    stage.expect(other.id("a"), next.name, room.id("a"));
+    await other.do("a", "open", { allow: [room.id("b")], identity: room.id("a") });
+    await next.state("a", "displaced");
+    await devices(tab, []);
+    await other.call("a", "leave");
+  },
+
+  async "a microphone whose filter doesn't start is sent as it is, and goes off too"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await tab.run("breaks_filter", true);
+    try {
+      await room.do("a", "speaks", TONES.a, 0.25, 0);
+      await room.hears("b", ["a"]);
+      await devices(tab, ["audio"]);
+      await room.call("a", "leave");
+      await room.state("a", "left");
+      await devices(tab, []);
+    } finally {
+      await tab.run("breaks_filter", false);
+    }
+    // Whoever leaves while it starts isn't recorded afterwards.
+    const leaver = room.seats.get("b");
+    equal("what was opened too late", await room.do("b", "leaves_early", TONES.b), false);
+    await room.state("b", "left");
+    await devices(leaver, []);
   },
 
   async "four people, each heard and seen as themselves"(room) {
@@ -330,6 +473,24 @@ const scenarios = {
     await room.hears("a", ["b", "c"]);
   },
 
+  async "a poor connection leaves out the largest picture"(room) {
+    await room.enter(["a", "b"]);
+    await room.color("a", "camera", 1280, 720);
+    await room.show("b", "a", "camera", 1280, 720);
+    const whole = { size: (width) => width >= 1280, most: 25_000 };
+    const smaller = { size: (width) => width > 0 && width <= 640, most: 25_000 };
+    await room.sees("b", "a", whole);
+    await room.call("a", "lower", true);
+    await room.sees("b", "a", smaller);
+    // It also holds for a camera that is turned on again.
+    await room.call("a", "stop", "camera");
+    await room.told("b", "a", "camera", "off");
+    await room.color("a", "camera", 1280, 720);
+    await room.sees("b", "a", smaller);
+    await room.call("a", "lower", false);
+    await room.sees("b", "a", whole);
+  },
+
   async "the size of the tile chooses the quality"(room) {
     await room.enter(["a", "b"]);
     await room.color("a", "camera", 1280, 720);
@@ -342,7 +503,9 @@ const scenarios = {
       return (whole && (whole.frames === 0 || whole.width <= 320)) || sizes;
     });
     await room.show("b", "a", "camera", 1280, 720);
-    await room.sees("b", "a", { size: (width) => width >= 1280, most: 25_000 });
+    await room
+      .sees("b", "a", { size: (width) => width >= 1280, most: 25_000 })
+      .catch(explained(room, "b", "a", "camera", false));
     await room.show("b", "a", "camera", 0, 0);
     await until("no pictures for a hidden tile", async () => {
       const seen = await room.do("b", "sees", room.id("a"), "camera");
@@ -382,6 +545,134 @@ const scenarios = {
     await room.show("a", "b", "share", 1920, 1080);
     await room.sees("a", "b", { source: "share" });
     return `in its whole size after ${took} ms`;
+  },
+
+  async "a share in the best codec that everyone can show"(room) {
+    await room.enter(["a", "b"]);
+    const seat = (name) => room.seats.get(name);
+    // Only Chromium shares in VP9, so in a pair it is the one that shares, and the other
+    // browser has to show it.
+    const chromium = (name) => seat(name).about.chromium;
+    const [sharer, viewer] = chromium("b") && !chromium("a") ? ["b", "a"] : ["a", "b"];
+    // In a call, the server leaves out what somebody says that they can't show.
+    const shows = await seat(viewer).run("can_show", "video/vp9");
+    const all = shows ? ["vp8", "vp9", "av1"] : ["vp8", "av1"];
+    const sharp = shows && chromium(sharer) && (await seat(sharer).run("can_send", "video/vp9"));
+    await room.call(sharer, "codecs", all);
+    await room.color(sharer, "share", 1280, 720);
+    await room.show(viewer, sharer, "share", 1280, 720);
+    const arrives = (kind) =>
+      until(`the share arrives in ${kind}`, async () => {
+        const codec = await room.do(viewer, "codec", room.id(sharer), "share");
+        return codec === kind || codec;
+      });
+    await room
+      .sees(viewer, sharer, { source: "share", size: (width) => width >= 1280, most: 25_000 })
+      .catch(explained(room, viewer, sharer, "share", false));
+    await arrives(sharp ? "video/vp9" : "video/vp8");
+    const flow = async () => {
+      const [gives, gets] = await Promise.all([
+        room.do(sharer, "flows", "share"),
+        room.do(viewer, "flows", "share", room.id(sharer)),
+      ]);
+      const words =
+        `${gives.rate.toFixed(1)}/s sent at ${gives.each.toFixed(1)} ms, ${gets.came.toFixed(1)}/s arrive, ` +
+        `${gets.rate.toFixed(1)}/s shown at ${gets.each.toFixed(1)} ms`;
+      return { rate: gets.rate, words };
+    };
+    const first = await flow();
+    // Somebody comes who can't show it.
+    const began = Date.now();
+    await room.call(sharer, "codecs", ["vp8"]);
+    await arrives("video/vp8");
+    await room.sees(viewer, sharer, { source: "share" });
+    const took = Date.now() - began;
+    // A slow machine is slow with both, and then it isn't the codec.
+    const second = await flow();
+    const pace = `${sharp ? "VP9" : "VP8"}: ${first.words}; then VP8: ${second.words}`;
+    if (sharp && first.rate < second.rate * 0.7) {
+      throw new Error(`VP9 is much slower to watch. ${pace}`);
+    }
+    // And leaves again. Another interruption isn't worth it.
+    await room.call(sharer, "codecs", all);
+    await pause(1_500);
+    await arrives("video/vp8");
+    await room.sees(viewer, sharer, { source: "share" });
+    await until("the server has one share", async () => {
+      const everybody = await stage.present(room.name);
+      const { tracks } = everybody.find((each) => each.identity === room.id(sharer));
+      const shares = tracks.filter((track) => track.source === "SCREEN_SHARE");
+      return shares.length === 1 || shares;
+    });
+    await room.call(sharer, "stop", "share");
+    await room.told(viewer, sharer, "share", "off");
+    const how = sharp ? "in VP9" : `in VP8${shows ? "" : ", because the other browser can't show VP9"}`;
+    return `${how}, and moved in ${took} ms. ${pace}`;
+  },
+
+  /** Whoever chose it has to be heard, whatever becomes of the network. */
+  async "a voice goes through the network that takes noise away"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    const heard = async () => {
+      const all = await room.do("b", "hears");
+      return (all.length === 1 && all[0].level > -55) || all;
+    };
+    const shaped = async (wanted) => {
+      const { shaped } = await room.do("a", "look");
+      return shaped === wanted || `shaped: ${shaped}`;
+    };
+    const notes = [];
+    // The network knows only 48,000 samples a second, and Firefox takes a microphone only at
+    // its own rate.
+    const { agent, rate } = tab.about;
+    const fits = rate === 48_000 || !agent.includes("Firefox/");
+    if (!fits) notes.push(`without the network at ${rate}`);
+    for (const [file, wanted] of [
+      ["/engine/quiet.wasm", fits],
+      ["/engine/missing.wasm", false],
+      // Something that isn't a program, as after a broken download.
+      ["/voice.js", false],
+    ]) {
+      await tab.run("breaks_network", file);
+      equal(`the microphone with ${file}`, await room.do("a", "hums"), true);
+      await until(`a hears whether the network runs, with ${file}`, () => shaped(wanted));
+      await until(`b hears a, with ${file}`, heard);
+      notes.push(`${file}: ${(await room.do("b", "hears"))[0]?.level} dB`);
+      await room.call("a", "stop", "microphone");
+      await devices(tab, []);
+      await until("b hears nobody", async () => {
+        const all = await room.do("b", "hears");
+        return all.length === 0 || all;
+      });
+    }
+    await tab.run("breaks_network", "/engine/quiet.wasm");
+    return notes.join(", ");
+  },
+
+  /** The first offer has only the camera, and LiveKit has to know the share's codec all the same. */
+  async "a share beside a camera that was there first"(room) {
+    await room.enter(["a", "b"]);
+    const about = (name) => room.seats.get(name).about;
+    const [sharer, viewer] = about("b").chromium && !about("a").chromium ? ["b", "a"] : ["a", "b"];
+    await room.color(sharer);
+    await room.show(viewer, sharer, "camera", 640, 360);
+    await room.sees(viewer, sharer);
+    const shows = await room.seats.get(viewer).run("can_show", "video/vp9");
+    await room.call(sharer, "codecs", shows ? ["vp8", "vp9"] : ["vp8"]);
+    await room.color(sharer, "share", 1280, 720);
+    await room.show(viewer, sharer, "share", 1280, 720);
+    await room.sees(viewer, sharer, { source: "share", size: (width) => width >= 1280, most: 25_000 });
+    const wanted = shows && about(sharer).chromium ? "video/vp9" : "video/vp8";
+    // Firefox names a codec some time after the first pictures.
+    for (const [source, kind] of [["share", wanted], ["camera", "video/vp8"]]) {
+      await until(`the ${source} arrives in ${kind}`, async () => {
+        const codec = await room.do(viewer, "codec", room.id(sharer), source);
+        return codec === kind || codec;
+      });
+    }
+    await room.sees(viewer, sharer);
+    return `the share in ${wanted}`;
   },
 
   async "mute, and a camera that goes off and on"(room) {
@@ -476,6 +767,83 @@ const scenarios = {
     await room.mine("a", "camera", "on");
     await room.sees("b", "a", { color: null });
     equal("devices that are on", await tab.run("open_devices"), ["video"]);
+  },
+
+  async "a room that is covered is never seen"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await room.show("b", "a", "camera", 640, 360);
+    const seen = () => room.do("b", "room_of", room.id("a"));
+    // What isn't there covers nothing, and then the camera is off too.
+    await tab.run("breaks_cover", true);
+    equal("a camera without the program", await room.do("a", "covers", "colors"), "Uncovered");
+    await devices(tab, []);
+    equal("what b sees then", await seen(), null);
+    await tab.run("breaks_cover", false);
+    if (!(await covers(room, "a", "b", "colors"))) {
+      return "this browser has no graphics here, and b gets no picture";
+    }
+    const began = Date.now();
+    // From the first picture on: the wall is green, and the colours that cover it aren't.
+    const covered = async () => {
+      const now = await seen();
+      return now === null || now.green < 25 || now;
+    };
+    await until("b sees a's face", async () => {
+      const [now, right] = [await seen(), await covered()];
+      if (right !== true) throw new Error(`b saw the room: ${JSON.stringify(right)}`);
+      const [r, g, b] = now?.face ?? [0, 0, 0];
+      return (r > 150 && r > g && g > b) || now;
+    }).catch(with_threads(tab));
+    const took = Date.now() - began;
+    await stays("the room stays covered", covered, 3_000);
+    equal("what stopped", (await room.do("a", "log")).filter((line) => line[1] === "uncovered"), []);
+    await room.call("a", "stop", "camera");
+    await devices(tab, []);
+    // Blurred, the wall is still green, and the face is still there.
+    equal("a camera that is blurred", await room.do("a", "covers", "blur"), true);
+    await room.sees("b", "a", { color: null });
+    await devices(tab, ["video"]);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    await devices(tab, []);
+    return `seen after ${took} ms`;
+  },
+
+  /** Our apps read each picture in one way, and nobody tells them of another. */
+  async "the colours of a covered camera are right in every app"(room) {
+    await room.enter(["a", "b"]);
+    const about = (name) => room.seats.get(name).about;
+    const notes = [];
+    for (const tab of new Set(room.seats.values())) {
+      if (!tab.about.streams) continue;
+      // Or the check would pass whatever a cover sends.
+      const old = await tab.run("colors_of_canvas");
+      if (!(old.off > CLOSE)) throw new Error(`the old colours pass: ${old.seen}`);
+      const { written, seen, off, each } = await tab.run("cover_writes");
+      const note = `the thread writes ${written}: ${seen}. ${each.toFixed(1)} ms for a picture of 1280 by 720`;
+      if (off === null || off > CLOSE) throw new Error(note);
+      notes.push(note);
+    }
+    // Whoever watches has to read bytes, so in a pair of browsers it is Chromium.
+    const [viewer, sender] = about("a").reads ? ["a", "b"] : ["b", "a"];
+    if (!about(viewer).reads) return "no browser here lets a page read what arrives";
+    await room.show(viewer, sender, "camera", 640, 360);
+    if (!(await covers(room, sender, viewer, "known"))) {
+      notes.push(`${sender} has no graphics here, and ${viewer} gets no picture`);
+      return notes.join(". ");
+    }
+    let last = null;
+    await until(
+      `${sender}'s colours are at most ${CLOSE} steps off`,
+      async () => {
+        last = await room.do(viewer, "colors_from", room.id(sender));
+        return (last !== null && last.off !== null && last.off <= CLOSE) || last;
+      },
+      20_000,
+    ).catch(with_threads(room.seats.get(sender)));
+    notes.push(`what arrives is ${last.written}: ${last.seen}`);
+    return notes.join(". ");
   },
 
   async "a device that is pulled out"(room) {
@@ -777,6 +1145,30 @@ for (const [what, lacks] of [
   };
 }
 
+// The codecs, with letters to read and with a film.
+const EVERY = ["vp8", "vp9", "av1"];
+for (const [kind, rate] of [["text", 15], ["motion", 30]]) {
+  for (const [what, codecs, lacks] of [
+    ["in VP8", ["vp8"], []],
+    ["in VP9", EVERY, []],
+    ["in VP9, without pictures that can be left out", EVERY, ["steps"]],
+    ["in VP9, sent as a film", EVERY, ["film"]],
+  ]) {
+    shares[`${kind} ${what}`] = async (room) => {
+      await room.enter(["a", "b"]);
+      await room.seats.get("b").run("lacks", lacks);
+      await room.seats.get("b").run("passes_for_chromium");
+      await room.call("b", "codecs", codecs);
+      await room.show("a", "b", "share", 1920, 1080);
+      const [seen] = await Promise.all([
+        room.do("a", "judges", room.id("b"), kind, 1920, 1080, 12_000),
+        room.do("b", "screens", kind, 1920, 1080, rate),
+      ]);
+      return seen;
+    };
+  }
+}
+
 /** Not every browser has a picker that a test can use, so these are told apart. */
 const extras = {
   async "the browser's own picker"(room) {
@@ -803,6 +1195,10 @@ const failures = [];
 /** Such a job only measures, so nothing in it is a failure of the engine. */
 const measures = names[0].endsWith("-share");
 let failed = false;
+/** How long each browser takes to find a person, which decides nothing. */
+const looks = [];
+
+const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 900);
 
 /** A browser with the page open, whose every answer has a limit. */
 async function start(name) {
@@ -861,6 +1257,18 @@ try {
     tabs.push(tab);
     console.log(`${name}: ${JSON.stringify(tab.about)}`);
     if (!tab.about.calls) throw new Error(`${name} has no calls at all`);
+  }
+  // Before anything else runs, and once for each browser.
+  if (["chromium", "firefox", "safari"].includes(browsers)) {
+    for (const [file, what] of [["cover", "with SIMD"], ["cover_plain", "without"]]) {
+      const said = await tabs[0].run("looks", file).then(
+        ({ mean, longest, count }) =>
+          `${mean.toFixed(1)} ms on average, ${longest.toFixed(1)} ms at most, in ${count} pictures`,
+        (error) => `not measured: ${error.message}`,
+      );
+      looks.push(`| ${what} | ${cell(said)} |`);
+      console.log(`Finding a person ${what}: ${said}`);
+    }
   }
   const wanted = process.env.ONLY ?? "";
   const list = names.includes("chromium-picker")
@@ -922,13 +1330,13 @@ try {
 /** What a job that measures should have and doesn't. */
 const missing = () =>
   Object.keys(shares).filter((name) => !table.some((row) => row.name === name && row.good));
-const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 300);
 const lines = [
   `### ${browsers}`,
   "",
   ...names
     .filter((_, at) => tabs[at] && !tabs[at].about.paints)
     .map((name) => `${name} can't draw pictures here. It sends those of its camera, which aren't told apart.\n`),
+  ...(looks.length ? ["| Finding a person in a picture | |", "| --- | --- |", ...looks, ""] : []),
   "| Criterion | Passed | Slowest | |",
   "| --- | --- | --- | --- |",
   ...table.map(

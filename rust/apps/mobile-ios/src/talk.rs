@@ -7,7 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_screens::{
     chat::{Does, Field, Hint, Key, Room},
     naming::Offer,
-    view::{Action, Typed, View},
+    view::{Action, Button, Typed, View},
 };
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
@@ -24,24 +24,29 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu,
-    UIMenuElement, UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
-    UIStackView, UIStackViewAlignment, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
+    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIFontTextStyleBody,
+    UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElement,
+    UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView,
+    UIStackViewAlignment, UISwitch, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
     UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition,
-    UITableViewStyle, UITextView, UITextViewDelegate, UIView, UIViewController,
+    UITableViewStyle, UITextView, UITextViewDelegate, UITraitEnvironment, UIView, UIViewController,
 };
 
 use crate::app;
 use crate::entry::Entry;
 use crate::going::List;
 use crate::message::Message;
-use crate::pick::{self, Origin};
+use crate::pick::{self, Goal, Origin};
 use crate::screen::{self, Place};
 
 /// The least that a finger hits, and the field's height with one line, in points.
-const TARGET: f64 = 44.;
+pub const TARGET: f64 = 44.;
 /// The field grows to this many lines, then scrolls.
 const LINES: f64 = 5.;
+/// How much of the height between the title and the keyboard it takes at most, so that very large
+/// letters leave some for the messages.
+const SHARE: f64 = 0.4;
+const ALSO: &str = "Also send to channel";
 /// Rows from the start of the list at which older ones are loaded.
 const NEAR: usize = 10;
 
@@ -98,10 +103,17 @@ struct Parts {
     names_row: Retained<UIStackView>,
     /// What goes with the message.
     files: List,
+    /// Whether a reply goes to the channel too.
+    also: Line,
+    also_switch: Retained<UISwitch>,
+    /// Over the list, at its end.
+    jumps: Retained<UIStackView>,
     /// Adds files. It isn't there while nobody can.
     add: Retained<UIButton>,
     /// The field and its buttons.
     bar: Retained<UIStackView>,
+    /// Under the field, for the buttons while the letters are very large. Hidden otherwise.
+    foot: Retained<UIStackView>,
     field: Retained<Entry>,
     hint: Retained<UILabel>,
     height: Retained<NSLayoutConstraint>,
@@ -122,6 +134,8 @@ pub struct TalkIvars {
     latest: RefCell<Vec<Key>>,
     is_edit: Cell<bool>,
     offers: RefCell<Vec<Offer>>,
+    /// The buttons over the list.
+    jumps: RefCell<Vec<Button>>,
     /// Where the caret was, as it was said.
     caret: Cell<Option<usize>>,
     /// Newer messages exist that aren't in the list, so its end isn't where new ones come.
@@ -164,6 +178,14 @@ define_class!(
             self.leave();
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewWillDisappear: animated] };
+        }
+
+        /// Also after the letters got another size, because UIKit notes what is asked here.
+        #[unsafe(method(viewWillLayoutSubviews))]
+        fn view_will_layout_subviews(&self) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewWillLayoutSubviews] };
+            self.arrange();
         }
 
         /// The keyboard came or went, the phone was turned, or the field grew.
@@ -237,6 +259,14 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for Talk {
+        /// UIKit makes a cell before it is in view, and what it waited for can have come since.
+        #[unsafe(method(tableView:willDisplayCell:forRowAtIndexPath:))]
+        fn appears(&self, _: &UITableView, cell: &UITableViewCell, _: &NSIndexPath) {
+            if let Some(message) = cell.downcast_ref::<Message>() {
+                message.paint();
+            }
+        }
+
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, false);
@@ -250,11 +280,11 @@ define_class!(
     }
 );
 
-fn path(row: usize) -> Retained<NSIndexPath> {
+pub fn path(row: usize) -> Retained<NSIndexPath> {
     NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0)
 }
 
-fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
+pub fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
     let paths: Vec<_> = rows.iter().map(|row| path(*row)).collect();
     NSArray::from_retained_slice(&paths)
 }
@@ -296,6 +326,7 @@ impl Talk {
             latest: RefCell::default(),
             is_edit: Cell::new(false),
             offers: RefCell::default(),
+            jumps: RefCell::default(),
             caret: Cell::new(None),
             behind: Cell::new(false),
             reading: Cell::new(None),
@@ -417,6 +448,11 @@ impl Talk {
         bar.addArrangedSubview(&add);
         bar.addArrangedSubview(&field);
         bar.addArrangedSubview(&send);
+        let foot = UIStackView::new(mtm);
+        // It takes the room between the two buttons.
+        foot.addArrangedSubview(&UIView::new(mtm));
+        foot.setHidden(true);
+        bar.addArrangedSubview(&foot);
 
         let cue = Line::new(|p| p.text, 2, mtm);
         let cancel = self.button("Cancel", false, |talk: &Self| {
@@ -425,6 +461,24 @@ impl Talk {
         cancel.setContentHuggingPriority_forAxis(1000., across);
         cancel.setContentCompressionResistancePriority_forAxis(1000., across);
         cue.frame.addArrangedSubview(&cancel);
+        let also = Line::new(|p| p.text, 0, mtm);
+        let also_switch = UISwitch::new(mtm);
+        also_switch.setOnTintColor(Some(&color(|p| p.accent)));
+        also_switch.setAccessibilityLabel(Some(&string(ALSO)), mtm);
+        let turned = weakly(self, |talk: &Self| {
+            if let Some(parts) = talk.parts() {
+                app::also(&talk.ivars().room, parts.also_switch.isOn());
+            }
+        });
+        also_switch.addAction_forControlEvents(
+            &action("", None, turned, mtm),
+            UIControlEvents::ValueChanged,
+        );
+        also.frame.addArrangedSubview(&also_switch);
+        let jumps = UIStackView::new(mtm);
+        jumps.setAxis(UILayoutConstraintAxis::Vertical);
+        jumps.setSpacing(f64::from(tokens::space(1)));
+        jumps.setTranslatesAutoresizingMaskIntoConstraints(false);
         let (names, names_row) = names(mtm);
         let parts = Parts {
             status: Line::new(|p| p.accent_text, 0, mtm),
@@ -436,14 +490,19 @@ impl Talk {
             names,
             names_row,
             files: List::new(mtm),
+            also,
+            also_switch,
+            jumps,
             add,
             bar,
+            foot,
             field,
             hint,
             height,
             send,
         };
         self.place(&parts);
+        self.place_jumps(&parts);
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
     }
@@ -454,12 +513,13 @@ impl Talk {
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
-        let rows: [&UIView; 9] = [
+        let rows: [&UIView; 10] = [
             &parts.status.frame,
             &parts.table,
             &parts.typing.frame,
             &parts.refusal.frame,
             &parts.problem.frame,
+            &parts.also.frame,
             &parts.cue.frame,
             &parts.files.frame,
             &parts.names,
@@ -503,7 +563,8 @@ impl Talk {
         let choose = |from| {
             weakly(self, move |talk: &Self| {
                 let has = talk.parts().map_or(0, |parts| parts.files.count());
-                app::choose(&talk.ivars().room, from, has);
+                let goal = Goal::Message(talk.ivars().room.clone());
+                app::choose(&goal, from, has);
             })
         };
         let photos = action("Photos", Some("photo"), choose(Origin::Photos), mtm);
@@ -569,6 +630,41 @@ impl Talk {
         app::send(room);
     }
 
+    /// They lie over the messages, so that no row moves when they come.
+    fn place_jumps(&self, parts: &Parts) {
+        let root = self.view().expect("viewDidLoad has a view");
+        root.addSubview(&parts.jumps);
+        let gap = f64::from(tokens::space(3));
+        let limits = [
+            parts
+                .jumps
+                .centerXAnchor()
+                .constraintEqualToAnchor(&parts.table.centerXAnchor()),
+            parts
+                .jumps
+                .bottomAnchor()
+                .constraintEqualToAnchor_constant(&parts.table.bottomAnchor(), -gap),
+        ];
+        let limits = NSArray::from_retained_slice(&limits);
+        NSLayoutConstraint::activateConstraints(&limits, self.mtm());
+    }
+
+    fn show_jumps(&self, parts: &Parts, new: Vec<Button>) {
+        let old = self.ivars().jumps.replace(new.clone());
+        if old == new {
+            return;
+        }
+        for button in parts.jumps.arrangedSubviews().to_vec() {
+            button.removeFromSuperview();
+        }
+        for own in new {
+            let go = move |_: &Self| app::act(&own.action, &Typed::default());
+            parts
+                .jumps
+                .addArrangedSubview(&self.button(&own.label, true, go));
+        }
+    }
+
     /// Shows the names that fit what someone types.
     fn offer(&self, new: Vec<Offer>) {
         let Some(parts) = self.parts() else { return };
@@ -608,6 +704,32 @@ impl Talk {
         input::caret(field).filter(|_| field.isFirstResponder())
     }
 
+    /// Puts the buttons under the field while the letters are very large. Beside it they would
+    /// leave it no room for a single word.
+    fn arrange(&self) {
+        let Some(parts) = self.parts() else { return };
+        // SAFETY: a plain getter, on the main thread.
+        let size = unsafe { self.traitCollection().preferredContentSizeCategory() };
+        let is_large = UIContentSizeCategoryIsAccessibilityCategory(&size);
+        let (bar, foot) = (&parts.bar, &parts.foot);
+        if foot.isHidden() != is_large {
+            return;
+        }
+        // The field stays where it is, because it would lose the keyboard on the way.
+        if is_large {
+            foot.insertArrangedSubview_atIndex(&parts.add, 0);
+            foot.addArrangedSubview(&parts.send);
+            bar.setAxis(UILayoutConstraintAxis::Vertical);
+            bar.setAlignment(UIStackViewAlignment::Fill);
+        } else {
+            bar.insertArrangedSubview_atIndex(&parts.add, 0);
+            bar.insertArrangedSubview_atIndex(&parts.send, 2);
+            bar.setAxis(UILayoutConstraintAxis::Horizontal);
+            bar.setAlignment(UIStackViewAlignment::Bottom);
+        }
+        foot.setHidden(!is_large);
+    }
+
     /// Makes the field as high as its text, within bounds.
     fn fit(&self) {
         let Some(parts) = self.parts() else { return };
@@ -621,7 +743,10 @@ impl Talk {
         // SAFETY: a plain getter.
         let line = field.font().map_or(0., |font| unsafe { font.lineHeight() });
         let inset = field.textContainerInset();
-        let most = (line * LINES + inset.top + inset.bottom).max(TARGET);
+        let high = |lines: f64| line * lines + inset.top + inset.bottom;
+        let column = parts.bar.superview();
+        let share = column.map_or(0., |column| column.bounds().size.height * SHARE);
+        let most = high(LINES).min(share).max(high(1.)).max(TARGET);
         let height = wanted.clamp(TARGET, most).ceil();
         if parts.height.constant() != height {
             parts.height.setConstant(height);
@@ -660,7 +785,13 @@ impl Talk {
             offers,
             files,
             may_attach,
+            also,
         } = board.field;
+        parts.also.say(also.map(|_| ALSO));
+        if let Some(on) = also.filter(|on| *on != parts.also_switch.isOn()) {
+            parts.also_switch.setOn(on);
+        }
+        self.show_jumps(parts, board.jumps);
         let is_new = parts.problem.say(problem.as_deref());
         say(problem.as_ref(), is_new);
         let is_new = parts.cue.say(cue.as_deref());
@@ -841,12 +972,26 @@ impl Talk {
                         parts.files.focus(file);
                     }
                 }
+                // `App::draw` has done these itself: it opens the store's page, and has 1.x's
+                // files and sign-ins removed.
+                Hint::Store | Hint::Leave1x { .. } => {}
                 Hint::Say(_)
                 | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Share(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Choose(..)
                 | Hint::Microphone
+                | Hint::Camera
+                | Hint::Float
+                | Hint::Screen
+                | Hint::Cue(..)
+                | Hint::Tick
+                | Hint::KeepCalls(_)
                 | Hint::Rested => {}
             }
         }

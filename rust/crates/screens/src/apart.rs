@@ -106,6 +106,8 @@ impl<L: Ledgers> Apart<L> {
                         out.extend(self.client.stored(stored, now));
                     }
                     Came::Write(text) => self.ledgers.write(&owner, &text),
+                    // The list belongs to the app, which has the store.
+                    Came::Nothing => {}
                 }
             }
         }

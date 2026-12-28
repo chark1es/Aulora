@@ -62,27 +62,53 @@ if ctl restore "$name" --replace; then fail 'a damaged backup replaced the live 
 proxy_ready
 [ "$(status $api/health/ready)" = 200 ] || fail 'the server did not come back'
 
-step 'the next backup heals it, unless the original is gone too'
+step 'the next backup heals it, and takes over what only an earlier one still has'
 ctl backup
 trial "$(newest)" || fail 'the new backup is damaged too'
 object -f -X DELETE "$(url files/two)"
 if trial "$(newest)"; then :; else fail 'a backup depends on the live bucket'; fi
 good=$(newest)
 ctl backup
-[ "$(sql "SELECT state FROM backup_runs WHERE name = '$(newest)'")" = incomplete ]
-if trial "$(newest)"; then fail 'a missing file passed'; fi
-grep -q 'no copy of the stored file files/two' "$work/report"
+result() { sql "SELECT state || ' ' || lost_files FROM backup_runs WHERE name = '$(newest)'"; }
+[ "$(newest)" != "$good" ]
+[ "$(result)" = 'succeeded 1' ] || { result; fail 'the last copy of a file goes with its backup'; }
+trial "$(newest)" || { cat "$work/report"; fail 'the file is not in the new backup'; }
 
-step 'an altered dump is never loaded'
+step 'a file that no backup has stops an update, once'
+sql "INSERT INTO ci_files VALUES ('files/never', '\\xab', 1)"
+if operator backup run --update 2> "$work/errors"; then fail 'an update would begin without a word'; fi
+grep -q 'start the update again' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+[ "$(result)" = 'incomplete 2' ]
+if trial "$(newest)"; then fail 'a missing file passed'; fi
+grep -q 'no copy of the stored file files/never' "$work/report"
+sleep 1
+operator backup run --update || fail 'one lost file stops every update for good'
+
+step 'an altered dump is never loaded, also not by force'
 bad=$(newest)
 in_backups "printf x >> /backup/runs/$bad/postgres.dump"
 if trial "$bad"; then fail 'an altered dump passed'; fi
 grep -q 'the database dump is missing or altered' "$work/report"
+if ctl restore "$bad" --replace --force; then fail 'it said that it restored an altered dump'; fi
+proxy_ready
+sql "DELETE FROM ci_files WHERE key = 'files/never'"
+
+step 'a restore by force never stores damaged bytes'
+digest=$(sha256sum "$work/two" | cut -d' ' -f1)
+in_backups "printf 'Second file' > /backup/objects/${digest:0:2}/$digest"
+ctl restore "$good" --replace --force > "$work/output" 2>&1 || { cat "$work/output"; fail 'force is not enough'; }
+proxy_ready
+[ "$(object -o /dev/null -w '%{http_code}' "$(url files/two)")" = 404 ] || fail 'damaged bytes are in the storage'
+in_backups "printf 'second file' > /backup/objects/${digest:0:2}/$digest"
+ctl restore --undo --force
+ctl restore --forget
+proxy_ready
 
 step 'the real restore'
 sql "UPDATE workspace SET name = 'after the backup'"
 sql "INSERT INTO jobs (id, kind, payload, run_at, created_at) VALUES ('since', 'mail.send', '{}', 9e15, 0)"
-ctl restore "$good" --replace
+ctl restore "$good" --replace > "$work/output"
+grep -q 'has their place back' "$work/output" || { cat "$work/output"; fail 'it hides what came back'; }
 proxy_ready
 [ "$(sql "SELECT name FROM workspace")" != 'after the backup' ]
 [ "$(sql "SELECT count(*) FROM jobs WHERE id = 'since'")" = 0 ]
@@ -184,9 +210,11 @@ python3 -I "$here/client.py" $api open-file "$token" "$later" | cmp - "$work/lat
 step 'a way back to a lost file is refused, and names it, until it is forced'
 ctl restore "$earlier" --replace
 object -f -X DELETE "$(url "$key")"
+object -f -X DELETE "$(url files/two)"
 if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to a file without content'; fi
 cat "$work/output"
 grep -q "a version of the file $later, the current one among them" "$work/output"
+grep -q 'the stored file files/two is missing' "$work/output"
 proxy_ready
 [ "$(sql "SELECT count(*) FROM files WHERE id = '$later'")" = 0 ] || fail 'something was changed'
 ctl restore --undo --force
@@ -194,6 +222,29 @@ proxy_ready
 python3 -I "$here/client.py" $api query-file "$token" "$later" | has '"lost": true'
 [ "$(sql "SELECT writes_open FROM file_gate")" = t ] || fail 'files stay closed'
 ctl restore --forget
+
+step 'no later backup misses what somebody gave up'
+ctl backup
+given_up=$(newest)
+[ "$(result)" = 'succeeded 0' ] || { result; fail 'one lost file makes every backup incomplete for good'; }
+trial "$given_up" || { cat "$work/report"; fail 'a check still misses it'; }
+
+step 'and one that turns up again counts again'
+forgotten() { sql "SELECT count(*) FROM objects_given_up"; }
+[ "$(forgotten)" = 1 ]
+object -f -T "$work/two" "$(url files/two)"
+ctl backup
+[ "$(result)" = 'succeeded 0' ]
+[ "$(forgotten)" = 0 ] || fail 'nobody noticed that it is there'
+sleep 1
+object -f -X DELETE "$(url files/two)"
+ctl backup
+[ "$(result)" = 'succeeded 1' ] || { result; fail 'nobody hears that it is gone once more'; }
+object -f -T "$work/two" "$(url files/two)"
+sleep 1
+ctl backup
+before=$(newest)
+[ "$(result)" = 'succeeded 0' ]
 
 step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
@@ -215,7 +266,42 @@ ctl backup
 name=$(newest)
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = f ]
 ctl backup list | has "$name (off site)"
-[ "$(ctl backup list | grep -vc 'off site')" -le 2 ] || fail 'old backups stay'
+# only <name>...: exactly these are on this machine.
+only() {
+  ctl backup list | grep -v 'off site' | sort > "$work/here"
+  printf '%s\n' "$@" | sort > "$work/wanted"
+  cmp -s "$work/here" "$work/wanted" && return
+  echo 'These are here:' && ctl backup list
+  echo 'and these should be:' && cat "$work/wanted"
+  fail 'retention kept others'
+}
+# The two from before an update lost a file, and stay as long as one could go back to them.
+mapfile -t pinned < <(in_backups 'cd /backup/runs && ls -d */pinned' | cut -d/ -f1)
+[ "${#pinned[@]}" = 2 ] || { printf '%s\n' "${pinned[@]}"; fail 'nothing keeps the backup of an update'; }
+only "${pinned[@]}" "$before" "$name"
+operator backup pin
+sleep 1
+ctl backup
+# Of the whole ones two stay, and none of those that lost a file.
+only "$name" "$(newest)"
+name=$(newest)
+
+step 'damage in the second copy is repaired'
+elsewhere() {
+  local at secret
+  secret=$(setting BACKUP_S3_SECRET_KEY)
+  at=$(docker inspect -f '{{(index .NetworkSettings.Networks "aulora_out").IPAddress}}' aulora-test-store)
+  curl -sS -f --aws-sigv4 'aws:amz:us-east-1:s3' --user "elsewhere:$secret" \
+    "$@" "http://$at:9000/aulora-backups/objects/${digest:0:2}/$digest"
+}
+digest=$(sha256sum "$work/one" | cut -d' ' -f1)
+elsewhere | cmp - "$work/one"
+printf 'half' > "$work/half"
+elsewhere -T "$work/half"
+sleep 1
+ctl backup
+name=$(newest)
+elsewhere | cmp - "$work/one" || fail 'the damage stays'
 
 step "a copy leaves the real server's store alone"
 sql "UPDATE installation SET held_since = 1, held_reason = 'it is a test'"
@@ -234,3 +320,79 @@ in_backups 'rm -rf /backup/runs /backup/objects'
 ctl backup fetch "$name"
 trial "$name" || { cat "$work/report"; fail 'the copy from elsewhere is damaged'; }
 compose up -d
+server_ready
+
+step 'an empty server on a new machine leaves the real backups alone'
+off_site() { ctl backup list | sed -n 's/ (off site)$//p'; }
+real=$(off_site)
+sql "UPDATE workspace SET name = 'lost with the machine'"
+docker network disconnect aulora_out aulora-test-store
+docker network disconnect aulora_front "$relay"
+compose --profile '*' down --volumes
+sed -i 's/^BACKUP_RETENTION=.*/BACKUP_RETENTION=1/' "$site/.env"
+# The backups too, because only they need the network that the store is in.
+compose up -d server backup
+mail_join
+docker network connect --alias elsewhere aulora_out aulora-test-store
+ctl install --yes > "$work/output"
+proxy_ready
+ctl backup
+sleep 1
+ctl backup
+[ "$(sql "SELECT message FROM backup_runs ORDER BY requested_at DESC LIMIT 1")" = \
+  'This server has no owner yet, so its backups stay here.' ]
+[ "$(sql "SELECT count(*) FROM backup_runs WHERE trigger = 'scheduled'")" = 0 ]
+[ "$(off_site)" = "$real" ] || { off_site; fail 'the real backups were touched'; }
+
+step 'and gets everything back from there'
+ctl backup fetch "$name"
+ctl restore "$name" --replace
+proxy_ready
+[ "$(sql "SELECT count(*) FROM factors WHERE state = 'verified'")" = 1 ] || fail 'the owner is gone'
+ctl backup
+[ "$(off_site)" = "$real" ] || fail 'a held copy touched the real backups'
+ctl go-live
+server_ready
+ctl backup
+# Now it is the real server again, and keeps one.
+[ "$(off_site)" = "$(newest)" ] || { off_site; fail 'retention does nothing off site'; }
+last=$(newest)
+compose stop backup
+in_backups 'rm -rf /backup/runs /backup/objects'
+ctl backup fetch "$last"
+trial "$last" || { cat "$work/report"; fail 'retention took files that the last backup needs'; }
+sed -i 's/^BACKUP_RETENTION=.*/BACKUP_RETENTION=7/' "$site/.env"
+compose up -d
+server_ready
+
+step 'a disk that gets full in the middle of a dump'
+aulora doctor > "$work/doctor" || true
+has 'All backups here take' < "$work/doctor" || { cat "$work/doctor"; fail 'nobody says what they take'; }
+cp "$site/.env" "$work/env.large"
+mkdir "$work/small"
+sudo mount -t tmpfs -o size=130m,uid=999,gid=999,mode=700 tmpfs "$work/small"
+echo "BACKUP_PATH=$work/small" >> "$site/.env"
+compose up -d backup
+# Digests of random numbers, because pg_dump compresses.
+as_role aulora_owner -c "CREATE TABLE ci_large AS
+  SELECT sha256(random()::text::bytea) AS noise FROM generate_series(1, 5000000);
+  GRANT SELECT ON ci_large TO aulora_backup;"
+if ctl backup 2> "$work/errors"; then fail 'the dump fits, so this tests nothing'; fi
+cat "$work/errors"
+grep -q 'the disk with the backups is full' "$work/errors" || fail 'it hides the reason'
+[ "$(sql "SELECT state FROM backup_runs ORDER BY requested_at DESC LIMIT 1")" = failed ]
+left() { sudo find "$work/small" -type f | wc -l; }
+[ "$(left)" = 0 ] || { sudo find "$work/small"; fail 'half a backup still fills the disk'; }
+server_ready
+# There is room again, so the next one succeeds without anybody's help.
+as_role aulora_owner -c 'DROP TABLE ci_large'
+ctl backup
+trial "$(newest)" || { cat "$work/report"; fail 'the backup after it is damaged'; }
+# So little that a backup isn't even begun.
+sudo dd if=/dev/zero of="$work/small/other" bs=1M count=60 status=none
+if ctl backup 2> "$work/errors"; then fail 'it began without enough room'; fi
+grep -q "isn't enough room" "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+cp "$work/env.large" "$site/.env"
+compose up -d
+server_ready
+sudo umount "$work/small"

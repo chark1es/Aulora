@@ -8,7 +8,7 @@ use aulora_client_clean::{Kind, Outcome, plan};
 
 /// A picture for a profile, or the logo of the workspace. It can only be made without the place
 /// where it was taken and without the camera, because every member can save it.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
     pub(crate) name: String,
     pub(crate) mime: &'static str,

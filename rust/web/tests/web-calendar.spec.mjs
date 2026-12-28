@@ -1,0 +1,288 @@
+// The calendar in the released client. The fake server plays a workspace and what the server
+// has read from Google.
+import { expect, start, test } from "./support.mjs";
+
+test.use({ timezoneId: "Europe/Berlin", serviceWorkers: "block" });
+
+const HOUR = 3_600_000;
+const view = (page) => page.locator("[data-view]:not([inert])");
+const heading = (page) => view(page).getByRole("heading", { level: 1 });
+const button = (page, name) => view(page).getByRole("button", { name, exact: true });
+const dialog = (page, name) => page.getByRole("dialog", { name });
+const personal = { member: true, directs: [], more: false, preferences: [] };
+
+// A Wednesday, in winter.
+const DAY = "2027-03-03";
+const at = (time, day = DAY) => Date.parse(`${day}T${time}:00+01:00`);
+const time = (moment) => ({ at: moment, zone: "Europe/Berlin" });
+const event = (id, title, from, to, more = {}) => ({
+  calendar: "work",
+  event: id,
+  series: null,
+  title,
+  description: null,
+  location: null,
+  start: time(from),
+  end: time(to),
+  tentative: false,
+  url: `https://calendar.google.com/event?eid=${id}`,
+  guests: [],
+  editable: true,
+  version: "v1",
+  meeting: null,
+  incomplete: false,
+  ...more,
+});
+const meeting = (id, title, from) => ({
+  id,
+  title,
+  description: "Bring the maps.",
+  startsAt: from,
+  durationMinutes: 30,
+  leadMinutes: 10,
+  opensAt: from - 600_000,
+  endsAt: from + HOUR / 2,
+  channel: null,
+  inviteOnly: true,
+  people: ["eli"],
+  roles: [],
+  createdBy: "eli",
+  status: "scheduled",
+  locked: false,
+  call: null,
+  invited: true,
+  hosts: true,
+  early: true,
+  copied: true,
+});
+const work = {
+  id: "work",
+  name: "Work",
+  color: "#0b8043",
+  timeZone: "Europe/Berlin",
+  primary: true,
+  role: "owner",
+  selected: true,
+  syncedAt: 1,
+};
+
+/** The workspace of one member. */
+class Hall {
+  constructor(server) {
+    this.server = server;
+  }
+
+  answer(name, output, more = {}) {
+    return this.server("answer", { name, output, ...more });
+  }
+
+  events(events, more = {}) {
+    return this.answer("calendar.events", { events, more: false, since: null, ...more });
+  }
+
+  tell(kind, data = {}) {
+    const stream = "user:eli";
+    return this.server("play", { stream, snapshot: personal, kind, data });
+  }
+
+  async opens({ access = "write", meetings = [], permissions = "0" } = {}) {
+    await this.server("sign-in");
+    const play = (stream, snapshot) => this.server("play", { stream, snapshot });
+    await play("user:eli", personal);
+    await play("workspace", {
+      workspace: {
+        id: "w",
+        name: "Ridgeline",
+        description: "",
+        iconSeed: "ridgeline",
+        logo: null,
+        owners: ["mira"],
+        inviteOnly: false,
+        voiceEnabled: false,
+        videoEnabled: false,
+        screenShareEnabled: false,
+        maxCallParticipants: 10,
+        addons: ["calendar", "scheduledCalls"],
+      },
+      roles: [],
+      categories: [],
+      access: {
+        me: {
+          user: "eli",
+          owner: false,
+          nickname: null,
+          roles: [],
+          timeoutUntil: null,
+          permissions,
+          sections: [],
+        },
+        channels: [],
+        more: false,
+      },
+    });
+    await play("meetings", { meetings, own: [], waiting: [] });
+    await this.answer("meetings.list", []);
+    await this.answer("connections.list", [
+      {
+        service: "googleCalendar",
+        state: access ? "active" : "notConnected",
+        id: access ? "g1" : null,
+        account: access ? { id: "7", name: "eli@example.com" } : null,
+        access,
+        lost: null,
+        connectedAt: null,
+        restingUntil: null,
+      },
+    ]);
+    await this.answer("calendar.list", [work]);
+    await this.events([]);
+  }
+}
+
+const withHall = test.extend({
+  hall: async ({ server }, use) => use(new Hall(server)),
+});
+
+withHall("a week has the events at Google and the meetings once", async ({ page, hall }) => {
+  const sync = meeting("m1", "Map sync", at("11:00"));
+  await hall.opens({ meetings: [sync] });
+  await hall.events([
+    event("e1", "Standup", at("09:00"), at("09:15")),
+    event("e2", "Fair", 0, 0, {
+      start: { date: "2027-03-04" },
+      end: { date: "2027-03-06" },
+    }),
+    event("e3", "Map sync", at("11:00"), at("11:30"), { meeting: "m1" }),
+  ]);
+  await start(page, `/calendar/day/${DAY}`);
+  await expect(heading(page)).toHaveText("Calendar");
+  await expect(view(page)).toContainText("Wednesday, 3 March 2027");
+  await button(page, "Week").click();
+  await expect(view(page)).toContainText("1 to 7 March 2027");
+  await expect(view(page).locator("[data-day]")).toHaveCount(7);
+  const entry = (name) => view(page).getByRole("button", { name });
+  await expect(entry(/^Standup, .*09:00 to 09:15$/)).toHaveCount(1);
+  await expect(entry(/^Map sync, .*11:00 to 11:30$/)).toHaveCount(1);
+  // It takes two days, and the end isn't one of them.
+  await expect(entry(/^Fair, /)).toHaveCount(2);
+
+  await entry(/^Map sync, /).click();
+  const about = dialog(page, "Map sync");
+  await expect(about).toContainText("Bring the maps.");
+  const link = about.getByRole("link", { name: "Open the meeting" });
+  await expect(link).toHaveAttribute("href", "/meetings/m1");
+});
+
+withHall("the arrow keys go from day to day", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "Month").click();
+  const day = (date) => view(page).locator(`[data-day="${date}"]`);
+  // Whole weeks from 1 March to 4 April.
+  await expect(view(page).locator("[data-day]")).toHaveCount(35);
+  await day(DAY).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(day("2027-03-04")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(day("2027-03-11")).toBeFocused();
+  await page.keyboard.press("PageDown");
+  await expect(day("2027-04-11")).toBeFocused();
+  await expect(view(page)).toContainText("April 2027");
+  await page.keyboard.press("Enter");
+  await expect(view(page)).toContainText("Sunday, 11 April 2027");
+});
+
+withHall("an event is written, and stays until Google has it", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "New event").click();
+  const form = dialog(page, "New event");
+  await form.getByRole("textbox", { name: "Title" }).fill("Survey");
+  await expect(form.getByLabel("Starts at")).toHaveValue("09:00");
+  await form.getByLabel("Starts at").fill("10:30");
+  await form.getByLabel("Starts at").blur();
+  // It stays as long as it was.
+  await expect(form.getByLabel("Ends at")).toHaveValue("11:30");
+  await form.getByRole("button", { name: "Close" }).click();
+  await expect(view(page)).toContainText("You have an event that isn’t saved.");
+  await page.reload();
+  await button(page, "Go on").click();
+  await expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Survey");
+  await expect(form.getByLabel("Starts at")).toHaveValue("10:30");
+
+  await hall.answer("calendar.create", { id: "w1", event: "e9" });
+  await hall.answer("calendar.write", { state: "sending" });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toContainText("Your event is on its way to Google Calendar.");
+  await expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+  await hall.answer("calendar.write", { state: "failed", message: "Google is resting." });
+  await hall.tell("calendar.write", { id: "w1" });
+  await expect(form.getByRole("alert")).toHaveText("Google is resting.");
+  await expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Survey");
+
+  await hall.answer("calendar.create", { id: "w2", event: "e9" });
+  await hall.answer("calendar.write", { state: "done" });
+  await hall.events([event("e9", "Survey", at("10:30"), at("11:30"))]);
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toHaveCount(0);
+  const survey = view(page).getByRole("button", { name: /^Survey, .*10:30 to 11:30$/ });
+  await expect(survey).toBeVisible();
+  await expect(view(page)).not.toContainText("isn’t saved");
+});
+
+withHall("whoever deletes an event decides whether guests hear of it", async ({ page, hall }) => {
+  await hall.opens();
+  const guest = { email: "mira@example.com", name: "Mira", answer: "accepted" };
+  await hall.events([
+    event("e1", "Review", at("14:00"), at("15:00"), {
+      guests: [{ ...guest, own: false, organizer: false }],
+    }),
+  ]);
+  await start(page, `/calendar/day/${DAY}`);
+  await view(page).getByRole("button", { name: /^Review, / }).click();
+  const about = dialog(page, "Review");
+  await expect(about).toContainText("Mira: Coming");
+  await about.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(about.getByRole("button", { name: "Delete and tell the guests" })).toBeVisible();
+  await about.getByRole("button", { name: "Keep it" }).click();
+  await expect(about.getByRole("button", { name: "Change" })).toBeVisible();
+  await about.getByRole("button", { name: "Delete", exact: true }).click();
+  await hall.answer("calendar.delete", { id: "w3", event: "e1" });
+  await hall.answer("calendar.write", { state: "done" });
+  await hall.events([]);
+  await about.getByRole("button", { name: "Delete without a mail" }).click();
+  await expect(about).toHaveCount(0);
+  await expect(view(page).getByRole("button", { name: /^Review, / })).toHaveCount(0);
+});
+
+withHall("without the right to write, nothing offers a change", async ({ page, hall }) => {
+  await hall.opens({ access: "read" });
+  await hall.events([event("e1", "Standup", at("09:00"), at("09:15"))], { more: true });
+  await start(page, `/calendar/day/${DAY}`);
+  await expect(view(page)).toContainText("There is more than fits here.");
+  await expect(button(page, "New event")).toHaveCount(0);
+  await view(page).getByRole("button", { name: /^Standup, / }).click();
+  const about = dialog(page, "Standup");
+  await expect(about).toContainText("Allow Aulora to change your calendar first.");
+  await expect(about.getByRole("button", { name: "Change" })).toHaveCount(0);
+  await about.getByRole("link", { name: "Allow changes" }).click();
+  await expect(heading(page)).toHaveText("Connected accounts");
+});
+
+withHall("a meeting is planned on the chosen day", async ({ page, hall }) => {
+  // Bit 47 is `ScheduleCalls`.
+  await hall.opens({ permissions: String(2n ** 47n) });
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "Plan a meeting").click();
+  const form = page.getByRole("dialog").filter({ visible: true });
+  await expect(form.locator("input[type=date]")).toHaveValue(DAY);
+  await expect(form.locator("input[type=time]").first()).toHaveValue("09:00");
+});
+
+withHall("without Google the calendar still has the meetings", async ({ page, hall }) => {
+  await hall.opens({ access: null, meetings: [meeting("m1", "Map sync", at("11:00"))] });
+  await start(page, `/calendar/day/${DAY}`);
+  await expect(view(page).getByRole("button", { name: /^Map sync, / })).toBeVisible();
+  await expect(view(page)).toContainText("Connect Google Calendar to see your events");
+  await expect(button(page, "Ask Google now")).toHaveCount(0);
+});

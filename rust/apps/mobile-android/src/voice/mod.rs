@@ -26,6 +26,9 @@ use crate::{
     model::voice::{Choice, Order, Output, Phase, Reason, Voice, next},
 };
 
+/// Only in builds with calls. A permission that the manifest names and nobody has given also
+/// keeps the app from asking the camera app for a photo.
+pub const CAMERA: &str = "android.permission.CAMERA";
 pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
 /// The action of the notification itself, which leads back to the audio screen.
@@ -37,6 +40,7 @@ const END: &str = "end";
 pub const AUDIO_SERVICE: &str = "audio";
 pub const FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK: jint = 2;
 pub const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
+pub const FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION: jint = 32;
 /// Whatever the manifest says.
 pub const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
 const STOP_FOREGROUND_REMOVE: jint = 1;

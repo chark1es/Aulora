@@ -10,14 +10,18 @@ Files with a history are in [`files`](../files/README.md), and use this for thei
 2. `PUT /v2/attachments/{id}/{variant}/{index}` brings one part of 4 MiB, in any order and as often as
    needed. The server seals it before it leaves for the bucket. `attachments.progress` says what has
    arrived, so an upload goes on after an interruption.
+   A part that comes once more takes the place of the first one, whose bytes stay in the bucket for some
+   days. So it is only taken 30 times and then 30 times a minute, or as often as an owner lets people begin
+   uploads, and while the quota has room for what is deleted.
 3. `attachments.finish` checks that every part is there and settles the type from the first bytes.
 
 An owner's quota counts an upload with its whole size and its preview from the start, together with every
 version of a file that is kept. See [`room.rs`](room.rs).
 
 Nobody but the uploader sees it until a feature attaches it. The limits are `UPLOAD_MAX_BYTES` (25 MB
-without it), `UPLOAD_RATE_LIMIT` and `UPLOAD_RATE_WINDOW_MS`, as in 1.x. The storage is `S3_ENDPOINT_URL`,
-`S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`.
+without it), and `UPLOAD_RATE_LIMIT` with `UPLOAD_RATE_WINDOW_MS`: 300 uploads at once, and 10 more each
+second. If only one of the two is set, the other is that of 1.x, 30 or 60000. The storage is
+`S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`.
 
 ## A download
 

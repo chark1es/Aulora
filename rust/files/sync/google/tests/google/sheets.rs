@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 pub struct Cell {
     pub value: Value,
     pub format: Map<String, Value>,
+    pub note: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -410,6 +411,9 @@ impl Sheet {
                 return json!({});
             };
             let mut made = json!({"userEnteredFormat": cell.format});
+            if let Some(note) = cell.note {
+                made["note"] = note.into();
+            }
             if !cell.value.is_null() {
                 made["userEnteredValue"] = cell.value.clone();
                 let formula = cell.value["formulaValue"].as_str();

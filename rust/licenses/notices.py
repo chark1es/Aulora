@@ -48,7 +48,8 @@ SYSTEMS = {
     "windows": ("aulora-desktop", ["x86_64-pc-windows-msvc"]),
 }
 # What people get has calls. The usual build leaves them out.
-FEATURES = {"aulora-desktop": ["--features", "calls"]}
+FEATURES = {package: ["--features", "calls"]
+            for package in ("aulora-desktop", "aulora-mobile-android", "aulora-mobile-ios")}
 PHONES, DESKTOP = {"android", "ios"}, {"linux", "macos", "windows"}
 EVERYWHERE = PHONES | DESKTOP
 
@@ -59,8 +60,9 @@ COMPONENTS = {
     "Space Grotesk": ("crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt", EVERYWHERE),
     "Unicode emoji data": ("crates/client-emoji/licenses/UNICODE.txt", EVERYWHERE),
     "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
-    "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", DESKTOP),
+    "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", EVERYWHERE),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
+    "Selfie Segmenter weights": ("crates/person/licenses/SELFIE_SEGMENTER.txt", DESKTOP),
 }
 BROUGHT_BY = {
     "ring native crypto": "ring",

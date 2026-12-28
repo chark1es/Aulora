@@ -128,9 +128,12 @@ fn tag(name: &str, color: &str) -> CreateTag {
     }
 }
 
-fn into(folder: &Id, parent: Option<&Id>) -> MoveFolder {
+/// Moves a folder that nobody else is changing.
+async fn into(server: &Fixture, folder: &Id, parent: Option<&Id>) -> MoveFolder {
+    let find = format!("SELECT revision FROM note_folders WHERE id = '{folder}'");
     MoveFolder {
         folder: folder.clone(),
+        revision: count(server, &find).await,
         parent: parent.cloned(),
     }
 }
@@ -169,10 +172,16 @@ async fn each_right_opens_only_its_own_commands() {
     let edit = [
         ("notes.update", json!({"note": page, "revision": 0})),
         ("notes.archive", json!({"note": page, "archived": true})),
-        ("notes.rename_folder", json!({"folder": kept, "name": "x"})),
-        ("notes.move_folder", json!({"folder": kept, "parent": null})),
+        (
+            "notes.rename_folder",
+            json!({"folder": kept, "revision": 0, "name": "x"}),
+        ),
+        (
+            "notes.move_folder",
+            json!({"folder": kept, "revision": 0, "parent": null}),
+        ),
         ("notes.create_tag", json!({"name": "x", "color": "#000000"})),
-        ("notes.update_tag", json!({"tag": label})),
+        ("notes.update_tag", json!({"tag": label, "revision": 0})),
     ];
     let delete = [
         ("notes.delete", json!({"note": page})),
@@ -453,10 +462,11 @@ async fn folders_never_form_a_circle_and_only_empty_ones_go() {
     let child = folder(&server, "Child", Some(&root)).await;
     let grandchild = folder(&server, "Grandchild", Some(&child)).await;
     for target in [&root, &child, &grandchild] {
-        let inside = run(&server, "mira", into(&root, Some(target))).await;
+        let inside = into(&server, &root, Some(target)).await;
+        let inside = run(&server, "mira", inside).await;
         assert_eq!(code(inside), Code::Invalid);
     }
-    let nowhere = into(&root, Some(&id("missing")));
+    let nowhere = into(&server, &root, Some(&id("missing"))).await;
     assert_eq!(code(run(&server, "mira", nowhere).await), Code::NotFound);
     // Two moves that would close a circle together.
     let (left, right) = (
@@ -464,17 +474,17 @@ async fn folders_never_form_a_circle_and_only_empty_ones_go() {
         folder(&server, "R", None).await,
     );
     for _ in 0..5 {
-        let (a, b) = tokio::join!(
-            run(&server, "mira", into(&left, Some(&right))),
-            run(&server, "theo", into(&right, Some(&left)))
-        );
+        let inward = into(&server, &left, Some(&right)).await;
+        let outward = into(&server, &right, Some(&left)).await;
+        let (a, b) = tokio::join!(run(&server, "mira", inward), run(&server, "theo", outward));
         let refused = match (a, b) {
-            (Ok(()), Err(e)) | (Err(e), Ok(())) => e.code(),
+            (Ok(_), Err(e)) | (Err(e), Ok(_)) => e.code(),
             other => panic!("{other:?}"),
         };
         assert_eq!(refused, Code::Invalid);
         for folder in [&left, &right] {
-            run(&server, "mira", into(folder, None)).await.unwrap();
+            let out = into(&server, folder, None).await;
+            run(&server, "mira", out).await.unwrap();
         }
     }
     let gone = |folder: &Id| DeleteFolder {
@@ -527,17 +537,70 @@ async fn folders_never_form_a_circle_and_only_empty_ones_go() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nobody_undoes_a_name_or_a_place_that_they_have_not_seen() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let trips = folder(&server, "Trips", None).await;
+    let old = folder(&server, "Old", None).await;
+    let rename = |revision: i64, name: &str| RenameFolder {
+        folder: trips.clone(),
+        revision,
+        name: name.into(),
+    };
+    let shelve = |revision: i64, parent: Option<&Id>| MoveFolder {
+        folder: trips.clone(),
+        revision,
+        parent: parent.cloned(),
+    };
+    assert_eq!(run(&server, "mira", rename(0, "Walks")).await.unwrap(), 1);
+    // Theo still sees "Trips" at the top.
+    let late = run(&server, "theo", rename(0, "Journeys")).await;
+    assert_eq!(code(late), Code::Conflict);
+    let late = run(&server, "theo", shelve(0, Some(&old))).await;
+    assert_eq!(code(late), Code::Conflict);
+    let moved = run(&server, "theo", shelve(1, Some(&old))).await;
+    assert_eq!(moved.unwrap(), 2);
+    let late = run(&server, "mira", shelve(1, None)).await;
+    assert_eq!(code(late), Code::Conflict);
+    // Of two at once, one comes first and the other one has to look.
+    let (a, b) = tokio::join!(
+        run(&server, "mira", rename(2, "Hikes")),
+        run(&server, "theo", rename(2, "Hikes"))
+    );
+    assert!(a.is_ok() != b.is_ok());
+    let (_, token) = server.sign_in("viewer").await;
+    let mut viewer = server.connect(&token).await;
+    let (view, _) = library(&mut viewer).await;
+    let shown = view.folders.iter().find(|one| one.id == trips).unwrap();
+    assert_eq!((shown.name.as_str(), shown.revision), ("Hikes", 3));
+    assert_eq!(shown.parent.as_ref(), Some(&old));
+    let missing = RenameFolder {
+        folder: id("missing"),
+        revision: 0,
+        name: "x".into(),
+    };
+    assert_eq!(code(run(&server, "mira", missing).await), Code::NotFound);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tags_come_off_every_note_and_limits_hold() {
     let Some(server) = workspace().await else {
         return;
     };
     let label = run(&server, "mira", tag("Bug", "#FF0000")).await.unwrap();
-    let rename = UpdateTag {
+    let change = |revision: i64, name: Option<&str>, color: Option<&str>| UpdateTag {
         tag: label.clone(),
-        name: Some("Defect".into()),
-        color: None,
+        revision,
+        name: name.map(Into::into),
+        color: color.map(Into::into),
     };
-    run(&server, "mira", rename).await.unwrap();
+    let named = run(&server, "mira", change(0, Some("Defect"), None)).await;
+    assert_eq!(named.unwrap(), 1);
+    // Theo still sees "Bug".
+    let late = run(&server, "theo", change(0, Some("Beetle"), Some("#00ff00"))).await;
+    assert_eq!(code(late), Code::Conflict);
     let tagged = CreateNote {
         tags: vec![label.clone()],
         ..new("x", "")
@@ -550,6 +613,7 @@ async fn tags_come_off_every_note_and_limits_hold() {
         id: label.clone(),
         name: "Defect".into(),
         color: "#ff0000".into(),
+        revision: 1,
     };
     assert_eq!(view.tags, [shown]);
     assert_eq!(view.notes[0].tags, std::slice::from_ref(&label));

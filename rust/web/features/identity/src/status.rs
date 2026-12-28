@@ -2,7 +2,7 @@
 use crate::run;
 use aulora_api::people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, TextField};
+use aulora_web_ui::{Choice, Text, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 const CHOICES: [(&str, &str, Wanted); 4] = [
@@ -15,20 +15,19 @@ const CHOICES: [(&str, &str, Wanted); 4] = [
 /// In the settings, and in the dialog beside the list of channels.
 #[component]
 pub fn StatusForm(shell: Shell) -> impl IntoView {
-    let says = RwSignal::new(String::new());
-    let status = RwSignal::new("automatic".to_owned());
+    let (says, status) = (Text::new(""), Text::new("automatic"));
     spawn_local(async move {
         // Someone who isn't a member yet has none.
         if let Ok(found) = shell.http().ask(&GetStatus {}).await {
             let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
-            status.try_set(own.map_or("automatic", |own| own.0).to_owned());
+            status.follow(own.map_or("automatic", |own| own.0).to_owned());
             let text = found.presence.text.map(|text| text.text);
-            says.try_set(text.unwrap_or_default());
+            says.follow(text.unwrap_or_default());
         }
     });
     let tell = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let text = says.get_untracked().trim().to_owned();
+        let text = says.value.get_untracked().trim().to_owned();
         let command = SetStatusText {
             text: (!text.is_empty()).then_some(text),
             until: None,
@@ -46,13 +45,13 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
         };
         let choice = *choice;
         run(shell, SetStatus { choice }, move |()| {
-            status.try_set(id);
+            status.value.try_set(id);
         });
     });
     view! {
-        <Choice label="Status" options value=status on_change=choose />
+        <Choice label="Status" options value=status.value on_change=choose />
         <form class="inline" on:submit=tell>
-            <TextField label="Status text" value=says required=false />
+            <TextField label="Status text" value=says.value required=false />
             <button class="button" type="submit">
                 "Save the status"
             </button>

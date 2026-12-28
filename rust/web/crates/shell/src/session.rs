@@ -10,10 +10,11 @@ use crate::{
     shell::{Phase, Storage},
 };
 use aulora_api::{
-    Code,
-    identity::{GetMe, path},
+    Code, Failure,
+    identity::{DeleteAccount, GetMe, path},
 };
 use aulora_storage::Error;
+use aulora_web_client::log;
 use aulora_web_storage::{Local, Turn};
 use js_sys::Promise;
 use leptos::{prelude::*, task::spawn_local};
@@ -26,12 +27,19 @@ use web_sys::StorageEvent;
 /// their session. Its value is the name of the store to delete, which says no
 /// more than the database's own name does.
 const LEAVING: &str = "aulora.leaving";
+/// There from the moment when someone deletes their account until it is known how that went,
+/// also after a reload. Its value is the same as that of [`LEAVING`].
+const DELETING: &str = "aulora.deleting";
 /// Changes when a tab has got a new session.
 const SIGNED_IN: &str = "aulora.signed-in";
 const AGAIN: Duration = Duration::from_secs(5);
 const SOON: Duration = Duration::from_millis(100);
 const REMAINS: &str = "Aulora couldn't confirm that everything stored in this browser is gone. On a \
                        shared computer, clear this site's data in the browser's settings.";
+
+const DELETED: &str = "Your account is deleted.";
+const PERHAPS: &str = "You were signed out while your account was being deleted. If you can still \
+                       sign in, it wasn't deleted.";
 
 fn read(key: &str) -> Option<String> {
     window().local_storage().ok()??.get_item(key).ok()?
@@ -71,11 +79,107 @@ impl Shell {
         self.leave(local).await;
     }
 
+    /// Asks the server once to delete this account. After that nothing of it stays in this
+    /// browser, as after signing out. If the server refuses, everything stays.
+    ///
+    /// # Errors
+    ///
+    /// Why not. After [`Code::SignInRequired`] the page says by itself what happened.
+    pub async fn delete_account(self) -> Result<(), Failure> {
+        let store = self
+            .user()
+            .get_untracked()
+            .and_then(|user| Self::store_of(&user));
+        let name = store.map(|store| store.storage_name()).unwrap_or_default();
+        write(DELETING, Some(&name));
+        self.deleting.set_value(true);
+        let sent = self.live().run(&DeleteAccount {}).await;
+        self.deleting.set_value(false);
+        match &sent {
+            Ok(()) => {
+                // The server also ends the session, and this page can have heard that first.
+                if read(DELETING).is_some() {
+                    self.clear(name, self.local());
+                }
+                self.tell(DELETED);
+            }
+            // The page signs out by itself.
+            Err(failure) if failure.code == Code::SignInRequired => {}
+            // Nobody knows how it went.
+            Err(failure) if matches!(failure.code, Code::Unavailable | Code::Expired) => {
+                self.clear_up();
+            }
+            Err(_) => write(DELETING, None),
+        }
+        sent
+    }
+
+    /// Asks until the server says whether the account is still there. The next connection would
+    /// say so too, but that can be hours later, and the session could end before for another
+    /// reason.
+    fn clear_up(&self) {
+        let shell = *self;
+        spawn_local(async move {
+            while read(DELETING).is_some() && !shell.deleting.get_value() {
+                match shell.http().ask(&GetMe {}).await {
+                    Ok(_) => shell.is_still_there(),
+                    // The connection hears that too, and ends the deletion.
+                    Err(failure) if failure.code == Code::SignInRequired => return,
+                    Err(_) => pause(AGAIN).await,
+                }
+            }
+        });
+    }
+
+    /// The session is over. True if that was while someone deleted the account, and then
+    /// everything of it goes here too.
+    pub(crate) fn ends_deletion(&self) -> bool {
+        let Some(name) = read(DELETING) else {
+            return false;
+        };
+        let local = self.local();
+        if local.as_ref().is_some_and(|local| local.name() != name) {
+            // Another account has used this browser since.
+            write(DELETING, None);
+            return false;
+        }
+        self.tell(PERHAPS);
+        self.clear(name, local);
+        true
+    }
+
+    /// The session is good, so the account is there, unless the answer is still on its way.
+    pub(crate) fn is_still_there(&self) {
+        if !self.deleting.get_value() {
+            write(DELETING, None);
+        }
+    }
+
+    /// Signs out an account that has no session any more. Other tabs hear of it.
+    fn clear(&self, name: String, local: Option<Local>) {
+        write(LEAVING, Some(&name));
+        write(DELETING, None);
+        let shell = *self;
+        spawn_local(async move {
+            if local.is_some() {
+                shell.leave(local).await;
+                // It is empty. Nobody comes back to it, so not even its name has to stay.
+                let _ = Local::forget(&name).await;
+                return;
+            }
+            // Its store isn't open here, such as after a reload.
+            shell.live().sign_out();
+            shell.close();
+            shell.finish_leaving();
+        });
+    }
+
     async fn leave(&self, local: Option<Local>) {
         self.leaving.set_value(true);
         self.phase.set(Phase::Leaving);
         self.live().sign_out();
         self.close();
+        log::clear();
         let cleared = match local {
             Some(local) => local.sign_out().await,
             None => true,
@@ -228,6 +332,7 @@ impl Shell {
         self.phase.set(Phase::SomeoneElse);
         self.live().sign_out();
         self.close();
+        log::clear();
         let shell = *self;
         spawn_local(async move {
             if let Ok(me) = shell.http().ask(&GetMe {}).await {

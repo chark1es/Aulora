@@ -1,14 +1,18 @@
 name: Rust release part (Desktop)
 
-# The place for the installers and updates of the desktop app, signed as those of 1.x. Its worker replaces the
-# job below, and then sets "ready" in rust/deploy/release/parts.json. Until then the
-# release leaves it out.
+# The installers and updates of the desktop app, as one artifact `part-desktop` with exactly
+# the files that rust/deploy/release/parts.json names.
+# docs/rust-redesign/desktop-packages.md says what a 1.x app expects of them.
 #
-# What it has to do:
-#   - upload one artifact `part-desktop` with exactly the files that parts.json names,
-#   - sign with the identities of 1.x, so that apps can update in place, in an
-#     environment that holds those secrets,
-#   - publish nothing. Stores and feeds follow after the release.
+# The release workflow calls it. A pull request that changes the packaging builds the same
+# packages, but signs them with a key that is made up for the run, and lets a real 1.x app
+# take them.
+#
+# Without the real identities, a system that fails stops no other: what is there is signed and
+# checked, and the run still fails. So one round shows everything.
+#
+# The jobs that compile see no secret. Only `mac-signed` and `signed` do, in the environment
+# of 1.x, and only if somebody asked the release workflow for that. Nothing is published here.
 on:
   workflow_call:
     inputs:
@@ -16,17 +20,424 @@ on:
         description: Such as 2.0.0, without a v
         type: string
         required: true
+      signed:
+        description: With the identities of 1.x. Otherwise nobody can install it as an update
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - "rust/apps/desktop/packaging/**"
+      - "rust/crates/client-update/**"
+      - "rust/deploy/release/check-packages.*"
+      - "rust/deploy/release/parts.json"
+      - ".github/workflows/rust-release-desktop.yml"
+      - ".github/workflows/rust-release-packages.yml"
 
 permissions:
   contents: read
 
+concurrency:
+  group: rust-release-desktop-${{ github.ref }}-${{ inputs.version || 'check' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # A preview, so that its ending is tried on every system too.
+  VERSION: ${{ inputs.version || '2.0.0-rc.1' }}
+  # The switch for calls. It stays empty until libwebrtc without H.264 is published, because
+  # no other one may be in a package. Then it names the feature of aulora-desktop that has them,
+  # such as `--features calls`, and each build below needs that libwebrtc first.
+  FEATURES: ""
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build:
+  icons:
+    # Out of the one picture of 1.x, with its tool, so that nothing looks different.
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - env:
-          VERSION: ${{ inputs.version }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-js
+      - working-directory: apps/desktop
+        run: bunx tauri icon src-tauri/app-icon.png --output "$RUNNER_TEMP/icons"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-icons
+          path: |
+            ${{ runner.temp }}/icons/*.png
+            ${{ runner.temp }}/icons/icon.ic*
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    needs: icons
+    # As old as the system that 1.x is built on, so that it starts wherever 1.x does.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: desktop-icons, path: "${{ runner.temp }}/icons" }
+      - name: Install what it needs
         run: |
-          echo "::error::Nobody has written the Desktop part of $VERSION yet, so parts.json must not call it ready"
-          exit 1
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev patchelf squashfs-tools
+          rustup toolchain install 1.100.0 --profile minimal
+      # Not in a release, because another run could have put something into it.
+      - if: inputs.version == ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: desktop-packages-v1
+      - name: Build
+        working-directory: rust
+        env:
+          AULORA_VERSION: ${{ env.VERSION }}
+        run: |
+          # FEATURES can be several words, or none.
+          # shellcheck disable=SC2086
+          cargo build --release --locked -p aulora-desktop --bin aulora-desktop $FEATURES
+      - run: rust/apps/desktop/packaging/linux.sh "$VERSION" rust/target/release/aulora-desktop "$RUNNER_TEMP/icons" "$RUNNER_TEMP/packages"
+      - name: Build what tries the update
+        if: inputs.version == ''
+        working-directory: rust
+        run: cargo build --release --locked -p aulora-client-update --features trial --example exchange
+      - if: inputs.version == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-exchange-linux
+          path: rust/target/release/examples/exchange
+          if-no-files-found: error
+          retention-days: 3
+      - name: Start both programs far enough to see that all libraries are there
+        run: |
+          mkdir "$RUNNER_TEMP/look"
+          dpkg-deb -x "$RUNNER_TEMP/packages/Aulora_${VERSION}_amd64.deb" "$RUNNER_TEMP/look"
+          "$RUNNER_TEMP/look/usr/bin/aulora-desktop" --build-info
+          APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/packages/Aulora_${VERSION}_amd64.AppImage" --build-info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-linux
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  windows:
+    needs: icons
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: desktop-icons, path: icons }
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - if: inputs.version == ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: desktop-packages-v1
+      - shell: pwsh
+        run: rust/apps/desktop/packaging/windows.ps1 resources $env:VERSION icons rust/aulora.res
+      - name: Build
+        working-directory: rust
+        env:
+          AULORA_VERSION: ${{ env.VERSION }}
+          TARGET: x86_64-pc-windows-msvc
+          # Otherwise it needs a library that a fresh Windows lacks.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          # Without a console, and with the icon and the version inside. Only the program itself
+          # gets these, and no tool that helps to build it.
+          # shellcheck disable=SC2086
+          MSYS2_ARG_CONV_EXCL='*' cargo rustc --release --locked -p aulora-desktop --bin aulora-desktop --target "$TARGET" $FEATURES -- \
+            -C link-arg="$(cygpath -m "$PWD/aulora.res")" -C link-arg=/MANIFEST:NO \
+            -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
+      - name: Build what tries the update
+        if: inputs.version == ''
+        working-directory: rust
+        env:
+          TARGET: x86_64-pc-windows-msvc
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p aulora-client-update --features trial --example exchange --target "$TARGET"
+      - if: inputs.version == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-exchange-windows
+          path: rust/target/x86_64-pc-windows-msvc/release/examples/exchange.exe
+          if-no-files-found: error
+          retention-days: 3
+      - shell: pwsh
+        run: |
+          rust/apps/desktop/packaging/windows.ps1 installer $env:VERSION rust/target/x86_64-pc-windows-msvc/release/aulora-desktop.exe icons "$env:RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-windows
+          # Not `packages` in here: that is where the repository keeps its own.
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  mac:
+    needs: icons
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch }}-apple-darwin
+      # GPUI compiles its shaders for 12.0, so an older Mac could start the app but draw nothing.
+      # Info.plist takes the number from the program.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: desktop-icons, path: "${{ runner.temp }}/icons" }
+      - run: rustup toolchain install 1.100.0 --profile minimal --target "$TARGET"
+      - if: inputs.version == ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: desktop-packages-v1-${{ matrix.arch }}
+      - name: Build
+        working-directory: rust
+        env:
+          AULORA_VERSION: ${{ env.VERSION }}
+        run: |
+          # shellcheck disable=SC2086
+          cargo build --release --locked -p aulora-desktop --bin aulora-desktop --target "$TARGET" $FEATURES
+      - name: Build what tries the update
+        if: inputs.version == '' && matrix.arch == 'aarch64'
+        working-directory: rust
+        run: cargo build --release --locked -p aulora-client-update --features trial --example exchange --target "$TARGET"
+      - if: inputs.version == '' && matrix.arch == 'aarch64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-exchange-mac
+          path: rust/target/aarch64-apple-darwin/release/examples/exchange
+          if-no-files-found: error
+          retention-days: 3
+      - name: Put the app together
+        run: |
+          app=$RUNNER_TEMP/Aulora.app
+          rust/apps/desktop/packaging/macos.sh bundle "$VERSION" "rust/target/$TARGET/release/aulora-desktop" "$RUNNER_TEMP/icons" "$app"
+          # Only for this computer. An app for an Apple chip doesn't start without any signature.
+          rust/apps/desktop/packaging/macos.sh sign "$app"
+          if [ "$ARCH" = aarch64 ]; then "$app/Contents/MacOS/aulora-desktop" --build-info; fi
+          # An artifact forgets which files are programs, and an archive doesn't.
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/app.tar" Aulora.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/app.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  mac-unsigned:
+    # For a pull request and a dry run. Gatekeeper refuses these on any other Mac.
+    if: ${{ !cancelled() && !inputs.signed }}
+    needs: mac
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "desktop-app-${{ matrix.arch }}", path: "${{ runner.temp }}" }
+      - env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/app.tar"
+          rust/apps/desktop/packaging/macos.sh pack "$VERSION" "$ARCH" "$RUNNER_TEMP/Aulora.app" "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  mac-signed:
+    if: ${{ inputs.signed }}
+    needs: mac
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: release-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "desktop-app-${{ matrix.arch }}", path: "${{ runner.temp }}" }
+      - uses: ./.github/actions/apple-signing
+        with:
+          platform: macos
+          certificate: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          team: ${{ secrets.APPLE_TEAM_ID }}
+          identity: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      - name: Sign, ask Apple, and pack
+        env:
+          ARCH: ${{ matrix.arch }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          test -n "$APPLE_API_PRIVATE_KEY"
+          export APPLE_API_KEY_PATH=$RUNNER_TEMP/aulora-signing/notarization.p8
+          (umask 077 && printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH")
+          unset APPLE_API_PRIVATE_KEY
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/app.tar"
+          app=$RUNNER_TEMP/Aulora.app
+          rust/apps/desktop/packaging/macos.sh sign "$app" "$APPLE_SIGNING_IDENTITY"
+          rust/apps/desktop/packaging/macos.sh notarize "$app"
+          rust/apps/desktop/packaging/macos.sh pack "$VERSION" "$ARCH" "$app" "$RUNNER_TEMP/packages" "$APPLE_SIGNING_IDENTITY"
+      - name: Remove the signing material
+        if: always()
+        run: python3 scripts/ci/apple-signing.py cleanup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  unsigned:
+    # The same as `signed`, with a key that ends with this run.
+    if: ${{ !cancelled() && !inputs.signed }}
+    needs: [linux, windows, mac-unsigned]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-js
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "desktop-[lwm]*", merge-multiple: true, path: "${{ runner.temp }}/packages" }
+      - name: Sign with a key of this run
+        run: |
+          mkdir "$RUNNER_TEMP/key" "$RUNNER_TEMP/public"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$GITHUB_RUN_ID
+          (cd apps/desktop && bunx tauri signer generate --ci --password "$GITHUB_RUN_ID" --write-keys "$RUNNER_TEMP/key/update" > /dev/null)
+          TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/key/update")
+          export TAURI_SIGNING_PRIVATE_KEY
+          cp "$RUNNER_TEMP/key/update.pub" "$RUNNER_TEMP/public/"
+          rust/apps/desktop/packaging/signatures.sh "$VERSION" "$RUNNER_TEMP/packages"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-test-key
+          path: ${{ runner.temp }}/public
+          if-no-files-found: error
+          retention-days: 3
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-desktop
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  signed:
+    # The update key is in this job alone, and nothing is compiled here.
+    if: ${{ inputs.signed }}
+    needs: [linux, windows, mac-signed]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-js
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "desktop-[lwm]*", merge-multiple: true, path: "${{ runner.temp }}/packages" }
+      - name: Sign with the update key of 1.x
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: rust/apps/desktop/packaging/signatures.sh "$VERSION" "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-desktop
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  check:
+    # In a release, the release workflow does this itself with the files that go out.
+    if: ${{ !cancelled() && inputs.version == '' }}
+    needs: unsigned
+    uses: ./.github/workflows/rust-release-packages.yml
+    with:
+      version: 2.0.0-rc.1
+      artifact: part-desktop
+      unsigned: true
+
+  exchange:
+    # Whether 2.0 can replace itself with the next one, with the same code as in the app.
+    if: ${{ !cancelled() && inputs.version == '' }}
+    needs: unsigned
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, system: linux, ways: appimage deb }
+          - { runner: macos-latest, system: mac, ways: mac }
+          - { runner: windows-latest, system: windows, ways: windows }
+    env:
+      SYSTEM: ${{ matrix.system }}
+      WAYS: ${{ matrix.ways }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: part-desktop, path: packages }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: desktop-test-key, path: key }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "desktop-exchange-${{ matrix.system }}", path: tool }
+      - name: Replace an installed app
+        run: |
+          tool=tool/exchange python=python3
+          case $SYSTEM in
+            windows) tool=$tool.exe python=python ;;
+            linux) sudo apt-get update; chmod +x "$tool" ;;
+            *) chmod +x "$tool" ;;
+          esac
+          for way in $WAYS; do
+            # An update of the package needs an administrator. Here nobody can enter a password.
+            if [ "$way" = deb ]; then as=(sudo); else as=(); fi
+            ${as[@]+"${as[@]}"} "$python" rust/apps/desktop/packaging/try_exchange.py "$VERSION" packages key/update.pub "$tool" "$way"
+          done

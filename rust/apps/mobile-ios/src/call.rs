@@ -1,7 +1,10 @@
 //! The screen of the call that someone is in: what is happening, who is there, and the buttons.
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
+use aulora_media::engine::TileKey;
+use aulora_media::video::{PlaneSink, Planes};
 use aulora_screens::calling::{Act, Call, Person};
+use aulora_screens::seeing::{lay_out, main};
 use aulora_screens::view::{Action, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
@@ -9,15 +12,19 @@ use aulora_ui_uikit::speech;
 use aulora_ui_uikit::theme::{Role, color, label, letter, string};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIFontTextStyle,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
-    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UIView,
+    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment,
+    UIStackViewDistribution, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
     UIViewController,
 };
 
+use crate::float::{Small, Tells};
+use crate::picture::Picture;
 use crate::screen::{self, Place};
 use crate::{app, sound};
 
@@ -25,6 +32,11 @@ use crate::{app, sound};
 const TARGET: f64 = 44.;
 
 struct Parts {
+    /// Everything that scrolls.
+    scroll: Retained<UIScrollView>,
+    /// The pictures of others, and how high it is.
+    stage: Retained<UIView>,
+    height: Retained<NSLayoutConstraint>,
     state: Retained<UILabel>,
     /// The sentences about a transcript.
     notice: Retained<UILabel>,
@@ -37,6 +49,12 @@ pub struct CallIvars {
     /// Never borrowed across a call to UIKit, like the next one.
     view: RefCell<View>,
     shown: RefCell<Option<Call>>,
+    /// In the order of the stage.
+    pictures: RefCell<Vec<(TileKey, Picture)>>,
+    /// From the first picture on, if this device has such windows.
+    small: OnceCell<Option<Small>>,
+    /// The small window is there.
+    floats: Cell<bool>,
     place: Place,
     parts: OnceCell<Parts>,
 }
@@ -58,11 +76,25 @@ define_class!(
             self.refresh();
         }
 
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn view_did_layout_subviews(&self) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
+            self.turn();
+            self.arrange();
+        }
+
         #[unsafe(method(viewDidAppear:))]
         fn view_did_appear(&self, animated: bool) {
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
             self.say_notice();
+            // Another screen of the same call can still have it, from before someone went back.
+            let other = FLOATING.with_borrow(Clone::clone);
+            if let Some(other) = other.filter(|other| !std::ptr::eq(&**other, self)) {
+                other.land();
+            }
+            self.look();
         }
 
         #[unsafe(method(viewDidDisappear:))]
@@ -70,11 +102,71 @@ define_class!(
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
             app::notice_shown(false);
+            if self.ivars().floats.get() {
+                self.look();
+            } else {
+                app::see(&[], |_| nothing());
+            }
         }
     }
 
     unsafe impl NSObjectProtocol for CallScreen {}
 );
+
+/// For a picture that isn't there any more.
+fn nothing() -> PlaneSink {
+    Box::new(|_: Planes<'_>| {})
+}
+
+thread_local! {
+    /// The screen whose picture is in the small window. It lives as long as that does, also after
+    /// someone has left it.
+    static FLOATING: RefCell<Option<Retained<CallScreen>>> = const { RefCell::new(None) };
+}
+
+/// The one with the small window, and the one that is in front. Mostly that is the same.
+fn screens() -> Vec<Retained<CallScreen>> {
+    let mut all: Vec<_> = FLOATING.with_borrow(Clone::clone).into_iter().collect();
+    let front = app::call_screen();
+    all.extend(front.filter(|front| !all.iter().any(|own| std::ptr::eq(&**own, &**front))));
+    all
+}
+
+/// A picture stands differently than before, such as after somebody turned their phone, or the
+/// small window has another size.
+fn turned() {
+    for screen in screens() {
+        screen.arrange();
+    }
+}
+
+fn floats(on: bool) {
+    let screen = if on {
+        app::call_screen()
+    } else {
+        FLOATING.take()
+    };
+    if let Some(screen) = screen {
+        screen.floats(on);
+    }
+}
+
+/// The small window goes when someone is back in the app and sees the call there.
+pub fn returns() {
+    if let Some(screen) = app::call_screen() {
+        screen.land();
+    }
+}
+
+/// Follows the call for a small window whose screen isn't open any more.
+pub fn follow() {
+    let front = app::call_screen();
+    let own = FLOATING.with_borrow(Clone::clone);
+    let is_same = |own: &CallScreen| front.as_ref().is_some_and(|it| std::ptr::eq(&**it, own));
+    if let Some(own) = own.filter(|own| !is_same(own)) {
+        own.refresh();
+    }
+}
 
 /// One person: their name, which stands out while they speak, and what they do.
 fn row(person: &Person, mtm: MainThreadMarker) -> Retained<UIStackView> {
@@ -111,6 +203,9 @@ impl CallScreen {
         let this = Self::alloc(mtm).set_ivars(CallIvars {
             view: RefCell::new(view.clone()),
             shown: RefCell::new(None),
+            pictures: RefCell::default(),
+            small: OnceCell::new(),
+            floats: Cell::new(false),
             place,
             parts: OnceCell::new(),
         });
@@ -163,7 +258,11 @@ impl CallScreen {
         let (people, buttons) = (column(gap), column(f64::from(tokens::space(2))));
         let all = column(f64::from(tokens::space(4)));
         // The buttons stay where a thumb is, and everything else scrolls.
-        let above: [&UIView; 3] = [&notice, &state, &people];
+        let stage = UIView::new(mtm);
+        let height = stage.heightAnchor().constraintEqualToConstant(0.);
+        height.setActive(true);
+        stage.setHidden(true);
+        let above: [&UIView; 4] = [&notice, &state, &stage, &people];
         for part in above {
             all.addArrangedSubview(part);
         }
@@ -222,7 +321,11 @@ impl CallScreen {
                 .constraintEqualToAnchor_constant(&safe.bottomAnchor(), -gap),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+        buttons.setDistribution(UIStackViewDistribution::FillEqually);
         let parts = Parts {
+            scroll,
+            stage,
+            height,
             state,
             notice,
             people,
@@ -241,9 +344,14 @@ impl CallScreen {
         let old = self.ivars().shown.replace(new.clone());
         let status = self.ivars().view.borrow().status.clone();
         let Some(call) = new else {
+            self.land();
             return;
         };
-        let state = call.question.map(str::to_owned).or(call.ended.clone());
+        if !call.is_on() || !app::may_float() {
+            self.land();
+        }
+        let state = call.question.as_ref().map(|one| one.text.clone());
+        let state = state.or(call.ended.clone());
         let state = state.or_else(|| {
             let interrupted = call
                 .is_interrupted
@@ -277,6 +385,7 @@ impl CallScreen {
                 parts.people.addArrangedSubview(&row(person, self.mtm()));
             }
         }
+        self.show_pictures(parts, &call);
         if let Some(output) = &parts.output {
             output.setHidden(!call.is_on());
         }
@@ -284,6 +393,181 @@ impl CallScreen {
             self.show_buttons(parts, &call);
         }
         self.say_notice();
+    }
+
+    /// Everyone with a picture has a place. The list of people below has the others too.
+    fn show_pictures(&self, parts: &Parts, call: &Call) {
+        let mtm = self.mtm();
+        let mut old = self.ivars().pictures.take();
+        let mut new: Vec<(TileKey, Picture)> = Vec::new();
+        for shown in &call.stage {
+            let Some(tile) = &shown.picture else { continue };
+            let known = old.iter().position(|(own, _)| own == tile);
+            let picture = if let Some(at) = known {
+                let (_, mut picture) = old.swap_remove(at);
+                picture.show(shown);
+                picture
+            } else {
+                let picture = Picture::new(call.account, shown, turned, mtm);
+                parts.stage.addSubview(&picture.frame);
+                picture
+            };
+            new.push((tile.clone(), picture));
+        }
+        for (_, gone) in old {
+            gone.close();
+        }
+        parts.stage.setHidden(new.is_empty());
+        self.ivars().pictures.replace(new);
+        if let Some(small) = self.small(parts, call.can_float) {
+            small.follows(call.can_float && call.is_on());
+            small.name(&call.title);
+        }
+        self.arrange();
+    }
+
+    /// It is only made once there is something for it.
+    fn small(&self, parts: &Parts, is_wanted: bool) -> Option<&Small> {
+        if !is_wanted {
+            return self.ivars().small.get()?.as_ref();
+        }
+        let tells = Tells {
+            floats,
+            sized: turned,
+            back: app::open_call,
+        };
+        let make = || Small::new(&parts.stage, tells, self.mtm());
+        self.ivars().small.get_or_init(make).as_ref()
+    }
+
+    /// Someone wants the small window without leaving the app.
+    pub fn float(&self) {
+        if let Some(Some(small)) = self.ivars().small.get() {
+            small.start();
+        }
+    }
+
+    /// Closes it. What it had comes back once iOS says that it is gone.
+    fn land(&self) {
+        let small = self.ivars().small.get().and_then(Option::as_ref);
+        if let Some(small) = small.filter(|_| self.ivars().floats.get()) {
+            small.stop();
+        }
+    }
+
+    fn floats(&self, on: bool) {
+        self.ivars().floats.set(on);
+        // Before the app is in the background, or the picture would begin anew there.
+        app::floats(on);
+        if on {
+            FLOATING.set(Some(self.retain()));
+        } else if !self.is_seen() {
+            // Another screen may show the call now, and has to begin with pictures of its own.
+            app::see(&[], |_| nothing());
+        }
+        self.arrange();
+        if !on && let Some(front) = app::call_screen() {
+            front.look();
+        }
+    }
+
+    /// The small window has the one picture that matters most, and everything else stays here.
+    fn share(&self) {
+        let small = self.ivars().small.get().and_then(Option::as_ref);
+        let small = small.filter(|_| self.ivars().floats.get());
+        let pictures = self.ivars().pictures.borrow();
+        let stage: Vec<_> = pictures.iter().map(|(_, own)| own.shown.clone()).collect();
+        let first = small.and_then(|_| main(&stage)?.picture.clone());
+        for (tile, picture) in &*pictures {
+            match small.filter(|_| first.as_ref() == Some(tile)) {
+                Some(small) => {
+                    picture.go(small.view());
+                    if let Some(shape) = picture.shape() {
+                        small.shape(shape);
+                    }
+                }
+                None => picture.come_back(),
+            }
+        }
+    }
+
+    /// On a phone that is held sideways, the buttons stand beside each other. One below the other
+    /// they would leave no room for a picture.
+    fn turn(&self) {
+        let parts = self.ivars().parts.get().zip(self.view());
+        let Some((parts, root)) = parts else { return };
+        let CGSize { width, height } = root.bounds().size;
+        let axis = if width > height {
+            UILayoutConstraintAxis::Horizontal
+        } else {
+            UILayoutConstraintAxis::Vertical
+        };
+        if parts.buttons.axis() != axis {
+            parts.buttons.setAxis(axis);
+        }
+    }
+
+    /// Puts each picture where it belongs, and asks for them in that size.
+    fn arrange(&self) {
+        let Some(parts) = self.ivars().parts.get() else {
+            return;
+        };
+        self.share();
+        // A stage that was empty until now has no width yet. This can lead back here, before
+        // anything is borrowed.
+        parts.scroll.layoutIfNeeded();
+        let width = parts.stage.bounds().size.width;
+        // Without the space above it and below.
+        let tallest = parts.scroll.bounds().size.height - 2. * f64::from(tokens::space(4));
+        let direction = parts.stage.effectiveUserInterfaceLayoutDirection();
+        let is_mirrored = direction == UIUserInterfaceLayoutDirection::RightToLeft;
+        let height = {
+            let pictures = self.ivars().pictures.borrow();
+            let stage: Vec<_> = pictures.iter().map(|(_, own)| own.shown.clone()).collect();
+            let (areas, height) = lay_out(&stage, width as f32, tallest as f32, tokens::space(2));
+            for ((_, picture), area) in pictures.iter().zip(areas) {
+                let (x, wide) = (f64::from(area.x), f64::from(area.width));
+                let x = if is_mirrored { width - x - wide } else { x };
+                picture.place(CGRect::new(
+                    CGPoint::new(x, f64::from(area.y)),
+                    CGSize::new(wide, f64::from(area.height)),
+                ));
+            }
+            f64::from(height)
+        };
+        // Another height leads to another layout, and that comes back here.
+        if parts.height.constant() != height {
+            parts.height.setConstant(height);
+        }
+        self.look();
+    }
+
+    /// Tells the engine what is on the screen. Before the first layout nothing has a size.
+    fn look(&self) {
+        let is_seen = self.is_seen();
+        if !is_seen && !self.ivars().floats.get() {
+            return;
+        }
+        // SAFETY: a plain number of the traits that this screen has.
+        let scale = unsafe { self.traitCollection().displayScale() }.max(1.);
+        let pictures = self.ivars().pictures.borrow();
+        let wanted = pictures.iter().filter_map(|(tile, picture)| {
+            let small = self.ivars().small.get().and_then(Option::as_ref);
+            let place: &UIView = match small.filter(|_| picture.is_away()) {
+                Some(small) => small.view(),
+                None if is_seen => &picture.frame,
+                None => return None,
+            };
+            let CGSize { width, height } = place.bounds().size;
+            let pixels = |points: f64| (points * scale).ceil() as u32;
+            (width > 0.).then(|| (tile.clone(), (pixels(width), pixels(height))))
+        });
+        let wanted: Vec<_> = wanted.collect();
+        app::see(&wanted, |tile| {
+            let mut pictures = pictures.iter();
+            let found = pictures.find(|(own, _)| own == tile);
+            found.map_or_else(nothing, |(_, own)| own.sink())
+        });
     }
 
     /// Nobody hears this person before the sentences have stood on the screen for a while.

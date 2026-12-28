@@ -1,0 +1,252 @@
+name: Rust Android app with calls
+
+# `phone` compiles, links and packages the app with LiveKit for real phones, looks whether
+# libwebrtc's two halves find each other, and says how large it is. `call` has an emulator call
+# someone, with the real server and LiveKit. `shared` tests what all apps do. No package is
+# kept: only a libwebrtc without H.264 may be handed out.
+#
+# rust-android.yml checks the app without LiveKit. So this is only for what calls are made of.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/apps/mobile-android/Cargo.toml"
+      - "rust/apps/mobile-android/build.rs"
+      - "rust/apps/mobile-android/build.sh"
+      - "rust/apps/mobile-android/check-apk.sh"
+      - "rust/apps/mobile-android/device/checks/call.rs"
+      - "rust/apps/mobile-android/device/server/**"
+      - "rust/apps/mobile-android/ndk.sh"
+      - "rust/apps/mobile-android/manifests/calls.xml"
+      - "rust/apps/mobile-android/packaging/**"
+      - "rust/apps/mobile-android/src/call.rs"
+      - "rust/apps/mobile-android/src/camera.rs"
+      - "rust/apps/mobile-android/src/canvas.rs"
+      - "rust/apps/mobile-android/src/screen.rs"
+      - "rust/apps/mobile-android/src/small.rs"
+      - "rust/apps/mobile-android/src/ui/call.rs"
+      - "rust/apps/mobile-android/src/ui/stage.rs"
+      - "rust/crates/calls/**"
+      - "rust/crates/media/**"
+      - "rust/crates/screens/src/calling.rs"
+      - ".github/workflows/rust-android-calls.yml"
+  pull_request:
+    paths:
+      - "rust/apps/mobile-android/Cargo.toml"
+      - "rust/apps/mobile-android/build.rs"
+      - "rust/apps/mobile-android/build.sh"
+      - "rust/apps/mobile-android/check-apk.sh"
+      - "rust/apps/mobile-android/device/checks/call.rs"
+      - "rust/apps/mobile-android/device/server/**"
+      - "rust/apps/mobile-android/ndk.sh"
+      - "rust/apps/mobile-android/manifests/calls.xml"
+      - "rust/apps/mobile-android/packaging/**"
+      - "rust/apps/mobile-android/src/call.rs"
+      - "rust/apps/mobile-android/src/camera.rs"
+      - "rust/apps/mobile-android/src/canvas.rs"
+      - "rust/apps/mobile-android/src/screen.rs"
+      - "rust/apps/mobile-android/src/small.rs"
+      - "rust/apps/mobile-android/src/ui/call.rs"
+      - "rust/apps/mobile-android/src/ui/stage.rs"
+      - "rust/crates/calls/**"
+      - "rust/crates/media/**"
+      - "rust/crates/screens/src/calling.rs"
+      - ".github/workflows/rust-android-calls.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-android-calls-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  shared:
+    # What both phones and the desktop do about a call, with an engine that reaches nothing.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-calls-shared-v1
+      - run: cargo test --locked --no-fail-fast -p aulora-calls -p aulora-screens
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p aulora-calls -p aulora-screens --all-targets -- -D warnings
+
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-calls-v1
+      - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install the pinned SDK packages
+        run: |
+          manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" \
+            "ndk;27.1.12297006" >/dev/null
+      - name: Build the packages
+        run: apps/mobile-android/build.sh --calls arm64-v8a
+      - name: Is everything in it, and how large is it?
+        run: |
+          out=target/android-spike/release
+          apps/mobile-android/check-apk.sh --calls "$out/aulora-spike.apk" "$out/made/app/keep.pro" arm64-v8a
+          library=$(stat -c %s "$out/made/app/native/arm64-v8a/libaulora_mobile_android.so")
+          apk=$(stat -c %s "$out/aulora-spike.apk")
+          echo "The app for one kind of processor is $((apk / 1000000)) MB, and its library $((library / 1000000)) MB." |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Lint what only this build has
+        # Last, because the answer above doesn't depend on it.
+        if: ${{ !cancelled() }}
+        run: |
+          source apps/mobile-android/ndk.sh
+          export AULORA_READELF=$ndk/llvm-readelf
+          LK_CUSTOM_WEBRTC=$(python crates/media/webrtc.py android-arm64 target/android-spike/webrtc)
+          export LK_CUSTOM_WEBRTC
+          cargo clippy --release --locked -p aulora-mobile-android --lib --features calls \
+            --target aarch64-linux-android -- -D warnings
+
+  server:
+    # The real server, for `call`.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-server
+      - run: cargo build --locked -p aulora-backend --bin aulora
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server
+          path: rust/target/debug/aulora
+          if-no-files-found: error
+          retention-days: 7
+
+  call:
+    # Builds and tries the app in one job, because no other one may get this package.
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      IMAGE: system-images;android-36;google_apis;x86_64
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Make room for the build and the emulator on one disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.100.0 --profile minimal --target x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-call-v1
+      - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server
+          path: rust/target/server
+      - name: Install the pinned SDK packages and the emulator
+        run: |
+          manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" \
+            "ndk;27.1.12297006" "platform-tools" "emulator" "$IMAGE" >/dev/null
+      - name: Build the packages
+        run: apps/mobile-android/build.sh --device-tests --calls x86_64
+      - name: Is everything in it?
+        run: |
+          out=target/android-spike/device-tests
+          apps/mobile-android/check-apk.sh --calls "$out/aulora-spike.apk" "$out/made/app/keep.pro" x86_64
+      - name: Install the browser of the other person
+        working-directory: .
+        run: |
+          bun install --frozen-lockfile --filter @aulora/web
+          apps/web/node_modules/.bin/playwright install --with-deps chromium
+      - name: Give the emulator a speaker that can be recorded, and a microphone that hears a tone
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=phone_out
+          pactl set-default-sink phone_out
+          pactl load-module module-sine-source source_name=voice frequency=1000
+          pactl set-default-source voice
+          # The emulator can't use the local socket.
+          pactl load-module module-native-protocol-tcp auth-ip-acl=127.0.0.1 auth-anonymous=1
+          PULSE_SERVER=tcp:127.0.0.1 pactl info
+          echo "PULSE_SERVER=tcp:127.0.0.1" >>"$GITHUB_ENV"
+      - name: Start the emulator
+        env:
+          CAMERAS: emulated
+        run: |
+          df -h /
+          apps/mobile-android/device/emulator.sh "$IMAGE" target/device
+      - name: Call
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          out=target/android-spike/device-tests
+          apps/mobile-android/device/server/start.sh target/server/aulora target/device calls
+          apps/mobile-android/device/run.sh "$out/aulora-spike.apk" "$out/device-tests.apk" \
+            target/device call
+      - name: Keep what LiveKit said
+        if: always()
+        run: docker logs device-livekit >target/device/livekit.txt 2>&1 || true
+      - name: Keep the report, logs and screenshots
+        # Not the packages.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: call-api-36-${{ github.run_attempt }}
+          path: rust/target/device/
+          retention-days: 14
+          if-no-files-found: warn

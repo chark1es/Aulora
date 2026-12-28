@@ -1,4 +1,4 @@
-//! Audio focus, routes, and the raw input and output streams.
+//! Audio focus, routes, the raw input and output streams, and vibration.
 
 use super::*;
 
@@ -107,4 +107,10 @@ bind! { AudioManager => "android.media.AudioManager",
         fn stop_bluetooth_sco(),
         fn unregister_audio_device_callback(callback: AudioDeviceCallback),
     },
+}
+bind! { VibrationEffect => "android.os.VibrationEffect",
+    methods { static fn create_one_shot(milliseconds: jlong, strength: jint) -> VibrationEffect },
+}
+bind! { Vibrator => "android.os.Vibrator",
+    methods { fn vibrate(effect: VibrationEffect, attributes: AudioAttributes) },
 }

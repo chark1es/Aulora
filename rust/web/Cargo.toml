@@ -11,6 +11,8 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+# Only its types. The page has its own connection.
+aulora-account = { path = "../crates/account", default-features = false }
 aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
 # The browser has its own tables of letters.
@@ -18,25 +20,35 @@ aulora-client-avatars = { path = "../crates/client-avatars", default-features = 
 aulora-client-board = { path = "../crates/client-board" }
 aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-clean = { path = "../crates/client-clean" }
+aulora-client-edit = { path = "../crates/client-edit" }
 aulora-client-files = { path = "../crates/client-files" }
+aulora-client-log = { path = "../crates/client-log" }
+aulora-client-connections = { path = "../crates/client-connections" }
 aulora-client-notes = { path = "../crates/client-notes" }
+aulora-client-notices = { path = "../crates/notices" }
 aulora-client-chat = { path = "../crates/client-chat" }
 aulora-client-emoji = { path = "../crates/client-emoji" }
 aulora-client-settings = { path = "../crates/client-settings" }
+aulora-person = { path = "../crates/person" }
 aulora-chat = { path = "../crates/chat" }
 # With the browser's own tables of letters: see `BrowserUnicode`.
 aulora-storage = { path = "../crates/storage", default-features = false }
 aulora-tokens = { path = "../crates/tokens" }
 aulora-web-attachments = { path = "features/attachments" }
 aulora-web-board = { path = "features/board" }
+aulora-web-calendar = { path = "features/calendar" }
 aulora-web-calls = { path = "features/calls" }
 aulora-web-bots = { path = "features/bots" }
 aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }
+aulora-web-notices = { path = "features/notices" }
 aulora-web-chat = { path = "features/chat" }
+aulora-web-connections = { path = "features/connections" }
 aulora-web-client = { path = "crates/client" }
 aulora-web-files = { path = "features/files" }
+aulora-web-github = { path = "features/github" }
 aulora-web-identity = { path = "features/identity" }
+aulora-web-meetings = { path = "features/meetings" }
 aulora-web-server = { path = "features/server" }
 aulora-web-shell = { path = "crates/shell" }
 aulora-web-storage = { path = "crates/storage" }
@@ -53,6 +65,10 @@ web-sys = "0.3"
 [profile.dev]
 debug = 0
 
+# 33 million multiplications for one picture.
+[profile.dev.package.aulora-person]
+opt-level = 3
+
 # What a browser downloads.
 [profile.web]
 inherits = "release"
@@ -61,3 +77,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# For the program that finds a person. Most of it is data, and it has to be fast. Not for one
+# package in `web`, because the last step over all of them would leave SIMD out.
+[profile.fast]
+inherits = "web"
+opt-level = 3

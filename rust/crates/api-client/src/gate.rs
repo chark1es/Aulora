@@ -1,6 +1,7 @@
 //! Discovery and the version gate. Nothing else may run before it opens.
 use aulora_api::{API_VERSION, CONFIG, Config, DISCOVERY, Discovery, SYNC};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 
 const LEGACY: &str = "/.well-known/aulora.json";
 /// D13. The wording is the owner's.
@@ -15,7 +16,7 @@ pub enum Gate {
     OldClient {
         minimum: String,
     },
-    /// Nothing answered. Try again.
+    /// Nothing answered, or only a proxy whose server is away. Try again.
     Offline,
     /// Something answered, but no document says which version it runs.
     Unknown,
@@ -63,6 +64,13 @@ fn version(text: &str) -> Option<[u32; 3]> {
     numbers?.try_into().ok()
 }
 
+/// Whether a release comes after another one. False if either isn't a version.
+pub fn is_newer(release: &str, than: &str) -> bool {
+    version(release)
+        .zip(version(than))
+        .is_some_and(|(one, other)| one > other)
+}
+
 fn split(text: &str, mark: char) -> (&str, Option<&str>) {
     match text.split_once(mark) {
         Some((front, rest)) => (front, Some(rest)),
@@ -76,12 +84,26 @@ fn number(text: &str) -> Option<u32> {
     (number.to_string() == text).then_some(number)
 }
 
+/// What the server says. A proxy in front of one that is starting again, such as during an
+/// update, answers in its place with one of these, and that says nothing about the server.
+async fn ask(fetch: &impl Fetch, path: &str) -> Option<Reply> {
+    let reply = fetch.get(path).await?;
+    (!matches!(reply.status, 502..=504)).then_some(reply)
+}
+
+/// Through [`Value`], as the web client reads everything else. The compiler writes a
+/// reader again for each kind of input, and a page has to be downloaded.
+fn read<T: DeserializeOwned>(body: &str) -> Option<T> {
+    let value: Value = serde_json::from_slice(body.as_bytes()).ok()?;
+    T::deserialize(&value).ok()
+}
+
 pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
-    let Some(reply) = fetch.get(DISCOVERY).await else {
+    let Some(reply) = ask(fetch, DISCOVERY).await else {
         return Gate::Offline;
     };
     let discovery = (reply.status == 200)
-        .then(|| serde_json::from_str::<Discovery>(&reply.body).ok())
+        .then(|| read::<Discovery>(&reply.body))
         .flatten();
     // Fixed paths, so that a changed document can't send the client elsewhere.
     let supported = Discovery {
@@ -92,11 +114,11 @@ pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
     if discovery.as_ref() != Some(&supported) {
         return legacy(fetch).await;
     }
-    let Some(reply) = fetch.get(CONFIG).await else {
+    let Some(reply) = ask(fetch, CONFIG).await else {
         return Gate::Offline;
     };
     let config = (reply.status == 200)
-        .then(|| serde_json::from_str::<Config>(&reply.body).ok())
+        .then(|| read::<Config>(&reply.body))
         .flatten()
         .filter(|c| c.api_version == API_VERSION);
     let Some(config) = config else {
@@ -114,10 +136,10 @@ pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
 /// A 2.x server keeps serving the old document with its own version, so only
 /// a version that starts with 1 means an old server.
 async fn legacy(fetch: &impl Fetch) -> Gate {
-    let Some(reply) = fetch.get(LEGACY).await else {
+    let Some(reply) = ask(fetch, LEGACY).await else {
         return Gate::Offline;
     };
-    let old = serde_json::from_str::<Legacy>(&reply.body).is_ok_and(|l| {
+    let old = read::<Legacy>(&reply.body).is_some_and(|l| {
         l.api_version == 1
             && !l.name.trim().is_empty()
             && !l.convex_url.trim().is_empty()
@@ -236,6 +258,20 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_whose_server_is_away_says_nothing_about_it() {
+        for status in [502, 503, 504] {
+            for page in 0..2 {
+                let mut server = modern("2.0.0");
+                server.pages[page].1 = status;
+                assert_eq!(run(&server, "2.0.0"), Gate::Offline);
+            }
+            let mut server = old("1.9.1", "https://convex.a.test");
+            server.pages[0].1 = status;
+            assert_eq!(run(&server, "2.0.0"), Gate::Offline);
+        }
+    }
+
+    #[test]
     fn a_changed_discovery_document_leads_nowhere() {
         for body in [
             r#"{"apiVersion":3,"syncPath":"/v2/sync","configPath":"/v2/config"}"#,
@@ -247,6 +283,15 @@ mod tests {
             assert_eq!(run(&server, "2.0.0"), Gate::Unknown);
             assert!(!server.asked.borrow().iter().any(|p| p == CONFIG));
         }
+    }
+
+    #[test]
+    fn a_newer_release_is_told_from_an_older_one() {
+        assert!(is_newer("2.10.0", "2.9.3") && is_newer("3.0.0", "2.9.3-rc.1"));
+        for (release, than) in [("2.9.3", "2.9.3"), ("2.9.2", "2.9.3"), ("soon", "2.9.3")] {
+            assert!(!is_newer(release, than), "{release}");
+        }
+        assert!(!is_newer("2.9.3", ""));
     }
 
     #[test]

@@ -800,6 +800,7 @@ name = "aulora-client-edit"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "serde_json",
 ]
 
 [[package]]
@@ -811,9 +812,14 @@ name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "aulora-client-clean",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "aulora-client-log"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-client-notes"
@@ -848,12 +854,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-update"
+version = "0.1.0"
+dependencies = [
+ "aulora-api-client",
+ "base64 0.22.1",
+ "bytes",
+ "minisign-verify",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-version",
+]
+
+[[package]]
 name = "aulora-connections"
 version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
  "aulora-storage",
@@ -914,9 +938,11 @@ dependencies = [
  "aulora-api-client",
  "aulora-calls",
  "aulora-client-chat",
+ "aulora-client-edit",
  "aulora-client-emoji",
  "aulora-client-files",
  "aulora-client-notices",
+ "aulora-client-update",
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
@@ -927,6 +953,8 @@ dependencies = [
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-notices",
+ "aulora-pdf-view",
  "aulora-people",
  "aulora-player",
  "aulora-preferences",
@@ -939,6 +967,7 @@ dependencies = [
  "aulora-workspace",
  "gpui",
  "gpui_platform",
+ "gpui_renderer_wgpu",
  "image",
  "jiff 0.2.46",
  "objc2 0.6.5",
@@ -1039,6 +1068,7 @@ dependencies = [
  "aulora-storage",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1053,6 +1083,7 @@ dependencies = [
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1119,6 +1150,7 @@ dependencies = [
  "aulora-api",
  "aulora-client-chat",
  "aulora-client-notices",
+ "aulora-desktop-people",
  "aulora-feature",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1136,6 +1168,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "aulora-from-1x-phone"
+version = "0.1.0"
+dependencies = [
+ "aulora-from-1x",
+ "md-5 0.10.6",
+ "rusqlite",
+ "serde_json",
 ]
 
 [[package]]
@@ -1211,6 +1253,8 @@ dependencies = [
 name = "aulora-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "aulora-person",
  "block2 0.6.2",
  "cpal",
  "dispatch2",
@@ -1220,6 +1264,7 @@ dependencies = [
  "libpulse-simple-binding",
  "libwebrtc",
  "livekit",
+ "livekit-net",
  "livekit-signaling",
  "log",
  "nnnoiseless",
@@ -1232,6 +1277,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "reqwest",
  "rtrb",
  "rustls",
  "serde",
@@ -1252,16 +1298,22 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-bridge-generator",
+ "aulora-calls",
  "aulora-chat",
+ "aulora-client-calls",
  "aulora-client-notices",
+ "aulora-from-1x-phone",
+ "aulora-media",
  "aulora-screens",
  "aulora-storage",
  "aulora-tokens",
  "aulora-ui-android",
  "getrandom 0.3.4",
  "jni 0.22.5",
+ "ndk-sys",
  "rustls",
  "serde_json",
+ "webrtc-sys",
  "zeroize",
 ]
 
@@ -1275,6 +1327,7 @@ dependencies = [
  "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
+ "aulora-from-1x-phone",
  "aulora-media",
  "aulora-screens",
  "aulora-storage",
@@ -1285,10 +1338,14 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "objc2 0.6.5",
+ "objc2-av-foundation",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-image-io",
+ "objc2-quartz-core 0.3.2",
  "objc2-security",
  "objc2-ui-kit",
  "objc2-uniform-type-identifiers",
@@ -1334,6 +1391,7 @@ dependencies = [
  "base64 0.22.1",
  "reqwest",
  "ring",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
@@ -1365,6 +1423,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-pdf-view"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-people"
 version = "0.1.0"
 dependencies = [
@@ -1375,6 +1448,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "aulora-person"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-plain"
@@ -1439,17 +1516,27 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-boards",
  "aulora-calls",
+ "aulora-client-avatars",
+ "aulora-client-board",
  "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-clean",
  "aulora-client-emoji",
  "aulora-client-files",
+ "aulora-client-notes",
  "aulora-client-notices",
  "aulora-conversation",
+ "aulora-from-1x",
+ "aulora-from-1x-phone",
  "aulora-media",
+ "aulora-notebook",
  "aulora-notices",
+ "aulora-people",
+ "aulora-settings",
  "aulora-storage",
+ "aulora-tokens",
  "serde",
  "serde_json",
 ]
@@ -1475,7 +1562,9 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-clean",
+ "aulora-client-settings",
  "serde",
  "serde_json",
 ]
@@ -1487,6 +1576,9 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
+ "aulora-client-notes",
+ "aulora-desktop-people",
  "aulora-feature",
  "aulora-local-files",
  "aulora-settings",
@@ -1554,8 +1646,10 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
+ "aulora-client-files",
  "aulora-connections",
  "aulora-feature",
  "aulora-storage",
@@ -1574,6 +1668,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-board",
  "aulora-chat",
+ "aulora-client-log",
  "aulora-notes",
  "aulora-schedule",
  "aulora-sync",
@@ -5803,6 +5898,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6381,11 +6482,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "478ae33fcac9df0a18db8302387c666b8ef08a3e2d62b510ca4fc278a384b6c0"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]

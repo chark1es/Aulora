@@ -157,6 +157,31 @@ impl Stored {
             .await?)
     }
 
+    /// Replies of others in threads that this person neither follows nor left, newest first.
+    pub async fn loose(
+        db: &mut PgConnection,
+        user: &Id,
+        channel: &Id,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<Self>> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM messages m WHERE m.channel_id = $1 AND m.seq > $2
+             AND m.thread_id IS NOT NULL AND m.author_id <> $3
+             AND m.deleted_at IS NULL AND m.system_kind IS NULL
+             AND NOT EXISTS (SELECT FROM thread_participants p
+                WHERE p.thread_id = m.thread_id AND p.user_id = $3)
+             ORDER BY m.seq DESC LIMIT $4"
+        );
+        Ok(sqlx::query_as(&sql)
+            .bind(channel.as_str())
+            .bind(after)
+            .bind(user.as_str())
+            .bind(limit)
+            .fetch_all(db)
+            .await?)
+    }
+
     /// The newest pin first.
     pub async fn pinned(
         db: &mut PgConnection,

@@ -1,6 +1,7 @@
 //! The two live feeds of a channel.
 use super::{
     history::WINDOW,
+    may_follow,
     mentions::names,
     reads,
     store::{self, Line, Stored},
@@ -32,6 +33,11 @@ impl Stream for Chat {
     async fn authorize(view: &mut View, key: &str) -> Result<()> {
         let (user, now) = (view.caller.user.clone(), view.now);
         reads(view.db(), &user, &channel(key)?, now).await
+    }
+
+    async fn allowed(view: &mut View, keys: &[String]) -> Result<Vec<bool>> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        may_follow(view.db(), &user, keys, now, |_| true).await
     }
 
     async fn snapshot(view: &mut View, key: &str) -> Result<Value> {
@@ -136,6 +142,11 @@ impl Stream for Activity {
     async fn authorize(view: &mut View, key: &str) -> Result<()> {
         let (user, now) = (view.caller.user.clone(), view.now);
         unread::counts(view.db(), &user, &channel(key)?, now).await
+    }
+
+    async fn allowed(view: &mut View, keys: &[String]) -> Result<Vec<bool>> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        may_follow(view.db(), &user, keys, now, unread::counted).await
     }
 
     async fn snapshot(view: &mut View, key: &str) -> Result<Value> {

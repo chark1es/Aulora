@@ -1,6 +1,6 @@
 //! Who is in the workspace, and what can be done about each.
 use crate::{
-    asked::Pick,
+    asked::{Pick, Text},
     bans::BanDialog,
     dialogs::{LateDialog, late},
     face::face,
@@ -19,7 +19,7 @@ use aulora_api::{
     people::{GetNote, GetProfile, Status, WriteNote},
 };
 use aulora_client_settings::terms::TIMEOUTS;
-use aulora_web_identity::{moment, run};
+use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
 use aulora_web_ui::{Confirm, For, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
@@ -69,7 +69,7 @@ fn directory() -> AnyView {
     };
     // Someone who has left, or was removed just now, isn't listed any more.
     let present = move || {
-        let mut present = finder.people.get();
+        let mut present = finder.found();
         workspace().members().with(|members| {
             present.retain(|id| members.get(id).is_none_or(Option::is_some));
         });
@@ -180,7 +180,9 @@ fn person(shell: Shell, id: Id) -> AnyView {
         })
     });
     let name = move || own.with_value(|id| workspace().name(id));
-    let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
+    let (bio, note) = (RwSignal::new(None::<String>), Text::new(""));
+    // Which version of the note this is, and the words of another device that came between.
+    let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
     let last_online = RwSignal::new(None::<i64>);
     let offline = Memo::new(move |_| {
         let presence = own.with_value(|id| workspace().presence(id));
@@ -210,32 +212,88 @@ fn person(shell: Shell, id: Id) -> AnyView {
             bio.try_set(profile.bio);
         }
         if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
-            note.try_set(found.body.unwrap_or_default());
+            let saved = found.body.unwrap_or_default();
+            note.follow(saved.clone());
+            seen.try_set(Some(found.updated_at));
+            // Somebody who was quicker hasn't seen it, and saving would replace it.
+            let typed = note.value.try_get_untracked();
+            if !saved.is_empty() && typed.is_some_and(|typed| typed != saved) {
+                theirs.try_set(Some(saved));
+            }
         }
     });
     let save_note = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = WriteNote {
             about: user(),
-            body: note.get_untracked(),
+            body: note.value.get_untracked(),
+            seen: seen.get_untracked(),
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        spawn_local(async move {
+            if let Some(saved) = act(shell, &command).await {
+                seen.try_set(saved);
+                theirs.try_set(None);
+                shell.say("Saved");
+                return;
+            }
+            // Perhaps because of another device. Then the next save replaces what is shown.
+            let about = command.about.clone();
+            let Ok(found) = shell.http().ask(&GetNote { about }).await else {
+                return;
+            };
+            let now = found.as_ref().map(|found| found.updated_at);
+            if now != command.seen {
+                let text = found.and_then(|found| found.body).unwrap_or_default();
+                seen.try_set(now);
+                theirs.try_set((text != command.body).then_some(text));
+            }
+        });
+    };
+    let meanwhile = move || {
+        theirs.get().map(|text| {
+            let words = if text.is_empty() {
+                "You removed this note on another device. Saving again brings it back."
+            } else {
+                "Your saved note says this. When you save, yours takes its place."
+            };
+            let shown = text.clone();
+            let take = move |_| {
+                note.value.set(text.clone());
+                theirs.set(None);
+            };
+            view! {
+                <p role="status">{words}</p>
+                <p>{shown}</p>
+                <button class="button" type="button" on:click=take>
+                    "Use that instead"
+                </button>
+            }
+        })
     };
     let own_page = move || shell.user().get() == Some(user());
     let can = move |permission| workspace().can(permission);
-    let nickname = RwSignal::new(String::new());
+    let nickname = Text::new("");
+    // It comes again with everything else about them, such as another role.
     Effect::new(move |_| {
-        let known = member.with(|m| m.as_ref()?.as_ref()?.nickname.clone());
-        nickname.set(known.unwrap_or_default());
+        let known = member.with(|m| Some(m.as_ref()?.as_ref()?.nickname.clone()));
+        if let Some(known) = known {
+            nickname.follow(known.unwrap_or_default());
+        }
     });
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let text = nickname.get_untracked().trim().to_owned();
+        let Some(typed) = nickname.ready() else {
+            return shell.tell("Choose first which name to keep.");
+        };
+        let text = typed.trim().to_owned();
         let command = SetNickname {
             user: user(),
             nickname: (!text.is_empty()).then_some(text),
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        run(shell, command, move |()| {
+            nickname.saved(typed);
+            shell.say("Saved");
+        });
     };
     let renames = move || {
         if own_page() {
@@ -349,13 +407,14 @@ fn person(shell: Shell, id: Id) -> AnyView {
                     <form class="inline" on:submit=rename>
                         <TextField
                             label="Nickname in this workspace"
-                            value=nickname
+                            value=nickname.value
                             required=false
                         />
                         <button class="button" type="submit">
                             "Save"
                         </button>
                     </form>
+                    {nickname.meanwhile()}
                 </Show>
                 <fieldset class="rights">
                     <legend>"Roles"</legend>
@@ -403,7 +462,8 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 </Show>
                 <Show when=move || !own_page()>
                     <form on:submit=save_note>
-                        <TextArea label="Your private note" value=note />
+                        <TextArea label="Your private note" value=note.value />
+                        {meanwhile}
                         <button class="button" type="submit">
                             "Save the note"
                         </button>

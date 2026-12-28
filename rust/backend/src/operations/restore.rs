@@ -3,8 +3,8 @@
 use super::{
     archive::{self, Archive, Manifest},
     backup::{self, Reference, archive_of, references},
-    database::{Accounts, database_exists, quoted},
-    replaced::{BEFORE, FAILED},
+    database::{Accounts, database_exists, quoted, quoted_in},
+    replaced::{BEFORE, FAILED, set_aside},
     store::Store,
 };
 use crate::{
@@ -22,6 +22,9 @@ use std::{
     io::Read,
     time::Duration,
 };
+
+/// The name of a copy begins with it, and the name of the backup follows.
+const COPY: &str = "aulora_restore_";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -43,6 +46,8 @@ pub(super) struct Report {
     /// Stored files that the database needs and the storage doesn't have whole.
     /// `--force` gives them up for good.
     pub lost: Vec<String>,
+    /// Whether the databases changed places.
+    pub exchanged: bool,
     pub notes: Vec<String>,
 }
 
@@ -54,7 +59,7 @@ impl Report {
 
 /// Compares what the database names with what the backup holds.
 fn compare(wanted: &BTreeMap<String, Reference>, manifest: &Manifest, report: &mut Report) {
-    for (key, reference) in wanted {
+    for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
         match manifest.objects.get(key) {
             None => report
                 .problems
@@ -168,7 +173,7 @@ fn lost(loss: &Loss) -> String {
 /// Makes a copy that can do no harm: it is held, nothing that was waiting runs
 /// by itself, and everyone signs in again, because the backup also brings back
 /// sessions that ended after it was made.
-async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
+pub(super) async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
     let now = Clock::System.now();
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE installation SET held_since = $1, held_reason = $2")
@@ -189,6 +194,112 @@ async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+    // Some of them may have been revoked since. New ones are quickly made.
+    sqlx::query("DELETE FROM mcp_tokens")
+        .execute(&mut *tx)
+        .await?;
+    // The backup before an update has it under way, and the job that would end it is dead.
+    sqlx::query(
+        "UPDATE host_updates SET request = NULL, step = NULL, deployment = NULL, started_at = NULL,
+            error = CASE WHEN phase = 'idle' THEN error
+                ELSE 'The data is from a backup that was made during an update. Check again.' END,
+            phase = 'idle'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// What a restore brings back although somebody may have taken it away since: programs keep
+/// their tokens, because each would have to be set up again.
+pub(super) async fn returned(pool: &PgPool) -> anyhow::Result<Vec<String>> {
+    let mut said = vec![
+        "whoever was removed, banned or lost a role since the backup has their place back. Look \
+         through the members and roles"
+            .to_owned(),
+    ];
+    for (what, sql) in [
+        (
+            "bots",
+            "SELECT name FROM bots WHERE token_hash IS NOT NULL ORDER BY name",
+        ),
+        (
+            "webhooks",
+            "SELECT name FROM webhooks WHERE token_hash IS NOT NULL AND deleted_at IS NULL
+             ORDER BY name",
+        ),
+    ] {
+        let names: Vec<String> = sqlx::query_scalar(sql).fetch_all(pool).await?;
+        if !names.is_empty() {
+            let more = match names.len().saturating_sub(20) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            said.push(format!(
+                "these {what} have the token that they had then, also if it was replaced since: \
+                 {}{more}. Replace what became known",
+                names[..names.len().min(20)].join(", ")
+            ));
+        }
+    }
+    Ok(said)
+}
+
+/// Makes every client load its streams anew. One that was here while the other database was
+/// live has a cursor that would fit events in this one which it never saw. Behind the current
+/// time no cursor fits, because nobody gets a thousand events each second.
+pub(super) async fn renew_streams(pool: &PgPool) -> anyhow::Result<()> {
+    let now = Clock::System.now();
+    let mut tx = pool.begin().await?;
+    for sql in [
+        "UPDATE installation SET streams_from = greatest(streams_from + 1, $1)",
+        "UPDATE stream_heads SET head = greatest(head + 1, $1)",
+        // What is older than the new heads would count as a gap anyway.
+        "DELETE FROM stream_events WHERE $1::bigint > 0",
+    ] {
+        sqlx::query(sql).bind(now).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Gives the live database another name and `copy` its place. Both happen or neither, also if
+/// the power fails.
+pub(super) async fn exchange(
+    admin: &PgPool,
+    live: &str,
+    copy: &str,
+    kept: &str,
+) -> anyhow::Result<()> {
+    let mut tries = 0;
+    loop {
+        let result = try_exchange(admin, live, copy, kept).await;
+        if result.is_ok() || tries == 20 || !database_exists(admin, copy).await? {
+            return result.context("the restored database couldn't take its place");
+        }
+        // Somebody connected again.
+        tries += 1;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn try_exchange(admin: &PgPool, live: &str, copy: &str, kept: &str) -> anyhow::Result<()> {
+    let there = database_exists(admin, live).await?;
+    let mut tx = admin.begin().await?;
+    sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE datname IN ($1, $2) AND pid <> pg_backend_pid()",
+    )
+    .bind(live)
+    .bind(copy)
+    .execute(&mut *tx)
+    .await?;
+    let rename = "ALTER DATABASE %I RENAME TO %I";
+    if there {
+        quoted_in(&mut tx, rename, &[live, kept]).await?;
+    }
+    quoted_in(&mut tx, rename, &[copy, live]).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -216,7 +327,7 @@ impl<'a> Restore<'a> {
 
     pub async fn run(&self, name: &str, mode: Mode, force: bool) -> anyhow::Result<Report> {
         let manifest = self.archive.manifest(name)?;
-        let copy = format!("aulora_restore_{}", name.to_lowercase());
+        let copy = format!("{COPY}{}", name.to_lowercase());
         self.remove(&copy).await?;
         let result = self.restore(&manifest, &copy, mode, force).await;
         // What went in place has another name now, so this finds only leftovers.
@@ -242,11 +353,19 @@ impl<'a> Restore<'a> {
         mode: Mode,
         force: bool,
     ) -> anyhow::Result<Report> {
+        let dump = self.archive.run(&manifest.name).join("postgres.dump");
+        let sound = archive::holds(&dump, &manifest.dump.sha256, manifest.dump.bytes).await?;
         let mut report = Report {
             backup: manifest.name.clone(),
-            problems: self.archive.damage(manifest).await?,
             ..Report::default()
         };
+        if mode != Mode::Rewind {
+            report.problems = self.archive.damage(manifest).await?;
+        } else if !sound {
+            report
+                .problems
+                .push("the database dump is missing or altered".into());
+        }
         for (keys, what) in [
             (&manifest.missing, "missing"),
             (&manifest.altered, "altered"),
@@ -257,34 +376,43 @@ impl<'a> Restore<'a> {
                 report.notes.push(note);
             }
         }
-        let dump = self.archive.run(&manifest.name).join("postgres.dump");
-        if !archive::holds(&dump, &manifest.dump.sha256, manifest.dump.bytes).await? {
+        if !sound {
             // Nothing else can be checked, and nothing may take its place.
             return Ok(report);
         }
         self.accounts.create(&self.admin, copy).await?;
         self.load(copy, &dump).await?;
-        self.inspect(copy, manifest, &mut report).await?;
+        self.migrate(copy, manifest, &mut report).await?;
+        // The way back from a failed update leaves the storage alone. Whatever is lost there or
+        // sealed with a lost key was so before the update too, and is no reason to stay with a
+        // version that doesn't work.
+        if mode != Mode::Rewind {
+            self.inspect(copy, manifest, &mut report).await?;
+        }
         if mode == Mode::Trial {
             return Ok(report);
         }
         if !report.passed() && !force {
             return Ok(report);
         }
-        self.objects(manifest, &mut report).await?;
+        let gone = match mode {
+            Mode::Rewind => BTreeSet::new(),
+            _ => self.objects(manifest, &mut report).await?,
+        };
         let pool = self.accounts.owner.with_database(copy).pool().await?;
         // The dump was made while this run was still going.
         sqlx::query(
-            "UPDATE backup_runs SET state = 'succeeded', finished_at = $1, name = $2
-             WHERE state = 'running'",
+            "UPDATE backup_runs SET state = CASE WHEN $3 > 0 THEN 'incomplete' ELSE 'succeeded' END,
+                finished_at = $1, name = $2, lost_files = $3 WHERE state = 'running'",
         )
         .bind(Clock::System.now())
         .bind(&manifest.name)
+        .bind(manifest.lost().len() as i64)
         .execute(&pool)
         .await?;
         // Nobody wrote since the backup before a failed update, so that needs none
         // of this.
-        if mode == Mode::Replace && !self.settle(&pool, force, &mut report).await? {
+        if mode == Mode::Replace && !self.settle(&pool, force, &gone, &mut report).await? {
             pool.close().await;
             return Ok(report);
         }
@@ -292,6 +420,8 @@ impl<'a> Restore<'a> {
         installation::set_trial(&pool, None).await?;
         if mode == Mode::Replace {
             quiet(&pool, &manifest.name).await?;
+            renew_streams(&pool).await?;
+            report.notes.extend(returned(&pool).await?);
             report.notes.push(
                 "the restored server sends no mail, push, webhooks or licence reports until you \
                  run `aulora go-live`. Everyone has to sign in again"
@@ -300,6 +430,7 @@ impl<'a> Restore<'a> {
         }
         pool.close().await;
         let kept = self.swap(copy, mode).await?;
+        report.exchanged = true;
         report.notes.push(if mode == Mode::Replace {
             format!(
                 "the database from before the restore is still there, as {kept}. `auloractl \
@@ -329,8 +460,8 @@ impl<'a> Restore<'a> {
         self.accounts.admin()?.tool("pg_restore", &args).await
     }
 
-    /// Migrates the copy as a real start would, then looks at all of it.
-    async fn inspect(
+    /// Migrates the copy as a real start would.
+    async fn migrate(
         &self,
         copy: &str,
         manifest: &Manifest,
@@ -351,7 +482,18 @@ impl<'a> Restore<'a> {
                 bail!("migration {version} of this backup isn't from an official version")
             }
         }
-        self.accounts.prepare(copy).await?;
+        pool.close().await;
+        self.accounts.prepare(copy).await
+    }
+
+    /// Looks at all of it.
+    async fn inspect(
+        &self,
+        copy: &str,
+        manifest: &Manifest,
+        report: &mut Report,
+    ) -> anyhow::Result<()> {
+        let pool = self.accounts.owner.with_database(copy).pool().await?;
         let mut db = pool.acquire().await?;
         let wanted = references(&mut db).await?;
         drop(db);
@@ -381,22 +523,37 @@ impl<'a> Restore<'a> {
         Ok(())
     }
 
-    /// Puts back what the bucket lost. It overwrites only altered objects.
-    async fn objects(&self, manifest: &Manifest, report: &mut Report) -> anyhow::Result<()> {
+    /// Puts back what the bucket lost. It overwrites only altered objects. Returns the keys
+    /// that neither the bucket nor the backup has whole.
+    async fn objects(
+        &self,
+        manifest: &Manifest,
+        report: &mut Report,
+    ) -> anyhow::Result<BTreeSet<String>> {
+        let mut gone = BTreeSet::new();
         if manifest.objects.is_empty() {
-            return Ok(());
+            return Ok(gone);
         }
+        let altered: BTreeSet<&String> = manifest.altered.iter().collect();
         let store = Store::of_server(self.env)?.context("set S3_ENDPOINT_URL first")?;
         store.create().await?;
         let mut returned = 0;
         for (key, object) in &manifest.objects {
             let there = store.digest(key).await?;
-            if there.is_some_and(|there| there.sha256 == object.sha256) {
+            if there
+                .as_ref()
+                .is_some_and(|there| there.sha256 == object.sha256)
+            {
+                continue;
+            }
+            if altered.contains(key) && there.is_some() {
+                // The backup's copy isn't the right one, so this can only be better.
                 continue;
             }
             let file = self.archive.object(&object.sha256);
-            if !file.is_file() {
+            if !archive::holds(&file, &object.sha256, object.bytes).await? {
                 // Reported as damage, and the operator chose to go on.
+                gone.insert(key.clone());
                 continue;
             }
             store.send(key, &file).await?;
@@ -410,7 +567,7 @@ impl<'a> Restore<'a> {
         report
             .notes
             .push(format!("{returned} stored files were put back"));
-        Ok(())
+        Ok(gone)
     }
 
     /// Makes a database fit the bucket, which is newer or older than it, before a
@@ -419,6 +576,7 @@ impl<'a> Restore<'a> {
         &self,
         pool: &PgPool,
         force: bool,
+        gone: &BTreeSet<String>,
         report: &mut Report,
     ) -> anyhow::Result<bool> {
         files::mark_restored(pool).await?;
@@ -433,17 +591,19 @@ impl<'a> Restore<'a> {
         let mut db = pool.acquire().await?;
         let wanted = references(&mut db).await?;
         drop(db);
-        for (key, reference) in &wanted {
+        let mut gone_for_good = Vec::new();
+        for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
             let bytes = there.get(key.as_str()).copied();
             // The files with a history are read whole, below.
             let whole = bytes.is_some_and(|b| reference.bytes.is_none_or(|want| want == b));
-            if !whole && !key.starts_with("o/") {
+            if (!whole || gone.contains(key)) && !key.starts_with("o/") {
                 let how = if bytes.is_some() {
                     "altered"
                 } else {
                     "missing"
                 };
                 report.lost.push(format!("the stored file {key} is {how}"));
+                gone_for_good.push(key.clone());
             }
         }
 
@@ -486,6 +646,7 @@ impl<'a> Restore<'a> {
         // What this database doesn't know is still in the bucket. It counts as deleted,
         // and goes once nobody can go back any more.
         let now = Clock::System.now();
+        backup::give_up(pool, &gone_for_good, now).await?;
         let uploads = attachments::adopt(pool, &bucket, now).await?;
         files::measure(pool, &bucket).await?;
         administration::recount(pool, now)
@@ -508,47 +669,18 @@ impl<'a> Restore<'a> {
         // Nobody wrote into the database of a failed update.
         let prefix = if mode == Mode::Rewind { FAILED } else { BEFORE };
         let kept = format!("{live}{prefix}{stamp}");
-        if database_exists(&self.admin, live).await? {
-            let admin = &self.admin;
-            quoted(admin, "ALTER DATABASE %I ALLOW_CONNECTIONS false", &[live]).await?;
-            let result = self.rename(live, &kept).await;
-            let now = if result.is_ok() { &kept } else { live };
-            quoted(admin, "ALTER DATABASE %I ALLOW_CONNECTIONS true", &[now]).await?;
-            result?;
-        }
-        if let Err(e) = self.rename(copy, live).await {
-            // Without this the server would have no database at all.
-            self.rename(&kept, live).await?;
-            return Err(e);
-        }
+        exchange(&self.admin, live, copy, &kept).await?;
         Ok(kept)
-    }
-
-    async fn rename(&self, from: &str, to: &str) -> anyhow::Result<()> {
-        let mut tries = 0;
-        loop {
-            sqlx::query(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-                 WHERE datname = $1 AND pid <> pg_backend_pid()",
-            )
-            .bind(from)
-            .execute(&self.admin)
-            .await?;
-            match quoted(&self.admin, "ALTER DATABASE %I RENAME TO %I", &[from, to]).await {
-                Err(_) if tries < 20 => {
-                    tries += 1;
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-                result => return result.context("the restored database couldn't take its place"),
-            }
-        }
     }
 
     /// Goes back to the database from before the last restore. What was written
     /// since is kept the same way, so this can be undone too.
     pub async fn undo(&self, force: bool) -> anyhow::Result<Report> {
-        let kept = self.kept(BEFORE).await?;
-        let name = kept.into_iter().next_back();
+        let mut name = self.kept(BEFORE).await?.pop();
+        if name.is_none() && !database_exists(&self.admin, &self.accounts.server.database).await? {
+            // An earlier version could lose its power between the two renames.
+            name = self.kept(FAILED).await?.pop();
+        }
         let name = name.context("there is no database from before a restore any more")?;
         let pool = self.accounts.owner.with_database(&name).pool().await?;
         let schema = installation::schema(&pool, &migrations_of(modules())?).await;
@@ -566,10 +698,15 @@ impl<'a> Restore<'a> {
             ..Report::default()
         };
         let pool = self.accounts.owner.with_database(&name).pool().await?;
-        let whole = self.settle(&pool, force, &mut report).await;
+        let whole = self
+            .settle(&pool, force, &BTreeSet::new(), &mut report)
+            .await;
+        let renewed = renew_streams(&pool).await;
         pool.close().await;
         if whole? {
+            renewed?;
             let kept = self.swap(&name, Mode::Replace).await?;
+            report.exchanged = true;
             report.notes.push(format!(
                 "the database from before the restore is back. The other one is kept as {kept}"
             ));
@@ -579,18 +716,21 @@ impl<'a> Restore<'a> {
 
     /// The databases that were replaced, the oldest first.
     async fn kept(&self, what: &str) -> anyhow::Result<Vec<String>> {
-        let names = sqlx::query_scalar(
-            "SELECT datname::text FROM pg_database WHERE starts_with(datname::text, $1)
-             ORDER BY datname::text COLLATE \"C\"",
-        )
-        .bind(format!("{}{what}", self.accounts.server.database));
-        Ok(names.fetch_all(&self.admin).await?)
+        let prefix = format!("{}{what}", self.accounts.server.database);
+        self.own(&prefix).await
     }
 
-    /// Removes the databases that earlier restores and failed updates replaced.
+    async fn own(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+        let owner = Some(self.accounts.owner.user.as_str());
+        Ok(set_aside(&self.admin, prefix, owner).await?)
+    }
+
+    /// Removes the databases that earlier restores and failed updates replaced, and the copies
+    /// of restores that were interrupted.
     pub async fn forget(&self) -> anyhow::Result<Vec<String>> {
         let mut old = self.kept(BEFORE).await?;
         old.extend(self.kept(FAILED).await?);
+        old.extend(self.own(COPY).await?);
         for name in &old {
             self.remove(name).await?;
         }
@@ -648,6 +788,7 @@ mod tests {
             created_at: 0,
             server_version: "2.0.0".into(),
             origin: String::new(),
+            workspace: None,
             migration: 1,
             dump: File {
                 sha256: String::new(),
@@ -663,11 +804,20 @@ mod tests {
         let reference = |sha: &str| Reference {
             sha256: Some(sha.into()),
             bytes: Some(3),
+            given_up: false,
         };
+        let given_up = |sha: &str| Reference {
+            given_up: true,
+            ..reference(sha)
+        };
+        // Nothing is wrong with these, but the second one counts again if it is right.
+        assert!(!given_up("aa").wrong(None) && !given_up("aa").wrong(Some(("bb", 3))));
+        assert!(reference("aa").wrong(None) && !reference("aa").wrong(Some(("aa", 3))));
         let wanted = [
             ("good".to_owned(), reference("aa")),
             ("altered".to_owned(), reference("bb")),
             ("lost".to_owned(), reference("cc")),
+            ("given up".to_owned(), given_up("dd")),
         ]
         .into();
         let mut report = Report::default();

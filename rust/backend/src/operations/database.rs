@@ -1,7 +1,12 @@
 //! Database roles, and running Postgres's own tools.
-use crate::{Env, modules, prepare_database};
+use super::replaced::{BEFORE, FAILED, set_aside};
+use crate::{
+    Env,
+    installation::{Schema, schema},
+    migrations_of, modules, prepare_database,
+};
 use anyhow::{Context, bail, ensure};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use url::Url;
 
@@ -117,12 +122,21 @@ impl Connection {
 
 /// Runs one statement whose names and values Postgres itself quotes.
 pub(super) async fn quoted(pool: &PgPool, template: &str, values: &[&str]) -> anyhow::Result<()> {
+    quoted_in(&mut *pool.acquire().await?, template, values).await
+}
+
+/// The same in a transaction.
+pub(super) async fn quoted_in(
+    db: &mut PgConnection,
+    template: &str,
+    values: &[&str],
+) -> anyhow::Result<()> {
     let sql: String = sqlx::query_scalar("SELECT format($1::text, VARIADIC $2::text[])")
         .bind(template)
         .bind(values)
-        .fetch_one(pool)
+        .fetch_one(&mut *db)
         .await?;
-    sqlx::raw_sql(&sql).execute(pool).await?;
+    sqlx::raw_sql(&sql).execute(db).await?;
     Ok(())
 }
 
@@ -255,9 +269,19 @@ impl Accounts {
     pub async fn prepare(&self, name: &str) -> anyhow::Result<()> {
         let owner = self.owner.with_database(name).pool().await?;
         let server = self.server.with_database(name).pool().await?;
+        // On Coolify nothing else says it: there somebody goes back by typing the old version.
+        if let Schema::Ahead(version) = schema(&owner, &migrations_of(modules())?).await? {
+            bail!(
+                "the database was changed by a newer version (migration {version}). Install that \
+                 one again, or restore a backup from before the update with this one"
+            );
+        }
         prepare_database(&owner, &server, modules()).await?;
         if let Some(backup) = &self.backup {
             let sql = "GRANT SELECT, INSERT, UPDATE ON backup_runs TO %I";
+            quoted(&owner, sql, &[&backup.user]).await?;
+            // Only a backup reads every file, so only it sees that one is there again.
+            let sql = "GRANT SELECT, DELETE ON objects_given_up TO %I";
             quoted(&owner, sql, &[&backup.user]).await?;
         }
         server.close().await;
@@ -284,6 +308,18 @@ pub(super) async fn setup(env: &Env) -> anyhow::Result<()> {
         if database_exists(&admin, &name).await? {
             accounts.close(&admin, &name).await?;
         } else {
+            // An empty one in its place would look like a new server.
+            for kind in [BEFORE, FAILED] {
+                if let Some(kept) = set_aside(&admin, &format!("{name}{kind}"), None)
+                    .await?
+                    .pop()
+                {
+                    bail!(
+                        "the database {name} is gone, and {kept} is still there from before a \
+                         restore. Nothing was created. Run auloractl restore --undo to go back to it"
+                    );
+                }
+            }
             accounts.create(&admin, &name).await?;
         }
         admin.close().await;

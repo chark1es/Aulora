@@ -41,7 +41,8 @@ test("boards are switched on, and somebody else has them at once", async ({ owne
 });
 
 test("what the server isn't set up for can't be switched on, and says why", async ({ owner }) => {
-  // The stage has no LiveKit, and nobody has registered an app at GitHub or Google.
+  // The stage has no LiveKit and no app at Google. It has one at GitHub, for the tests of
+  // connected accounts.
   const page = await owner.open("/admin/features");
   // What `has` gets is looked for inside each item, so it can't start at the view.
   const own = (name) => page.getByRole("checkbox", { name, exact: true });
@@ -50,12 +51,14 @@ test("what the server isn't set up for can't be switched on, and says why", asyn
     await expect(row(name).getByRole("status")).toContainText("has to add LiveKit first");
     await expect(box(page, name)).toBeDisabled();
   }
-  for (const name of ["GitHub", "Calendar", "Google Drive"]) {
+  for (const name of ["Calendar", "Google Drive"]) {
     await expect(row(name).getByRole("status")).toContainText(`${name} isn’t ready on this server`);
     await expect(box(page, name)).toBeDisabled();
   }
-  await expect(box(page, "Notes")).toBeEnabled();
-  await expect(row("Notes").getByRole("status")).toHaveText("");
+  for (const name of ["Notes", "GitHub"]) {
+    await expect(box(page, name)).toBeEnabled();
+    await expect(row(name).getByRole("status")).toHaveText("");
+  }
 });
 
 test("one that is on without what it needs can still be switched off", async ({ owner }) => {

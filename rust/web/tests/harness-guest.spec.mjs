@@ -1,0 +1,340 @@
+// A guest's visit, with a server that the test plays: the link, the form, the
+// lobby, the call and each way it can end. Sound and pictures are tried in
+// tests/call.
+import { expect, test } from "./support.mjs";
+
+const code = `agu_${"0123456789abcdef".repeat(4)}`;
+const heading = (page) => page.getByRole("heading", { level: 1 });
+const field = (page, name) => page.getByRole("textbox", { name });
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+
+const gone = { code: "not_found", message: "This guest link isn't available." };
+const rights = { speak: true, camera: true, share: false };
+const person = (identity, name, more = {}) => ({
+  identity,
+  name,
+  guest: false,
+  own: false,
+  joinedAt: 0,
+  media: { muted: false, deafened: false, camera: false, sharing: false },
+  silenced: false,
+  ...more,
+});
+const ada = person("g-1", "Ada", { guest: true, own: true });
+
+/** The visit as the server has it. */
+class Visit {
+  constructor(server) {
+    this.server = server;
+    this.version = 0;
+  }
+
+  answer(name, output, failure) {
+    return this.server("answer", { name: `guest.${name}`, output, failure });
+  }
+
+  opens(more = {}) {
+    const preview = { title: "Roof repairs", open: true, startsAt: null, opensAt: null, ...more };
+    return this.answer("preview", preview);
+  }
+
+  is(status, more = {}) {
+    this.version += 1;
+    return this.answer("watch", {
+      version: `v${this.version}`,
+      status,
+      name: "Ada",
+      affiliation: null,
+      expiresAt: Date.now() + 600_000,
+      room: null,
+      ...more,
+    });
+  }
+
+  admits(people, more = {}) {
+    const room = {
+      title: "Roof repairs",
+      status: "active",
+      room: 1,
+      startedAt: Date.now() - 65_000,
+      people,
+      rights,
+      transcript: null,
+      optedOut: false,
+      report: false,
+      ...more,
+    };
+    return this.is("admitted", { room });
+  }
+
+  /** What was sent to one of the routes. */
+  async sent(name) {
+    this.log = [...(this.log ?? []), ...(await this.server("log")).log];
+    return this.log.filter((one) => one.guest === name);
+  }
+}
+
+test.beforeEach(async ({ server }) => {
+  for (const [name, output] of [
+    ["knock", null],
+    ["leave", null],
+    ["media", "held"],
+    ["opt-out", null],
+    ["relay", null],
+  ]) {
+    await server("answer", { name: `guest.${name}`, output });
+  }
+});
+
+async function open(page) {
+  await page.goto(`/call/guest#${code}`);
+  await expect(heading(page)).toHaveText("Roof repairs");
+}
+
+async function ask(page, visit) {
+  await visit.opens();
+  await visit.is("pending");
+  await open(page);
+  await field(page, "Your name").fill("  Ada ");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+}
+
+test("the page is a program of its own and keeps the code to itself", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await server("sign-in");
+  await visit.opens();
+  const requests = [];
+  page.on("request", (request) => requests.push(request));
+  await open(page);
+  expect(page.url()).not.toContain("agu_");
+  // In another tab, or it would take the form away.
+  const licences = page.getByRole("link", { name: "Licences" });
+  await expect(licences).toHaveAttribute("href", "/licences.html");
+  await expect(licences).toHaveAttribute("target", "_blank");
+  expect(requests.some((request) => request.url().includes("agu_"))).toBe(false);
+  // Nothing of the client was loaded, and nothing is kept for others to find.
+  expect(requests.some((request) => /assets\/(app|part)/.test(request.url()))).toBe(false);
+  const left = await page.evaluate(async () => ({
+    databases: (await indexedDB.databases()).length,
+    keys: localStorage.length + sessionStorage.length,
+    workers: (await navigator.serviceWorker?.getRegistrations())?.length ?? 0,
+  }));
+  expect(left).toEqual({ databases: 0, keys: 0, workers: 0 });
+  // A member's cookie exists here and still isn't sent.
+  expect((await visit.sent("preview")).map(({ cookie }) => cookie)).toEqual([false]);
+});
+
+test("a link that can't be used says so", async ({ page, server }) => {
+  for (const address of ["/call/guest", "/call/guest#agu_short"]) {
+    await page.goto(address);
+    await page.reload();
+    await expect(heading(page)).toHaveText("This link isn't complete");
+  }
+  await new Visit(server).answer("preview", null, gone);
+  await page.goto("about:blank");
+  await page.goto(`/call/guest#${code}`);
+  await expect(heading(page)).toHaveText("This guest link isn't available");
+  await expect(heading(page)).toBeFocused();
+});
+
+test("a guest gives a name, waits and is let in", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await visit.opens();
+  await visit.is("pending");
+  await open(page);
+  await button(page, "Ask to join").click();
+  await expect(field(page, "Your name")).toBeFocused();
+  await expect(field(page, "Your name")).toHaveAccessibleDescription(/Enter your name/);
+  expect(await visit.sent("knock")).toEqual([]);
+  await field(page, "Your name").fill("  Ada ");
+  await field(page, "Company or role").fill("Lovelace  Roofing");
+  await field(page, "Company or role").press("Enter");
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await expect(page.getByRole("status")).toContainText("Ada, someone in the call");
+  const [knock] = await visit.sent("knock");
+  expect(knock.args).toMatchObject({ code, name: "Ada", affiliation: "Lovelace Roofing" });
+  expect(knock.bearer).toMatch(/^Bearer ags_[0-9a-f]{64}$/);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  const tiles = page.getByRole("list", { name: "In the call" }).getByRole("listitem");
+  await expect(tiles).toHaveText([/Mira Solen/, /Ada \(you\)/]);
+  // Each request proves itself with the same secret.
+  const watched = await visit.sent("watch");
+  expect(new Set(watched.map(({ bearer }) => bearer))).toEqual(new Set([knock.bearer]));
+});
+
+test("a call that hasn't started says when it does", async ({ page, server }) => {
+  const visit = new Visit(server);
+  const starts = Date.now() + 3_600_000;
+  await visit.opens({ open: false, startsAt: starts, opensAt: starts - 300_000 });
+  await open(page);
+  const submit = button(page, "Ask to join");
+  await expect(page.getByText(/The call hasn't started yet\. It starts .* and opens/)).toBeVisible();
+  await expect(submit).toHaveAttribute("aria-disabled", "true");
+  await field(page, "Your name").fill("Ada");
+  await submit.click({ force: true });
+  expect(await visit.sent("knock")).toEqual([]);
+  // The page notices by itself, and keeps what was typed.
+  await visit.opens();
+  await expect(submit).toHaveAttribute("aria-disabled", "false", { timeout: 20_000 });
+  await expect(field(page, "Your name")).toHaveValue("Ada");
+});
+
+test("a request that the server refuses can be sent again", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await visit.opens();
+  await visit.is("pending");
+  const message = "Too many people are waiting to join. Try again in a moment.";
+  await visit.answer("knock", null, { code: "conflict", message });
+  await open(page);
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+  await visit.answer("knock", null);
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  // A lost answer does no harm, because it is the same request.
+  const secrets = (await visit.sent("knock")).map(({ bearer }) => bearer);
+  expect(secrets).toEqual([secrets[0], secrets[0]]);
+});
+
+test("a visit survives a reload, and is forgotten at its end", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await page.reload();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await visit.is("left");
+  await expect(heading(page)).toHaveText("The call has ended for you");
+  const kept = await page.evaluate(() => Object.keys(sessionStorage));
+  expect(kept).toEqual(["aulora.guest.browser"]);
+});
+
+test("each end of a visit has its own words", async ({ page, server }) => {
+  const visit = new Visit(server);
+  for (const [status, title, again] of [
+    ["denied", "You weren't let in", true],
+    ["expired", "Your request expired", true],
+    ["removed", "You were removed from the call", false],
+    ["displaced", "Another call has begun here", false],
+  ]) {
+    await page.goto("about:blank");
+    await ask(page, visit);
+    await visit.is(status);
+    await expect(heading(page)).toHaveText(title);
+    await expect(button(page, "Ask again")).toHaveCount(again ? 1 : 0);
+  }
+});
+
+test("whoever wasn't let in can ask again, as somebody new", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.is("denied");
+  await button(page, "Ask again").click();
+  await visit.is("pending");
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  const [first, second] = await visit.sent("knock");
+  expect(second.bearer).not.toBe(first.bearer);
+  // The server keeps somebody out by this name, whom it removed.
+  expect(second.args.client).toBe(first.args.client);
+  await button(page, "Stop waiting").click();
+  await expect(button(page, "Ask to join")).toBeVisible();
+  expect(await visit.sent("leave")).toHaveLength(1);
+});
+
+test("in the call a guest sees who is there and leaves", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  const bar = page.getByRole("region", { name: "Call", exact: true });
+  await expect(bar).toContainText("2 people");
+  await expect(heading(page)).toHaveText("Roof repairs");
+  const mute = button(page, "Mute");
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await mute.press("Enter");
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => (await visit.sent("media")).at(-1)?.args)
+    .toMatchObject({ muted: true });
+  // Somebody shares, and somebody mutes the guest.
+  const media = { muted: false, deafened: false, camera: false, sharing: true };
+  await visit.admits([
+    person("ana-1", "Mira Solen", { media }),
+    { ...ada, silenced: true },
+  ]);
+  await expect(page.locator(".seat.front")).toContainText("Mira Solen's screen");
+  await expect(mute).toBeHidden();
+  await expect(page.getByRole("listitem").filter({ hasText: "Ada" })).toContainText(
+    "Muted by a moderator",
+  );
+  await button(page, "Leave").click();
+  await expect(heading(page)).toHaveText("The call has ended for you");
+  expect(await visit.sent("leave")).toHaveLength(1);
+});
+
+test("only a mouse that somebody moves keeps the stage as it is", async ({
+  page,
+  server,
+}, { project }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  const stage = page.getByRole("list", { name: "In the call" });
+  const tiles = stage.getByRole("listitem");
+  await expect(tiles).toHaveCount(2);
+  // What a browser says when the stage is drawn under a mouse at rest.
+  await stage.dispatchEvent("pointerenter", { pointerType: "mouse" });
+  const media = { muted: false, deafened: false, camera: false, sharing: true };
+  const mira = person("ana-1", "Mira Solen", { media });
+  await visit.admits([mira, ada]);
+  await expect(page.locator(".seat.front")).toContainText("Mira Solen's screen");
+  await expect(tiles).toHaveCount(3);
+  if (project.use.hasTouch) return;
+  await page.mouse.move(0, 0);
+  await tiles.last().hover();
+  await visit.admits([mira, ada, person("cleo-1", "Cleo Hart")]);
+  const news = button(page, "Show who and what is new");
+  await expect(news).toBeVisible();
+  await expect(tiles).toHaveCount(3);
+  await page.mouse.move(0, 0);
+  await expect(tiles).toHaveCount(4);
+  await expect(news).toBeHidden();
+});
+
+test("a transcript is announced, and a voice can stay out of it", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada], { transcript: "t" });
+  const notice = page.getByRole("status").filter({ hasText: "being transcribed" });
+  await expect(notice).toContainText("What you say is written down");
+  const out = button(page, "Keep my voice out");
+  await expect(out).toHaveAttribute("aria-pressed", "false");
+  await out.click();
+  await expect(notice).toContainText("without your voice");
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  const told = async () => (await visit.sent("opt-out")).map(({ args }) => args);
+  await expect.poll(told).toEqual([{ out: true }]);
+});
+
+test("the devices are only opened when the guest asks for it", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await visit.opens();
+  await page.addInitScript(() => {
+    window.asked = [];
+    if (!navigator.mediaDevices) return;
+    navigator.mediaDevices.getUserMedia = (options) => {
+      window.asked.push(Object.keys(options));
+      return Promise.reject(new DOMException("no", "NotAllowedError"));
+    };
+  });
+  await open(page);
+  const devices = page.getByRole("region", { name: "Camera and microphone" });
+  await expect(devices.getByRole("checkbox", { name: /microphone on/ })).toBeChecked();
+  await expect(devices.getByRole("checkbox", { name: /camera on/ })).not.toBeChecked();
+  if (!(await page.evaluate(() => Boolean(navigator.mediaDevices)))) return;
+  expect(await page.evaluate(() => window.asked)).toEqual([]);
+  await button(page, "Check camera and microphone").click();
+  await expect(devices.getByRole("alert")).toContainText("doesn't let Aulora use the microphone");
+  expect(await page.evaluate(() => window.asked.flat())).toEqual(["audio"]);
+});

@@ -19,5 +19,17 @@ out grants and breaks things on demand. It runs only in CI, in
   both ends, with each thing taken away that the engine does for it, and with LiveKit's own client. They decide
   nothing and don't fail, and the report names what couldn't be measured. A drawn picture is a camera for
   Firefox, and the real picker's isn't, so ours is the harder case.
+- **The codecs of a shared screen** are measured there too: small text at 15 pictures a second and a film at 30, in
+  VP8 and in VP9. Each picture carries its number, so the page that sees it draws it again and says how far off the
+  one that arrived is. The engine shares in VP9 only in Chromium, so Firefox passes for one here.
+- **VP9 in a pair of browsers** always comes from Chromium, so the other one has to show it.
 - **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
   packets. `livekit.yaml` says more.
+- **A covered room** is a drawn person before a green wall. From the first picture on, nobody may see green.
+  Where a browser can't draw even a single colour, nobody may get a picture at all. Everywhere else it has to work,
+  and a failure says what the thread complained about.
+- **The colours of a covered camera** are read byte by byte where they arrive, as our apps read them: BT.601 with
+  light from 16 to 235. Only Chromium lets a page do that, so it is the one that watches in a pair of browsers. The
+  thread's own frames are read before they leave as well.
+- **Finding a person in a picture** is timed at the start of the jobs with one browser, with SIMD and without. It
+  decides nothing. The masks themselves are held to MediaPipe's in `rust/crates/person`.

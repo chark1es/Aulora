@@ -29,17 +29,23 @@
       "Windows": "Aulora_{version}_x64-setup.exe",
       "Linux (AppImage)": "Aulora_{version}_amd64.AppImage",
       "Debian and Ubuntu": "Aulora_{version}_amd64.deb"
+    },
+    "needs": {
+      "macos": { "version": "12.0", "name": "macOS 12" },
+      "windows": { "version": "10.0.17763", "name": "Windows 10, version 1809" }
     }
   },
   "android": {
     "ready": false,
     "workflow": "rust-release-android.yml",
-    "files": ["Aulora_{version}_android.apk", "Aulora_{version}_android.aab"]
+    "files": ["Aulora_{version}_android.apk", "Aulora_{version}_android.aab"],
+    "needs": { "android": { "version": "10", "name": "Android 10" } }
   },
   "ios": {
     "ready": false,
     "workflow": "rust-release-ios.yml",
-    "files": ["Aulora_{version}_ios.ipa"]
+    "files": ["Aulora_{version}_ios.ipa"],
+    "needs": { "ios": { "version": "18.0", "name": "iOS 18" } }
   },
   "web": {
     "ready": true,

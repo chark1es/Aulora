@@ -1,20 +1,20 @@
-//! A person or a workspace as a small picture: an uploaded one, or letters on a color, and a
-//! dot that says whether they are there.
+//! A person or a workspace as a small picture: an uploaded one or a generated one, and a dot
+//! that says whether they are there. It is drawn for light or for dark, so draw it again when
+//! that changes.
 use std::ptr::NonNull;
 
 use aulora_api::people::Status;
+use aulora_screens::avatars::{Circle, Drawing, Part, Step};
 use aulora_screens::view::Face;
 use aulora_tokens::Scheme;
-use aulora_ui_uikit::theme::{fixed, hex, lettering, string};
+use aulora_ui_uikit::theme::{color, fixed};
 use block2::RcBlock;
 use objc2::AnyThread;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 use objc2_core_graphics::CGBlendMode;
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_ui_kit::{
-    NSFontAttributeName, NSForegroundColorAttributeName, NSStringDrawing, UIBezierPath, UIColor,
-    UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIImage,
+    UIBezierPath, UIColor, UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UIImage,
 };
 
 /// So much of its side are the corners of a workspace, and the dot.
@@ -44,17 +44,36 @@ fn filling(picture: &UIImage, side: f64) -> NSRect {
     NSRect::new(at, NSSize::new(wide, high))
 }
 
-fn write(letters: &str, side: f64) {
-    let (font, white) = (lettering(side * 0.4), UIColor::whiteColor());
-    let (font, white): (&AnyObject, &AnyObject) = (&font, &white);
-    // SAFETY: constants on every iOS, each with the kind of value that it expects.
-    unsafe {
-        let names = [NSFontAttributeName, NSForegroundColorAttributeName];
-        let look = NSDictionary::from_slices(&names, &[font, white]);
-        let words = string(letters);
-        let size = words.sizeWithAttributes(Some(&look));
-        let at = NSPoint::new((side - size.width) / 2., (side - size.height) / 2.);
-        words.drawAtPoint_withAttributes(at, Some(&look));
+/// One color of a generated picture. Its places are hundredths of the side.
+fn part(part: &Part, side: f64) {
+    let scale = side / 100.;
+    let point = |[x, y]: [f64; 2]| NSPoint::new(x * scale, y * scale);
+    let [red, green, blue] = part.color.map(|channel| f64::from(channel) / 255.);
+    UIColor::colorWithRed_green_blue_alpha(red, green, blue, 1.).setFill();
+    for Circle { x, y, r } in &part.circles {
+        let round = square(point([x - r, y - r]), 2. * r * scale);
+        UIBezierPath::bezierPathWithOvalInRect(round).fill();
+    }
+    for steps in &part.paths {
+        let path = UIBezierPath::bezierPath();
+        for step in steps {
+            match *step {
+                Step::Move(to) => path.moveToPoint(point(to)),
+                Step::Line(to) => path.addLineToPoint(point(to)),
+                Step::Quad([bend, to]) => {
+                    path.addQuadCurveToPoint_controlPoint(point(to), point(bend));
+                }
+                Step::Cubic([first, second, to]) => {
+                    path.addCurveToPoint_controlPoint1_controlPoint2(
+                        point(to),
+                        point(first),
+                        point(second),
+                    );
+                }
+                Step::Close => path.closePath(),
+            }
+        }
+        path.fill();
     }
 }
 
@@ -62,13 +81,13 @@ fn write(letters: &str, side: f64) {
 fn dot(status: Status, side: f64) {
     let wide = side * DOT;
     let corner = side - wide;
-    let part = |from: f64, share: f64| {
+    let round = |from: f64, share: f64| {
         let at = corner + wide * from;
         UIBezierPath::bezierPathWithOvalInRect(square(NSPoint::new(at, at), wide * share))
     };
     let cut = |path: &UIBezierPath| path.fillWithBlendMode_alpha(CGBlendMode::Clear, 1.);
     // A gap between it and the picture, whatever is behind both.
-    cut(&part(-0.15, 1.3));
+    cut(&round(-0.15, 1.3));
     let colors = Scheme::Light.palette();
     let color = match status {
         Status::Online => colors.success,
@@ -77,11 +96,11 @@ fn dot(status: Status, side: f64) {
         Status::Offline => colors.control,
     };
     fixed(color).setFill();
-    part(0., 1.).fill();
+    round(0., 1.).fill();
     match status {
         Status::Online => {}
         // A moon.
-        Status::Idle => cut(&part(-0.25, 0.85)),
+        Status::Idle => cut(&round(-0.25, 0.85)),
         // A bar.
         Status::Dnd => {
             let at = NSPoint::new(corner + wide * 0.2, corner + wide * 0.41);
@@ -89,7 +108,7 @@ fn dot(status: Status, side: f64) {
             cut(&UIBezierPath::bezierPathWithRect(bar));
         }
         // A ring.
-        Status::Offline => cut(&part(0.25, 0.5)),
+        Status::Offline => cut(&round(0.25, 0.5)),
     }
 }
 
@@ -107,10 +126,11 @@ pub fn draw(face: &Face, picture: Option<Retained<UIImage>>, side: f64) -> Retai
         if let Some(picture) = &picture {
             picture.drawInRect(filling(picture, side));
         } else {
-            let behind = hex(&own.color).unwrap_or_else(UIColor::grayColor);
-            behind.setFill();
+            color(|p| p.surface_3).setFill();
             edge.fill();
-            write(&own.letters, side);
+            let Drawing { body, eyes } = own.drawing();
+            part(&body, side);
+            part(&eyes, side);
         }
     });
     match face.status {

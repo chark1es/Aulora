@@ -37,20 +37,38 @@ pub(crate) async fn max_bytes(state: &State, db: &mut PgConnection) -> Result<u6
     Ok(limits.max_upload_bytes.unsigned_abs())
 }
 
-/// The variables of 1.x: this many uploads in each window.
+/// So many uploads somebody can begin at once, and in how many milliseconds as many come back.
+/// Whole folders come this way. What protects a server is the space for files and the size of
+/// each.
+const USUAL: (u32, u32) = (300, 30_000);
+/// The same in 1.x, and still for parts that are sent again: nobody needs hundreds of those.
+const BEFORE: (u32, u32) = (30, 60_000);
+
+/// From the two variables of 1.x: how many uploads at once, and how many come back in a minute.
+/// Whoever has set one of them meant it together with what 1.x had for the other, so that one
+/// still counts. `usual` is for whoever has set neither.
+fn rate(limit: Option<u32>, window: Option<u32>, usual: (u32, u32)) -> (u32, f64) {
+    let (limit, window) = (limit.filter(|n| *n > 0), window.filter(|n| *n > 0));
+    let (burst, window) = match (limit, window) {
+        (None, None) => usual,
+        _ => (limit.unwrap_or(BEFORE.0), window.unwrap_or(BEFORE.1)),
+    };
+    (burst, f64::from(burst) * 60_000.0 / f64::from(window))
+}
+
 async fn throttle(
     state: &State,
     db: &mut PgConnection,
     key: &str,
+    usual: (u32, u32),
     times: u32,
     now: i64,
 ) -> Result<()> {
     let set = |name: &str| state.env().get(name)?.parse::<u32>().ok();
-    let burst = set("UPLOAD_RATE_LIMIT").filter(|n| *n > 0).unwrap_or(30);
-    let window = set("UPLOAD_RATE_WINDOW_MS").filter(|n| *n > 0);
+    let (limit, window) = (set("UPLOAD_RATE_LIMIT"), set("UPLOAD_RATE_WINDOW_MS"));
+    let (burst, per_minute) = rate(limit, window, usual);
+    let per_minute = (per_minute * f64::from(times)).ceil() as u32;
     let burst = burst.saturating_mul(times);
-    let window = f64::from(window.unwrap_or(60_000));
-    let per_minute = (f64::from(burst) * 60_000.0 / window).ceil() as u32;
     limit::take(db, now, key, burst, per_minute.max(1)).await
 }
 
@@ -72,7 +90,7 @@ impl Handle for Start {
     async fn run(self, ctx: &mut Ctx) -> Result<Started> {
         let (user, now, state) = (ctx.user()?, ctx.now, ctx.state.clone());
         places::check(ctx.db(), &user, &user, &self.place, Want::Commit, now).await?;
-        throttle(&state, ctx.db(), &format!("upload:{user}"), 1, now).await?;
+        throttle(&state, ctx.db(), &format!("upload:{user}"), USUAL, 1, now).await?;
         let name = label(&self.name, "The file's name", 255)?;
         let dimensions = small(self.dimensions.as_ref(), "The picture's size")?;
         let blurhash = small(self.blurhash.as_ref(), "The preview")?;
@@ -153,7 +171,8 @@ fn open_upload(row: &Row, user: &Id) -> Result<()> {
 }
 
 /// `PUT` of one part. Sending it again replaces it, so a client that lost the answer
-/// simply repeats it.
+/// simply repeats it. The bytes from before stay in the bucket for some days, so that has the
+/// limits of a new upload.
 pub(super) async fn receive(
     Shared(state): Shared<State>,
     caller: Caller,
@@ -177,13 +196,28 @@ pub(super) async fn receive(
     }
     if index == 0 && variant == Variant::Original {
         let key = format!("upload.address:{}", address.as_str());
-        throttle(&state, &mut db, &key, 5, now).await?;
+        throttle(&state, &mut db, &key, USUAL, 5, now).await?;
     }
     let user = &caller.user;
     places::check(&mut db, user, user, &row.place, Want::Add, now).await?;
+    let record = format!("{id}:{}:{index}", variant.as_str());
+    if !is_first(&mut db, &record, now).await? {
+        throttle(
+            &state,
+            &mut db,
+            &format!("upload.again:{user}"),
+            BEFORE,
+            1,
+            now,
+        )
+        .await?;
+        // Its own bytes are promised since the start. Only what is deleted grows.
+        if let Some(why) = room::refusal(&mut db, 0, now).await? {
+            return Err(Error::conflict(why));
+        }
+    }
     // The row comes first, so that no object is ever stored that nobody knows of.
     let key = format!("a/{}{:020x}", new_id(now), rand::random::<u64>());
-    let record = format!("{id}:{}:{index}", variant.as_str());
     sqlx::query(
         "INSERT INTO attachment_objects (key, record, size, state, changed_at)
          VALUES ($1, $2, $3, 'staged', $4)",
@@ -226,6 +260,26 @@ pub(super) async fn receive(
     };
     record_part(&state, &caller, stored).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether nobody has sent this part yet, also not in a request that still runs. It is one
+/// statement, so of several that come together only one is the first.
+async fn is_first(db: &mut PgConnection, record: &str, now: i64) -> Result<bool> {
+    let key = format!("upload.part:{record}");
+    match limit::take_hourly(db, now, &key, 1, 1).await {
+        Ok(()) => {}
+        Err(e) if e.code() == Code::RateLimited => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    // It forgets after an hour, and an upload can take longer.
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM attachment_parts p JOIN attachment_objects o USING (key)
+            WHERE p.attachment_id = split_part($1, ':', 1) AND o.record = $1)",
+    )
+    .bind(record)
+    .fetch_one(db)
+    .await?;
+    Ok(!known)
 }
 
 struct Stored {
@@ -471,4 +525,29 @@ pub(super) async fn load_with_version(
         return Err(lost("of another length"));
     }
     Ok((version, opened))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BEFORE, USUAL, rate};
+
+    #[test]
+    fn an_owner_who_set_one_of_the_variables_keeps_what_they_had() {
+        for (limit, window, wanted) in [
+            (None, None, (300, 600.0)),
+            // The other one is that of 1.x.
+            (Some(100), None, (100, 100.0)),
+            (None, Some(10_000), (30, 180.0)),
+            (Some(30), Some(60_000), (30, 30.0)),
+            (Some(300), Some(30_000), (300, 600.0)),
+            // Nothing at all, or no limit, is no choice.
+            (Some(0), Some(0), (300, 600.0)),
+            (Some(0), Some(10_000), (30, 180.0)),
+        ] {
+            assert_eq!(rate(limit, window, USUAL), wanted, "{limit:?} {window:?}");
+        }
+        // Parts that are sent again follow the owner too, and otherwise 1.x.
+        assert_eq!(rate(None, None, BEFORE), (30, 30.0));
+        assert_eq!(rate(Some(100), None, BEFORE), (100, 100.0));
+    }
 }

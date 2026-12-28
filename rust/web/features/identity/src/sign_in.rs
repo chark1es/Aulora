@@ -3,6 +3,7 @@
 //! claim of a new server, which only happens in a browser.
 use crate::{
     NOTHING,
+    error_log::ErrorLog,
     visits::{self, SIGN_IN, arrived, leave, now, origin, random, remembered},
 };
 use aulora_api::{
@@ -18,7 +19,7 @@ use aulora_web_client::{
     sign_in::{Effect as Todo, SignIn, Step, Ticket},
 };
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Face, Show, TextField, avatar};
+use aulora_web_ui::{Dialog, Face, Show, TextField, avatar};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::RefCell;
@@ -267,6 +268,7 @@ fn Ways(shell: Shell) -> impl IntoView {
     let step = Memo::new(move |_| flow.read(|rules| rules.step().clone()));
     let methods = Memo::new(move |_| flow.read(|rules| rules.methods().cloned()));
     let busy = Memo::new(move |_| flow.read(SignIn::is_busy));
+    let log = RwSignal::new(false);
     let problem = Memo::new(move |_| {
         let own = flow.read(|rules| rules.problem().map(str::to_owned));
         flow.note.get().or(own)
@@ -297,6 +299,7 @@ fn Ways(shell: Shell) -> impl IntoView {
         match step.get() {
             Step::Asking => asking(flow, busy),
             Step::Ways => ways(flow, methods),
+            Step::Claim => view! { <ClaimForm shell /> }.into_any(),
             Step::Register => register(flow),
             Step::Verify { email } => verify(flow, email),
             Step::Factor => factor(flow),
@@ -331,7 +334,20 @@ fn Ways(shell: Shell) -> impl IntoView {
                 <p class="problem" role="alert">
                     {move || problem.get()}
                 </p>
-                <p class="hint">{licences()}</p>
+                <p class="hint">
+                    {licences()} " "
+                    <button
+                        class="link"
+                        type="button"
+                        aria-haspopup="dialog"
+                        on:click=move |_| log.set(true)
+                    >
+                        "Error log"
+                    </button>
+                </p>
+                <Dialog open=log title="Error log">
+                    <ErrorLog shell />
+                </Dialog>
             </div>
         </main>
     }

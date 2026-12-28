@@ -200,6 +200,30 @@ withBoard("a full column says so, and a lost right takes the moves away", async 
   await owner.run("access.set_addon", { addon: "kanban", enabled: true });
 });
 
+withBoard("the list of boards follows what somebody may see", async ({
+  owner,
+  member,
+  trail,
+  forbid,
+}) => {
+  expect(trail.id).toBeTruthy();
+  const theo = await member("Theo Park");
+  // Bit 30 is `ViewKanban`.
+  await forbid(30n, theo);
+  const page = await theo.open("/board");
+  const none = view(page).getByText("You can't see any boards.");
+  const board = view(page).getByRole("link", { name: "Trail work" });
+  await expect(none).toBeVisible();
+  const permissions = String(1n << 30n);
+  const role = await owner.run("access.create_role", { name: "Trail guests", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  await expect(board).toBeVisible();
+  await expect(none).toHaveCount(0);
+  await owner.run("access.delete_role", { role });
+  await expect(none).toBeVisible();
+  await expect(board).toHaveCount(0);
+});
+
 withBoard("a refused move goes back", async ({ owner, trail }) => {
   const page = await owner.open(`/board/${trail.id}`);
   await expect(move(page, "Buy tar")).toBeVisible();
@@ -349,9 +373,22 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await press(dialog, "Save");
   await expect(other.getByText("Which green?")).toBeVisible();
   await expect(other.getByText("edited", { exact: true })).toBeVisible();
+  // Another device changes the same comment while this one is being written.
+  await own.getByRole("button", { name: /^Edit the comment/ }).click();
+  const again = dialog.getByRole("textbox", { name: "Comment" });
+  await again.fill("Which red?");
+  const [{ id: comment, revision }] = (await owner.ask("board.comments", { card: id })).comments;
+  const elsewhere = { comment, revision, body: "Which blue?" };
+  await owner.run("board.edit_comment", elsewhere);
+  await expect(dialog.getByText("Which blue?")).toBeVisible();
+  await expect(again).toHaveValue("Which red?");
+  await expect(owner.run("board.edit_comment", elsewhere)).rejects.toThrow();
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await expect(other.getByText("Which red?")).toBeVisible();
   await own.getByRole("button", { name: /^Delete the comment/ }).click();
   await press(dialog, "Delete");
-  await expect(other.getByText("Which green?")).toHaveCount(0);
+  await expect(other.getByText("Which red?")).toHaveCount(0);
   await expect(other.getByText("No comments yet.")).toBeVisible();
 
   // Whoever chooses one of them for the card sees which is which.
@@ -408,6 +445,75 @@ withBoard("a board gets its columns, labels and members", async ({ owner, member
   await page.getByRole("dialog").getByRole("checkbox", { name: "wet" }).check();
   await press(page.getByRole("dialog"), "Close");
   await expect(sheet(page, "Buy tar").getByRole("list", { name: "Labels" })).toContainText("wet");
+});
+
+withBoard("whoever loses a board or a card can copy what they hadn't sent", async ({
+  owner,
+  member,
+  trail,
+}) => {
+  const theo = await worker(owner, member);
+  const [tar, roof] = [trail.cards["Buy tar"], trail.cards["Repair the roof"]];
+  await theo.run("board.add_comment", { card: tar, body: "Two buckets" });
+  let page = await theo.open(`/board/${trail.id}/card/${tar}`);
+  const own = () => sheet(page, "Buy tar");
+  const comment = () => own().getByRole("textbox", { name: "Comment on this card" });
+  const dialog = () => page.getByRole("dialog");
+  await comment().fill("Who has a brush?");
+  await press(own(), "Edit the description");
+  const words = () => own().getByRole("textbox", { name: "Description, with Markdown" });
+  await words().fill("From the harbor");
+  await own().getByRole("button", { name: /^Edit the comment/ }).click();
+  await dialog().getByRole("textbox", { name: "Comment" }).fill("Three buckets");
+  await press(dialog(), "Close");
+  // The change to the comment is still there after the page was closed, as the rest is.
+  await page.reload();
+  await expect(comment()).toHaveValue("Who has a brush?");
+  await expect(words()).toHaveValue("From the harbor");
+  await own().getByRole("button", { name: /^Edit the comment/ }).click();
+  await expect(dialog().getByRole("textbox", { name: "Comment" })).toHaveValue("Three buckets");
+  await press(dialog(), "Close");
+
+  const written = () => page.getByRole("group", { name: "What you wrote" });
+  let revision = 0;
+  const share = async (all) => {
+    const who = { private: !all, members: all ? [] : [owner.user] };
+    revision = await owner.run("board.share", { board: trail.id, revision, ...who });
+  };
+  await share(false);
+  await expect(heading(page)).toHaveText("Not available");
+  await expect(written()).toHaveCount(3);
+  const place = "“Buy tar” on the board “Trail work”";
+  const texts = {
+    "Who has a brush?": `Comment on ${place}`,
+    "From the harbor": `Description of ${place}`,
+    "Three buckets": `Change to a comment on ${place}`,
+  };
+  for (const [text, name] of Object.entries(texts)) {
+    await expect(written().filter({ hasText: text })).toHaveText(text);
+    await expect(page.getByText(name, { exact: true })).toBeVisible();
+  }
+  await press(page, "Dismiss");
+  await expect(written()).toHaveCount(0);
+
+  // Only one card goes, and the words on the other one stay.
+  await share(true);
+  await page.goto(`/board/${trail.id}/card/${tar}`);
+  await expect(comment()).toHaveValue("");
+  await comment().fill("Which shop?");
+  await page.goto(`/board/${trail.id}/card/${roof}`);
+  const other = sheet(page, "Repair the roof").getByRole("textbox", { name: "Comment on this card" });
+  await other.fill("Is it dry?");
+  await owner.run("board.delete_card", { card: roof });
+  await expect(written()).toHaveText(["Is it dry?"]);
+  await press(page, "Dismiss");
+
+  // The board goes while nobody looks, and the list of boards finds out.
+  await page.close();
+  await share(false);
+  page = await theo.open("/board");
+  await expect(written()).toHaveText(["Which shop?"]);
+  await expect(page.getByText(`Comment on ${place}`, { exact: true })).toBeVisible();
 });
 
 withBoard("cards are found on every board, also archived ones", async ({ owner, trail }) => {

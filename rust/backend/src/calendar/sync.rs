@@ -130,6 +130,7 @@ fn listed(value: &Value) -> Option<Listed> {
 
 impl Job for List {
     const KIND: &'static str = "calendar.list";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;
@@ -368,6 +369,7 @@ impl Pull {
 
 impl Job for Pull {
     const KIND: &'static str = "calendar.sync";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;

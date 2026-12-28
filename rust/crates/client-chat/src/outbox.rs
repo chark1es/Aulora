@@ -6,9 +6,13 @@
 //! way, and the next one leaves after its answer. The server can refuse a
 //! message, for example because of its limit, and take one that comes right
 //! after it. Nobody can call that one back.
+//!
+//! **Copies.** A reply that goes to the channel too is one operation, which names the message
+//! for the channel. That one takes its place once the server has the reply, and not before: a
+//! reply that is refused leaves nothing in the channel.
 use crate::ById;
 use aulora_api::{
-    Call, Code, Command, Failure, Id,
+    Call, Code, Command, EPOCH_MS, Failure, Id,
     chat::{SendMessage, Sent},
 };
 use aulora_storage::{
@@ -22,14 +26,53 @@ use std::{collections::BTreeSet, time::Duration};
 const LOOK: Duration = Duration::from_millis(700);
 /// How long to wait if the server is busy and doesn't say how long.
 const PAUSE: u64 = 1000;
+/// The server forgets what became of an operation some days after this. A connection can be half
+/// a day older than its last answer.
+const REMEMBERED: i64 = 2 * EPOCH_MS;
+const UNCERTAIN: &str =
+    "Nobody knows any more whether this arrived. Look for it before you try again.";
 const UNKNOWN: &str = "This message wasn't sent.";
 const UNDONE: &str = "This change wasn't saved.";
+
+/// Why something failed, as the store keeps it. The server's own words are only here until the
+/// program ends. Never give a number to something else.
+mod reason {
+    pub const UNCERTAIN: u8 = 1;
+    pub const INVALID: u8 = 2;
+    pub const DENIED: u8 = 3;
+    pub const GONE: u8 = 4;
+    pub const CONFLICT: u8 = 5;
+}
+
+fn reason_of(code: Code) -> u8 {
+    match code {
+        Code::Invalid => reason::INVALID,
+        Code::Denied => reason::DENIED,
+        Code::NotFound => reason::GONE,
+        Code::Conflict => reason::CONFLICT,
+        _ => 0,
+    }
+}
+
+/// Nothing for one without a reason, and for one from a newer version.
+fn sentence(reason: u8) -> Option<&'static str> {
+    match reason {
+        reason::UNCERTAIN => Some(UNCERTAIN),
+        reason::INVALID => Some("The server couldn't take this as it is."),
+        reason::DENIED => Some("You weren't allowed to do this."),
+        reason::GONE => Some("What this belongs to isn't here any more, or you can't see it."),
+        reason::CONFLICT => Some("Someone changed the same thing first."),
+        _ => None,
+    }
+}
 
 /// A message without a final answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unsent {
     pub id: Id,
     pub message: SendMessage,
+    /// The ID that the same words get in the channel, once the server has this reply.
+    pub copy: Option<Id>,
     pub stream: String,
     /// Why it wasn't sent. Only the reader can try it again.
     pub failed: Option<String>,
@@ -78,9 +121,14 @@ pub enum Answer<'a> {
     Absent,
 }
 
-/// What the store holds of an operation, as JSON: `{"name", "args"}`.
-fn write(name: &str, args: &impl Serialize) -> Option<Vec<u8>> {
-    serde_json::to_vec(&json!({"name": name, "args": args})).ok()
+/// What the store holds of an operation, as JSON: `{"name", "args"}`, and `"copy"` with an ID if
+/// a reply goes to the channel too.
+fn write(name: &str, args: &impl Serialize, copy: Option<&Id>) -> Option<Vec<u8>> {
+    let mut saved = json!({"name": name, "args": args});
+    if let Some(copy) = copy {
+        saved["copy"] = copy.as_str().into();
+    }
+    serde_json::to_vec(&saved).ok()
 }
 
 fn read(operation: &Operation) -> Option<(String, Value)> {
@@ -89,16 +137,35 @@ fn read(operation: &Operation) -> Option<(String, Value)> {
     Some((name, saved.get_mut("args")?.take()))
 }
 
-/// Stores a message under a new ID. With the draft it came from, both change in
+/// The ID of the message for the channel, if this is a reply that goes there too.
+fn copied(operation: &Operation) -> Option<Id> {
+    let saved: Value = serde_json::from_slice(&operation.payload).ok()?;
+    Id::new(saved.get("copy")?.as_str()?)
+}
+
+/// A reply, as it goes to the channel. It answers nothing there.
+pub fn copy_of(reply: &SendMessage) -> SendMessage {
+    SendMessage {
+        thread: None,
+        reply_to: None,
+        ..reply.clone()
+    }
+}
+
+/// Stores a message under a new ID. If it is a reply, `copy` is another new one for
+/// [`copy_of`] it, which leaves once the server has the reply. With the draft it came from, both change in
 /// one step, so that a crash leaves the draft or the message and never both or
 /// neither. An error means that nothing was saved.
 pub fn save(
     store: &mut Store,
     id: &Id,
     message: &SendMessage,
+    copy: Option<&Id>,
     draft: Option<(&str, u64)>,
 ) -> Result<()> {
-    let payload = write(SendMessage::NAME, message).ok_or(Error::Invalid("operation payload"))?;
+    let copy = copy.filter(|_| message.thread.is_some());
+    let payload =
+        write(SendMessage::NAME, message, copy).ok_or(Error::Invalid("operation payload"))?;
     let submission = Submission {
         id: id.as_str(),
         stream: &format!("chat:{}", message.channel),
@@ -113,7 +180,7 @@ pub fn save(
 /// Stores any other command, with the draft that it came from, as [`save`] does. An error
 /// means that nothing was saved.
 pub fn post(store: &mut Store, posting: &Posting) -> Result<()> {
-    let payload = write(&posting.name, &posting.args);
+    let payload = write(&posting.name, &posting.args, None);
     let payload = payload.ok_or(Error::Invalid("operation payload"))?;
     let draft = posting.draft.as_ref();
     let submission = Submission {
@@ -157,6 +224,31 @@ pub fn send(due: Vec<Next>, mut leave: impl FnMut(Next) -> bool, mut left: impl 
     }
 }
 
+/// The server has this operation. The copy of a reply takes its place.
+fn acknowledge(store: &mut Store, op: &Id, sequence: i64) -> bool {
+    let operations = store.operations().unwrap_or_default();
+    let own = operations.iter().find(|own| own.id == op.as_str());
+    let copy = own.and_then(|own| {
+        let id = copied(own)?;
+        let (_, args) = read(own)?;
+        let message = copy_of(&SendMessage::deserialize(&args).ok()?);
+        let payload = write(SendMessage::NAME, &message, None)?;
+        Some((id, own.stream.clone(), payload))
+    });
+    let Some((id, stream, payload)) = copy else {
+        let reply = Reply::Acknowledged(sequence);
+        return store.resolve(op.as_str(), reply).is_some();
+    };
+    let next = Submission {
+        id: id.as_str(),
+        stream: &stream,
+        payload: &payload,
+        replaces: None,
+        draft: None,
+    };
+    store.succeed(op.as_str(), sequence, &next).is_some()
+}
+
 /// What is only known until the program ends. Each account has its own.
 #[derive(Default)]
 pub struct Outbox {
@@ -173,22 +265,24 @@ impl Outbox {
             let (name, args) = read(operation)?;
             let id = Id::new(operation.id.clone())?;
             let failed = operation.state == OperationState::Failed;
-            let reason = || {
-                self.reasons
-                    .get(&id)
-                    .map_or(UNKNOWN, String::as_str)
-                    .to_owned()
-            };
+            let reason = || self.why(&id, operation, UNKNOWN);
             Some(Unsent {
                 failed: failed.then(reason),
                 message: SendMessage::deserialize(&args)
                     .ok()
                     .filter(|_| name == SendMessage::NAME)?,
+                copy: copied(operation),
                 stream: operation.stream.clone(),
                 id,
             })
         };
         Ok(store.operations()?.iter().filter_map(unsent).collect())
+    }
+
+    fn why(&self, id: &Id, operation: &Operation, otherwise: &str) -> String {
+        let said = self.reasons.get(id).map(String::as_str);
+        let said = said.or_else(|| sentence(operation.reason));
+        said.unwrap_or(otherwise).to_owned()
     }
 
     /// The same for all other commands.
@@ -197,9 +291,9 @@ impl Outbox {
             let (name, args) = read(operation)?;
             let id = Id::new(operation.id.clone())?;
             let failed = operation.state == OperationState::Failed;
-            let reason = || self.reasons.get(&id).map_or(UNDONE, String::as_str);
+            let reason = || self.why(&id, operation, UNDONE);
             (name != SendMessage::NAME).then(|| Posted {
-                failed: failed.then(|| reason().to_owned()),
+                failed: failed.then(reason),
                 stream: operation.stream.clone(),
                 name,
                 args,
@@ -213,10 +307,13 @@ impl Outbox {
     /// the present connection, and `now` is in milliseconds from any fixed
     /// start and never goes back. Call it once online, after each answer, after
     /// something was stored, and after [`Outbox::again`].
+    ///
+    /// A message can end here as failed, so look at [`Outbox::unsent`] again.
     pub fn due(&self, store: &mut Store, epoch: i64, now: u64) -> Vec<Next> {
         if now < self.rest {
             return vec![];
         }
+        Self::give_up_old(store, epoch);
         // Until this says so, a restart could lose what was just written. Then
         // nothing is due either.
         let _ = store.confirm_save();
@@ -237,20 +334,37 @@ impl Outbox {
         let next = |transmission: &Transmission| {
             let operation = transmission.operation();
             let (name, args) = read(operation)?;
+            let check = matches!(transmission, Transmission::Check(_));
             Some(Next {
                 call: Call {
                     op: Id::new(operation.id.clone())?,
-                    epoch: operation.epoch,
+                    // The server answers no question under an epoch that has ended. After it
+                    // has answered this one, no copy from an earlier epoch can arrive.
+                    epoch: if check { epoch } else { operation.epoch },
                     name,
                     args,
                 },
-                check: matches!(transmission, Transmission::Check(_)),
+                check,
             })
         };
         due.iter()
             .filter(|t| first.contains(t.operation().id.as_str()))
             .filter_map(next)
             .collect()
+    }
+
+    /// What was sent so long ago that the server's answer says nothing any more. "Never heard of
+    /// it" would only send it a second time.
+    fn give_up_old(store: &mut Store, epoch: i64) {
+        let operations = store.operations().unwrap_or_default();
+        let old = operations.iter().filter(|operation| {
+            operation.state != OperationState::Failed
+                && operation.epoch > 0
+                && epoch - operation.epoch >= REMEMBERED
+        });
+        for operation in old {
+            store.fail(&operation.id, reason::UNCERTAIN);
+        }
     }
 
     /// When to call [`Outbox::due`] again, if anything waits. An answer can get
@@ -286,7 +400,17 @@ impl Outbox {
                 _ => Reply::Conflict,
             },
         };
-        let changed = store.resolve(op.as_str(), reply).is_some();
+        let changed = match reply {
+            Reply::Acknowledged(sequence) => acknowledge(store, op, sequence),
+            Reply::Conflict => {
+                let reason = match answer {
+                    Answer::Failed(failure) => reason_of(failure.code),
+                    Answer::Done(_) | Answer::Absent => 0,
+                };
+                store.fail(op.as_str(), reason).is_some()
+            }
+            reply => store.resolve(op.as_str(), reply).is_some(),
+        };
         if let (true, Reply::Conflict, Answer::Failed(failure)) = (changed, reply, answer) {
             self.reasons.insert(op.clone(), failure.message.clone());
         }
@@ -390,7 +514,14 @@ mod tests {
             .unwrap();
             store.authorize().unwrap();
             for name in names {
-                save(&mut store, &id(name), &message(&name[..1], name), None).unwrap();
+                save(
+                    &mut store,
+                    &id(name),
+                    &message(&name[..1], name),
+                    None,
+                    None,
+                )
+                .unwrap();
             }
             Self {
                 store,
@@ -503,6 +634,10 @@ mod tests {
             client.unsent(),
             [("a1".to_owned(), Some("Not here.".to_owned())), waits("a2")]
         );
+        // The next start has forgotten the server's words, and not what they were about.
+        let later = Outbox::default().unsent(&client.store).unwrap();
+        assert_eq!(later[0].failed.as_deref(), sentence(reason::DENIED));
+        assert_eq!((sentence(0), sentence(200)), (None, None));
         // It holds nobody up.
         assert_eq!(client.pump(1, 8), ["a2"]);
         retry(&mut client.store, &id("a1"), &id("a3")).unwrap();
@@ -527,6 +662,106 @@ mod tests {
         assert!(client.pump(2, 8).is_empty());
         client.time.pass(800);
         assert_eq!(client.pump(2, 8), ["a1"]);
+    }
+
+    /// The server refuses everything under an epoch that has ended, also a question.
+    #[test]
+    fn a_question_about_an_old_message_goes_out_under_the_new_epoch() {
+        let mut client = Client::with(&["a1", "a2"]);
+        assert_eq!(client.pump(1, 8), ["a1"]);
+        client.time.pass(800);
+        let expired = failure(Code::Expired, None);
+        let later = 1 + EPOCH_MS;
+        assert!(client.answer("a1", Answer::Failed(&expired)));
+        let next = client.outbox.due(&mut client.store, later, 800).remove(0);
+        assert_eq!((next.call.epoch, next.check), (later, true));
+        // It arrived after all.
+        client.done("a1");
+        // The next one was bound to the old epoch, and never sent.
+        assert_eq!(client.pump(later, 8), ["a2"]);
+    }
+
+    #[test]
+    fn what_the_server_has_forgotten_is_not_sent_again_by_itself() {
+        let mut client = Client::with(&["a1", "a2", "a3"]);
+        assert_eq!(client.pump(1, 8), ["a1"]);
+        client.time.pass(800);
+        let almost = REMEMBERED;
+        assert_eq!(client.pump(almost, 8), ["a1"]);
+        client.time.pass(800);
+        // All of them had been given to that connection.
+        assert!(client.pump(almost + 1, 8).is_empty());
+        let unsent = client.unsent();
+        let why = Some(UNCERTAIN.to_owned());
+        assert!(
+            unsent.iter().all(|(_, failed)| *failed == why),
+            "{unsent:?}"
+        );
+        // The next start knows it too.
+        client.outbox = Outbox::default();
+        assert_eq!(client.unsent(), unsent);
+        retry(&mut client.store, &id("a1"), &id("a4")).unwrap();
+        assert_eq!(client.pump(almost + 1, 8), ["a4"]);
+    }
+
+    /// Everything that is stored, with the thread that it is in.
+    fn stored(client: &Client) -> Vec<(String, bool)> {
+        let unsent = client.outbox.unsent(&client.store).unwrap().into_iter();
+        unsent
+            .map(|one| (one.id.to_string(), one.message.thread.is_some()))
+            .collect()
+    }
+
+    fn reply() -> SendMessage {
+        let reply = json!({"channel": "a", "body": "both", "thread": "m1", "replyTo": "m2"});
+        serde_json::from_value(reply).unwrap()
+    }
+
+    #[test]
+    fn a_copy_for_the_channel_waits_for_its_reply() {
+        let mut client = Client::with(&[]);
+        let copy = id("a2");
+        save(&mut client.store, &id("a1"), &reply(), Some(&copy), None).unwrap();
+        save(
+            &mut client.store,
+            &id("a3"),
+            &message("a", "a3"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(client.pump(1, 8), ["a1"]);
+        assert_eq!(stored(&client), [("a1".into(), true), ("a3".into(), false)]);
+        client.done("a1");
+        // It comes before what was written after it.
+        assert_eq!(
+            stored(&client),
+            [("a2".into(), false), ("a3".into(), false)]
+        );
+        let next = client.outbox.due(&mut client.store, 1, 0).remove(0);
+        let args = serde_json::to_value(copy_of(&reply())).unwrap();
+        assert_eq!((next.call.op, next.call.args), (id("a2"), args));
+        client.done("a2");
+        assert_eq!(client.pump(1, 8), ["a3"]);
+    }
+
+    #[test]
+    fn a_refused_reply_leaves_nothing_in_the_channel() {
+        let mut client = Client::with(&[]);
+        let copy = id("a2");
+        save(&mut client.store, &id("a1"), &reply(), Some(&copy), None).unwrap();
+        client.pump(1, 8);
+        let gone = failure(Code::NotFound, None);
+        assert!(client.answer("a1", Answer::Failed(&gone)));
+        assert!(client.pump(1, 8).is_empty());
+        // Whoever tries it again means both.
+        retry(&mut client.store, &id("a1"), &id("a3")).unwrap();
+        assert_eq!(client.pump(1, 8), ["a3"]);
+        client.done("a3");
+        assert_eq!(client.pump(1, 8), ["a2"]);
+        // A copy that fails says so by itself, and the reply is there.
+        assert!(client.answer("a2", Answer::Failed(&gone)));
+        assert_eq!(stored(&client), [("a2".into(), false)]);
     }
 
     #[test]
@@ -554,7 +789,8 @@ mod tests {
             draft: None,
         };
         client.store.enqueue(&broken).unwrap();
-        save(&mut client.store, &id("a2"), &message("a", "a2"), None).unwrap();
+        let own = message("a", "a2");
+        save(&mut client.store, &id("a2"), &own, None, None).unwrap();
         assert_eq!(client.pump(1, 8), ["a2"]);
         assert_eq!(client.unsent(), [waits("a2")]);
     }

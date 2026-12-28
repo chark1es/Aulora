@@ -5,6 +5,7 @@ use aulora_api::{
     access::{MAX_GROUP, OpenDirect},
     people::{After, Directory, Section},
 };
+use aulora_client_chat::mentions::suggest;
 use aulora_web_identity::act;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
@@ -14,7 +15,12 @@ use std::collections::BTreeSet;
 /// People by name, a page at a time, as the server finds them.
 #[derive(Clone, Copy)]
 pub struct Finder {
-    pub people: RwSignal<Vec<Id>>,
+    /// Whoever the server found last. [`Finder::found`] says who of them may be shown.
+    people: RwSignal<Vec<Id>>,
+    /// The words that these were found for.
+    sought: RwSignal<String>,
+    /// The words that the server answered last, also with a refusal.
+    settled: RwSignal<String>,
     pub next: RwSignal<Option<After>>,
     pub problem: RwSignal<Option<String>>,
     pub search: RwSignal<String>,
@@ -36,6 +42,8 @@ impl Finder {
     pub fn of(search: RwSignal<String>) -> Self {
         let finder = Self {
             people: RwSignal::new(vec![]),
+            sought: RwSignal::new(String::new()),
+            settled: RwSignal::new(String::new()),
             next: RwSignal::new(None),
             problem: RwSignal::new(None),
             search,
@@ -48,8 +56,33 @@ impl Finder {
         finder
     }
 
+    /// Those who were found. While somebody types and the server hasn't answered to all of it
+    /// yet, only those among the last ones whose name has the words: nobody may choose
+    /// somebody whom they didn't look for. Tracks it.
+    pub fn found(&self) -> Vec<Id> {
+        let people = self.people.get();
+        let words = self.search.with(|search| search.trim().to_owned());
+        if self.sought.with(|sought| *sought == words) {
+            return people;
+        }
+        let names: Vec<String> = people.iter().map(|id| workspace().name(id)).collect();
+        let fitting = suggest(&words, names.iter().map(String::as_str), names.len());
+        fitting.into_iter().map(|at| people[at].clone()).collect()
+    }
+
+    /// Whether the server has said something to what stands in the field, or couldn't be
+    /// asked. Tracks it.
+    pub fn is_settled(&self) -> bool {
+        self.search
+            .with(|search| self.settled.with(|settled| settled == search.trim()))
+    }
+
     pub fn more(&self) {
-        self.load(self.next.get_untracked());
+        // The place in the list of other words says nothing about these.
+        let search = self.search.get_untracked();
+        let goes_on = self.sought.with_untracked(|sought| sought == search.trim());
+        let next = self.next.get_untracked().filter(|_| goes_on);
+        self.load(next);
     }
 
     fn load(&self, after: Option<After>) {
@@ -58,6 +91,7 @@ impl Finder {
         let own = self.round.get_value();
         let first = after.is_none();
         let search = self.search.get_untracked().trim().to_owned();
+        let words = search.clone();
         let question = Directory {
             section: Section::All,
             search: (!search.is_empty()).then_some(search),
@@ -79,11 +113,13 @@ impl Finder {
                         }
                         people.extend(found);
                     });
+                    finder.sought.set(words.clone());
                     finder.next.set(page.next);
                     finder.problem.set(None);
                 }
                 Err(failure) => finder.problem.set(Some(failure.message)),
             }
+            finder.settled.set(words);
         });
     }
 }
@@ -94,7 +130,7 @@ pub(crate) fn find(label: &'static str, hint: &'static str, choose: Callback<Id>
     let found = move || {
         // Nobody wants a list of everybody before the first letter.
         let typed = finder.search.with(|text| !text.trim().is_empty());
-        let mut people = finder.people.get();
+        let mut people = finder.found();
         people.truncate(if typed { 5 } else { 0 });
         let shared = workspace().shared_names(&people);
         let people = people.into_iter().map(|id| {
@@ -135,7 +171,7 @@ pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
     let own = workspace().shell().user();
     let shown = move || {
         let own = own.get();
-        let mut shown = finder.people.get();
+        let mut shown = finder.found();
         shown.retain(|id| Some(id) != own.as_ref());
         shown
     };

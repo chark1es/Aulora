@@ -2,11 +2,14 @@
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -130,6 +133,210 @@ def archive(path, arch):
             tar.addfile(info, io.BytesIO(content))
 
 
+TAG = "aulora-2.0.0"
+# Stand-ins for the tools of the job `publish`. Releases are folders in $STORE/releases.
+GH = """#!/usr/bin/env python3
+import json, os, pathlib, shutil, sys
+store, args = pathlib.Path(os.environ["STORE"]), sys.argv[1:]
+with open(store / "log", "a") as log:
+    print(*args, file=log)
+if args[0] == "api":
+    if args[1].endswith("/releases/latest"):
+        print("v1.9.2")
+    elif "/commits/" in args[1]:
+        print(os.environ["GITHUB_SHA"])
+    else:
+        print(json.dumps([{"tag_name": one.name, "draft": (store / "drafts" / one.name).exists()}
+                          for one in (store / "releases").iterdir()]))
+    sys.exit()
+what, tag = args[1:3]
+here, draft = store / "releases" / tag, store / "drafts" / tag
+if what == "create":
+    here.mkdir()
+    if "--draft" in args:
+        draft.touch()
+elif not here.is_dir() or (what == "upload" and tag == os.environ["BROKEN"]):
+    sys.exit(1)
+elif what == "upload":
+    for file in filter(os.path.isfile, args[3:]):
+        shutil.copy(file, here)
+elif what == "download":
+    shutil.copytree(here, args[args.index("--dir") + 1])
+elif what == "edit" and "--draft=false" in args:
+    draft.unlink()
+"""
+CURL = """#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+store, args = pathlib.Path(os.environ["STORE"]), sys.argv[1:]
+url = next(arg for arg in args if arg.startswith("https://"))
+_, tag, *file = url.split("/releases/")[1].split("/")
+source = store.joinpath("releases", tag, *file)
+if not source.exists() or (store / "drafts" / tag).exists():
+    sys.exit(22)
+out = args[args.index("-o") + 1]
+if file and out != "/dev/null":
+    shutil.copyfile(source, out)
+"""
+OPERATOR = """#!/bin/sh
+case $2 in
+  sign) sha256sum < "$3" > "$3.sig" ;;
+  show) echo AULORA_VERSION=2.0.0 ;;
+esac
+"""
+# Those that the steps have, each with what it means here.
+CONDITIONS = {
+    None: lambda failed, out: not failed,
+    "steps.before.outputs.out == 'true'": lambda failed, out: not failed and out.get("out") == "true",
+    "steps.before.outputs.out != 'true'": lambda failed, out: not failed and out.get("out") != "true",
+    "needs.plan.outputs.prerelease == 'false'": lambda failed, out: not failed,
+    "always() && steps.before.outputs.latest": lambda failed, out: bool(out.get("latest")),
+}
+
+
+def scripts():
+    """The steps of the job `publish` that run a script: name, condition and script."""
+    text = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
+    job = text.partition("\n  publish:\n")[2].partition("\n    steps:\n")[2]
+    for step in re.split(r"^      - ", job, flags=re.M)[1:]:
+        run = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", step + "\n", re.M)
+        if run:
+            condition = re.search(r"^        if: (.+)$", step, re.M)
+            yield re.match("name: (.+)", step)[1], condition and condition[1], textwrap.dedent(run[1])
+
+
+class Publish(unittest.TestCase):
+    """Runs the scripts of the job `publish` against a GitHub made of folders."""
+
+    def setUp(self):
+        place = tempfile.TemporaryDirectory()
+        self.addCleanup(place.cleanup)
+        self.place = pathlib.Path(place.name)
+        tools = self.place / "tools"
+        tools.mkdir()
+        for name, text in {"gh": GH, "curl": CURL, "skopeo": "#!/bin/sh\n"}.items():
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        self.approved = self.place / "approved"
+        self.approved.mkdir()
+        package = f"https://github.com/owner/Aulora/releases/download/{TAG}/Aulora.deb"
+        for name, text in {
+            "auloractl-linux-x86_64": OPERATOR,
+            "aulora-server.json": "{}",
+            "aulora-apps.json": json.dumps({"platforms": {"linux": {"url": package}}}),
+            "aulora-apps.md": "The page",
+            "RELEASE_NOTES.md": "The notes",
+            "Aulora.deb": "A package",
+        }.items():
+            (self.approved / name).write_text(text)
+        release.sums(self.approved)
+        digests = json.dumps(dict.fromkeys(release.IMAGES, "sha256:0")).encode()
+        with tarfile.open(self.place / "images.tar", "w") as tar:
+            entry = tarfile.TarInfo("digests.json")
+            entry.size = len(digests)
+            tar.addfile(entry, io.BytesIO(digests))
+        self.fresh()
+
+    def fresh(self):
+        """A GitHub without any release of 2.x."""
+        self.store = self.place / "store"
+        shutil.rmtree(self.store, ignore_errors=True)
+        for name in ("releases", "drafts"):
+            (self.store / name).mkdir(parents=True)
+
+    def files(self, tag):
+        folder = self.store / "releases" / tag
+        return {path.name: path.read_bytes() for path in folder.iterdir()} if folder.exists() else {}
+
+    def attempt(self, broken=""):
+        """Runs the job once. Uploads to the release `broken` fail."""
+        temp = self.place / "temp"
+        shutil.rmtree(temp, ignore_errors=True)
+        shutil.copytree(self.approved, temp / "release")
+        shutil.copy(self.place / "images.tar", temp)
+        (self.store / "log").write_text("")
+        output = temp / "output"
+        output.touch()
+        env = {
+            **os.environ, "PATH": f"{self.place / 'tools'}:{os.environ['PATH']}",
+            "STORE": str(self.store), "BROKEN": broken, "RUNNER_TEMP": str(temp),
+            "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(release.ROOT),
+            "GITHUB_REPOSITORY": "owner/Aulora", "GH_REPO": "owner/Aulora",
+            "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_ACTOR": "owner", "GITHUB_SHA": "c" * 40,
+            "GH_TOKEN": "none", "AULORA_RELEASE_PRIVATE_KEY": "none",
+            "VERSION": "2.0.0", "TAG": TAG, "PRERELEASE": "false",
+        }
+        ran, failed, said = [], False, ""
+        for name, condition, script in scripts():
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            if not CONDITIONS[condition](failed, outputs):
+                continue
+            done = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                cwd=release.ROOT, env={**env, "BEFORE": outputs.get("latest", "")},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            ran.append(name)
+            failed = failed or done.returncode != 0
+            said += f"{name}: {done.returncode}\n{done.stdout}"
+        return ran, failed, said
+
+    def test_a_feed_that_failed_is_finished_by_a_second_attempt(self):
+        for broken in ("apps-stable", "server-stable"):
+            with self.subTest(broken):
+                self.fresh()
+                ran, failed, said = self.attempt(broken)
+                self.assertTrue(failed, said)
+                self.assertIn("Publish", ran)
+                public = self.files(TAG)
+                self.assertEqual({*public}, {
+                    *(path.name for path in self.approved.iterdir()), release.SIGNATURE})
+                self.assertEqual(self.files("server-stable"), {})
+
+                ran, failed, said = self.attempt()
+                self.assertFalse(failed, said)
+                self.assertEqual(self.files("apps-stable"), {"latest.json": public["aulora-apps.json"]})
+                self.assertEqual(self.files("server-stable"), {
+                    name: public[name] for name in ("aulora-server.json", release.SIGNATURE)})
+                # A version that is out is only read.
+                self.assertEqual(self.files(TAG), public)
+                self.assertNotRegex((self.store / "log").read_text(), f"(upload|edit|create) {TAG}")
+                self.assertFalse({"Publish", "Push the images", "Sign what servers look at"} & {*ran})
+
+    def test_a_draft_is_filled_again(self):
+        ran, failed, said = self.attempt(TAG)
+        self.assertTrue(failed, said)
+        self.assertEqual(self.files("apps-stable"), {})
+        ran, failed, said = self.attempt()
+        self.assertFalse(failed, said)
+        self.assertIn("Publish", ran)
+        self.assertIn(release.SIGNATURE, self.files("server-stable"))
+
+    def test_nothing_leads_to_a_version_that_somebody_changed(self):
+        there = self.store / "releases" / TAG
+        for name, change in {
+            "Aulora.deb": lambda file: file.write_text("Another package"),
+            "RELEASE_NOTES.md": lambda file: file.unlink(),
+            "another.exe": lambda file: file.write_text("One more"),
+            release.SIGNATURE: lambda file: file.unlink(),
+        }.items():
+            with self.subTest(name):
+                self.fresh()
+                self.attempt("apps-stable")
+                change(there / name)
+                ran, failed, said = self.attempt()
+                self.assertTrue(failed)
+                self.assertIn(f"isn't what was approved: {name}", said)
+                self.assertEqual((self.files("apps-stable"), self.files("server-stable")), ({}, {}))
+
+    def test_the_feeds_never_go_back(self):
+        self.attempt("server-stable")
+        (self.store / "releases/aulora-2.0.1").mkdir()
+        ran, failed, said = self.attempt()
+        self.assertTrue(failed)
+        self.assertIn("aulora-2.0.1 is out by now", said)
+        self.assertNotIn("Tell the apps", ran)
+        self.assertEqual(self.files("server-stable"), {})
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         place = tempfile.TemporaryDirectory()
@@ -201,7 +408,15 @@ class Files(unittest.TestCase):
         for entry in apps["platforms"].values():
             self.assertTrue(entry["url"].startswith(base) and entry["signature"])
             self.assertTrue((out / entry["url"].removeprefix(base)).is_file())
+        self.assertEqual(set(apps["needs"]), {"macos", "windows", "android", "ios"})
         page = (out / "aulora-apps.md").read_text()
+        for need in apps["needs"].values():
+            self.assertRegex(need["version"], r"^\d+(\.\d+)*$")
+            # 1.9.2 takes a longer name for no name.
+            self.assertTrue(0 < len(need["name"]) <= 60)
+            self.assertIn(need["name"], page)
+        # Whoever skips it finds neither their workspaces nor their unsent messages.
+        self.assertIn("update to 1.9.2 first, and open it once", page)
         for name in re.findall(re.escape(base) + r"([^)]+)", page):
             self.assertTrue((out / name).is_file(), name)
         self.assertEqual(page.count(base), 5)
@@ -211,6 +426,18 @@ class Files(unittest.TestCase):
         (out / "install.sh").write_text("another")
         with self.assertRaises(Refused):
             release.sums(out, check=True)
+
+    def test_the_feed_asks_for_what_the_packages_need(self):
+        parts = json.loads((release.HERE / "parts.json").read_text())
+        needs = {kind: need["version"] for kind, need in release.oldest(parts).items()}
+        root = release.ROOT
+        mac = (root / ".github/workflows/rust-release-desktop.yml").read_text()
+        self.assertEqual(re.findall(r'MACOSX_DEPLOYMENT_TARGET: "([\d.]+)"', mac), [needs["macos"]])
+        windows = (root / "rust/apps/desktop/packaging/aulora.nsi").read_text()
+        self.assertIn(needs["windows"].rsplit(".", 1)[1], windows)
+        phone = (root / "rust/apps/mobile-ios/ios/Info.plist").read_text()
+        found = re.search(r"<key>MinimumOSVersion</key>\s*<string>([\d.]+)</string>", phone)
+        self.assertEqual(found[1], needs["ios"])
 
     def test_the_scripts_find_their_program(self):
         out = self.assemble("2.0.0-rc.1", ready=False)
@@ -331,6 +558,63 @@ class Files(unittest.TestCase):
         }
         names = [p["name"] for p in release.shipped(metadata, "app")]
         self.assertEqual(names, ["app", "deep", "used"])
+
+
+class Script(unittest.TestCase):
+    """install.sh with a download that comes from a folder."""
+
+    def setUp(self):
+        place = tempfile.TemporaryDirectory()
+        self.addCleanup(place.cleanup)
+        self.place = pathlib.Path(place.name)
+        self.bin = self.place / "home/.local/bin"
+        programs = []
+        for name in release.PROGRAMS[:4]:
+            program = self.place / name
+            program.write_text('#!/bin/sh\necho "$0 got $*"\nexit 3\n')
+            programs.append(program)
+        text = release.fill(release.HERE.parent / "install.sh", "2.0.0", programs)
+        (self.place / "install.sh").write_text(text)
+        fake = self.place / "fake"
+        fake.mkdir()
+        (fake / "curl").write_text(
+            '#!/bin/sh\nfor last; do :; done\n'
+            'for word; do case $word in https://*) url=$word ;; esac; done\n'
+            f'echo "$url" > "{self.place}/url"\n'
+            f'[ ! -e "{self.place}/away" ] || exit 22\n'
+            f'cp "{self.place}/${{url##*/}}" "$last"\n')
+        (fake / "curl").chmod(0o755)
+
+    def run_it(self, path=""):
+        env = {"HOME": str(self.place / "home"),
+               "PATH": f"{self.place}/fake:{path}/usr/bin:/bin"}
+        return subprocess.run(["sh", str(self.place / "install.sh"), "--yes", "--set", "A=b c"],
+                              env=env, capture_output=True, text=True)
+
+    def test_it_installs_what_was_released_and_hands_on_the_rest(self):
+        done = self.run_it()
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn(f"{self.bin}/auloractl got install --yes --set A=b c", done.stdout)
+        self.assertIn(f'export PATH="{self.bin}:$PATH"', done.stdout)
+        url = (self.place / "url").read_text().strip()
+        self.assertRegex(url, "^https://github.com/[^/]+/Aulora/releases/download/aulora-2.0.0/")
+        # Whoever has the folder in the PATH needs no advice.
+        self.assertNotIn("export PATH", self.run_it(f"{self.bin}:").stdout)
+        self.assertEqual([file.name for file in self.bin.iterdir()], ["auloractl"])
+
+    def test_another_byte_or_no_answer_installs_nothing(self):
+        for program in self.place.glob("auloractl-*"):
+            program.write_text(program.read_text() + "\n")
+        done = self.run_it()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("isn't the released program", done.stderr)
+        self.assertNotIn("got install", done.stdout)
+        self.assertEqual(list(self.bin.iterdir()), [])
+        (self.place / "away").touch()
+        done = self.run_it()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("can't be downloaded", done.stderr)
+        self.assertEqual(list(self.bin.iterdir()), [])
 
 
 if __name__ == "__main__":

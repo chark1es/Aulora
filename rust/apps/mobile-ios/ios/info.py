@@ -34,6 +34,7 @@ def released(info, icon, version, number):
     # Calls aren't in this package. Apple asks about whatever is named and not used.
     for key in ("UIBackgroundModes", "NSMicrophoneUsageDescription"):
         info.pop(key, None)
+    info["NSCameraUsageDescription"] = "Aulora uses the camera when you take a photo for a message."
     return info
 
 

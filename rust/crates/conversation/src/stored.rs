@@ -113,7 +113,7 @@ impl Device {
     fn send(&mut self, own: &str) {
         let message = body(&own[..1], own);
         self.post
-            .send(&mut self.store, &self.shelf, &id(own), &message, None)
+            .send(&mut self.store, &self.shelf, &id(own), &message, None, None)
             .unwrap();
     }
 
@@ -240,10 +240,61 @@ fn lost_access_leaves_nothing_on_the_device() {
     device.keep(&Keep::Purge);
     assert!(device.open().is_none());
     let slot = Slot::Channel;
-    let draft = device.shelf.draft(&device.store, &id("c"), &slot);
+    let draft = device.shelf.draft(&device.store, &id("c"), &slot).unwrap();
     assert_eq!(draft, "");
     assert!(device.post.refresh(&device.store));
     assert!(device.waits().is_empty());
+}
+
+#[test]
+fn whatever_someone_has_written_and_not_sent_is_found() {
+    let has = |device: &Device, channel: &str| {
+        has_unsent_words(&device.store, "user:mira", &[id("other"), id(channel)]).unwrap()
+    };
+    let reply = Slot::Thread(id("m1"));
+    let edits = vec![(id("m2"), "Another text".to_owned())];
+    let quotes = || std::iter::once((Slot::Channel, id("m3")));
+    for (keep, counts) in [
+        (
+            Keep::Draft {
+                slot: Slot::Channel,
+                text: "Half a thought".into(),
+            },
+            true,
+        ),
+        // One in a thread that nobody has open.
+        (
+            Keep::Draft {
+                slot: reply,
+                text: "Me too".into(),
+            },
+            true,
+        ),
+        (
+            Keep::Draft {
+                slot: Slot::Channel,
+                text: " \n".into(),
+            },
+            false,
+        ),
+        (Keep::Unfinished(Unfinished::new(edits, quotes())), true),
+        // Whoever only began to reply has written nothing.
+        (Keep::Unfinished(Unfinished::new(vec![], quotes())), false),
+    ] {
+        let mut device = Device::new();
+        assert!(!has(&device, "c"));
+        device.keep(&keep);
+        assert_eq!(has(&device, "c"), counts, "{keep:?}");
+        // It isn't in a channel of its own.
+        assert!(!has(&device, "d"));
+    }
+    let mut device = Device::new();
+    device.write("Half a thought");
+    device.write("");
+    assert!(!has(&device, "c"), "it was sent or taken away");
+    // After a long time offline nothing can be read, and that isn't the same.
+    device.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    assert!(has_unsent_words(&device.store, "user:mira", &[id("c")]).is_err());
 }
 
 #[test]
@@ -260,10 +311,16 @@ fn a_message_and_the_draft_it_came_from_change_together() {
             &device.shelf,
             &id("o1"),
             &message,
+            None,
             Some(&slot),
         )
         .unwrap();
-    let draft = |device: &mut Device| device.shelf.draft(&device.store, &id("c"), &Slot::Channel);
+    let draft = |device: &mut Device| {
+        device
+            .shelf
+            .draft(&device.store, &id("c"), &Slot::Channel)
+            .unwrap()
+    };
     assert_eq!(draft(&mut device), "");
     assert_eq!(device.waits(), [("o1", None)]);
     // And the next one is kept as ever.
@@ -344,18 +401,18 @@ fn unfinished_work_survives_a_restart_and_not_the_loss_of_access() {
     device.keep(&Keep::Unfinished(unfinished.clone()));
     // Another start of the app knows nothing but the store.
     let mut shelf = Shelf::default();
-    let found = shelf.unfinished(&device.store, &id("c"));
+    let found = shelf.unfinished(&device.store, &id("c")).unwrap();
     assert_eq!(found, unfinished);
     assert!(found.quotes().eq(quotes));
     device.shelf = shelf;
     device.keep(&Keep::Unfinished(Unfinished::default()));
     let mut shelf = Shelf::default();
-    let found = shelf.unfinished(&device.store, &id("c"));
+    let found = shelf.unfinished(&device.store, &id("c")).unwrap();
     assert_eq!(found, Unfinished::default());
 
     device.keep(&Keep::Unfinished(unfinished));
     device.keep(&Keep::Purge);
-    let found = shelf.unfinished(&device.store, &id("c"));
+    let found = shelf.unfinished(&device.store, &id("c")).unwrap();
     assert_eq!(found, Unfinished::default());
 }
 
@@ -417,6 +474,11 @@ fn news(head: i64, found: Window) -> News {
     }
 }
 
+/// The server says how far the channel is.
+fn heads(head: i64) -> Result<String, Failure> {
+    Ok(json!([{"channel": "c", "head": head}]).to_string())
+}
+
 fn ready() -> News {
     News::Ready {
         stream: "chat:c".into(),
@@ -428,7 +490,9 @@ fn the_index_catches_up_and_then_reads_the_past() {
     let mut device = Device::new();
     let mut index = Index::default();
     let channels = vec![(id("c"), Some(5))];
-    let (wants, wake) = index.run(channels.clone(), BTreeSet::new(), NOW);
+    let (wants, _) = index.run(channels.clone(), BTreeSet::new(), NOW);
+    assert_eq!(wants, [Fill::Heads]);
+    let (wants, wake) = index.headed(heads(100), NOW);
     assert_eq!(wants, [Fill::Follow(id("c"))]);
     // It doesn't wait for one channel for ever.
     assert_eq!(wake, Some(5_000));
@@ -467,9 +531,10 @@ fn the_index_catches_up_and_then_reads_the_past() {
     assert!(device.fill(&mut index, wants, last).is_empty());
     assert_eq!(index.progress(), (1, 1));
     // Everything is there, so another start of it asks for nothing.
-    let (wants, wake) = index.run(channels, BTreeSet::new(), last);
+    let (wants, _) = index.run(channels.clone(), BTreeSet::new(), last);
+    assert_eq!(wants, [Fill::Heads]);
+    let (wants, _) = index.headed(heads(100), last);
     assert!(device.fill(&mut index, wants, last).is_empty());
-    assert_eq!(wake, None);
 
     let mut search = Search::default();
     let Some(Find::Ask { ask, question }) = device.find(&mut search, "stov") else {
@@ -477,8 +542,77 @@ fn the_index_catches_up_and_then_reads_the_past() {
     };
     assert!(matches!(question, Question::MessagesById(asked) if asked.messages == [id("m7")]));
     search.answered(ask, Ok(json!([old]).to_string()));
-    assert_eq!(search.messages, [old]);
+    assert_eq!(search.messages, [old.clone()]);
     assert!(search.is_done && !search.is_busy && search.more().is_none());
+
+    // An edit leaves the last message as it is. Whoever goes on searching finds it too.
+    let (_, wake) = index.tick(last);
+    let next = Now {
+        ticks: last.ticks + wake.unwrap(),
+        ..NOW
+    };
+    let (wants, _) = index.tick(next);
+    assert_eq!(wants, [Fill::Heads]);
+    let (wants, _) = index.headed(heads(101), next);
+    assert_eq!(wants, [Fill::Follow(id("c"))]);
+    old.body = Some("The hut has an oven".into());
+    let event = News::Event {
+        stream: "chat:c".into(),
+        seq: 101,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(&old).unwrap()),
+    };
+    let (wants, _) = index.hear(&event, next);
+    device.fill(&mut index, wants, next);
+    index.hear(&ready(), next);
+    assert!(device.find(&mut search, "stove").is_none());
+    assert!(device.find(&mut search, "oven").is_some());
+    // Nobody searches any more, and then nobody has to know so soon.
+    index.set_slow(true, next);
+    let (wants, wake) = index.run(channels, BTreeSet::new(), next);
+    assert!(!wants.contains(&Fill::Heads) && wake.is_some());
+}
+
+/// An older server refuses the question, and a request can get lost.
+#[test]
+fn without_word_of_what_is_new_the_index_goes_on() {
+    let channels = || vec![(id("c"), Some(5))];
+    let mut index = Index::default();
+    index.run(channels(), BTreeSet::new(), NOW);
+    let (wants, _) = index.headed(Err(refusal(Code::NotFound, None)), NOW);
+    assert_eq!(wants, [Fill::Follow(id("c"))]);
+
+    let mut index = Index::default();
+    let (wants, wake) = index.run(channels(), BTreeSet::new(), NOW);
+    assert_eq!(wants, [Fill::Heads]);
+    let at = |ticks| Now { ticks, ..NOW };
+    let end = wake.unwrap();
+    assert!(index.tick(at(end - 1)).0.is_empty());
+    // Whoever opens the search meanwhile doesn't make it wait longer.
+    assert!(
+        index
+            .run(channels(), BTreeSet::new(), at(end - 1))
+            .0
+            .is_empty()
+    );
+    assert_eq!(index.tick(at(end)).0, [Fill::Follow(id("c"))]);
+    // Its answer comes too late, and changes nothing.
+    assert!(index.headed(heads(100), at(end + 1)).0.is_empty());
+}
+
+#[test]
+fn a_result_that_was_changed_meanwhile_is_none_any_more() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=2, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    let mut changed = message(1, "theo");
+    changed.body = Some("other words".into());
+    let answer = json!([changed, message(2, "theo")]);
+    search.answered(ask, Ok(answer.to_string()));
+    assert_eq!(search.messages, [message(2, "theo")]);
 }
 
 #[test]
@@ -489,7 +623,8 @@ fn a_page_is_given_back_when_the_connection_ends() {
     // A view keeps this one current.
     let open = BTreeSet::from([id("c")]);
     let channels = vec![(id("c"), None)];
-    let (wants, _) = index.run(channels.clone(), open.clone(), NOW);
+    index.run(channels.clone(), open.clone(), NOW);
+    let (wants, _) = index.headed(heads(100), NOW);
     let asked = device.fill(&mut index, wants, NOW);
     assert!(matches!(asked[..], [Fill::Ask(_)]));
     let (wants, wake) = index.hear(&News::Link(Link::Offline), NOW);
@@ -500,7 +635,9 @@ fn a_page_is_given_back_when_the_connection_ends() {
     assert_eq!(late, (vec![], None));
     // Later the same page is asked for again.
     device.time.0.store(600_000, Relaxed);
-    let (wants, _) = index.run(channels, open, NOW);
+    index.run(channels, open, NOW);
+    // A server that doesn't know the question changes nothing.
+    let (wants, _) = index.headed(Err(refusal(Code::NotFound, None)), NOW);
     let asked = device.fill(&mut index, wants, NOW);
     assert!(matches!(asked[..], [Fill::Ask(_)]));
 }

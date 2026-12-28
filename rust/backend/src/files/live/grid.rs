@@ -3,6 +3,7 @@
 use super::super::edit::Refusal;
 use aulora_api::documents::{self as wire, Cell, CellContent, CellFormat, CellResult, Horizontal};
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The structure of a spreadsheet, without its cells.
@@ -11,7 +12,8 @@ pub(super) const STRUCTURE: &str = "sheets(properties(sheetId,title,index,sheetT
     developerMetadata(metadataId,metadataKey,metadataValue)";
 /// A window with what is in it.
 pub(super) const WINDOW: &str = "sheets(properties(sheetId),data(startRow,startColumn,\
-    rowData(values(userEnteredValue,effectiveValue,userEnteredFormat(numberFormat,\
+    rowData(values(userEnteredValue,effectiveValue,note,textFormatRuns,dataValidation,\
+    pivotTable,userEnteredFormat(numberFormat,\
     backgroundColorStyle,horizontalAlignment,wrapStrategy,textFormat(foregroundColorStyle,\
     fontFamily,fontSize,bold,italic,strikethrough,underline)))),\
     rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),\
@@ -103,6 +105,24 @@ struct RawCell {
     user_entered_value: Option<RawValue>,
     effective_value: Option<RawValue>,
     user_entered_format: Option<RawFormat>,
+    note: Option<String>,
+    text_format_runs: Option<Value>,
+    data_validation: Option<Value>,
+    pivot_table: Option<Value>,
+}
+
+impl RawCell {
+    /// What the cell has that isn't shown here, and that goes with it all the same.
+    fn unseen(&self) -> Option<String> {
+        let rest = (
+            &self.note,
+            &self.text_format_runs,
+            &self.data_validation,
+            &self.pivot_table,
+        );
+        let none = matches!(rest, (None, None, None, None));
+        (!none).then(|| serde_json::to_string(&rest).unwrap_or_default())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -312,6 +332,8 @@ pub(super) struct Held {
     result: Option<CellResult>,
     /// Its place in [`Window::formats`]. The first is none.
     format: u32,
+    /// See [`RawCell::unseen`].
+    unseen: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -471,7 +493,8 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
                 formats.len() - 1
             });
             let content = content(cell.user_entered_value.as_ref());
-            if content == CellContent::Empty && look == 0 {
+            let unseen = cell.unseen();
+            if content == CellContent::Empty && look == 0 && unseen.is_none() {
                 continue;
             }
             let result = matches!(content, CellContent::Formula(_))
@@ -480,6 +503,7 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
                 content,
                 result,
                 format: u32::try_from(look).unwrap_or(0),
+                unseen,
             };
             cells.insert((row, column), held);
         }
@@ -544,10 +568,29 @@ impl Window {
         lines
     }
 
+    /// Whether both hold the same in this row, or in this column, down to notes and looks.
+    /// What a formula gives doesn't count: that changes with other cells.
+    pub fn agrees(&self, other: &Self, columns: bool, line: u32) -> bool {
+        let held = |window: &Self| -> Vec<_> {
+            let (first, last) = if columns { (0, u32::MAX) } else { (line, line) };
+            let cells = window.cells.range((first, 0)..=(last, u32::MAX));
+            let cells = cells.filter(|((_, column), _)| !columns || *column == line);
+            let cells = cells.map(|(place, held)| {
+                let look = window.formats.get(held.format as usize).cloned();
+                (*place, held.content.clone(), look, held.unseen.clone())
+            });
+            cells.collect()
+        };
+        held(self) == held(other)
+    }
+
     pub fn weight(&self) -> usize {
-        let text = |held: &Held| match &held.content {
-            CellContent::Text(text) | CellContent::Formula(text) => text.len(),
-            _ => 0,
+        let text = |held: &Held| {
+            let own = match &held.content {
+                CellContent::Text(text) | CellContent::Formula(text) => text.len(),
+                _ => 0,
+            };
+            own + held.unseen.as_ref().map_or(0, String::len)
         };
         self.cells
             .values()
@@ -580,7 +623,10 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
             frozen: info.frozen,
         }
     });
-    let cells = window.cells.iter().map(|((row, column), held)| Cell {
+    // A cell with nothing but a note looks empty.
+    let shown = |held: &Held| held.content != CellContent::Empty || held.format != 0;
+    let cells = window.cells.iter().filter(|(_, held)| shown(held));
+    let cells = cells.map(|((row, column), held)| Cell {
         at: cell_name(*row, *column),
         holds: held.content.clone(),
         result: held.result.clone(),
@@ -593,6 +639,8 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
             sheet: at.unwrap_or(0),
             cells: cells.collect(),
         }],
+        // Google counts as Excel usually does, from March 1900 on.
+        from_1904: false,
     }
 }
 

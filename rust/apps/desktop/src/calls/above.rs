@@ -38,6 +38,9 @@ pub struct Above {
     /// Remembers the place once the window has come to rest.
     rests: Option<Task<()>>,
     tab: EntityId,
+    /// Whose picture it asked for last.
+    #[cfg(test)]
+    pub(super) asked: Option<TileKey>,
     _follows: Vec<Subscription>,
 }
 
@@ -140,6 +143,8 @@ impl Above {
             speaker: None,
             rests: None,
             tab: cx.entity_id(),
+            #[cfg(test)]
+            asked: None,
             _follows: follows,
         }
     }
@@ -199,7 +204,10 @@ impl Render for Above {
             let (person, source) = self.shown(view)?;
             let account = self.people.read(cx).accounts().account(*number)?;
             let who = name(account, &person.row);
-            let has_picture = source == Source::Share || person.row.media.camera;
+            // The workspace can turn the pictures here off, if they have a fault.
+            let workspace = account.lists.workspace();
+            let has_picture = workspace.is_none_or(|about| about.pip_video_enabled)
+                && (source == Source::Share || person.row.media.camera);
             let tile = has_picture.then(|| person.tile(source));
             Some((who, tile, source, person.speaking, id_of(account)))
         });
@@ -207,6 +215,10 @@ impl Render for Above {
             .iter()
             .filter_map(|(_, tile, ..)| tile.clone())
             .collect();
+        #[cfg(test)]
+        {
+            self.asked = drawn.iter().next().cloned();
+        }
         let tab = self.tab;
         self.pictures
             .update(cx, |all, cx| all.keep(tab, &drawn, cx));

@@ -1,12 +1,19 @@
 //! One message in a timeline. Its parts are drawn apart, so that a reaction
 //! doesn't redraw the text, and a button that was just pressed stays.
-use crate::{actions::Actions, line::Line, room::Room, when};
+use crate::{
+    actions::Actions,
+    line::Line,
+    linked::{has_link, under},
+    room::Room,
+    when,
+};
 use aulora_api::{
     Id,
     chat::{Message, Quote, React, System},
 };
 use aulora_client_chat::{
     authors::{Kind, kind},
+    lines,
     unread::label,
 };
 use aulora_web_attachments::attached;
@@ -61,11 +68,14 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
     let quote = Memo::new(move |_| message.with(|m| m.reply_to.clone()));
     let system = first.system.clone();
     let text = Memo::new(move |_| message.with(|m| (m.body.clone(), m.mentions.clone())));
+    let linked = part(has_link);
     let files = Memo::new(move |_| message.with(|m| m.attachments.clone()));
     let has_files = Memo::new(move |_| files.with(|files| !files.is_empty()));
     let (author, at) = (first.author.clone(), first.at);
     let named = author.clone();
     let is_thread = line.thread().is_some();
+    // Somebody can want these on the right: see `appearance.rs` of the settings.
+    let own = system.is_none() && shell.user().get_untracked().as_ref() == Some(&author);
 
     let content = move || {
         if deleted.get() {
@@ -83,6 +93,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
             <Show when=move || edited.get()>
                 <span class="hint">"(edited)"</span>
             </Show>
+            {move || linked.get().then(|| under(room.shell, message))}
             {reactions(room, message)}
             {(!is_thread).then(|| replies(room, message))}
         }
@@ -99,7 +110,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
                     .name
                     .then(|| {
                         view! {
-                            <div class="head">
+                            <div class="head" class:own=own>
                                 <Author user=named />
                                 <time datetime=when::iso(at)>{when::time(at)}</time>
                                 <Show when=move || pinned.get()>
@@ -110,7 +121,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
                     })}
             }
         }}
-        <div class="message" class:for-me=move || for_me.get()>
+        <div class="message" class:own=own class:for-me=move || for_me.get()>
             {content}
             <Show when=move || !deleted.get()>
                 <button
@@ -163,11 +174,9 @@ fn quoted(room: Room, quote: Quote) -> impl IntoView {
 /// A line that the server wrote.
 fn happened(room: Room, author: &Id, system: &System) -> AnyView {
     let author = author.clone();
-    let what = match system.kind.as_str() {
-        "pin" => "pinned a message",
+    let what = lines::happened(system)
         // Another feature draws its own later.
-        _ => "did something that this version can't show",
-    };
+        .unwrap_or("did something that this version can't show");
     let link = system.target.clone().filter(|_| system.kind == "pin");
     view! {
         <p class="happened">

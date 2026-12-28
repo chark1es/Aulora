@@ -17,8 +17,11 @@ crate-type = ["cdylib"]
 aulora-account = { path = "../../crates/account" }
 aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
+aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
+aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
 aulora-client-notices = { path = "../../crates/notices" }
+aulora-media = { path = "../../crates/media", default-features = false }
 aulora-screens = { path = "../../crates/screens" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
@@ -34,7 +37,16 @@ zeroize = "1"
 # Lets the device tests fill a conversation. build.sh sets it for them, and only then.
 archive = []
 # Voice calls. build.sh --calls sets it, together with what the system has to know.
-calls = []
+calls = ["aulora-media/livekit", "dep:webrtc-sys", "dep:ndk-sys"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Only to start libwebrtc, which has to know the app. The version is the one that LiveKit has.
+webrtc-sys = { version = "=0.4.2", optional = true }
+# Android's cameras without any Java. It only declares what the NDK has.
+ndk-sys = { version = "0.6", optional = true }
+
+[dev-dependencies]
+aulora-client-calls = { path = "../../crates/client-calls" }
 
 [build-dependencies]
 aulora-bridge-generator = { path = "../../crates/bridge-generator" }

@@ -1406,6 +1406,69 @@ async fn what_waits_is_the_same_on_every_device() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn calls_of_one_person_in_one_place_are_one_entry() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (_, token) = world.server.sign_in("mira").await;
+    let missed = async |call: &str, by: &str, channel: &str| {
+        world.server.advance(1);
+        let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+        let entry = super::Entry {
+            kind: NoticeKind::MissedCall,
+            subject: &id(call),
+            channel: Some(&id(channel)),
+            deed: Deed::Missed,
+            by: Some(&id(by)),
+        };
+        super::wait_for(&mut ctx, &entry, &[id("mira")])
+            .await
+            .unwrap();
+        ctx.commit().await.unwrap();
+    };
+    let calls = async || {
+        let all = world.list(&token).await.into_iter();
+        all.map(|one| (one.subject.to_string(), one.count, one.seen))
+            .collect::<Vec<_>>()
+    };
+    let is = |call: &str, count: u32, seen: bool| (call.to_owned(), count, seen);
+    for call in ["call-1", "call-2", "call-3"] {
+        missed(call, "theo", "general").await;
+    }
+    // It is told of once more, and is still the same call.
+    missed("call-3", "theo", "general").await;
+    let first = world.list(&token).await.remove(0).id;
+    missed("call-4", "zoe", "general").await;
+    missed("call-5", "theo", "vault").await;
+    let expected = [
+        is("call-5", 1, false),
+        is("call-4", 1, false),
+        is("call-3", 3, false),
+    ];
+    assert_eq!(calls().await, expected);
+    // It counts from the last time that she looked.
+    let see = SeeForYou {
+        entries: None,
+        until: world.server.now(),
+    };
+    world.run("mira", see).await.unwrap();
+    missed("call-6", "theo", "general").await;
+    let expected = [
+        is("call-6", 1, false),
+        is("call-5", 1, true),
+        is("call-4", 1, true),
+    ];
+    assert_eq!(calls().await, expected);
+    assert_eq!(world.list(&token).await[0].id, first);
+    // Nobody can call back who has no account any more.
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    ctx.account_ended(&id("theo")).await.unwrap();
+    ctx.commit().await.unwrap();
+    assert_eq!(calls().await, [is("call-4", 1, true)]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_list_has_only_what_someone_may_see_now() {
     let Some(world) = world().await else {
         return;
@@ -1549,9 +1612,9 @@ async fn the_list_keeps_the_newest_and_not_forever() {
     let now = world.server.now();
     let fill = |user: &str, count: usize| {
         format!(
-            "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, at)
+            "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, actor, at)
              SELECT '{user}-' || n, '{user}', 'missed_call', 'call-' || n, 'general', 'missed',
-                {now} + n FROM generate_series(1, {count}) n"
+                'caller-' || n, {now} + n FROM generate_series(1, {count}) n"
         )
     };
     let most = MAX_FOR_YOU;
@@ -1907,5 +1970,268 @@ async fn a_relay_that_an_owner_changes_counts_from_the_next_wake() {
     world.send(message("m3", members())).await;
     drain(&world.server.state).await;
     assert_eq!(world.relayed(), deployed);
+    world.server.close().await;
+}
+
+/// Each silent push since the last time: to whom, and its kind. The other wakes are left out.
+fn hushed(world: &World) -> Vec<(String, String)> {
+    let seen = std::mem::take(&mut *world.services.seen.lock().unwrap());
+    let kinds = seen.into_iter().filter_map(|seen| {
+        let body: Value = serde_json::from_slice(&seen.body).ok()?;
+        let kind = body["kind"].as_str()?.to_owned();
+        // The relay refuses these kinds from an older server.
+        assert_eq!((&body["v"], &body["channelId"]), (&json!(2), &json!("-")));
+        (kind == "seen" || kind == "ended").then_some((seen.to, kind))
+    });
+    let mut kinds: Vec<_> = kinds.collect();
+    kinds.sort();
+    kinds
+}
+
+fn android(token: &str) -> PushTarget {
+    PushTarget::Android {
+        token: token.into(),
+    }
+}
+
+fn silent(to: &str, kind: &str) -> (String, String) {
+    (to.into(), kind.into())
+}
+
+impl World {
+    /// Theo writes this into `general`, and every wake leaves.
+    async fn posted(&self, body: &str) -> Id {
+        let post = say("general", body, chat::Mentions::default());
+        let sent = self.run("theo", post).await.unwrap().id;
+        drain(&self.server.state).await;
+        sent
+    }
+
+    /// The owner of this token has read everything in `general`.
+    async fn reads(&self, token: &str) {
+        let mut db = self.server.state.pool().acquire().await.unwrap();
+        let now = self.server.now();
+        let caller = crate::Caller::authenticate(&mut db, token, now).await;
+        drop(db);
+        let seq = "SELECT coalesce(max(seq), 0) FROM messages WHERE channel_id = 'general'";
+        let mark = chat::MarkRead {
+            channel: id("general"),
+            seq: self.count(seq).await,
+        };
+        let call = call(new_id(now).as_str(), now, &mark);
+        let state = &self.server.state;
+        execute(state, &caller.unwrap(), &call).await.unwrap();
+    }
+
+    async fn after(&self, ms: i64) -> Vec<(String, String)> {
+        self.server.advance(ms);
+        drain(&self.server.state).await;
+        hushed(self)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_hears_once_that_its_notices_were_read_elsewhere() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let phone = world.device("mira", android("fcm-mira")).await;
+    let other = world.device("mira", android("fcm-tablet")).await;
+    let desk = world.device("mira", web("mira")).await;
+    let zoe = world.device("zoe", android("fcm-zoe")).await;
+    // Nobody shows anything yet.
+    world.reads(&desk).await;
+    assert!(world.after(MINUTE).await.is_empty());
+
+    let first = world.posted("one").await;
+    world.reads(&desk).await;
+    let second = world.posted("two").await;
+    world.reads(&desk).await;
+    // Not before it has waited, and then both together. Zoe hasn't read them, and the
+    // browser is no phone.
+    assert!(world.after(5_000).await.is_empty());
+    let both = [silent("fcm-mira", "seen"), silent("fcm-tablet", "seen")];
+    assert_eq!(world.after(6_000).await, both);
+    let mut gone = world.ask(&phone, SeenNotices {}).await.unwrap();
+    gone.sort_by(|a, b| a.subject.as_str().cmp(b.subject.as_str()));
+    let mut expected = [first, second].map(|subject| GoneNotice {
+        kind: NoticeKind::Message,
+        subject,
+    });
+    expected.sort_by(|a, b| a.subject.as_str().cmp(b.subject.as_str()));
+    assert_eq!(gone, expected);
+    assert!(world.ask(&zoe, SeenNotices {}).await.unwrap().is_empty());
+    assert!(world.ask(&desk, SeenNotices {}).await.unwrap().is_empty());
+
+    // The device on which it was read knows. The other one has to wait, because it had one.
+    world.posted("three").await;
+    world.reads(&phone).await;
+    assert!(world.after(11_000).await.is_empty());
+    assert_eq!(
+        world.after(5 * MINUTE).await,
+        [silent("fcm-tablet", "seen")]
+    );
+    assert!(world.after(10 * MINUTE).await.is_empty());
+    assert_eq!(world.ask(&other, SeenNotices {}).await.unwrap().len(), 3);
+
+    world.server.advance(8 * DAY);
+    drain(&world.server.state).await;
+    assert_eq!(world.count("SELECT count(*) FROM gone_notices").await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_in_a_pause_hears_nothing_before_it_ends() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let phone = world.device("mira", android("fcm-mira")).await;
+    let desk = world.device("mira", web("mira")).await;
+    let quiet = async |quiet: Option<Quiet>| {
+        let now = world.server.now();
+        let mut db = world.server.state.pool().acquire().await.unwrap();
+        let caller = crate::Caller::authenticate(&mut db, &phone, now).await;
+        drop(db);
+        let call = call(new_id(now).as_str(), now, &DeviceQuiet { quiet });
+        execute(&world.server.state, &caller.unwrap(), &call).await
+    };
+    let pause = Quiet {
+        until: Some(world.server.now() + 60 * MINUTE),
+        ..Quiet::default()
+    };
+    quiet(Some(pause)).await.unwrap();
+    world.posted("one").await;
+    world.reads(&desk).await;
+    assert!(world.after(30 * MINUTE).await.is_empty());
+    assert_eq!(world.after(31 * MINUTE).await, [silent("fcm-mira", "seen")]);
+
+    // Do Not Disturb counts too, although nobody knows when it ends.
+    quiet(None).await.unwrap();
+    world.posted("two").await;
+    world.reads(&desk).await;
+    let choice = people::Choice::Dnd;
+    let status = people::SetStatus { choice };
+    world.run("mira", status).await.unwrap();
+    assert!(world.after(20 * MINUTE).await.is_empty());
+    let choice = people::Choice::Automatic;
+    let status = people::SetStatus { choice };
+    world.run("mira", status).await.unwrap();
+    assert_eq!(world.after(31 * MINUTE).await, [silent("fcm-mira", "seen")]);
+
+    let wrong = Quiet {
+        hours: Some(QuietHours {
+            days: 127,
+            from: 24 * 60,
+            to: 0,
+        }),
+        ..Quiet::default()
+    };
+    assert_eq!(code(quiet(Some(wrong)).await), Code::Invalid);
+    // Someone without a device here has nothing to keep quiet.
+    let nothing = world.run("ada", DeviceQuiet { quiet: None }).await;
+    assert_eq!(code(nothing), Code::NotFound);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_stopped_ringing_does_not_wait() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let mira = world.device("mira", android("fcm-mira")).await;
+    let theo = world.device("theo", android("fcm-theo")).await;
+    let withdrawn = async |call: &str, people: Option<&[Id]>| {
+        let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+        withdraw(&mut ctx, &[id(call)], people).await.unwrap();
+        ctx.commit().await.unwrap();
+    };
+    world.wakes(ring(&["mira", "theo"])).await;
+    // Theo answered elsewhere, and later the call was over.
+    withdrawn("call-1", Some(&[id("theo")])).await;
+    assert_eq!(world.after(0).await, [silent("fcm-theo", "ended")]);
+    withdrawn("call-1", None).await;
+    assert_eq!(world.after(0).await, [silent("fcm-mira", "ended")]);
+    let gone = GoneNotice {
+        kind: NoticeKind::Ring,
+        subject: id("call-1"),
+    };
+    for token in [&mira, &theo] {
+        let told = world.ask(token, SeenNotices {}).await.unwrap();
+        assert_eq!(told, std::slice::from_ref(&gone));
+    }
+    // The next one doesn't wait for the five minutes either. A deleted message does.
+    world.wakes(ring(&["mira"])).await;
+    withdrawn("call-1", None).await;
+    assert_eq!(world.after(1_000).await, [silent("fcm-mira", "ended")]);
+    world.wakes(message("m1", naming(&["mira"]))).await;
+    withdrawn("m1", None).await;
+    assert!(
+        world
+            .after(MINUTE)
+            .await
+            .iter()
+            .all(|to| to.0 != "fcm-mira")
+    );
+    let later = world.after(5 * MINUTE).await;
+    assert!(later.contains(&silent("fcm-mira", "seen")), "{later:?}");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_knows_no_silent_push_is_left_alone_for_a_day() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.device("mira", android("fcm-mira")).await;
+    let desk = world.device("mira", web("mira")).await;
+    world.posted("one").await;
+    world.reads(&desk).await;
+    world.services.set("fcm-mira", Answer::Status(400));
+    assert_eq!(world.after(11_000).await, [silent("fcm-mira", "seen")]);
+    world.services.set("fcm-mira", Answer::Status(202));
+    world.posted("two").await;
+    world.reads(&desk).await;
+    // The first one isn't sent again, and the second waits for tomorrow.
+    assert!(world.after(23 * 60 * MINUTE).await.is_empty());
+    assert_eq!(
+        world.after(2 * 60 * MINUTE).await,
+        [silent("fcm-mira", "seen")]
+    );
+
+    // What a push service refuses is about one phone.
+    world.posted("three").await;
+    world.reads(&desk).await;
+    world.services.set("fcm-mira", Answer::Relayed(400));
+    assert_eq!(world.after(6 * MINUTE).await, [silent("fcm-mira", "seen")]);
+    let off = "SELECT count(*) FROM silent_relay WHERE off_until > ";
+    let off = world.count(&format!("{off}{}", world.server.now())).await;
+    assert_eq!(off, 0);
+    world.server.close().await;
+}
+
+/// Each such wake takes a worker's time from everybody else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_never_answers_is_left_alone_for_a_while() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["zoe"]).await;
+    world.services.set("zoe", Answer::Broken);
+    for subject in ["m1", "m2", "m3"] {
+        assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
+    }
+    assert!(world.wakes(message("m4", members())).await.is_empty());
+    // It gets another chance, and once it answers it counts as well again.
+    world.server.advance(15 * MINUTE);
+    world.services.set("zoe", Answer::Status(201));
+    assert_eq!(world.wakes(message("m5", members())).await, ["zoe"]);
+    world.services.set("zoe", Answer::Broken);
+    for subject in ["m6", "m7", "m8"] {
+        assert_eq!(world.wakes(message(subject, members())).await, ["zoe"]);
+    }
+    assert!(world.wakes(message("m9", members())).await.is_empty());
     world.server.close().await;
 }

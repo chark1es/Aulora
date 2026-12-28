@@ -22,8 +22,14 @@ h1, h2, h3 { font-family: "Space Grotesk", "DM Sans", sans-serif; font-weight: 6
 ol, ul { list-style: none; }
 button, input, textarea { font: inherit; color: inherit; }
 a { color: var(--accent-text); }
+/* As large as WCAG 2.2 asks for. A link in the middle of a text keeps its line. */
+a, summary { min-width: 1.5rem; min-height: 1.5rem; }
 ::selection { background: var(--field-selection); }
 :focus-visible { outline: 0.125rem solid var(--focus); outline-offset: 0.125rem; }
+/* In WebKit the focus is on the day, the month or the year in it, and not on the field. */
+input[type="date"]:focus, input[type="date"]:focus-within {
+  outline: 0.125rem solid var(--focus); outline-offset: 0.125rem;
+}
 
 .quiet {
   position: absolute; width: 1px; height: 1px; margin: -1px;
@@ -89,6 +95,7 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
   background: var(--surface-1); color: var(--text); font: inherit;
 }
 .field textarea { padding: 0.5rem 0.75rem; resize: vertical; }
+.field input[type="range"] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
 .toggle { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; }
 .toggle input { width: 1.125rem; height: 1.125rem; flex: none; accent-color: var(--accent); }
 form { display: grid; gap: 0.75rem; }
@@ -128,6 +135,7 @@ dialog::backdrop { background: var(--scrim); }
 }
 .told[hidden] { display: none; }
 .told .button { flex: none; }
+.told .stack { min-width: 0; max-height: 50vh; overflow: auto; }
 
 .qr { width: 12rem; height: 12rem; background: var(--paper); }
 .qr path { fill: var(--ink); }
@@ -326,6 +334,10 @@ dialog::backdrop { background: var(--scrim); }
   background: var(--surface-2); color: var(--text-muted); cursor: pointer;
 }
 .more:hover { border-color: var(--control); color: var(--text); }
+/* One's own messages on the right, for whoever wants that. */
+[data-own-side="right"] .head.own { justify-content: flex-end; }
+[data-own-side="right"] .message.own { display: grid; justify-items: end; padding-right: 0; padding-left: 2.5rem; }
+[data-own-side="right"] .message.own .more { right: auto; left: 0; }
 .bio { white-space: pre-wrap; }
 .text { display: grid; gap: 0.25rem; }
 .text p { white-space: pre-wrap; }
@@ -361,7 +373,7 @@ dialog::backdrop { background: var(--scrim); }
 .emoji-strip { display: flex; flex-wrap: wrap; gap: 0.125rem; }
 .emoji-strip .icon-button { font-size: 1.125rem; }
 .emoji-grid {
-  position: relative; height: 18.75rem; overflow-y: auto;
+  position: relative; height: 18.75rem; overflow-y: auto; -webkit-user-select: none; user-select: none;
   overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 0.5rem;
 }
 .emoji-grid > div { position: relative; }
@@ -550,6 +562,7 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .file { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
 .file-name { overflow-wrap: anywhere; }
 .file progress { width: 8rem; accent-color: var(--accent); }
+.file details { flex-basis: 100%; }
 .tray { display: grid; gap: 0.375rem; margin: 0.5rem 1rem; }
 .question { flex-basis: 100%; display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--control); border-radius: 0.375rem; }
 .pick { position: relative; display: inline-grid; place-items: center; }
@@ -571,14 +584,72 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .document h1 { font-size: 2.25rem; line-height: 2.5rem; }
 .document h2 { margin-top: 2rem; font-size: 1.25rem; line-height: 1.75rem; }
 .document p { margin-top: 0.75rem; }
+.answers { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+/* A large table. The sizes are those of `grid.rs`, which works out the place of each cell. */
+.grid {
+  position: relative; width: 100%; max-height: 75dvh; overflow: auto; border: 1px solid var(--border);
+  border-radius: 0.375rem; background: var(--surface-1); font-size: 0.875rem;
+}
+.grid > div { position: relative; min-width: 100%; }
+.grid [role="row"] { position: absolute; left: 0; width: 100%; height: 2rem; }
+.grid .grid-head { position: sticky; z-index: 2; top: 0; background: var(--surface-2); }
+.grid [role="rowheader"], .grid [role="columnheader"] {
+  height: 2rem; padding: 0 0.5rem; overflow: hidden; line-height: 2rem; color: var(--text-muted); background: var(--surface-2);
+}
+.grid [role="rowheader"], .grid-head > :first-child { position: sticky; z-index: 1; left: 0; width: 4rem; text-align: right; }
+.grid-head > :not(:first-child) { position: absolute; top: 0; width: 9rem; text-align: center; }
+.grid [role="gridcell"] {
+  position: absolute; top: 0; width: 9rem; height: 2rem; padding: 0 0.5rem; overflow: hidden; line-height: calc(2rem - 1px);
+  text-overflow: ellipsis; white-space: nowrap; border: solid var(--border); border-width: 0 1px 1px 0;
+}
+.grid:focus-within [aria-selected="true"], .grid [aria-selected="true"]:hover { outline: 2px solid var(--focus); outline-offset: -2px; }
+.more-mark { color: var(--accent-text); }
+.bold { font-weight: 700; }
+.italic { font-style: italic; }
+.underline { text-decoration: underline; }
+.strike { text-decoration: line-through; }
+.underline.strike { text-decoration: underline line-through; }
+
+/* == notices == */
+.notice-cards {
+  position: fixed; top: 1rem; right: 1rem; z-index: 19;
+  display: grid; gap: 0.5rem; width: min(24rem, calc(100% - 2rem));
+}
+.notice-card {
+  display: grid; gap: 0.5rem; padding: 0.75rem 1rem;
+  border: 1px solid var(--control); border-radius: 0.5rem; background: var(--surface-3);
+}
+.notice-card p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice-card.offer {
+  position: fixed; right: 1rem; bottom: 1rem; z-index: 19; width: min(24rem, calc(100% - 2rem));
+}
 
 /* == files == */
 .content { display: grid; justify-items: start; gap: 0.75rem; min-width: 0; }
+.content > *, .content .large, .content .source { min-width: 0; }
 .content .large, .content .source { width: 100%; }
+.find-files { max-width: 28rem; }
+.shelves[hidden] { display: none; }
+.cell-said { max-height: 6rem; overflow: auto; min-height: 1.5rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.wide { overflow-x: auto; }
+.wide table { border-collapse: collapse; }
+.wide td { min-width: 4rem; padding: 0.375rem 0.5rem; vertical-align: top; border: 1px solid var(--border); }
+.slide { padding: 1rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-1); }
+.slide h2 { font-size: 0.875rem; color: var(--text-muted); }
 .source {
   margin: 0; padding: 0.75rem; max-height: 75dvh; overflow: auto; border: 1px solid var(--border); border-radius: 0.375rem;
   background: var(--surface-1); font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; font-size: 0.875rem;
 }
+/* The pages of a PDF, each at its place. They are paper in both themes. */
+.sheets { width: 100%; height: 75dvh; overflow: auto; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface-3); }
+.sheets ol { position: relative; margin: 0; padding: 0; }
+.sheets li { position: absolute; left: 0.75rem; display: block; overflow: hidden; background: var(--paper); color: var(--ink); }
+.sheets li > .hint { padding: 0.5rem; color: var(--ink); }
+.sheets img { display: block; width: 100%; height: 100%; }
+.sheets .lacks { position: absolute; right: 0; bottom: 0; left: 0; background: var(--paper); }
+.page-text { max-height: 40dvh; white-space: pre-wrap; }
+.place-said { align-self: center; }
 .history { display: grid; justify-items: start; gap: 0.5rem; }
 .history ol { width: 100%; }
 
@@ -590,10 +661,16 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
   .narrow .directory { max-height: none; padding: 0; border: 0; background: none; }
   .back { display: inline; }
   .room.split { grid-template-columns: minmax(0, 1fr); }
-  .room.split > .conversation:not(.thread) { display: none; }
+  /* The name of the channel is still the heading of the page, for whoever hears it. */
+  .room.split > .conversation:not(.thread), .room.peopled > .conversation {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .room.split > .conversation:not(.thread) > :not(header), .room.peopled > .conversation > :not(header),
+  .room.split > .conversation:not(.thread) > header > :not(h1), .room.peopled > .conversation > header > :not(h1) {
+    display: none;
+  }
   .thread { border-left: 0; }
   .room.peopled { grid-template-columns: minmax(0, 1fr); }
-  .room.peopled > .conversation { display: none; }
   .here { border-left: 0; }
   .columns { grid-auto-columns: calc(100% - 1.5rem); scroll-snap-type: x proximity; }
   .column { scroll-snap-align: center; }
@@ -625,6 +702,75 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
 }
 
+/* == github == */
+.line-number { display: inline-block; min-width: 3rem; color: var(--text-muted); user-select: none; }
+.github-cards { display: grid; gap: 0.25rem; margin-top: 0.25rem; }
+.github-card {
+  display: grid; gap: 0.125rem; max-width: 36rem; padding: 0.375rem 0.625rem;
+  border-left: 0.1875rem solid var(--secondary); border-radius: 0.25rem; background: var(--surface-1);
+}
+
+/* == calendar == */
+.calendar { display: flex; flex-direction: column; gap: 0.5rem; height: 100%; padding: 1rem 1.5rem; overflow-y: auto; }
+/* On a low page the rest scrolls away above it. */
+.calendar > .days { flex: 1 0 20rem; min-height: 0; }
+.calendar > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.calendar h1 { flex: 1; font-size: 1.25rem; line-height: 1.75rem; }
+.calendar .range { font-weight: 600; }
+.calendar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.calendar .problem:empty { display: none; }
+.calendar fieldset { display: grid; gap: 0.75rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.hours, .month, .agenda { height: 100%; overflow: auto; }
+.hours {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(6.5rem, 1fr);
+  grid-template: auto auto 72rem / 3.5rem;
+}
+.hours > * { display: grid; grid-row: 1 / 4; grid-template-rows: subgrid; min-width: 0; }
+.hours h2 { position: sticky; top: 0; z-index: 2; border-bottom: 1px solid var(--border); background: var(--bg); }
+.hours .date { border-left: 1px solid var(--border); }
+.clocks > div { position: relative; grid-row: 3; }
+.clocks span { position: absolute; right: 0.5rem; color: var(--text-muted); font-size: 0.75rem; transform: translateY(-50%); }
+.whole { display: grid; align-content: start; gap: 0.125rem; padding: 0.125rem; }
+.timed { position: relative; }
+.timed ul {
+  height: 100%;
+  background: repeating-linear-gradient(var(--border) 0 1px, transparent 1px calc(100% / 24));
+}
+.timed li { position: absolute; padding: 0 0.125rem 0.125rem 0; }
+.timed .entry { height: 100%; }
+.now-line { position: absolute; right: 0; left: 0; border-top: 0.125rem solid var(--danger); pointer-events: none; }
+.day-name { width: 100%; min-height: 2rem; padding: 0 0.5rem; border: 0; background: none; font-size: 0.875rem; text-align: left; cursor: pointer; }
+.day-name:focus-visible { outline-offset: -0.125rem; }
+.day-name[aria-current="date"] { color: var(--accent-text); text-decoration: underline; }
+/* The color is only a mark, so the title keeps its contrast. */
+.entry {
+  display: block; width: 100%; min-height: 1.5rem; padding: 0 0.375rem; overflow: hidden;
+  border: 1px solid var(--border); border-left: 0.25rem solid var(--label); border-radius: 0.25rem;
+  background: var(--surface-2); font-size: 0.8125rem; text-align: left; text-overflow: ellipsis;
+  white-space: nowrap; cursor: pointer;
+}
+.entry:hover { background: var(--surface-3); }
+.entry.declined { color: var(--text-muted); text-decoration: line-through; }
+.month { display: grid; grid-template: auto / repeat(7, minmax(6rem, 1fr)); grid-auto-rows: minmax(7rem, 1fr); }
+.month .weekdays { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-self: end; color: var(--text-muted); font-size: 0.875rem; }
+.month .weekdays span { padding: 0 0.5rem; }
+.month .date { min-width: 0; padding: 0.125rem; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
+.month .stack { gap: 0.125rem; }
+.month .other { background: var(--surface-1); }
+.month .other .day-name { color: var(--text-muted); }
+.agenda { display: grid; align-content: start; gap: 1rem; max-width: 46rem; }
+.agenda h2 { font-size: 0.9375rem; }
+.agenda .entry { min-height: 2.25rem; }
+
+/* == guest page == */
+/* The page for guests, which draws itself without the client. */
+.guest { width: min(100%, 64rem); margin-inline: auto; }
+.guest [hidden] { display: none; }
+.guest section { display: grid; gap: 0.75rem; }
+.guest h1:focus { outline: none; }
+.guest video.mirror { width: min(100%, 24rem); border-radius: 0.5rem; transform: scaleX(-1); }
+.guest .seat video.mirror { width: 100%; border-radius: 0; }
+
 /* == calls == */
 /* Calls: the bar and the way in, above every view. */
 .call-bar, .call-strip, .ringing {
@@ -649,12 +795,52 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .seat video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .seat.screen video { object-fit: contain; }
 .seat video.mirror { transform: scaleX(-1); }
-.letter { font-size: 2rem; color: var(--text-muted); }
+.letter { font-size: 2rem; color: var(--text-muted); text-transform: uppercase; }
 .seat-name {
   position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 0.125rem 0.5rem;
   border-top-right-radius: 0.5rem; background: var(--surface-1);
 }
-.seat .button { position: absolute; top: 0.25rem; right: 0.25rem; }
+.seat > .button, .seat-buttons { position: absolute; top: 0.25rem; right: 0.25rem; }
+.seat-buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.25rem; }
+/* A long press would select its text, or scroll. */
+.hold { touch-action: none; user-select: none; -webkit-user-select: none; }
+/* The call in a window of its own, above everything else. */
+.floating { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center; gap: 0.25rem; height: 100dvh; padding: 0.5rem; }
+.floating video { width: 100%; height: 100%; object-fit: contain; }
+.floating .letter { align-self: center; }
+/* Safari floats a video only if it is on the page. */
+.floats { position: fixed; bottom: 0; right: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+/* The text of a call stands beside the stage, and below it where there is no room. */
+.beside { display: grid; gap: 1rem; }
+@media (min-width: 64rem) {
+  .beside { grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr); }
+}
+.occupants { padding-left: 1.5rem; font-size: 0.8125rem; }
+.occupants .speaking > span:first-child { font-weight: 600; }
 @media (forced-colors: active) {
   .seat.speaking { border-color: Highlight; }
 }
+
+/* == meetings == */
+/* Meetings, and who waits to be let in. */
+.at-the-door, .guests-wait {
+  max-height: 30dvh; overflow-y: auto; padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border); background: var(--accent-soft);
+}
+.guests-wait:not([hidden]) { display: grid; gap: 0.5rem; }
+.of-day { display: grid; gap: 0.5rem; justify-items: start; }
+.of-day > .rows { width: 100%; }
+.of-day h2 { font-size: 1rem; }
+.meeting { display: grid; gap: 0.125rem; min-width: 0; }
+.along { display: grid; align-content: start; gap: 0.5rem; min-width: 0; }
+.along-text { max-height: 60dvh; overflow-y: auto; }
+.turns { display: grid; gap: 0.75rem; }
+/* A long one has thousands of these, and only a few are on the screen. */
+.turns > li { content-visibility: auto; contain-intrinsic-size: auto 4rem; }
+/* Only the newest lines are here, and guessed heights would move its end. */
+.along-text .turns > li { content-visibility: visible; }
+.points { display: grid; gap: 0.25rem; padding-left: 1.25rem; list-style: disc; }
+.meeting-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
+.meeting-facts dt { color: var(--text-muted); }
+.meeting-facts dd { margin: 0; }
+.side-by-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 0.75rem; }

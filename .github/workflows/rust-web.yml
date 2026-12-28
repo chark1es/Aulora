@@ -13,9 +13,11 @@ on:
       - "rust/backend/src/administration/**"
       - "rust/backend/src/bots/**"
       - "rust/backend/src/chat/**"
+      - "rust/backend/src/files/**"
       - "rust/backend/src/identity/**"
       - "rust/backend/src/licensing/**"
       - "rust/backend/src/mail/**"
+      - "rust/backend/src/meetings/**"
       - "rust/backend/src/operations/**"
       - "rust/backend/src/people/**"
       - "rust/backend/src/webhooks/**"
@@ -30,11 +32,17 @@ on:
       - "rust/crates/client-board/**"
       - "rust/crates/client-calls/**"
       - "rust/crates/client-clean/**"
+      - "rust/crates/client-edit/**"
       - "rust/crates/client-files/**"
+      - "rust/crates/client-log/**"
       - "rust/crates/client-notes/**"
+      - "rust/crates/person/**"
+      - "rust/crates/account/**"
       - "rust/crates/client-settings/**"
       - "rust/crates/client-chat/**"
+      - "rust/crates/client-connections/**"
       - "rust/crates/client-emoji/**"
+      - "rust/crates/notices/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
@@ -55,9 +63,11 @@ on:
       - "rust/backend/src/administration/**"
       - "rust/backend/src/bots/**"
       - "rust/backend/src/chat/**"
+      - "rust/backend/src/files/**"
       - "rust/backend/src/identity/**"
       - "rust/backend/src/licensing/**"
       - "rust/backend/src/mail/**"
+      - "rust/backend/src/meetings/**"
       - "rust/backend/src/operations/**"
       - "rust/backend/src/people/**"
       - "rust/backend/src/webhooks/**"
@@ -72,11 +82,17 @@ on:
       - "rust/crates/client-board/**"
       - "rust/crates/client-calls/**"
       - "rust/crates/client-clean/**"
+      - "rust/crates/client-edit/**"
       - "rust/crates/client-files/**"
+      - "rust/crates/client-log/**"
       - "rust/crates/client-notes/**"
+      - "rust/crates/person/**"
+      - "rust/crates/account/**"
       - "rust/crates/client-settings/**"
       - "rust/crates/client-chat/**"
+      - "rust/crates/client-connections/**"
       - "rust/crates/client-emoji/**"
+      - "rust/crates/notices/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
@@ -120,8 +136,8 @@ jobs:
           relevant=true
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
-              rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ \
-              rust/crates/client-avatars/ rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-notes/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ \
+              rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ rust/backend/src/meetings/ rust/backend/src/files/ \
+              rust/crates/client-avatars/ rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-clean/ rust/crates/client-emoji/ rust/crates/client-files/ rust/crates/client-log/ rust/crates/client-notes/ rust/crates/person/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ rust/crates/client-connections/ rust/crates/client-edit/ rust/crates/account/ rust/crates/notices/ \
               rust/crates/ui-gpui/assets/ rust/deploy/licenses/web/ rust/deploy/release/release.py rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
@@ -154,6 +170,8 @@ jobs:
         with:
           node-version: 22.23.4
           package-manager-cache: false
+      - run: node tests/memos.mjs
+        if: ${{ !cancelled() }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: ${{ !cancelled() }}
         with:
@@ -168,6 +186,7 @@ jobs:
           list() { (cd "$1" && "$OLDPWD/node_modules/.bin/playwright" test --list --reporter=list) || status=1; }
           CLIENT=harness list tests
           CLIENT=demo list tests
+          CLIENT=web list tests
           list tests/real
           list trial/tests
           exit "$status"
@@ -354,6 +373,17 @@ jobs:
           # The specs use the version that bun.lock already pins.
           ln -s ../../apps/web/node_modules rust/web/node_modules
           rust/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
+      # A runner has no sound output, and without one Firefox never begins to read a voice.
+      - name: Give Firefox something to play to
+        if: matrix.browser == 'firefox'
+        run: |
+          sudo apt-get install -y pulseaudio
+          export XDG_RUNTIME_DIR=$RUNNER_TEMP/session
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=tests
+          pactl set-default-sink tests
       - name: Test in one browser
         working-directory: rust/web/tests
         env:
@@ -366,7 +396,7 @@ jobs:
           if [[ $BROWSER != firefox ]]; then projects+=(--project "$BROWSER-phone"); fi
           if [[ $BROWSER == chromium ]]; then projects+=(--project chromium-full); fi
           status=0
-          for client in harness demo; do
+          for client in harness demo web; do
             CLIENT=$client ../node_modules/.bin/playwright test "${projects[@]}" || status=1
           done
           exit $status
@@ -386,6 +416,8 @@ jobs:
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      built: ${{ steps.built.outputs.artifact-id }}
     defaults:
       run:
         working-directory: rust
@@ -393,13 +425,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
           key: web-server
       # First, so that a mistake in the shared rules names itself.
-      - run: cargo test --locked -p aulora-client-chat -p aulora-client-board -p aulora-client-calls -p aulora-client-notes -p aulora-client-files -p aulora-client-clean --no-fail-fast
+      - run: cargo test --locked -p aulora-client-chat -p aulora-client-board -p aulora-client-calls -p aulora-client-notes -p aulora-client-files -p aulora-client-log -p aulora-client-clean -p aulora-client-connections -p aulora-client-edit --no-fail-fast
       - run: cargo build --locked -p aulora-backend --bin aulora
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -411,15 +443,37 @@ jobs:
           web/tests/real/postgres.sh
           node web/tests/real/stage.mjs --check target/debug/aulora
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: built
         with:
           name: server
           path: rust/target/debug/aulora
           retention-days: 7
           if-no-files-found: error
+      # The server draws the pages of a PDF with it, and looks for the fonts beside it.
+      - name: Fetch PDFium
+        run: |
+          pdf-pages/fetch.sh linux-x64 "$RUNNER_TEMP/pdfium"
+          cp "$RUNNER_TEMP"/pdfium/*.ttf "$RUNNER_TEMP/pdfium/lib/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfium
+          path: ${{ runner.temp }}/pdfium/lib/
+          retention-days: 7
+          if-no-files-found: error
+      # They belong to this Cargo workspace, so `check` doesn't see them. The desktop fails on
+      # any remark. Last, and `real` goes on without it, so that it hides no other result.
+      - run: >
+          cargo clippy --locked --all-targets --keep-going -p aulora-client-board -p aulora-client-calls
+          -p aulora-client-chat -p aulora-client-connections -p aulora-client-notes -p aulora-client-settings
+          -- -D warnings
+        if: ${{ !cancelled() }}
 
   real:
     # A browser costs the most, so everything that can fail without one goes first.
     needs: [check, client, server]
+    if: >
+      !cancelled() && needs.check.result == 'success' && needs.client.result == 'success'
+      && needs.server.outputs.built != ''
     strategy:
       fail-fast: false
       matrix:
@@ -445,6 +499,10 @@ jobs:
         with:
           name: server
           path: rust/web/server
+      - uses: actions/download-artifact@v8
+        with:
+          name: pdfium
+          path: rust/web/pdfium
       - name: Install the pinned Playwright and one browser
         run: |
           bun install --frozen-lockfile --filter @aulora/web
@@ -453,6 +511,11 @@ jobs:
           rust/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
       - name: Start Postgres
         run: rust/web/tests/real/postgres.sh
+      # Playwright's WebKit has no calls at all.
+      - name: Start LiveKit
+        if: matrix.browser != 'webkit'
+        working-directory: rust/web/tests/real
+        run: ./livekit.sh
       - name: Test in one browser, with a new workspace for each size
         working-directory: rust/web/tests/real
         env:

@@ -6,7 +6,7 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Entry, REMIND, Span, entries, remind},
+    calendar::{Entry, REMIND, Span, ahead, entries, remind},
     day::{DAY, HOUR, Offset, start_of},
 };
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,9 @@ pub struct Agenda {
     around: Range,
     /// How many minutes before an event to remind of it. Nothing never does.
     minutes: Option<u16>,
-    /// Until when the reminders were looked at.
+    /// Whether this device has said what somebody chose. Until then nobody is reminded.
+    chosen: bool,
+    /// Until when the reminders were looked at, once the events were here.
     checked: i64,
     /// What someone was reminded of, as long as a notice of it can be there.
     reminded: Vec<Entry>,
@@ -70,7 +72,8 @@ impl Agenda {
             near: Loaded::default(),
             around: around(now),
             minutes: Some(REMIND),
-            checked: now,
+            chosen: false,
+            checked: i64::MIN,
             reminded: vec![],
         }
     }
@@ -111,7 +114,7 @@ impl Agenda {
             connection: connection.cloned(),
             known: true,
             minutes: self.minutes,
-            checked: self.checked,
+            chosen: self.chosen,
             ..Self::new(ctx.server)
         };
         let job = match connection {
@@ -182,6 +185,7 @@ impl Agenda {
             };
         if mine {
             self.take_back(ctx);
+            self.remind(ctx);
             self.keep(ctx);
             ctx.changed(Part::Calendar);
         }
@@ -189,18 +193,14 @@ impl Agenda {
     }
 
     /// Nobody may be reminded any more of an event that is gone, or that they can't see now.
+    /// One that was over long ago isn't in the list either, and its notice goes too.
     fn take_back(&mut self, ctx: &mut Ctx<'_>) {
         let there = self.near_entries();
-        let (begins, _) = self.around;
         let is_there = |one: &Entry| {
             let mut there = there.iter();
             there.any(|other| other.key == one.key && !other.declined)
         };
         for entry in std::mem::take(&mut self.reminded) {
-            // Days later, the notice is of no use either way.
-            if matches!(entry.span, Span::Time(_, to) if to <= begins) {
-                continue;
-            }
             if is_there(&entry) {
                 self.reminded.push(entry);
             } else {
@@ -237,11 +237,14 @@ impl Agenda {
     pub(crate) fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: &Came) {
         let Came::Found(text) = came else { return };
         match slot {
-            REMINDER => match text.as_str() {
-                "" => {}
-                "never" => self.minutes = None,
-                text => self.minutes = text.parse().ok().or(self.minutes),
-            },
+            REMINDER => {
+                match text.as_str() {
+                    "" => {}
+                    "never" => self.minutes = None,
+                    text => self.minutes = text.parse().ok().or(self.minutes),
+                }
+                self.chosen = true;
+            }
             CACHE => {
                 let Ok(kept) = serde_json::from_str::<Kept>(text) else {
                     return;
@@ -261,6 +264,7 @@ impl Agenda {
             }
             _ => return,
         }
+        self.remind(ctx);
         ctx.changed(Part::Calendar);
     }
 
@@ -270,7 +274,16 @@ impl Agenda {
             self.around = around(now);
             self.ask_near(ctx);
         }
-        let since = self.checked;
+        self.remind(ctx);
+    }
+
+    /// Reminds of what is due since the last time. The first time that is everything that
+    /// hasn't begun yet, because the notices from before a start are gone.
+    fn remind(&mut self, ctx: &mut Ctx<'_>) {
+        if !self.chosen || self.near.get().is_none() {
+            return;
+        }
+        let (since, now) = (self.checked, ctx.server);
         self.checked = now.max(since);
         let Some(minutes) = self.minutes else { return };
         let all = self.near_entries();
@@ -278,6 +291,23 @@ impl Agenda {
             self.reminded.push(entry.clone());
             ctx.step.says.push(Say::Remind(Box::new(entry.clone())));
         }
+    }
+
+    /// The reminders that are still to come, each with its moment, the next one first. Only as
+    /// far ahead as the device knows the calendar, which is about two days, and nothing that
+    /// [`Say::Remind`] has said already. [`Entry::key`] tells them apart.
+    ///
+    /// Give them to a system that shows notices while the app is stopped, and look again
+    /// after each [`Part::Calendar`].
+    pub fn ahead(&self, now: i64) -> Vec<(i64, Entry)> {
+        let Some(minutes) = self.minutes.filter(|_| self.chosen) else {
+            return vec![];
+        };
+        let entries = self.near_entries();
+        let all = ahead(&entries, minutes, now.max(self.checked));
+        all.into_iter()
+            .map(|(at, entry)| (at, entry.clone()))
+            .collect()
     }
 
     /// Only times matter for these, so any zone does.

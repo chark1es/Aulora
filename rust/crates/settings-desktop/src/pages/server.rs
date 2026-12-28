@@ -2,14 +2,21 @@
 
 use aulora_api::{
     administration::{
-        CheckNow, Count, Environment, GetDeadJobs, GetEnvironment, GetOverview, KeyHealth, Level,
-        Overview, Place, RetryJobs,
+        CheckNow, Count, Environment, GetDeadJobs, GetEnvironment, GetOverview, Level, Overview,
+        Place, RetryJobs,
     },
     identity::{GetMailSettings, GetSignInSettings, Source},
     licensing::{GetLicense, GetUsage, LicenseState, RemoveKey},
-    operations::{Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase},
+    operations::{
+        Backups, GetUpdates, RequestBackup, RequestUpdate, SwitchNights, UpdateAction, UpdatePhase,
+        UpdateProvider,
+    },
 };
-use aulora_settings::{Field, Page, Settings, Why, words};
+use aulora_settings::{
+    Field, Page, Settings, Why,
+    variables::{Which, matches, source},
+    words::{self, size},
+};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -27,19 +34,6 @@ fn count(count: Count) -> String {
         // Counted in the background, up to half an hour ago.
         format!("about {}", count.value)
     }
-}
-
-/// Bytes as people compare them, unlike a limit, which is never rounded.
-fn size(bytes: i64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["bytes", "KiB", "MiB", "GiB"] {
-        if size < 1024. {
-            let digits = usize::from(unit != "bytes" && size < 10.);
-            return format!("{size:.digits$} {unit}");
-        }
-        size /= 1024.;
-    }
-    format!("{size:.1} TiB")
 }
 
 pub fn overview(view: &mut View, form: &mut Form) {
@@ -178,11 +172,7 @@ fn jobs(view: &mut View, form: &mut Form, found: &Overview) {
 fn keys(form: &mut Form, found: &Overview) {
     form.section("Encryption keys");
     for key in &found.keys {
-        let health = match key.health {
-            KeyHealth::Ready => "Works",
-            KeyHealth::Unproven => "Nothing has shown yet that it is the right one",
-            KeyHealth::Blocked => "Can’t be used",
-        };
+        let health = words::key(key.health);
         let mut detail = vec![format!("From {}", key.provider), health.to_owned()];
         if !key.active {
             detail.push(match key.unused_since {
@@ -248,14 +238,6 @@ pub fn storage(view: &mut View, form: &mut Form) {
     form.save(view);
 }
 
-fn source(source: Source) -> &'static str {
-    match source {
-        Source::Environment => "From the deployment",
-        Source::Owner => "Set here",
-        Source::Unset => "Not set",
-    }
-}
-
 /// A variable that is secret: whether it is set, and a field for another value.
 fn secret(view: &mut View, form: &mut Form, key: &str, page: Page, locked: bool) {
     if locked {
@@ -306,13 +288,40 @@ fn clear(key: &str, page: Page, set: bool, locked: bool) -> Vec<crate::form::But
 }
 
 pub fn variables(view: &mut View, form: &mut Form) {
-    let Some(Environment { locked, variables }) = form.answer(view, &GetEnvironment {}) else {
+    let Some(Environment {
+        locked,
+        mut variables,
+    }) = form.answer(view, &GetEnvironment {})
+    else {
         return;
     };
     if locked {
         form.why(Err(Why::Locked));
     } else {
         form.text("What is set here wins over the deployment, at once and on every server.");
+    }
+    form.own(view, "find", "Find a setting", None);
+    let mut all = Which::ALL.into_iter();
+    let which = all.find(|one| view.picked("which") == Some(one.words()));
+    let which = which.unwrap_or_default();
+    form.choice(
+        "which",
+        "Which ones",
+        &Which::ALL.map(|one| (one.words(), one.words())),
+        which.words(),
+        Ok(()),
+        |view, value, cx| {
+            view.pick("which", value.to_owned(), cx);
+        },
+    );
+    let text = view.value("find", form.cx);
+    variables.retain(|one| {
+        // Something that isn't saved never hides.
+        let written = form.written(view, &Field::Variable(one.key.clone()));
+        written.is_some_and(|written| written.changed) || matches(one, which, &text)
+    });
+    if variables.is_empty() {
+        form.status("none", "No setting is like that.", false);
     }
     let mut group = String::new();
     for one in variables {
@@ -422,6 +431,15 @@ const TLS: [(&str, &str); 3] = [
     ("none", "None, only inside a private network"),
 ];
 
+/// What Enter and the button do on that page.
+pub fn save_mail(view: &mut View, w: &mut gpui::Window, cx: &mut gpui::Context<View>) {
+    let password = view.take_typed("password", w, cx);
+    let key = view.take_typed("resend", w, cx);
+    view.drive(cx, |settings, accounts, now| {
+        settings.save_mail(accounts, password.as_ref(), key.as_ref(), now)
+    });
+}
+
 pub fn mail(view: &mut View, form: &mut Form) {
     let Some(found) = form.answer(view, &GetMailSettings {}) else {
         return;
@@ -452,18 +470,7 @@ pub fn mail(view: &mut View, form: &mut Form) {
         "From, such as Aulora <aulora@example.com>",
         Ok(()),
     );
-    let save: Act = Rc::new(|view, w, cx| {
-        let secret =
-            |view: &mut View, key: &str, w: &mut gpui::Window, cx: &mut gpui::Context<View>| {
-                let has = view.has_input(key) && !view.value(key, cx).is_empty();
-                has.then(|| view.take_secret(key, w, cx))
-            };
-        let password = secret(view, "password", w, cx);
-        let key = secret(view, "resend", w, cx);
-        view.drive(cx, |settings, accounts, now| {
-            settings.save_mail(accounts, password.as_ref(), key.as_ref(), now)
-        });
-    });
+    let save: Act = Rc::new(View::save);
     if relay == "smtp" {
         form.line(view, Field::Host, "Host", Ok(()));
         form.line(view, Field::Port, "Port", Ok(()));
@@ -515,13 +522,21 @@ pub fn mail(view: &mut View, form: &mut Form) {
 }
 
 pub fn backups(view: &mut View, form: &mut Form) {
-    if let Some(found) = form.answer(view, &GetOverview {})
-        && !found.backups.nightly
-    {
-        form.status(
-            "nightly",
-            "No backup is made at night on this server.",
-            true,
+    if let Some(Overview { backups, .. }) = form.answer(view, &GetOverview {}) {
+        if !backups.nightly {
+            let words = "No backup is made at night on this server.";
+            form.status("nightly", words, true);
+        }
+        let reason = words::fixed_nights(&backups).map(str::to_owned);
+        form.switch_unless(
+            "nights",
+            "A backup every night",
+            "You can ask for one at any time, whether this is on or off.",
+            backups.nightly,
+            reason,
+            |view, on, cx| {
+                change(view, SwitchNights { on }, cx);
+            },
         );
     }
     form.button("backup", "Make a backup now", Kind::Other, |view, _, cx| {
@@ -558,12 +573,7 @@ pub fn updates(view: &mut View, form: &mut Form) {
         return;
     };
     let current = format!("Version {}", found.current_version);
-    let latest = match &found.latest_version {
-        Some(latest) if *latest != found.current_version => format!("{latest} is there"),
-        Some(_) => "The newest one".into(),
-        None => "Nobody has looked for a newer one yet".into(),
-    };
-    form.row("current", current, latest, vec![]);
+    form.row("current", current, words::newest_version(&found), vec![]);
     let phase = words::update(found.phase);
     form.status("phase", found.step.clone().unwrap_or(phase.into()), false);
     if let Some(error) = &found.error {
@@ -579,8 +589,8 @@ pub fn updates(view: &mut View, form: &mut Form) {
     if let Some(at) = found.checked_at {
         form.muted(format!("Last looked {}", moment(at)));
     }
-    if found.automatic {
-        form.muted("New versions are installed by themselves.");
+    if let Some(how) = words::how_updates_come(&found) {
+        form.muted(how);
     }
     let rests = matches!(found.phase, UpdatePhase::Idle | UpdatePhase::Ready);
     if found.connected && found.held.is_none() && rests {
@@ -589,20 +599,21 @@ pub fn updates(view: &mut View, form: &mut Form) {
                 change(view, RequestUpdate { action }, cx);
             }
         };
-        let mut buttons = vec![
-            button(
-                "look",
-                "Look for a new version",
-                Ok(()),
-                ask(UpdateAction::Check),
-            ),
-            button(
+        let mut buttons = vec![button(
+            "look",
+            "Look for a new version",
+            Ok(()),
+            ask(UpdateAction::Check),
+        )];
+        // Coolify downloads and installs in one step.
+        if found.provider == UpdateProvider::Host {
+            buttons.push(button(
                 "download",
                 "Download it",
                 Ok(()),
                 ask(UpdateAction::Download),
-            ),
-        ];
+            ));
+        }
         if found.phase == UpdatePhase::Ready {
             buttons.push(button("install", "Install…", Ok(()), |view, w, cx| {
                 let install: Act = Rc::new(|view, _, cx| {

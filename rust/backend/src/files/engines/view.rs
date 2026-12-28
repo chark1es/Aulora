@@ -127,6 +127,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
             sheets: std::mem::take(&mut sheets),
             formats: std::mem::take(&mut formats),
             cells,
+            from_1904: model.from_1904,
         })
     });
     Ok(each.collect())

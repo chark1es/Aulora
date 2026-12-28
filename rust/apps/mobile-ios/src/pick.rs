@@ -5,6 +5,7 @@
 //! There are no bindings for PhotosUI and AVFoundation here, so the few calls are below.
 use std::path::PathBuf;
 
+use aulora_api::Id;
 use aulora_screens::chat::Room;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -27,6 +28,25 @@ unsafe extern "C" {}
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
 
+/// What someone picks something for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Message(Room),
+    /// A card of a board, by its account.
+    Card(u64, Id),
+    /// The picture of their profile, by its account.
+    Portrait(u64),
+}
+
+impl Goal {
+    pub fn account(&self) -> u64 {
+        match self {
+            Self::Message(room) => room.account,
+            Self::Card(account, _) | Self::Portrait(account) => *account,
+        }
+    }
+}
+
 /// Where files come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -40,7 +60,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AuloraChooser"]
-    #[ivars = Room]
+    #[ivars = Goal]
     pub struct Chooser;
 
     impl Chooser {
@@ -54,7 +74,15 @@ define_class!(
                 // SAFETY: a property that every PHPickerResult has, and that is never null.
                 unsafe { msg_send![&**result, itemProvider] }
             });
-            app::photos(self.ivars(), photos.collect());
+            let photos: Vec<Retained<NSItemProvider>> = photos.collect();
+            match self.ivars() {
+                Goal::Portrait(account) => {
+                    if let Some(photo) = photos.first() {
+                        app::portrait(*account, photo);
+                    }
+                }
+                goal => app::photos(goal, photos),
+            }
         }
 
         /// Two methods of UIImagePickerControllerDelegate, whose sheet needs its delegate to be
@@ -64,8 +92,11 @@ define_class!(
             sheet.dismissViewControllerAnimated_completion(true, None);
             // SAFETY: a constant on every iOS.
             let found = info.objectForKey(unsafe { UIImagePickerControllerOriginalImage });
-            if let Some(shot) = found.and_then(|found| found.downcast::<UIImage>().ok()) {
-                app::shot(self.ivars(), shot);
+            let shot = found.and_then(|found| found.downcast::<UIImage>().ok());
+            // For a profile there is only the photo library.
+            let goal = self.ivars();
+            if let Some(shot) = shot.filter(|_| !matches!(goal, Goal::Portrait(_))) {
+                app::shot(goal, shot);
             }
         }
 
@@ -82,7 +113,10 @@ define_class!(
         fn documents(&self, _: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
             let paths = urls.to_vec().into_iter();
             let paths: Vec<PathBuf> = paths.filter_map(|url| url.to_file_path()).collect();
-            app::documents(self.ivars(), paths);
+            let goal = self.ivars();
+            if !matches!(goal, Goal::Portrait(_)) {
+                app::documents(goal, paths);
+            }
         }
     }
 );
@@ -94,13 +128,14 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// Lets someone pick up to `most` files for the message that they write in `room`.
-    pub fn new(from: Origin, room: &Room, most: usize, mtm: MainThreadMarker) -> Option<Self> {
-        let chooser = Chooser::alloc(mtm).set_ivars(room.clone());
+    /// Lets someone pick up to `most` files. For a profile there is only the photo library.
+    pub fn new(from: Origin, goal: Goal, most: usize, mtm: MainThreadMarker) -> Option<Self> {
+        let has_films = !matches!(goal, Goal::Portrait(_));
+        let chooser = Chooser::alloc(mtm).set_ivars(goal);
         // SAFETY: NSObject's initializer.
         let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
         let sheet = match from {
-            Origin::Photos => photos(&chooser, most)?,
+            Origin::Photos => photos(&chooser, most, has_films)?,
             Origin::Camera => camera(&chooser, mtm),
             Origin::Documents => documents(&chooser, mtm),
         };
@@ -111,7 +146,7 @@ impl Sheet {
     }
 }
 
-fn photos(chooser: &Chooser, most: usize) -> Option<Retained<UIViewController>> {
+fn photos(chooser: &Chooser, most: usize, has_films: bool) -> Option<Retained<UIViewController>> {
     // Zero would be any number of them.
     let most = most.max(1) as NSInteger;
     // PHPickerConfigurationAssetRepresentationModeCurrent. The app makes the JPEG itself.
@@ -121,11 +156,14 @@ fn photos(chooser: &Chooser, most: usize) -> Option<Retained<UIViewController>> 
     let sheet: Retained<AnyObject> = unsafe {
         let setup: Retained<AnyObject> = msg_send![class!(PHPickerConfiguration), new];
         let pictures: Retained<AnyObject> = msg_send![class!(PHPickerFilter), imagesFilter];
-        let films: Retained<AnyObject> = msg_send![class!(PHPickerFilter), videosFilter];
-        let both = NSArray::from_retained_slice(&[pictures, films]);
-        let both: Retained<AnyObject> =
-            msg_send![class!(PHPickerFilter), anyFilterMatchingSubfilters: &*both];
-        let () = msg_send![&*setup, setFilter: &*both];
+        let mut kinds = vec![pictures];
+        if has_films {
+            kinds.push(msg_send![class!(PHPickerFilter), videosFilter]);
+        }
+        let kinds = NSArray::from_retained_slice(&kinds);
+        let kinds: Retained<AnyObject> =
+            msg_send![class!(PHPickerFilter), anyFilterMatchingSubfilters: &*kinds];
+        let () = msg_send![&*setup, setFilter: &*kinds];
         let () = msg_send![&*setup, setSelectionLimit: most];
         let () = msg_send![&*setup, setPreferredAssetRepresentationMode: as_it_is];
         let new: Allocated<AnyObject> = msg_send![class!(PHPickerViewController), alloc];
@@ -185,8 +223,15 @@ pub const FILM: &str = "public.movie";
 /// The name that the library has for a photo, without its ending, because that can change.
 pub fn name(photo: &NSItemProvider) -> String {
     let name = photo.suggestedName().map(|name| name.to_string());
-    let name = name.unwrap_or_default();
-    let (stem, ending) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
+    match stem(&name.unwrap_or_default()) {
+        "" => "Photo".into(),
+        stem => stem.into(),
+    }
+}
+
+/// The name of a photo or a film without its ending. Any other one stays.
+pub fn stem(name: &str) -> &str {
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
     let ending = ending.to_ascii_lowercase();
     let is_known = matches!(
         ending.as_str(),
@@ -203,10 +248,5 @@ pub fn name(photo: &NSItemProvider) -> String {
             | "mp4"
             | "m4v"
     );
-    let stem = if is_known { stem } else { name.as_str() };
-    if stem.is_empty() {
-        "Photo".into()
-    } else {
-        stem.into()
-    }
+    if is_known { stem } else { name }
 }

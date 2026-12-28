@@ -6,38 +6,43 @@ mod offer;
 mod woken;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
     mem,
 };
 
-use aulora_account::{Do, Now, Standing, read};
+use aulora_account::{Do, Now, Standing};
 use aulora_api::{
     Code, Failure, Id,
     access::{Section, SectionState},
-    board,
-    calls::{Call, CallChange, CallKind, CallStatus, Calls, GetCall, RING_MS},
+    board::{self, CardTitle, CardTitles},
+    calls::{CallKind, CallStatus, GetCall, RING_MS},
     chat::{
-        Anchor, Followed, GetThread, History, Message, MessagesById, ThreadPage, ThreadView,
-        Threads, Window,
+        Anchor, Followed, GetLooseReplies, GetThread, History, LooseReplies, Message, MessagesById,
+        ThreadCursor, ThreadPage, ThreadView, Threads, Window,
     },
-    connections::{Connection, Connections, Service, State},
+    connections::{Connections, Service, State},
     files, github,
-    meetings::{
-        GetMeeting, Meeting, MeetingChange, MeetingStatus, Meetings, Waiting, WaitingChange,
-        WaitingKind, WaitingState,
+    meetings::{GetMeeting, MeetingStatus, WaitingKind, WaitingState},
+    notifications::{
+        Deed, ForYou, GetPreferences, GetWake, NoticeKind, Preferences, Reason, SeenForYou, Waits,
+        WaitsChange, Woken,
     },
-    notifications::{GetPreferences, GetWake, NoticeKind, Reason, Woken},
     people::{Choice, GetStatus},
 };
 use aulora_api_client::{News, Reader};
 use aulora_client_chat::unread::Total;
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
     Choices, Cue, Host, Job, Kind, Known, Notice, Outcome, Place, Settings, Step, View,
-    book::{Book, Deed, Item, OWN, Shown, Work},
+    book::{Book, OWN, Shown, Work},
+    short::{
+        self, Call, CallChange, Calls, Card, Connection, FileNotice, Meeting, MeetingChange,
+        Meetings, OnCard, Queue, Queued, Status, Waiting, WaitingChange, parse, read,
+    },
+    table::{Table, sort},
+    waits::{Kept, Seeing},
     words::{self, Said},
 };
 
@@ -84,7 +89,7 @@ pub(crate) struct Cx<'a> {
 
 impl Cx<'_> {
     /// The server's time, or this device's until the server said it.
-    fn server(&self, number: u64) -> i64 {
+    pub(crate) fn server(&self, number: u64) -> i64 {
         let account = self.accounts.account(number);
         let time = account.and_then(|account| account.server_time(self.now.ticks));
         time.unwrap_or(self.now.unix)
@@ -103,10 +108,17 @@ enum Question {
     /// Whether these messages are still there.
     Still(Vec<Id>),
     Threads,
+    /// The threads after this one, for someone who wants to see older ones.
+    Older(ThreadCursor),
     /// What was replied after this time. The flag says whether someone named this person
     /// and they haven't seen it.
     Thread(Id, i64, bool),
-    Card(Id),
+    /// Replies in the threads of a channel that this person has nothing to do with.
+    Loose(Id),
+    /// What these are called.
+    Cards(Vec<Id>),
+    /// One of the list that isn't among those that still matter.
+    Meeting(Id),
     Queue,
     Connections,
     Files,
@@ -170,7 +182,7 @@ enum What {
     Card(Deed, Option<String>),
     /// Only the card is known.
     SomeCard(String),
-    Review(Box<github::Waiting>),
+    Review(Box<Queued>),
     Lost(Service),
     /// The app's own title and words.
     Own(String, String),
@@ -182,7 +194,7 @@ pub(crate) struct One {
     /// Comes before every ID of a notice.
     prefix: String,
     pub(crate) book: Option<Book>,
-    dirty: bool,
+    pub(crate) dirty: bool,
     /// The cursor moved since the last save, at that time.
     noted: Option<u64>,
     /// When to try to read the book again, and how often that failed.
@@ -193,47 +205,62 @@ pub(crate) struct One {
     /// The same for what another process of the app left.
     left: Option<Book>,
     head: Option<i64>,
-    /// Events up to this one happened while the app was away.
-    away: i64,
-    /// Older events were asked for from here, once.
-    back: Option<i64>,
-    own: Option<Reader>,
+    list_reader: Option<Reader>,
     calls_reader: Option<Reader>,
     meetings_reader: Option<Reader>,
-    begun: bool,
+    pub(crate) begun: bool,
     asked_queue: bool,
     asked_files: bool,
     pub(crate) choices: Choices,
     round: u32,
-    watched: BTreeMap<Id, Watched>,
+    watched: Table<Id, Watched>,
     pub(crate) threads: Vec<Followed>,
-    pub(crate) more_threads: bool,
+    /// Those that someone asked for, after the first page.
+    pub(crate) older: Option<Vec<Followed>>,
+    /// Where the next page begins, and where the second one does.
+    pub(crate) next: Option<ThreadCursor>,
+    second: Option<ThreadCursor>,
     threads_due: Option<u64>,
     /// Replies up to this time were looked at.
     threads_looked: Option<i64>,
+    /// The channels that someone wants everything of, and up to where their replies were
+    /// looked at. Nothing until the server said where that is.
+    loose: Table<Id, Option<i64>>,
+    /// Those of them that may have new ones.
+    loose_due: Table<Id, ()>,
     /// The last thing that was said to this person in a thread.
-    pub(crate) said: BTreeMap<Id, Message>,
+    pub(crate) said: Table<Id, Message>,
     /// For the list: what waits in a channel, and the counts that it belongs to.
-    pub(crate) words: BTreeMap<Id, (Seen, Vec<Message>)>,
-    pub(crate) calls: BTreeMap<Id, Call>,
+    pub(crate) words: Table<Id, (Seen, Vec<Message>)>,
+    pub(crate) calls: Table<Id, Call>,
     /// Since when a call rings, or rang, for this person.
-    rung: BTreeMap<Id, i64>,
-    declined: BTreeSet<Id>,
-    pub(crate) meetings: BTreeMap<Id, Meeting>,
-    pub(crate) knocks: BTreeMap<Id, Vec<Waiting>>,
-    pub(crate) queue: Option<Vec<github::Waiting>>,
+    rung: Table<Id, i64>,
+    declined: Table<Id, ()>,
+    pub(crate) meetings: Table<Id, Meeting>,
+    pub(crate) knocks: Table<Id, Vec<Waiting>>,
+    pub(crate) queue: Option<Vec<Queued>>,
     pub(crate) connections: Option<Vec<Connection>>,
-    pub(crate) files: Vec<files::Notice>,
-    /// The titles of the cards in the book. Nothing is shown of a card without one.
-    pub(crate) cards: BTreeMap<Id, String>,
-    asks: BTreeMap<u64, Asked>,
+    pub(crate) files: Vec<FileNotice>,
+    /// Nothing is announced of a card without its title.
+    pub(crate) cards: Table<Id, CardTitle>,
+    /// Meetings of the list that are over or cancelled.
+    past: Table<Id, Meeting>,
+    /// The server's list. Nothing until it has said it.
+    pub(crate) waits: Option<Vec<Waits>>,
+    pub(crate) seeing: Vec<Seeing>,
+    /// The list of an earlier run, or of the last time that it was whole.
+    pub(crate) kept: Kept,
+    pub(crate) keep_due: Option<u64>,
+    /// This run of the app has had the whole list.
+    pub(crate) settled: bool,
+    asks: Table<u64, Asked>,
     todo: VecDeque<Question>,
     /// No question before this.
     pause: u64,
     /// Waiting for a name, for the choices or for the book.
     sayings: Vec<Saying>,
     /// Marks on their way to the server.
-    marks: BTreeSet<Id>,
+    marks: Table<Id, ()>,
     pub(crate) listed: bool,
     /// The numbers that the app has drawn.
     drawn: Total,
@@ -261,11 +288,7 @@ fn channel_of(stream: &str) -> Option<Id> {
     Id::new(id?)
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(data: Option<&Value>) -> Option<T> {
-    T::deserialize(data?).ok()
-}
-
-pub(crate) fn review(item: &github::Item) -> String {
+pub(crate) fn review(item: &short::Item) -> String {
     format!("review:{}#{}", item.repository, item.number)
 }
 
@@ -292,9 +315,7 @@ impl One {
             early: vec![],
             left: None,
             head: None,
-            away: 0,
-            back: None,
-            own: None,
+            list_reader: None,
             calls_reader: None,
             meetings_reader: None,
             begun: false,
@@ -302,27 +323,37 @@ impl One {
             asked_files: false,
             choices: Choices::default(),
             round: 0,
-            watched: BTreeMap::new(),
+            watched: Table::default(),
             threads: vec![],
-            more_threads: false,
+            older: None,
+            next: None,
+            second: None,
             threads_due: None,
             threads_looked: None,
-            said: BTreeMap::new(),
-            words: BTreeMap::new(),
-            calls: BTreeMap::new(),
-            rung: BTreeMap::new(),
-            declined: BTreeSet::new(),
-            meetings: BTreeMap::new(),
-            knocks: BTreeMap::new(),
+            loose: Table::default(),
+            loose_due: Table::default(),
+            said: Table::default(),
+            words: Table::default(),
+            calls: Table::default(),
+            rung: Table::default(),
+            declined: Table::default(),
+            meetings: Table::default(),
+            knocks: Table::default(),
             queue: None,
             connections: None,
             files: vec![],
-            cards: BTreeMap::new(),
-            asks: BTreeMap::new(),
+            cards: Table::default(),
+            past: Table::default(),
+            waits: None,
+            seeing: vec![],
+            kept: Kept::default(),
+            keep_due: None,
+            settled: false,
+            asks: Table::default(),
             todo: VecDeque::new(),
             pause: 0,
             sayings: vec![],
-            marks: BTreeSet::new(),
+            marks: Table::default(),
             listed: false,
             drawn: Total::default(),
             known: 0,
@@ -332,7 +363,7 @@ impl One {
         this
     }
 
-    fn job(&self, work: Work) -> Job {
+    pub(crate) fn job(&self, work: Work) -> Job {
         Job {
             account: self.number,
             me: self.me.clone(),
@@ -344,7 +375,8 @@ impl One {
     fn has_any(&self) -> bool {
         let book = self.book.as_ref();
         !self.sayings.is_empty()
-            || book.is_some_and(|book| !book.shown.is_empty() || !book.items.is_empty())
+            || self.kept.at.is_some()
+            || book.is_some_and(|book| !book.shown.is_empty())
     }
 
     /// Reads the book.
@@ -364,12 +396,18 @@ impl One {
     /// Still something to decide, or to show in the list.
     pub fn is_loading(&self) -> bool {
         let own = |asked: &Asked| matches!(asked, Asked::Own(_));
-        !self.begun || self.asks.values().any(own) || !self.todo.is_empty()
+        let asks = self.asks.values().any(own) || !self.todo.is_empty();
+        !self.begun || self.waits.is_none() || asks
+    }
+
+    /// The threads are asked for again soon.
+    pub(crate) fn looks_at_threads(&self) -> bool {
+        self.threads_due.is_some()
     }
 
     // What happened.
 
-    pub fn opened(&mut self, book: Option<Box<Book>>, cx: &mut Cx<'_>) {
+    pub fn opened(&mut self, book: Option<Box<Book>>, list: Kept, cx: &mut Cx<'_>) {
         if self.book.is_some() {
             return;
         }
@@ -384,12 +422,8 @@ impl One {
             None => Book::default(),
         };
         self.reopen = None;
-        for item in &book.items {
-            if let Place::Card { card, .. } = &item.place {
-                self.todo.push_back(Question::Card(card.clone()));
-            }
-        }
         self.book = Some(book);
+        self.kept_before(list);
         // The app knows only in memory what it said, so after a crash nobody could take these
         // back. It says again what still holds.
         self.hide(cx, |one| one.id.starts_with(OWN));
@@ -398,7 +432,7 @@ impl One {
             self.dirty = true;
         }
         if let Some(head) = self.head.take() {
-            self.starts_at(head, cx);
+            self.starts_at(head);
         }
         for (seq, kind, data) in mem::take(&mut self.early) {
             self.own_event(seq, &kind, data.as_ref(), cx);
@@ -418,33 +452,16 @@ impl One {
         }
     }
 
-    /// The person's own stream begins anew after this event.
-    fn starts_at(&mut self, head: i64, cx: &mut Cx<'_>) {
+    /// The person's own stream begins anew after this event. What was said about cards before
+    /// that is in the server's list.
+    fn starts_at(&mut self, head: i64) {
         let Some(book) = &mut self.book else {
             self.head = Some(head);
             return;
         };
-        match book.cursor {
-            Some(cursor) if cursor < head && self.back != Some(cursor) => {
-                // What was said about cards while the app was away.
-                self.back = Some(cursor);
-                self.away = head;
-                let stream = self.stream();
-                let follows = cx
-                    .accounts
-                    .follow(self.number, &stream, Some(cursor), cx.now);
-                if let Some((reader, dos)) = follows {
-                    cx.step.dos.extend(dos);
-                    let old = self.own.replace(reader);
-                    self.unfollow(old, cx);
-                }
-            }
-            Some(cursor) if cursor >= head => {}
-            // The first time, or the server doesn't have the older ones any more.
-            _ => {
-                book.cursor = Some(head);
-                self.dirty = true;
-            }
+        if book.cursor.is_none_or(|cursor| cursor < head) {
+            book.cursor = Some(head);
+            self.dirty = true;
         }
     }
 
@@ -458,6 +475,7 @@ impl One {
     pub fn hear(&mut self, news: &News, cx: &mut Cx<'_>) {
         if matches!(news, News::Event { .. } | News::Ready { .. }) {
             self.heard = Some(cx.server(self.number));
+            self.touch(cx);
         }
         match news {
             News::Welcome { .. } => self.pause = 0,
@@ -467,7 +485,12 @@ impl One {
                     if self.begun {
                         self.refresh(cx);
                     }
-                    self.starts_at(*head, cx);
+                    self.starts_at(*head);
+                } else if *stream == self.list_stream() {
+                    self.all_waits(
+                        parse::<ForYou>(Some(data)).map_or(vec![], |all| all.entries),
+                        cx,
+                    );
                 } else if stream == "calls" {
                     self.all_calls(parse(Some(data)), cx);
                 } else if stream == "meetings" {
@@ -486,6 +509,25 @@ impl One {
                         self.own_event(*seq, kind, data, cx);
                     } else {
                         self.early.push((*seq, kind.clone(), data.cloned()));
+                    }
+                } else if *stream == self.list_stream() {
+                    match kind.as_str() {
+                        "entry" => {
+                            if let Some(change) = parse::<WaitsChange>(data) {
+                                self.one_waits(&change.id, change.entry, cx);
+                            }
+                        }
+                        "seen" => {
+                            if let Some(seen) = parse::<SeenForYou>(data) {
+                                self.were_seen(&seen, cx);
+                            }
+                        }
+                        "list" => {
+                            if let Some(all) = parse::<ForYou>(data) {
+                                self.all_waits(all.entries, cx);
+                            }
+                        }
+                        _ => {}
                     }
                 } else if stream == "calls" {
                     match kind.as_str() {
@@ -519,6 +561,8 @@ impl One {
             News::Closed { stream, .. } => {
                 if stream == "workspace" || *stream == self.stream() {
                     self.lose(cx);
+                } else if *stream == self.list_stream() {
+                    self.all_waits(vec![], cx);
                 } else if stream == "calls" {
                     self.calls.clear();
                     self.rung.clear();
@@ -545,11 +589,10 @@ impl One {
         }
         book.cursor = Some(seq);
         self.noted.get_or_insert(cx.now.ticks);
-        let late = seq <= self.away;
         match kind {
-            "board.assigned" => self.card(Deed::Assigned, parse(data), late, cx),
-            "board.mentioned" => self.card(Deed::Mentioned, parse(data), late, cx),
-            "board.commented" => self.card(Deed::Commented, parse(data), late, cx),
+            "board.assigned" => self.card(Deed::Assigned, parse(data), cx),
+            "board.mentioned" => self.card(Deed::Mentioned, parse(data), cx),
+            "board.commented" => self.card(Deed::Commented, parse(data), cx),
             "notifications" => self.load_choices(),
             "status" => self.want(Question::Status),
             "threads" => self.look_at_threads(SOON, cx),
@@ -580,6 +623,9 @@ impl One {
         // These are asked for again if the person has the section.
         self.asked_queue = false;
         self.asked_files = false;
+        for channel in self.loose.keys() {
+            self.loose_due.insert(channel.clone(), ());
+        }
         self.look_at_threads(SOON, cx);
     }
 
@@ -596,6 +642,10 @@ impl One {
             return;
         };
         let last = account.unread(&channel).and_then(|unread| unread.last_at);
+        if self.loose.contains_key(&channel) {
+            self.loose_due.insert(channel.clone(), ());
+            self.look_at_threads(PERHAPS, cx);
+        }
         let watched = self.watched.get(&channel);
         if watched.is_some_and(|own| last.unwrap_or(0) <= own.looked) {
             self.look_at_threads(PERHAPS, cx);
@@ -618,7 +668,7 @@ impl One {
                     _ => {}
                 }
             }
-        } else if !self.marks.remove(op) {
+        } else if !self.sent_seen(op, failed.is_none(), cx) && self.marks.remove(op).is_none() {
             return;
         }
         if let Some(failure) = failed {
@@ -653,7 +703,10 @@ impl One {
         }
         self.start_at(cx);
         self.look_at_channels(cx);
+        self.look_at_loose(cx);
         self.look_at_list(cx);
+        self.look_at_titles();
+        self.send_seen(cx);
         for saying in mem::take(&mut self.sayings) {
             self.offer(saying, cx);
         }
@@ -662,8 +715,12 @@ impl One {
         if ready && self.threads_due.is_some_and(|at| at <= cx.now.ticks) {
             self.threads_due = None;
             self.want(Question::Threads);
+            for (channel, ()) in mem::take(&mut self.loose_due) {
+                self.want(Question::Loose(channel));
+            }
         }
         self.pump(cx);
+        self.look_at_kept(cx);
         self.save(cx);
         self.count(cx);
     }
@@ -702,6 +759,7 @@ impl One {
             self.begun = true;
             self.refresh(cx);
             self.calls_reader = self.follow("calls", cx);
+            self.list_reader = self.follow(&self.list_stream(), cx);
         }
         if meetings && self.meetings_reader.is_none() {
             self.meetings_reader = self.follow("meetings", cx);
@@ -752,16 +810,14 @@ impl One {
                 let Some(counts) = account.unread(&channel.id) else {
                     continue;
                 };
-                let watched = self
-                    .watched
-                    .entry(channel.id.clone())
-                    .or_insert_with(|| Watched {
-                        looked: since.max(server - FRESH),
-                        asking: None,
-                        read: counts.read,
-                        unread: counts.unread,
-                        threads: counts.threads,
-                    });
+                let new = || Watched {
+                    looked: since.max(server - FRESH),
+                    asking: None,
+                    read: counts.read,
+                    unread: counts.unread,
+                    threads: counts.threads,
+                };
+                let watched = self.watched.get_or(channel.id.clone(), new);
                 threads |= watched.threads != counts.threads;
                 // Fewer without reading: something was deleted.
                 if counts.unread < watched.unread && counts.read == watched.read {
@@ -809,6 +865,28 @@ impl One {
         }
     }
 
+    /// Whoever chose to hear everything of a channel hears of all its replies, as with pushes.
+    /// That it is usual in the workspace isn't enough.
+    fn look_at_loose(&mut self, cx: &mut Cx<'_>) {
+        let account = cx.accounts.account(self.number);
+        let Some(account) = account.filter(|_| self.begun && self.choices.is_known()) else {
+            return;
+        };
+        let mut wanted = self.choices.whole();
+        wanted.retain(|channel| {
+            let own = account.lists().channel(channel);
+            own.is_some_and(|own| own.joined || own.kind.is_direct())
+        });
+        self.loose.retain(|channel, _| wanted.contains(channel));
+        for channel in wanted {
+            let known = self.loose.contains_key(&channel);
+            if !known {
+                self.loose.insert(channel.clone(), None);
+                self.want(Question::Loose(channel));
+            }
+        }
+    }
+
     fn look_for_deleted(&mut self, channel: &Id) {
         let shown = self.book.iter().flat_map(|book| &book.shown);
         let messages = shown.filter_map(|one| match &one.place {
@@ -824,12 +902,8 @@ impl One {
         }
     }
 
-    /// Asks for the words that the list shows, while someone has it open.
+    /// Finds what waits in the chat, and asks for its words while someone has the list open.
     fn look_at_list(&mut self, cx: &mut Cx<'_>) {
-        if !self.listed {
-            self.words.clear();
-            return;
-        }
         let Some(account) = cx.accounts.account(self.number) else {
             return;
         };
@@ -843,7 +917,7 @@ impl One {
                 (counts.mentions > 0 || direct).then(|| (channel.id.clone(), seen))
             })
             .collect();
-        waits.sort_by_key(|(_, (.., last))| std::cmp::Reverse(*last));
+        sort(&mut waits, |(_, a), (_, b)| a.3 > b.3);
         waits.truncate(WORDS);
         self.words
             .retain(|channel, _| waits.iter().any(|(own, _)| own == channel));
@@ -854,7 +928,9 @@ impl One {
                 let old = self.words.remove(&channel);
                 let messages = old.map(|(_, messages)| messages).unwrap_or_default();
                 self.words.insert(channel.clone(), (seen, messages));
-                self.want(Question::Waiting(channel));
+                if self.listed {
+                    self.want(Question::Waiting(channel));
+                }
             }
         }
         let who = self.people();
@@ -886,7 +962,7 @@ impl One {
         }
     }
 
-    fn hide(&mut self, cx: &mut Cx<'_>, gone: impl Fn(&Shown) -> bool) {
+    pub(crate) fn hide(&mut self, cx: &mut Cx<'_>, gone: impl Fn(&Shown) -> bool) {
         let Some(book) = &mut self.book else { return };
         let gone = book.hide(gone);
         if !gone.is_empty() {
@@ -946,6 +1022,10 @@ impl One {
                 accounts.ask(number, &MessagesById { messages })
             }
             Question::Threads => accounts.ask(number, &Threads { before: None }),
+            Question::Older(from) => {
+                let before = Some(from.clone());
+                accounts.ask(number, &Threads { before })
+            }
             Question::Thread(thread, ..) => {
                 let thread = GetThread {
                     thread: thread.clone(),
@@ -954,9 +1034,20 @@ impl One {
                 };
                 accounts.ask(number, &thread)
             }
-            Question::Card(card) => {
-                let card = card.clone();
-                accounts.ask(number, &board::GetCard { card })
+            Question::Loose(channel) => {
+                let replies = GetLooseReplies {
+                    channel: channel.clone(),
+                    after: self.loose.get(channel).copied().flatten(),
+                };
+                accounts.ask(number, &replies)
+            }
+            Question::Cards(cards) => {
+                let cards = cards.clone();
+                accounts.ask(number, &CardTitles { cards })
+            }
+            Question::Meeting(meeting) => {
+                let meeting = meeting.clone();
+                accounts.ask(number, &GetMeeting { meeting })
             }
             Question::Queue => accounts.ask(number, &github::GetQueue {}),
             Question::Connections => accounts.ask(number, &Connections {}),
@@ -998,8 +1089,13 @@ impl One {
                     watched.looked = asked;
                 }
             }
-            // The card is gone, or not for this person any more.
-            Question::Card(card) => self.forget_card(card, cx),
+            // They are gone, or not for this person any more.
+            Question::Cards(cards) => {
+                for card in cards {
+                    self.forget_card(card, cx);
+                }
+            }
+            Question::Meeting(meeting) => self.forget_subject(meeting),
             Question::Queue => self.queue = Some(vec![]),
             _ => {}
         }
@@ -1009,7 +1105,7 @@ impl One {
     fn learn(&mut self, question: &Question, text: &str, cx: &mut Cx<'_>) -> Option<()> {
         match question {
             Question::Preferences(round, after) => {
-                let page = read::<GetPreferences>(text)?;
+                let page = read::<Preferences>(text)?;
                 if *round == self.round
                     && let Some(next) = self.choices.page(after.is_none(), page)
                 {
@@ -1017,12 +1113,12 @@ impl One {
                 }
             }
             Question::Status => {
-                let status = read::<GetStatus>(text)?;
+                let status = read::<Status>(text)?;
                 self.choices.set_status(status.choice);
             }
-            Question::News(channel) => self.news(channel, read::<History>(text)?, cx),
+            Question::News(channel) => self.news(channel, read::<Window>(text)?, cx),
             Question::Waiting(channel) => {
-                let window = read::<History>(text)?;
+                let window = read::<Window>(text)?;
                 let me = &self.me;
                 if let Some((_, messages)) = self.words.get_mut(channel) {
                     let all = window.messages.into_iter();
@@ -1030,11 +1126,13 @@ impl One {
                 }
             }
             Question::Still(messages) => {
-                let there = read::<MessagesById>(text)?;
-                let there = there.iter().filter(|own| own.deleted_at.is_none());
-                let there: BTreeSet<&Id> = there.map(|own| &own.id).collect();
+                let there = read::<Vec<Message>>(text)?;
+                let is_there = |id: &Id| {
+                    let mut all = there.iter().filter(|own| own.deleted_at.is_none());
+                    all.any(|own| own.id == *id)
+                };
                 let mut gone = messages.clone();
-                gone.retain(|id| !there.contains(id));
+                gone.retain(|id| !is_there(id));
                 self.hide(cx, |one| match &one.place {
                     Place::Channel {
                         message: Some(message),
@@ -1043,62 +1141,102 @@ impl One {
                     _ => false,
                 });
             }
-            Question::Threads => self.all_threads(read::<Threads>(text)?, cx),
+            Question::Threads => self.all_threads(read::<ThreadPage>(text)?, cx),
+            Question::Older(_) => self.older_threads(read::<ThreadPage>(text)?),
             Question::Thread(_, from, mentioned) => {
-                self.thread(read::<GetThread>(text)?, *from, *mentioned, cx);
+                self.thread(read::<ThreadView>(text)?, *from, *mentioned, cx);
             }
-            Question::Card(card) => {
-                let found = read::<board::GetCard>(text)?;
-                self.cards.insert(card.clone(), found.summary.title);
+            Question::Loose(channel) => {
+                self.loose_replies(channel, read::<LooseReplies>(text)?, cx);
             }
-            Question::Queue => self.all_reviews(read::<github::GetQueue>(text)?.items, cx),
-            Question::Connections => self.all_connections(read::<Connections>(text)?, cx),
-            Question::Files => self.files = read::<files::GetNotices>(text)?,
+            Question::Cards(cards) => {
+                let found = read::<Vec<CardTitle>>(text)?;
+                for one in found {
+                    self.cards.insert(one.card.clone(), one);
+                }
+                for card in cards {
+                    if !self.cards.contains_key(card) {
+                        self.forget_card(card, cx);
+                    }
+                }
+            }
+            Question::Meeting(meeting) => {
+                let found = read::<Meeting>(text)?;
+                self.past.insert(meeting.clone(), found);
+            }
+            Question::Queue => self.all_reviews(read::<Queue>(text)?.items, cx),
+            Question::Connections => self.all_connections(read::<Vec<Connection>>(text)?, cx),
+            Question::Files => self.files = read::<Vec<FileNotice>>(text)?,
         }
         Some(())
     }
 
     // What someone does.
 
-    /// The list was opened or closed. Threads are asked for again, with their words.
+    /// The list was opened or closed. Threads are asked for again, with their words, and whoever
+    /// comes back begins with the newest.
     pub fn listed(&mut self, cx: &mut Cx<'_>) {
         if self.listed {
             self.look_at_threads(0, cx);
+            self.words.retain(|_, (_, messages)| !messages.is_empty());
+        } else {
+            self.older = None;
+            self.next.clone_from(&self.second);
         }
         cx.step.changed = true;
     }
 
     pub fn sent(&mut self, op: Id) {
-        self.marks.insert(op);
+        self.marks.insert(op, ());
     }
 
     /// Something of this account is in front of someone.
     pub fn saw(&mut self, place: &Place, cx: &mut Cx<'_>) {
-        let server = cx.server(self.number);
-        let Some(book) = &mut self.book else { return };
-        let mut seen = vec![];
-        for item in &book.items {
-            if place.shows(&item.place) && !book.is_seen(&item.id, item.at) {
-                seen.push(item.id.clone());
-            }
-        }
-        for id in &seen {
-            book.see(id, server);
-            self.dirty = true;
+        self.see_those(|row| place.shows(&row.place), false, cx);
+    }
+
+    /// Someone wants to see older threads.
+    pub fn older(&mut self, cx: &mut Cx<'_>) {
+        if let Some(next) = self.next.clone() {
+            self.older.get_or_insert_default();
+            self.want(Question::Older(next));
             cx.step.changed = true;
         }
     }
 
-    /// Marks entries that aren't in the chat, by their own ID.
-    pub fn see(&mut self, ids: &[String], cx: &mut Cx<'_>) {
-        let server = cx.server(self.number);
-        let Some(book) = &mut self.book else { return };
-        for id in ids {
-            book.see(id, server);
+    pub(crate) fn is_loading_older(&self) -> bool {
+        let older = |question: &Question| matches!(question, Question::Older(_));
+        let own = |asked: &Asked| matches!(asked, Asked::Own(question) if older(question));
+        self.asks.values().any(own) || self.todo.iter().any(older)
+    }
+
+    pub(crate) fn meeting_of(&self, id: &Id) -> Option<&Meeting> {
+        self.meetings.get(id).or_else(|| self.past.get(id))
+    }
+
+    fn look_at_titles(&mut self) {
+        if !self.begun {
+            return;
         }
-        self.dirty = true;
-        cx.step.changed = true;
-        self.hide(cx, |one| ids.contains(&one.id));
+        let asks = self.asks.values();
+        let asked = asks.filter_map(|asked| match asked {
+            Asked::Own(question) => Some(question),
+            _ => None,
+        });
+        let asked: Vec<&Question> = asked.chain(&self.todo).collect();
+        let (mut cards, mut meetings) = self.untitled();
+        cards.retain(|card| {
+            let on_the_way =
+                |own: &&Question| matches!(own, Question::Cards(all) if all.contains(card));
+            !asked.iter().any(on_the_way)
+        });
+        meetings.retain(|own| !asked.contains(&&Question::Meeting(own.clone())));
+        if !cards.is_empty() {
+            self.want(Question::Cards(cards));
+        }
+        for meeting in meetings {
+            self.want(Question::Meeting(meeting));
+        }
     }
 
     /// Someone clicked on a notice, or put it away. Returns where it leads.
@@ -1121,7 +1259,14 @@ impl One {
     fn lose_channel(&mut self, channel: &Id, cx: &mut Cx<'_>) {
         self.watched.remove(channel);
         self.words.remove(channel);
+        self.loose.remove(channel);
         self.threads.retain(|one| one.root.channel != *channel);
+        if let Some(older) = &mut self.older {
+            older.retain(|one| one.root.channel != *channel);
+        }
+        if let Some(waits) = &mut self.waits {
+            waits.retain(|one| one.channel.as_ref() != Some(channel));
+        }
         self.said.retain(|_, message| message.channel != *channel);
         let own = |place: &Place| place.channel() == Some(channel);
         for saying in self.sayings.extract_if(.., |one| own(&one.place)) {
@@ -1134,9 +1279,6 @@ impl One {
             }
             !gone
         });
-        if let Some(book) = &mut self.book {
-            book.items.retain(|item| !own(&item.place));
-        }
         self.hide(cx, |one| own(&one.place));
         self.dirty = true;
         cx.step.changed = true;
@@ -1145,7 +1287,12 @@ impl One {
     /// The workspace is gone. Nothing of it stays, and answers that are on their way are for
     /// nobody.
     fn lose(&mut self, cx: &mut Cx<'_>) {
-        for reader in [self.calls_reader.take(), self.meetings_reader.take()] {
+        let readers = [
+            self.list_reader.take(),
+            self.calls_reader.take(),
+            self.meetings_reader.take(),
+        ];
+        for reader in readers {
             self.unfollow(reader, cx);
         }
         for saying in mem::take(&mut self.sayings) {
@@ -1156,8 +1303,12 @@ impl One {
         self.asked_files = false;
         self.watched.clear();
         self.threads.clear();
-        self.more_threads = false;
+        self.older = None;
+        self.next = None;
+        self.second = None;
         self.threads_due = None;
+        self.loose.clear();
+        self.loose_due.clear();
         self.said.clear();
         self.words.clear();
         self.calls.clear();
@@ -1169,13 +1320,12 @@ impl One {
         self.connections = None;
         self.files.clear();
         self.cards.clear();
+        self.past.clear();
+        self.lose_list(cx);
         self.asks.retain(|_, asked| !matches!(asked, Asked::Own(_)));
         self.todo.clear();
         self.choices = Choices::default();
         self.round += 1;
-        if let Some(book) = &mut self.book {
-            book.items.clear();
-        }
         self.dirty = true;
         self.hide(cx, |_| true);
         cx.step.changed = true;
@@ -1186,7 +1336,7 @@ impl One {
         for saying in mem::take(&mut self.sayings) {
             done(&saying, Outcome::Nothing, step);
         }
-        for asked in self.asks.into_values() {
+        for (_, asked) in self.asks {
             if let Asked::Wake(wake) | Asked::About(wake, _) = asked {
                 step.woken.push((wake, Outcome::Nothing));
             }
@@ -1222,6 +1372,7 @@ impl One {
         [
             self.reopen,
             self.threads_due.filter(|_| known),
+            self.keep_due.filter(|at| *at > now.ticks),
             (!self.todo.is_empty() && self.pause > now.ticks).then_some(self.pause),
             name.filter(|at| *at > now.ticks),
             over.map(|at| after(at, now.unix)),

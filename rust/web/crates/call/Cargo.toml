@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+aulora-api.workspace = true
+
 [target.'cfg(target_family = "wasm")'.dependencies]
+aulora-client-calls.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "0.4"
@@ -12,18 +16,42 @@ wasm-bindgen-futures = "0.4"
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
 features = [
+    "AnalyserNode",
+    "AudioContext",
+    "AudioContextOptions",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "AudioWorklet",
+    "AudioWorkletNode",
+    "AudioWorkletNodeOptions",
+    "BaseAudioContext",
     "BinaryType",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "CloseEvent",
     "DisplayMediaStreamConstraints",
     "Document",
+    "Element",
+    "GainNode",
     "HtmlAudioElement",
+    "HtmlCanvasElement",
     "HtmlElement",
     "HtmlMediaElement",
+    "HtmlVideoElement",
+    "ImageBitmap",
     "MediaDevices",
     "MediaStream",
+    "Location",
+    "MediaStreamAudioDestinationNode",
+    "MediaStreamAudioSourceNode",
     "MediaStreamConstraints",
     "MediaStreamTrack",
     "MediaTrackSettings",
     "MessageEvent",
+    "MessagePort",
     "Navigator",
     "Performance",
     "Response",
@@ -37,6 +65,7 @@ features = [
     "RtcPeerConnectionState",
     "RtcRtpCapabilities",
     "RtcRtpParameters",
+    "RtcRtpReceiver",
     "RtcRtpSender",
     "RtcRtpTransceiver",
     "RtcRtpTransceiverDirection",
@@ -48,4 +77,6 @@ features = [
     "RtcTrackEvent",
     "WebSocket",
     "Window",
+    "Worker",
+    "Worklet",
 ]

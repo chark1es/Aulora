@@ -6,9 +6,9 @@
 
 mod acts;
 mod asks;
+mod careful;
 mod form;
 mod making;
-mod may;
 mod page;
 mod picture;
 mod save;
@@ -17,14 +17,18 @@ mod settings;
 mod tests;
 pub mod words;
 
+pub use aulora_client_settings::{
+    Grants, May, Rights, Why, bot, features, features::UNCHANGED, kept_out, parse_rights, secret,
+    terms, variables,
+};
+
 pub use self::{
     acts::{How, Proving},
     asks::{Paged, Seen},
-    form::{Field, Grants, Rescued, parse_rights, words_in},
-    making::{Enrolling, NewInvite, Reveal, Revealed},
-    may::{May, Rights, Why},
+    form::{Field, Rescued, words_in},
+    making::{Enrolling, NewBot, NewInvite, Reveal, Revealed},
     page::{Area, Filter, Page},
     picture::Picture,
-    save::{EVERYWHERE, UNCHANGED},
-    settings::{Say, Settings, Step, Written},
+    save::EVERYWHERE,
+    settings::{Comparison, Say, Settings, Step, Written},
 };

@@ -618,3 +618,67 @@ async fn months_without_anyone_are_reported_and_old_licenses_too() {
     assert_eq!(office.net.take(USAGE).len(), 2);
     office.server.close().await;
 }
+
+/// One owner saves the key that is there already, and another one a new key.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_keys_at_once_dont_get_mixed_up() {
+    let Some(office) = licensed().await else {
+        return;
+    };
+    let pool = office.server.state.pool();
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("UPDATE license SET key_sealed = 'x', key_hash = repeat('0', 64), verdict = NULL")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let waits = "SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let finish = async {
+        while office.number(waits).await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        other.commit().await.unwrap();
+    };
+    let again = key('a');
+    tokio::join!(save(&office, &again), finish);
+    // The key and its hash belong together.
+    let mine = format!(
+        "SELECT count(*) FROM license WHERE key_sealed <> 'x'
+         AND key_hash = encode(sha256('{again}'::bytea), 'hex')"
+    );
+    assert_eq!(office.number(&mine).await, 1);
+    office.drain().await;
+    assert_eq!(license(&office).await.state, LicenseState::Active);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn months_that_never_arrive_dont_keep_the_others_waiting() {
+    let Some(office) = licensed().await else {
+        return;
+    };
+    // As many as fit into one hour, with a key that can't be opened any more.
+    office
+        .sql(
+            "INSERT INTO license_report_keys VALUES ('k', 'license-0', 'x', 'broken', 'w', 1);
+             INSERT INTO license_months (id, license_id, month, created_at)
+             SELECT 'm' || n, 'license-0',
+                to_char(make_date(2000 + n / 12, n % 12 + 1, 1), 'YYYY-MM'), 1
+             FROM generate_series(0, 99) n",
+        )
+        .await;
+    let mut sent = 0;
+    for _ in 0..2 {
+        office.server.advance(HOUR);
+        office.drain().await;
+        let reports = office.net.take(USAGE);
+        sent += reports.len();
+        assert!(
+            reports
+                .iter()
+                .all(|one| one.body["licenseId"] == "license-1")
+        );
+    }
+    assert_eq!(sent, 1);
+    office.server.close().await;
+}

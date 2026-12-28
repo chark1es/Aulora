@@ -4,20 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now, Standing, Told};
 use aulora_api::{
-    Code, Failure, Id, Query,
-    bots::LogLine,
+    Code, Config, Failure, Id, Query,
+    bots::{Bot, Bots, LogLine, Source},
+    connections::GetSetup,
     identity::{GetMe, Me, Methods},
     operations::{Backup, BackupState, UpdatePhase, Updates},
+    transcripts::{GetTranscriptionSettings, TranscriptionSettings},
 };
 use aulora_api_client::{News, Reader, Secret, sign_in::PendingVisit};
+use aulora_client_settings::features::Equipment;
 
 use crate::{
     Area, Field, Filter, May, Page, Paged, Rescued, Rights, Seen, Why,
     acts::{Act, Came, Proof, Sent},
-    asks::{Need, Slot, Taken, WAYS, key, one},
+    asks::{ABOUT, Need, Slot, Taken, WAYS, key, one},
     form::Drafts,
     making::{Enrolling, Reveal},
-    page::{From, rights},
+    page::{From, rights, source_of},
 };
 
 /// How long to wait before a question that the server couldn't answer is asked again.
@@ -82,6 +85,15 @@ pub struct Written {
     pub changed: bool,
     /// Somebody else has changed it to this since this person began.
     pub meanwhile: Option<String>,
+}
+
+/// A revision of a bot, and the one that runs now. Neither ever changes, so what is deployed is
+/// exactly what stands here.
+#[derive(Clone, Copy, Debug)]
+pub struct Comparison<'a> {
+    pub next: &'a Source,
+    /// Nothing if the server runs none.
+    pub runs: Option<&'a Source>,
 }
 
 /// One for each account.
@@ -155,6 +167,30 @@ impl Settings {
     /// How one can sign in here, for [`Page::Security`].
     pub fn methods(&self) -> Seen<'_, Methods> {
         self.seen(WAYS)
+    }
+
+    /// Whether the server is ready for what someone switches on, for [`Page::Workspace`].
+    pub fn equipment(&self) -> Equipment<'_> {
+        let config = self.seen::<Config>(ABOUT).value;
+        let calls = config.map(|config| config.capabilities.iter().any(|one| one == "calls"));
+        let transcripts = self.answer(&GetTranscriptionSettings {}).value;
+        Equipment {
+            calls,
+            transcriber: transcripts.map(|found| found.service.installed),
+            setups: self.answer(&GetSetup {}).value.map(Vec::as_slice),
+        }
+    }
+
+    /// This revision of a bot beside the one that runs now, for [`Page::Revision`]. Nothing
+    /// until all of it is here, so nobody approves something that they only see a part of.
+    pub fn comparison(&self, bot: &Id, revision: i64) -> Option<Comparison<'_>> {
+        let source = |revision| self.answer(&source_of(bot, revision)).value;
+        let runs = match deployed(&self.slots, bot)? {
+            Some(runs) => Some(source(runs)?),
+            None => None,
+        };
+        let next = source(revision)?;
+        Some(Comparison { next, runs })
     }
 
     fn seen<T: 'static>(&self, key: &str) -> Seen<'_, T> {
@@ -333,6 +369,8 @@ impl Settings {
     /// Back to what the server has.
     pub fn undo(&mut self, page: &Page, field: &Field) {
         self.drafts.forget(page, field);
+        // It was about the text that is gone.
+        self.problems.remove(page);
     }
 
     pub fn undo_all(&mut self, page: &Page) {
@@ -461,7 +499,9 @@ impl Settings {
 
     fn needs(&self, accounts: &Accounts, page: &Page) -> Vec<Need> {
         let account = accounts.account(self.number);
-        account.map_or(vec![], |account| page.needs(account, &self.filter(page)))
+        account.map_or(vec![], |account| {
+            needs_of(page, account, &self.filter(page), &self.slots)
+        })
     }
 
     /// Everything on these pages has to be asked again.
@@ -545,7 +585,8 @@ impl Settings {
         }
         // An answer from before the last change says nothing about it.
         let newest = !slot.dirty;
-        if newest && goes_on(slot) {
+        let watched = self.open.contains_key(&Page::Transcripts) && is_about_transcripts(slot);
+        if newest && (watched || goes_on(slot)) {
             slot.dirty = true;
             slot.again = Some(now.ticks + WATCH);
         }
@@ -626,7 +667,7 @@ impl Settings {
                 Ok(()) if stream.is_none_or(|stream| !self.shut.contains(stream)) => {
                     open.seen = true;
                     let filter = self.filters.get(page).cloned().unwrap_or_default();
-                    needs.extend(page.needs(account, &filter));
+                    needs.extend(needs_of(page, account, &filter, &self.slots));
                     keep.extend(open.extra.iter().cloned());
                     streams.extend(stream);
                 }
@@ -713,6 +754,37 @@ impl Settings {
         };
         self.finish(accounts, step, now)
     }
+}
+
+/// The revision of this bot that the server runs. Nothing if that isn't known, or if the bot
+/// isn't there any more.
+fn deployed(slots: &BTreeMap<String, Slot>, bot: &Id) -> Option<Option<i64>> {
+    let bots = slots.get(&key(&Bots {}))?.seen::<Vec<Bot>>(true).value?;
+    let bot = bots.iter().find(|one| one.id == *bot)?;
+    Some(bot.deployed)
+}
+
+/// Also what follows from an answer.
+fn needs_of(
+    page: &Page,
+    account: &Account,
+    filter: &Filter,
+    slots: &BTreeMap<String, Slot>,
+) -> Vec<Need> {
+    let mut needs = page.needs(account, filter);
+    if let Page::Revision(bot, revision) = page
+        && let Some(Some(runs)) = deployed(slots, bot)
+        && runs != *revision
+    {
+        needs.push(one(source_of(bot, runs)));
+    }
+    needs
+}
+
+/// Somebody watches a download there, or another person changes the same settings, and no stream
+/// tells everybody who may do that.
+fn is_about_transcripts(slot: &Slot) -> bool {
+    slot.seen::<TranscriptionSettings>(true).value.is_some()
 }
 
 /// Whether the server is still at it, and no stream says when that is over.

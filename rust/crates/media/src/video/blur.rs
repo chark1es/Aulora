@@ -1,11 +1,12 @@
 //! Background blur and replacement (V13): the compositing, without a model.
 //!
-//! Finding the person needs an inference runtime that the owner hasn't approved
-//! (decision D5, question Q1), so a [`Segmenter`] has to be supplied. Without
-//! one the camera is sent as it is and the engine says that the effect is
-//! unavailable. It never pretends to blur.
+//! A [`Segmenter`] finds the person: [`super::covers`] has it for computers. Without one
+//! the camera stays off, and the engine says that the effect is unavailable. A computer
+//! that can't keep up gets no camera either. The room is never sent without its cover.
 
 use std::time::{Duration, Instant};
+
+use aulora_person::Pace;
 
 use super::I420Frame;
 use crate::settings::BlurStrength;
@@ -16,9 +17,6 @@ pub const MASK_SIZE: usize = MASK_WIDTH * MASK_HEIGHT;
 
 /// How much of each new mask is taken, so that edges don't flicker.
 const SMOOTHING: f32 = 0.6;
-/// Slower than this on average, it segments every other frame.
-const SLOW: Duration = Duration::from_millis(36);
-const FAST: Duration = Duration::from_millis(18);
 
 /// Finds the person in a picture.
 pub trait Segmenter: Send {
@@ -31,13 +29,15 @@ pub trait Segmenter: Send {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Backdrop {
     Blur(BlurStrength),
-    /// Stretched to fill the picture; crop it to the camera's shape before.
+    /// It fills the picture, and what is too wide or too high for that is left out.
     Image(I420Frame),
 }
 
 pub struct BackgroundEffect {
     segmenter: Box<dyn Segmenter>,
     backdrop: Backdrop,
+    /// Of an image, the part with the shape of the camera's picture, and that picture's size.
+    fitted: Option<((u32, u32), I420Frame)>,
     mask: Box<[u8; MASK_SIZE]>,
     fresh: Box<[u8; MASK_SIZE]>,
     has_mask: bool,
@@ -45,9 +45,7 @@ pub struct BackgroundEffect {
     small: [Vec<u8>; 3],
     scratch: Vec<u8>,
     started: Instant,
-    frames: u64,
-    every: u64,
-    average: Duration,
+    pace: Pace,
 }
 
 impl BackgroundEffect {
@@ -55,6 +53,7 @@ impl BackgroundEffect {
         Self {
             segmenter,
             backdrop,
+            fitted: None,
             mask: Box::new([255; MASK_SIZE]),
             fresh: Box::new([0; MASK_SIZE]),
             has_mask: false,
@@ -62,14 +61,18 @@ impl BackgroundEffect {
             small: Default::default(),
             scratch: Vec::new(),
             started: Instant::now(),
-            frames: 0,
-            every: 1,
-            average: Duration::ZERO,
+            pace: Pace::default(),
         }
     }
 
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
         self.backdrop = backdrop;
+        self.fitted = None;
+    }
+
+    /// This computer can't keep up, and that stays so. The camera has to go off.
+    pub fn is_too_slow(&self) -> bool {
+        self.pace.is_too_slow()
     }
 
     /// Replaces everything but the person. Until the first mask arrives the
@@ -77,12 +80,11 @@ impl BackgroundEffect {
     /// point.
     pub fn apply(&mut self, frame: &mut I420Frame) {
         let begun = Instant::now();
-        if self.frames.is_multiple_of(self.every) {
+        if self.pace.is_due() {
             self.segment(frame);
         }
-        self.frames += 1;
         self.composite(frame);
-        self.adapt(begun.elapsed());
+        self.pace.took(begun.elapsed().as_secs_f32() * 1_000.0);
     }
 
     fn segment(&mut self, frame: &I420Frame) {
@@ -114,6 +116,12 @@ impl BackgroundEffect {
     }
 
     fn composite(&mut self, frame: &mut I420Frame) {
+        if let Backdrop::Image(image) = &self.backdrop {
+            let camera = (frame.width, frame.height);
+            if self.fitted.as_ref().is_none_or(|(size, _)| *size != camera) {
+                self.fitted = Some((camera, fit(image, camera)));
+            }
+        }
         let size = (frame.width as usize, frame.height as usize);
         let chroma = (frame.chroma_width(), frame.chroma_height());
         let mask = self.has_mask.then_some(&*self.mask);
@@ -137,6 +145,7 @@ impl BackgroundEffect {
                     blend(plane, size, mask, small, reduced);
                 }
                 Backdrop::Image(image) => {
+                    let image = self.fitted.as_ref().map_or(image, |(_, image)| image);
                     let (source, reduced) = match index {
                         0 => (&image.y, (image.width as usize, image.height as usize)),
                         1 => (&image.u, (image.chroma_width(), image.chroma_height())),
@@ -147,18 +156,36 @@ impl BackgroundEffect {
             }
         }
     }
+}
 
-    fn adapt(&mut self, took: Duration) {
-        self.average = if self.average.is_zero() {
-            took
-        } else {
-            self.average.mul_f32(0.9) + took.mul_f32(0.1)
-        };
-        if self.average > SLOW {
-            self.every = 2;
-        } else if self.average < FAST {
-            self.every = 1;
-        }
+/// The largest part around the middle of `image` that has the shape of `to`.
+fn fit(image: &I420Frame, to: (u32, u32)) -> I420Frame {
+    if image.width < 2 || image.height < 2 || to.0 == 0 || to.1 == 0 {
+        return image.clone();
+    }
+    // Even, so that the colours stay where they are.
+    let side = |own: u32, other: u32, shape: (u32, u32)| {
+        let wanted = u64::from(other) * u64::from(shape.0) / u64::from(shape.1);
+        (wanted.min(u64::from(own)).max(2) as usize) & !1
+    };
+    let wide = side(image.width, image.height, to);
+    let high = side(image.height, image.width, (to.1, to.0));
+    let left = ((image.width as usize - wide) / 2) & !1;
+    let top = ((image.height as usize - high) / 2) & !1;
+    let cut = |plane: &[u8], stride: usize, scale: usize| {
+        let rows = plane.chunks_exact(stride).skip(top / scale);
+        rows.take(high / scale)
+            .flat_map(|row| &row[left / scale..(left + wide) / scale])
+            .copied()
+            .collect::<Vec<u8>>()
+    };
+    I420Frame {
+        width: wide as u32,
+        height: high as u32,
+        y: cut(&image.y, image.width as usize, 1),
+        u: cut(&image.u, image.chroma_width(), 2),
+        v: cut(&image.v, image.chroma_width(), 2),
+        rotation: image.rotation,
     }
 }
 
@@ -368,14 +395,31 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_machine_segments_every_other_frame() {
-        let mut effect = effect(true, Backdrop::Blur(BlurStrength::Light));
-        effect.adapt(Duration::from_millis(50));
-        assert_eq!(effect.every, 2);
-        for _ in 0..40 {
-            effect.adapt(Duration::from_millis(5));
+    fn an_image_of_another_shape_loses_its_edges_and_is_never_squeezed() {
+        // Its outer columns are dark, and only the middle has the camera's shape.
+        let mut wide = I420Frame::new(64, 18);
+        for (index, y) in wide.y.iter_mut().enumerate() {
+            *y = if (16..48).contains(&(index % 64)) {
+                200
+            } else {
+                20
+            };
         }
-        assert_eq!(effect.every, 1);
+        let part = fit(&wide, (1280, 720));
+        assert_eq!((part.width, part.height), (32, 18));
+        assert!(part.y.iter().all(|value| *value == 200));
+        assert_eq!(
+            (part.y.len(), part.u.len(), part.v.len()),
+            (32 * 18, 16 * 9, 16 * 9)
+        );
+        let high = fit(&I420Frame::new(37, 91), (640, 480));
+        assert_eq!((high.width, high.height), (36, 26));
+        assert_eq!(high.u.len(), 18 * 13);
+        // Too small to cut, and it is stretched as it is.
+        assert_eq!(fit(&I420Frame::new(1, 9), (640, 480)).height, 9);
+        let mut frame = stripes();
+        effect(true, Backdrop::Image(wide)).apply(&mut frame);
+        assert_eq!(frame.y[100 * 640 + 639], 200);
     }
 
     #[test]
