@@ -20,7 +20,7 @@ const VALUES = [
   "https://chat.example.test:8443/a?b=c",
   "correct horse battery staple",
   "  spaces at both ends  ",
-  "costs $5, $HOME, ${PATH} and $$",
+  `costs $5, $HOME, \${PATH} and $$`,
   "a #tag and#tag",
   "it's \"quoted\" and ''",
   "a backslash at the end\\",

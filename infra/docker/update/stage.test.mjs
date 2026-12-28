@@ -70,16 +70,11 @@ function fixture(options = {}) {
       if (args[0] === "image") return imageId;
       if (args[0] === "inspect") return options.engineChanged ? "sha256:old-engine" : imageId;
       if (args[1] === "ps" && args.includes("backup")) return options.backups ? "runner" : "";
-      if (args[1] === "ps" && (args.includes("push-relay") || args.includes("coturn")))
+      if (args[1] === "ps" && ["push-relay", "coturn"].includes(args.at(-1)))
         return options.relays ? "relay" : "";
       if (args[1] === "ps") return options.missingEngine ? "" : "engine-container";
-      if (
-        args.includes("--wait") &&
-        options.failHealth &&
-        (options.failHealth === "engine" || args.includes("web"))
-      ) {
-        throw new Error("Health timeout.");
-      }
+      const unhealthy = options.failHealth === "engine" || (options.failHealth && args.at(-1) === "web");
+      if (args.includes("--wait") && unhealthy) throw new Error("Health timeout.");
       // Like the real thing: the images of the service and of all it depends on.
       if (args[1] === "config" && args.includes("--images"))
         return "postgres:pinned\nengine:pinned\nmc:pinned";

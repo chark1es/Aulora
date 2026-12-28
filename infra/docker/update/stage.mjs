@@ -117,9 +117,9 @@ export function createStagedUpdater({
     } catch (cause) {
       if (cause?.output) {
         const tail = cause.output.trim().split("\n").slice(-60).join("\n");
-        report(
-          `The end of setup's log, without secrets:\n${maskSecrets(tail, readFileSync(envFile, "utf8"))}`,
-        );
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- The server's own .env, next to its Compose file.
+        const env = readFileSync(envFile, "utf8");
+        report(`The end of setup's log, without secrets:\n${maskSecrets(tail, env)}`);
       }
       throw cause;
     }

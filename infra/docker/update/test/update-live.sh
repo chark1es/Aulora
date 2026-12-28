@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Single quotes keep dollar signs as they are.
 # Updates a real server from the published release 1.9.1 to this checkout, the
 # way an operator does, with the Compose version of this machine.
 #
