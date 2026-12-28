@@ -58,9 +58,11 @@ pub trait Screen: 'static {
     /// Shows a place from [`Self::anchor`] or a link. It may no longer exist.
     fn show(&self, _anchor: &str, _cx: &mut App) {}
 
-    /// Unsent input, kept in memory while the tab moves to another window or
-    /// its window is closed to the tray. Return it as [`Self::restore_draft`]
-    /// got it, or the tab stays where it is.
+    /// All the work in this screen that is nowhere else, for the screen that
+    /// takes its place when the tab moves to another window or its window
+    /// comes back from the tray. It stays in memory. The new screen has to
+    /// return exactly what [`Self::restore_draft`] gave it, right away, or the
+    /// tab stays where it is.
     fn draft(&self, _cx: &App) -> Option<SharedString> {
         None
     }
@@ -68,7 +70,8 @@ pub trait Screen: 'static {
 
     /// Whether the screen holds work that would be lost with it. The shell
     /// asks before it closes or replaces such a screen, and the app before it
-    /// ends. Say false for a draft that the feature keeps elsewhere.
+    /// ends. Say false for a draft that the feature keeps elsewhere. A screen
+    /// that says true without a [`Self::draft`] can't move to another window.
     fn unsaved(&self, cx: &App) -> bool {
         self.draft(cx).is_some_and(|draft| !draft.trim().is_empty())
     }

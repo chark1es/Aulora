@@ -179,6 +179,9 @@ impl Shell {
         {
             return;
         }
+        if self.stuck_in(tab, cx) {
+            return self.announce(transfer::STUCK, cx);
+        }
         let code = &self.server_info(cx).id;
         let layout = format!(
             "v1 {code} {}\n{code} {} 0 L 0 0 1 {}",
@@ -208,7 +211,7 @@ impl Shell {
         if let Some(form) = &request.form {
             self.apply_form(tab, form, cx);
         }
-        self.form(tab, cx) == request.form
+        self.accepts(tab, request.route, &request.form, cx)
     }
 
     pub fn finish_move(
@@ -220,7 +223,7 @@ impl Shell {
     ) {
         self.move_pending = false;
         if !opened {
-            self.announce("Could not open another window", cx);
+            self.announce(transfer::REFUSED, cx);
         } else if self.can_move_out()
             && self.server == request.server
             && self.workspace.root().owner(request.tab).is_some()

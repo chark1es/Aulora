@@ -1,6 +1,7 @@
 //! The one permission to close or replace what a tab shows. Whatever would take
 //! a screen away asks here first, so no way out of a tab forgets the work in it.
 use super::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What would take a tab's screen away.
 #[derive(Clone, Copy)]
@@ -32,11 +33,56 @@ impl Shell {
         tabs.any(|(_, tab)| self.unsaved_in(tab, cx))
     }
 
+    /// Whether the tab has work that it can't hand to another window. See
+    /// [`features::Screen::draft`].
+    pub(crate) fn stuck_in(&self, tab: Tab, cx: &App) -> bool {
+        self.unsaved_in(tab, cx) && !self.form(tab, cx).is_some_and(|form| form.unfinished())
+    }
+
+    /// Whether any tab has work that the next window couldn't go on with.
+    pub fn stuck(&self, cx: &App) -> bool {
+        let mut tabs = self.open_tabs().into_iter();
+        tabs.any(|(_, tab)| self.stuck_in(tab, cx))
+    }
+
+    /// Changes with whatever [`Self::unsaved`] is about, so that nobody agrees
+    /// to lose something they were not asked about.
+    pub fn unsaved_mark(&self, cx: &App) -> u64 {
+        let mut mark = DefaultHasher::new();
+        for (server, tab) in self.open_tabs() {
+            if self.unsaved_in(tab, cx) {
+                (server, tab).hash(&mut mark);
+                if let Some(form) = self.form(tab, cx) {
+                    form.mark(&mut mark);
+                }
+            }
+        }
+        mark.finish()
+    }
+
+    /// The same for [`Self::unsent`].
+    pub fn unsent_mark(&self) -> u64 {
+        let drafts = self.views.drafts.iter();
+        let mut drafts: Vec<_> = drafts.filter(|it| !it.1.trim().is_empty()).collect();
+        drafts.sort_by_key(|((server, route), _)| (*server, route.0));
+        let mut mark = DefaultHasher::new();
+        drafts.hash(&mut mark);
+        mark.finish()
+    }
+
     /// Whether a message is written and not sent, on any server. Windows share
     /// these, so only the end of the app loses them.
     pub fn unsent(&self) -> bool {
         let mut drafts = self.views.drafts.values();
         drafts.any(|draft| !draft.trim().is_empty())
+    }
+
+    /// Says that a window which closed still has work this one couldn't take.
+    pub fn say_left_behind(&mut self, cx: &mut Context<Self>) {
+        self.announce(
+            "Some unsaved work couldn’t come along. Aulora still has it",
+            cx,
+        );
     }
 
     /// Whether closing the tab loses work that is nowhere else.

@@ -1,6 +1,7 @@
 //! Move unfinished fields along with the tab, without saving their contents
 //! in the window layout or reusing a text field bound to the source window.
 use super::*;
+use std::hash::{Hash, Hasher};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Form {
@@ -45,6 +46,22 @@ impl Form {
             }
             Self::Messages(edits) => edits.iter().any(|(_, edit)| edit.changed()),
             Self::Screen(draft) => filled(draft),
+        }
+    }
+
+    /// Tells this work from any other, to notice that it has changed.
+    pub(crate) fn mark(&self, into: &mut impl Hasher) {
+        match self {
+            Self::Board { fields, .. } => fields[1].hash(into),
+            Self::Notes(fields) => fields.hash(into),
+            Self::Schedule {
+                length,
+                meeting,
+                fields,
+                ..
+            } => (length, meeting, &fields[1..]).hash(into),
+            Self::Messages(edits) => edits.hash(into),
+            Self::Screen(draft) => draft.hash(into),
         }
     }
 }

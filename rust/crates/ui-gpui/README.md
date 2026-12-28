@@ -53,10 +53,20 @@ register(Board { /* … */ });
   that doesn't exist.
 - **Places.** `Screen::anchor` returns the ID of a place to come back to, such as
   the top row. It is written to disk, so return an ID and never content.
-- **Unsaved work.** `Screen::draft` carries input along when the tab moves to
-  another window or its window goes to the tray, in memory only. The shell asks
-  before a screen with a draft is closed or replaced, and the app before it ends.
-  A screen whose drafts are kept elsewhere says so with `Screen::unsaved`.
+- **Unsaved work.** Every feature that takes input follows this contract:
+  1. `Screen::unsaved` says whether the screen holds work that is nowhere else.
+     The shell then asks before the screen is closed or replaced, and the app
+     before it ends. If the feature keeps its drafts elsewhere, return `false`.
+  2. `Screen::draft` returns all of that work in one string, in any format. When
+     the tab moves to another window, or its window comes back from the tray, the
+     new screen gets it through `Screen::restore_draft`. It never goes to disk.
+  3. The new screen confirms: right after `restore_draft`, its own `draft` must
+     return the same string. Only then does the old screen go. If it doesn't, the
+     tab stays where it was, and the shell says so.
+  4. A screen that says `unsaved` without a `draft` can't move. The shell refuses,
+     and closing its window asks, even if the app goes on in the tray.
+- **Late answers.** A `Host` belongs to one screen. `set_title`, `open` and `close`
+  do nothing once the tab shows another one, also on the same route.
 - **Two tabs on one object** call `Feature::open` twice. Keep the object in one
   model that both views read, and selection, scroll and carets in the view.
 - **Theme and text size.** Take colors from `Host::colors` and lengths from the

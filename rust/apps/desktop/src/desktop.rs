@@ -23,6 +23,8 @@ pub struct Desktop {
     /// The last window's shell after it closed to the background. It keeps
     /// the call and everything typed for the window that comes next.
     parked: RefCell<Option<Entity<Shell>>>,
+    /// Shells without a window whose work the next one couldn't take over.
+    stranded: RefCell<Vec<Entity<Shell>>>,
     /// Links that wait for a window.
     links: RefCell<Vec<Link>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -43,6 +45,8 @@ struct Loss {
     call: bool,
     /// Unfinished forms and message edits.
     work: bool,
+    /// Some of that work can't move to another window.
+    stuck: bool,
     /// Unsent messages, which all windows share. `crates/account` will store
     /// them, and then this goes away.
     drafts: bool,
@@ -62,13 +66,18 @@ impl Loss {
     /// What closing a window ends, given what it and the app have.
     fn closing(last: bool, quits: bool, has: Self) -> Self {
         if last && !quits {
-            // The next window goes on with all of it.
-            return Self::default();
+            // The next window goes on with all the rest.
+            return Self {
+                work: has.stuck,
+                stuck: has.stuck,
+                ..Self::default()
+            };
         }
         Self {
             // Another window keeps the call and the drafts.
             call: has.call && last,
             work: has.work,
+            stuck: has.stuck,
             drafts: has.drafts && last,
         }
     }
@@ -151,6 +160,7 @@ impl Desktop {
             windows,
             diagnostic,
             parked: RefCell::default(),
+            stranded: RefCell::default(),
             links: RefCell::default(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             tray: RefCell::default(),
@@ -197,6 +207,7 @@ impl Desktop {
     fn shells(&self) -> Vec<Entity<Shell>> {
         let mut all = self.windows.views();
         all.extend(self.parked.borrow().clone());
+        all.extend(self.stranded.borrow().iter().cloned());
         all
     }
 
@@ -215,8 +226,15 @@ impl Desktop {
         active.or(open.first().copied())?.downcast()
     }
 
-    /// Follows a new window's shell.
-    pub fn attach(self: &Rc<Self>, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+    /// Follows a new window's shell. `complete` says whether it has all the work
+    /// of the parked one.
+    pub fn attach(
+        self: &Rc<Self>,
+        shell: &Entity<Shell>,
+        complete: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if self.diagnostic {
             cx.subscribe(shell, |_, _: &QuitRequested, cx| cx.quit())
                 .detach();
@@ -227,8 +245,12 @@ impl Desktop {
                 .detach();
             return;
         }
-        // The new shell has taken over what it had.
-        self.parked.take();
+        let parked = self.parked.take();
+        if !complete {
+            // Quitting asks about it. Until then nothing is lost.
+            self.stranded.borrow_mut().extend(parked);
+            shell.update(cx, |shell, cx| shell.say_left_behind(cx));
+        }
         let desktop = self.clone();
         cx.observe(shell, move |_, cx| desktop.refresh(cx)).detach();
         let desktop = self.clone();
@@ -283,6 +305,7 @@ impl Desktop {
         let has = Loss {
             call: self.call(cx).active,
             work: shell.read(cx).unsaved(cx),
+            stuck: shell.read(cx).stuck(cx),
             drafts: shell.read(cx).unsent(),
         };
         let ending = if last {
@@ -298,6 +321,7 @@ impl Desktop {
         Loss {
             call: self.call(cx).active,
             work: self.shells().iter().any(|it| it.read(cx).unsaved(cx)),
+            stuck: self.shells().iter().any(|it| it.read(cx).stuck(cx)),
             drafts: self.shells().iter().any(|it| it.read(cx).unsent()),
         }
     }
@@ -577,8 +601,15 @@ mod tests {
         let loss = |call, work| Loss {
             call,
             work,
-            drafts: false,
+            ..Loss::default()
         };
+        // The tray keeps everything but work that can't move.
+        let stuck = Loss {
+            stuck: true,
+            ..loss(true, true)
+        };
+        let lost = Loss::closing(true, false, stuck);
+        assert!(lost.work && !lost.call);
         // The last window, closing quits, what there is and what would go.
         for (last, quits, has, lost) in [
             (true, true, loss(true, false), loss(true, false)),

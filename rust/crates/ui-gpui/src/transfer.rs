@@ -17,6 +17,10 @@ mod pointer;
 pub(crate) use forms::Form;
 use std::time::Duration;
 
+/// Why a tab can't leave its window.
+pub(super) const STUCK: &str = "This tab has unsaved work that can’t move. Save it first";
+pub(super) const REFUSED: &str = "The other window couldn’t take this tab. It’s still here";
+
 /// How long a tab let go on Wayland waits for the pointer to enter a window.
 const HANDOVER: Duration = Duration::from_millis(200);
 /// Outside every window, so that one no longer shows a drag that left it.
@@ -58,7 +62,10 @@ impl DragTab {
             return false;
         }
         from.holds(self)
-            && (local || from.can_give(self.tab, cx) && destination.shares_server(from))
+            && (local
+                || from.can_give(self.tab, cx)
+                    && !from.stuck_in(self.tab, cx)
+                    && destination.shares_server(from))
     }
 }
 
@@ -230,6 +237,14 @@ fn released(event: &MouseUpEvent, w: &Window, cx: &mut App) {
     };
     let dropped = cx.has_active_drag() && event.button == MouseButton::Left;
     let outside = !inside(event.position, w);
+    if dropped
+        && outside
+        && let Some(source) = tab.source.upgrade()
+        && source.read(cx).stuck_in(tab.tab, cx)
+    {
+        source.update(cx, |shell, cx| shell.announce(STUCK, cx));
+        return cx.defer(finish);
+    }
     if dropped && hides_places(cx) && outside {
         return await_entry(tab, cx);
     }
@@ -391,24 +406,23 @@ fn transfer(drag: &DragTab, to: AnyWindowHandle, landing: Landing, cx: &mut App)
             return;
         };
         let taken = to.update(cx, |root, w, cx| {
-            let Ok(target) = root.downcast::<Shell>() else {
-                return false;
-            };
+            let target = root.downcast::<Shell>().ok()?;
             if !drag.fits(&target.downgrade(), landing, cx) {
-                return false;
+                return None;
             }
             let cargo = source.read(cx).pack(drag.tab, cx);
             let taken = target.update(cx, |target, cx| target.unpack(cargo, landing, w, cx));
             if taken {
                 w.activate_window();
             }
-            taken
+            Some(taken)
         });
-        if matches!(taken, Ok(true)) {
-            source.update(cx, |source, cx| {
-                source.command(Command::MovedOut(drag.tab), from, cx)
-            });
-        }
+        source.update(cx, |source, cx| match taken {
+            Ok(Some(true)) => source.command(Command::MovedOut(drag.tab), from, cx),
+            Ok(Some(false)) => source.announce(REFUSED, cx),
+            // It has changed or gone since the drop.
+            Ok(None) | Err(_) => {}
+        });
     });
 }
 
@@ -456,6 +470,9 @@ impl Shell {
         let Some(to) = self.next_window(w, cx) else {
             return;
         };
+        if self.stuck_in(self.workspace.current().active(), cx) {
+            return self.announce(STUCK, cx);
+        }
         let drag = DragTab {
             source: cx.weak_entity(),
             window: w.window_handle(),
@@ -579,15 +596,29 @@ impl Shell {
         }
     }
 
+    /// Whether a tab here shows what another one showed, with the same input.
+    /// Only then may the other one go.
+    pub(super) fn accepts(&self, tab: Tab, route: Tab, form: &Option<Form>, cx: &App) -> bool {
+        self.views.routes.get(&tab) == Some(&route) && self.form(tab, cx) == *form
+    }
+
     /// Goes on where a window that closed to the tray or the Dock left off:
     /// its servers, tabs and closed tabs, with what was typed into them. Call
     /// this after [`Self::join_desktop`] with the same shell, which brings the
-    /// call and the drafts.
-    pub fn take_over(&mut self, parked: &Entity<Shell>, w: &mut Window, cx: &mut Context<Self>) {
+    /// call and the drafts. False if some of the work is only in the old shell,
+    /// which then has to stay.
+    #[must_use]
+    pub fn take_over(
+        &mut self,
+        parked: &Entity<Shell>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let old = parked.read(cx);
         let Some(layout) = old.window_layout(cx) else {
-            return;
+            return !old.unsaved(cx);
         };
+        let kept = old.unsaved(cx);
         let pack = |(server, tab): (usize, Tab)| {
             let mut cargo = old.pack(tab, cx);
             // Rows are counted for the server on screen. The layout has the
@@ -597,19 +628,30 @@ impl Shell {
             }
             cargo
         };
-        let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
+        let work = |tab: &Tab| old.unsaved_in(*tab, cx);
+        let cargo: Vec<_> = old
+            .open_tabs()
+            .into_iter()
+            .map(|(server, tab)| (work(&tab), pack((server, tab))))
+            .collect();
         if !self.apply_layout(&layout, usize::MAX, w, cx) {
-            return;
+            return !kept;
         }
         self.views.closed = parked.update(cx, |old, _| std::mem::take(&mut old.views.closed));
         self.follow_profile(cx);
         // One layout, so both have their tabs in the same order.
-        for ((_, tab), cargo) in self.open_tabs().into_iter().zip(cargo) {
-            if self.views.routes[&tab] == cargo.route {
+        let tabs = self.open_tabs();
+        let mut complete = tabs.len() == cargo.len();
+        for ((_, tab), (work, cargo)) in tabs.into_iter().zip(cargo) {
+            let (route, form) = (cargo.route, cargo.form.clone());
+            if self.views.routes[&tab] == route {
                 self.unload(tab, cargo, cx);
             }
+            let has = form.as_ref().is_some_and(Form::unfinished);
+            complete &= !work || has && self.accepts(tab, route, &form, cx);
         }
         cx.notify();
+        complete
     }
 
     /// Opens a tab from another window. False leaves this one's tabs alone.
@@ -661,7 +703,12 @@ impl Shell {
                 self.workspace.current().active()
             }
         };
+        let (route, form) = (cargo.route, cargo.form.clone());
         self.unload(tab, cargo, cx);
+        if !self.accepts(tab, route, &form, cx) {
+            self.command(Command::MovedOut(tab), w, cx);
+            return false;
+        }
         // As in one window, a dropped tab gets the focus itself.
         let select = match landing {
             Landing::Beside => Command::Activate(tab),
@@ -830,6 +877,142 @@ mod tests {
         first.view.update(|_, cx| {
             assert!(!cx.has_active_drag());
             assert!(cx.global::<Dragging>().0.is_none());
+        });
+    }
+
+    /// A screen that has work, and hands over what it is told to.
+    struct Stubborn {
+        gives: Option<&'static str>,
+        keeps: bool,
+    }
+    struct Page {
+        view: Entity<Blank>,
+        focus: FocusHandle,
+        draft: RefCell<Option<SharedString>>,
+        keeps: bool,
+        dirty: Cell<bool>,
+    }
+    struct Blank;
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+    impl features::Feature for Stubborn {
+        fn manifest(&self) -> features::Manifest {
+            features::Manifest {
+                id: "stubborn",
+                name: "Stubborn",
+                glyph: "notes",
+            }
+        }
+        fn title(&self, _: &aulora_workspace::Route) -> Option<SharedString> {
+            Some("Stubborn".into())
+        }
+        fn open(
+            &self,
+            _: &aulora_workspace::Route,
+            _: features::Host,
+            cx: &mut App,
+        ) -> Rc<dyn features::Screen> {
+            Rc::new(Page {
+                view: cx.new(|_| Blank),
+                focus: cx.focus_handle(),
+                draft: RefCell::new(self.gives.map(Into::into)),
+                keeps: self.keeps,
+                dirty: Cell::new(true),
+            })
+        }
+    }
+    impl features::Screen for Page {
+        fn view(&self) -> AnyView {
+            self.view.clone().into()
+        }
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus.clone()
+        }
+        fn draft(&self, _: &App) -> Option<SharedString> {
+            self.draft.borrow().clone()
+        }
+        fn restore_draft(&self, draft: &SharedString, _: &mut App) {
+            let draft = if self.keeps {
+                draft.clone()
+            } else {
+                "something else".into()
+            };
+            self.draft.replace(Some(draft));
+        }
+        fn unsaved(&self, _: &App) -> bool {
+            self.dirty.get()
+        }
+    }
+
+    /// Opens the screen in the first window and says something in it.
+    fn stubborn(gives: Option<&'static str>, keeps: bool) -> (Side, Side, Tab) {
+        let (mut first, second) = pair();
+        features::register(Stubborn { gives, keeps });
+        let tab = first.change(|s, w, cx| {
+            let route = features::resolve(&"stubborn".parse().unwrap()).unwrap();
+            s.visit(route, false, false, false, w, cx);
+            s.workspace.current().active()
+        });
+        (first, second, tab)
+    }
+
+    #[test]
+    fn work_that_cannot_move_stays_where_it_is_on_every_way_out() {
+        for (gives, keeps, said) in [
+            // It has work and nothing to hand over.
+            (None, true, STUCK),
+            // The new screen doesn't take what it gets.
+            (Some("half a thought"), false, REFUSED),
+        ] {
+            let (mut first, mut second, tab) = stubborn(gives, keeps);
+            let before = second.change(|s, _, _| s.open_tabs());
+            first.change(|s, w, cx| s.move_to_next_window(w, cx));
+            first.change(|s, _, _| {
+                assert!(s.workspace.root().owner(tab).is_some());
+                assert_eq!(s.feedback.announcement, said);
+            });
+            assert_eq!(second.change(|s, _, _| s.open_tabs()), before);
+
+            // Into a window of its own.
+            let asked = first.requests();
+            first.change(|s, _, cx| s.detach(tab, cx));
+            let request = asked.take().pop();
+            assert_eq!(request.is_some(), gives.is_some());
+            if let Some(request) = request {
+                second.change(|s, w, cx| {
+                    assert!(s.restore_layout(&request.layout, w, cx));
+                    assert!(!s.receive_move(&request, cx));
+                });
+                first.change(|s, w, cx| s.finish_move(&request, false, w, cx));
+            }
+            // Back from the tray, the old shell still has it.
+            let (parked, view) = (first.shell.clone(), &mut first.view);
+            let window = view.cx.open_window(size(px(WIDTH), px(900.)), Shell::new);
+            window
+                .update(&mut view.cx, |s, w, cx| {
+                    s.join_desktop(Some(&parked), cx);
+                    assert!(!s.take_over(&parked, w, cx));
+                })
+                .unwrap();
+            first.change(|s, _, cx| {
+                assert!(s.unsaved_in(tab, cx));
+                assert_eq!(s.stuck(cx), gives.is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn work_that_the_new_screen_confirms_moves() {
+        let (mut first, mut second, tab) = stubborn(Some("half a thought"), true);
+        first.change(|s, w, cx| s.move_to_next_window(w, cx));
+        first.change(|s, _, _| assert!(s.workspace.root().owner(tab).is_none()));
+        second.change(|s, _, cx| {
+            let tab = s.workspace.current().active();
+            let draft = s.views.screens[&tab].draft(cx);
+            assert_eq!(draft.as_deref(), Some("half a thought"));
         });
     }
 

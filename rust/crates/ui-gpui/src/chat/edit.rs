@@ -19,7 +19,7 @@ pub(crate) struct Edit {
 }
 
 /// What an edit needs to continue in another window.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Hash)]
 pub(crate) struct Unfinished {
     index: usize,
     before: SharedString,

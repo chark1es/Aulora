@@ -131,8 +131,9 @@ fn open(
                 let peer = source.or_else(|| group.peer());
                 shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
             }
+            let mut complete = true;
             if let Some(parked) = parked {
-                shell.update(cx, |s, cx| s.take_over(&parked, window, cx));
+                complete = shell.update(cx, |s, cx| s.take_over(&parked, window, cx));
             } else if let Some(layout) = layout
                 && !shell.update(cx, |s, cx| s.restore_layout(&layout, window, cx))
             {
@@ -152,7 +153,7 @@ fn open(
                 shell.update(cx, |s, cx| s.use_system_buttons(cx));
             }
             group.windows.remember(&shell, opened_with, window, cx);
-            group.attach(&shell, window, cx);
+            group.attach(&shell, complete, window, cx);
             window
                 .subscribe(
                     &shell,
