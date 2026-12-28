@@ -1,5 +1,5 @@
 use super::*;
-use aulora_api::calls::{Grant, Participant, PutOut};
+use aulora_api::calls::{Grant, Participant, PutOut, VideoCodec};
 
 fn id(text: &str) -> Id {
     Id::new(text).unwrap()
@@ -43,6 +43,7 @@ fn call(version: i64) -> Call {
         ended_because: None,
         transcript: None,
         put_out: None,
+        codecs: vec![VideoCodec::Vp8],
         report: false,
         server_now: 1_000,
     }

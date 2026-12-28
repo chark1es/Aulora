@@ -595,6 +595,8 @@ impl Desk {
                     ring: None,
                     client,
                     takeover,
+                    // The server takes that for VP8 alone, which every browser shows.
+                    decodes: vec![],
                 };
                 self.run(&command, done);
             }
@@ -603,6 +605,8 @@ impl Desk {
                     call,
                     client,
                     takeover,
+                    // The server takes that for VP8 alone, which every browser shows.
+                    decodes: vec![],
                 };
                 self.run(&command, done);
             }
