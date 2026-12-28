@@ -52,6 +52,9 @@ const VERSION: &str = match option_env!("AULORA_VERSION") {
     None => "2.0.0",
 };
 
+/// How long the windows have between two parts of what a server sends without an end.
+pub const TURN: Duration = Duration::from_millis(5);
+
 const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
     you quit Aulora.";
@@ -313,6 +316,12 @@ impl People {
         self.desk.orders()
     }
 
+    /// A server sends these without waiting for anybody.
+    #[cfg(test)]
+    pub fn bring(&self, events: Vec<aulora_account::Event>) {
+        self.desk.bring(events);
+    }
+
     #[cfg(test)]
     pub fn hear_of(&mut self, event: aulora_account::Event, cx: &mut Context<Self>) {
         let step = self.desk.hear_of(event);
@@ -415,9 +424,11 @@ impl People {
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok(happened) = happened.recv().await {
-                let handled = this.update(cx, |this, cx| this.handle(happened, cx));
-                if handled.is_err() {
-                    return;
+                match this.update(cx, |this, cx| this.handle(happened, cx)) {
+                    // One server that never stops must not take the windows of all.
+                    Ok(true) => cx.background_executor().timer(TURN).await,
+                    Ok(false) => {}
+                    Err(_) => return,
                 }
             }
         })
@@ -486,10 +497,13 @@ impl People {
         }
     }
 
-    fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
+    /// True if so much came at once that the windows need their turn first.
+    fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) -> bool {
         let step = self.desk.handle(happened);
+        let more = step.more;
         self.follow(step, cx);
         cx.notify();
+        more
     }
 
     /// Lets the accounts decide something, and follows what comes of it.
