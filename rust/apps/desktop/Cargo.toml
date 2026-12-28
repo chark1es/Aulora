@@ -22,9 +22,11 @@ aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-client-chat = { path = "../../crates/client-chat" }
+aulora-client-notices = { path = "../../crates/notices" }
 aulora-conversation = { path = "../../crates/conversation" }
 aulora-desktop-notes = { path = "../../crates/desktop-notes" }
 aulora-feature = { path = "../../crates/feature" }
+aulora-for-you = { path = "../../crates/for-you" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-settings-desktop = { path = "../../crates/settings-desktop" }
@@ -42,6 +44,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 aulora-local-files = { path = "../../crates/local-files" }
 aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
+# The settings for notices, as they are kept.
 serde_json = "1"
 zeroize = "1"
 
@@ -52,11 +55,13 @@ zbus = "5"
 # Whether the system asks for less motion or saves power, and the question before it quits.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSProcessInfo", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The window that a mark on the taskbar belongs to. GPUI has it already.
+raw-window-handle = "0.6"
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]

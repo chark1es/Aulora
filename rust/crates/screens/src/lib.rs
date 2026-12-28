@@ -6,6 +6,8 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod account;
+pub mod alerts;
+pub mod apart;
 pub mod asking;
 pub mod calling;
 pub mod channels;
@@ -15,6 +17,7 @@ pub mod copies;
 mod enter;
 pub mod files;
 mod finding;
+mod foryou;
 pub mod input;
 pub mod keeping;
 mod licences;
@@ -27,6 +30,7 @@ pub mod pictures;
 mod pins;
 #[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
+mod reach;
 pub mod reacting;
 mod rooms;
 #[allow(dead_code, reason = "the first section uses it")]
@@ -58,6 +62,7 @@ pub use aulora_client_avatars as avatars;
 
 pub use self::rooms::Errand;
 use self::{
+    alerts::Alerts,
     asking::{Ask, Pick},
     calling::Calling,
     chat::{Hint, Room},
@@ -114,6 +119,8 @@ enum Pane {
     Pins(Room),
     /// The threads that someone follows.
     Threads,
+    /// Everything that waits for someone.
+    ForYou,
     /// The call that someone is in, by its account.
     Call(u64),
     /// What someone chose for calls on this phone.
@@ -147,6 +154,7 @@ impl Pane {
             | Self::Rescued
             | Self::Search
             | Self::Pins(_)
+            | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
             | Self::Ask(_)
@@ -267,6 +275,9 @@ pub struct Client {
     /// By account, from conversations that are gone.
     rescued: Vec<(u64, String)>,
     hints: Vec<Hint>,
+    /// Nothing until the app wants notices.
+    alerts: Option<Alerts>,
+    is_iphone: bool,
     /// The time of the last call, for what someone may do now.
     now: Now,
 }
@@ -276,6 +287,7 @@ impl Client {
     /// where its settings take one from an organization.
     pub fn new(device: Device, chance: Chance, authority: &'static str) -> (Self, Vec<Do>) {
         let log = Log::new(&device.platform);
+        let is_iphone = device.platform == "ios";
         let (accounts, first) = Accounts::new(device, chance);
         let this = Self {
             accounts,
@@ -316,6 +328,8 @@ impl Client {
             pauses: false,
             rescued: vec![],
             hints: vec![],
+            alerts: None,
+            is_iphone,
             now: Now { ticks: 0, unix: 0 },
         };
         (this, first)
@@ -348,7 +362,11 @@ impl Client {
             if told.is_empty() {
                 let ahead = self.look_ahead(now);
                 if ahead.is_empty() && self.rooms.says.is_empty() {
-                    break;
+                    let notices = self.look_at_notices(now);
+                    if notices.is_empty() {
+                        break;
+                    }
+                    out.extend(notices);
                 }
                 out.extend(ahead);
                 continue;
@@ -356,6 +374,7 @@ impl Client {
             for told in told {
                 let told = self.sections.setting.ended(told);
                 out.extend(self.rooms.told(&mut self.accounts, &told, now));
+                out.extend(self.notices_told(&told, now));
                 let outcome = self.sections.told(&mut self.accounts, &told, now);
                 out.extend(self.take(outcome));
                 if let Some(calls) = &mut self.calling.calls {
@@ -425,6 +444,7 @@ impl Client {
             self.finding_wake(),
             self.emojis.wake(),
             self.ringing_wake(),
+            self.notices_wake(),
         ];
         wakes.into_iter().flatten().min()
     }
@@ -434,6 +454,7 @@ impl Client {
         let outcome = self.sections.tick(&mut self.accounts, now);
         out.extend(self.take(outcome));
         out.extend(self.find_due(now));
+        out.extend(self.notices_due(now));
         self.say_found(now);
         self.settled(&mut out, now);
         out
@@ -461,6 +482,7 @@ impl Client {
                     self.take(outcome)
                 }
             },
+            Stored::Remembered(back) => self.remembered(back, now),
             Stored::Unopened(account) => {
                 self.rooms.unopened.insert(account);
                 let what = "The messages on this phone can’t be opened";
@@ -836,6 +858,13 @@ impl Client {
                     .extend(own.map(|(_, words)| Hint::Copy(words.clone())));
                 return vec![];
             }
+            Action::OpenForYou(_)
+            | Action::GoTo(..)
+            | Action::SeeAll(_)
+            | Action::AllowNotices
+            | Action::NoNotices
+            | Action::OpenNoticeSettings
+            | Action::TryNotice(_) => return self.about_notices(action, now),
             _ => {}
         }
         self.remember(typed);
@@ -912,6 +941,7 @@ impl Client {
             return Some(enter::view(enter, self.has_others, self.authority));
         }
         let here = self.panes.here().copied();
+        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
             return Some(self.workspaces(self.notice.clone()));
         };
@@ -920,16 +950,23 @@ impl Client {
         if let Some(pane) = self.panes.top().cloned() {
             return self.opened(number, &pane, notice);
         }
-        self.first(number, notice)
+        self.first(number, notice, above)
     }
 
-    /// The first screen of a workspace.
-    fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
+    /// The first screen of a workspace. `above` are the rows that stand over everything else.
+    fn first(&mut self, number: u64, notice: Option<String>, above: Vec<Row>) -> Option<View> {
         let several = self.accounts.all().len() > 1;
         let calls = self.in_calls(number);
         let account = self.accounts.account(number)?;
-        let numbers = &mut self.numbers;
-        let mut view = first(account, &calls, numbers, several, notice, self.authority);
+        let mut view = first(
+            account,
+            &calls,
+            &mut self.numbers,
+            several,
+            notice,
+            above,
+            self.authority,
+        );
         self.dress(number, &mut view);
         Some(view)
     }
@@ -952,6 +989,7 @@ impl Client {
         let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
         let cover = sharing.or(enter);
         let here = self.panes.here().copied();
+        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
         let notice = self.notice.clone().filter(|_| cover.is_none());
@@ -965,7 +1003,7 @@ impl Client {
         let number = account.number;
         let panes = self.panes.open(&number).to_vec();
         let own = notice.clone().filter(|_| panes.is_empty());
-        let mut screens: Vec<View> = self.first(number, own).into_iter().collect();
+        let mut screens: Vec<View> = self.first(number, own, above).into_iter().collect();
         for (at, pane) in panes.iter().enumerate() {
             let notice = notice.clone().filter(|_| at + 1 == panes.len());
             screens.extend(self.opened(number, pane, notice));
@@ -1016,6 +1054,10 @@ impl Client {
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
             Pane::File(number, file) => self.file(*number, file, notice),
+            Pane::ForYou => {
+                let number = account.number;
+                self.for_you(number)
+            }
             Pane::Licences => {
                 let notices = self.licences.get_or_insert_with(Notices::of_this_app);
                 licences::list(account.number, notices)
@@ -1125,12 +1167,13 @@ fn first(
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
+    above: Vec<Row>,
     authority: &'static str,
 ) -> View {
     if account.lists.standing() == Standing::Outside {
         joining(account, authority)
     } else {
-        channels(account, calls, numbers, several, notice, authority)
+        channels(account, calls, numbers, several, notice, above, authority)
     }
 }
 
@@ -1161,6 +1204,7 @@ fn channels(
     numbers: &mut Numbers,
     several: bool,
     notice: Option<String>,
+    above: Vec<Row>,
     authority: &'static str,
 ) -> View {
     let status = account.status();
@@ -1196,6 +1240,7 @@ fn channels(
         }
     }
     let empty = empty.then(|| "No channels yet.".to_owned());
+    rows.splice(0..0, above);
     let mut buttons = vec![Button::other(Action::OpenSearch(account.number), "Search")];
     let account_button = Action::OpenAccount(account.number);
     buttons.extend(with_switch(several, account_button, "Account"));

@@ -15,7 +15,7 @@ use aulora_api::{
 };
 use aulora_api_client::News;
 use aulora_calls::{Calls, Unsent, concerns};
-use aulora_client_chat::{Names, text::Unsendable};
+use aulora_client_chat::{Names, text::Unsendable, unread::Total};
 use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
@@ -99,6 +99,8 @@ pub struct People {
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
+    /// What waits in each account, from whoever knows more than its lists do.
+    waiting: BTreeMap<u64, Total>,
     /// The calls of everyone here, and the engine for the one that someone is in.
     calls: Calls,
     /// Where this app keeps what belongs to no account. Nothing is kept without it.
@@ -294,6 +296,7 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             calls,
             folder,
             backs,
@@ -301,6 +304,13 @@ impl People {
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        // From the tray it still tells about new messages and calls.
+        people.update(cx, |people, _| {
+            people.desk.act(|accounts, _| {
+                accounts.keep_hearing(true);
+                vec![]
+            });
+        });
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while woken.recv().await.is_ok() {
@@ -383,12 +393,13 @@ impl People {
             } else {
                 Presence::Offline
             };
+            let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
                 monogram: monogram(account.name()),
-                for_you: account.waiting().for_you,
-                unread: account.waiting().activity,
+                for_you: waiting.for_you,
+                unread: waiting.activity,
                 live: true,
                 account: Some(profile::Account {
                     name: me
@@ -402,6 +413,21 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What waits for the person in this account. The same numbers wherever they are shown.
+    pub fn waiting(&self, account: &Account) -> Total {
+        let waiting = self.waiting.get(&account.number).copied();
+        waiting.unwrap_or_else(|| account.waiting())
+    }
+
+    /// What waits for the person in this account, from now on instead of what its lists say:
+    /// with their levels and mutes, and also what isn't a message.
+    pub fn set_waiting(&mut self, number: u64, total: Total, cx: &mut Context<Self>) {
+        let is_here = self.accounts().account(number).is_some();
+        if is_here && self.waiting.insert(number, total) != Some(total) {
+            cx.notify();
+        }
     }
 
     fn handle(&mut self, happened: Happened, cx: &mut Context<Self>) {
@@ -846,6 +872,7 @@ impl People {
                 by_server,
             } => {
                 self.names.remove(number);
+                self.waiting.remove(number);
                 self.talking.remove(number);
                 self.follow_calls(cx, Calls::follow_accounts);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
@@ -892,7 +919,7 @@ impl People {
     }
 
     /// On the page for signing in if that is open, and otherwise in a notice.
-    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let alone = self.accounts().all().is_empty();
         if !alone || !self.say_there(text) {
             self.said.push(text.to_owned());

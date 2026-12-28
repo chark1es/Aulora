@@ -194,11 +194,11 @@ pub fn hundred(phone: &Phone) -> Outcome {
 /// The same count, of an activity in the tests' own APK that keeps one reference each
 /// time it opens. If this went unnoticed, the check above would mean nothing.
 pub fn notices(phone: &Phone) -> Outcome {
-    const LEAKY: &str = "dev.spwnd.aulora.rustspike.device.LeakyActivity";
-    const PROCESS: &str = "dev.spwnd.aulora.rustspike.device:leaky";
+    const LEAKY: &str = "dev.spwnd.aulora.device.LeakyActivity";
+    const PROCESS: &str = "dev.spwnd.aulora.device:leaky";
     const KEPT: u64 = 20;
     let open = |_: u64| -> Outcome {
-        let component = "dev.spwnd.aulora.rustspike.device/.LeakyActivity";
+        let component = "dev.spwnd.aulora.device/.LeakyActivity";
         phone.shell(&format!("am start -W -f 0x10008000 -n {component}"))?;
         Ok(())
     };

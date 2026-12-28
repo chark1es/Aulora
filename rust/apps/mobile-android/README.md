@@ -1,7 +1,8 @@
 # The Android app
 
 Rust and native Android views. The app is being built in milestone M8, on what the [trial of
-M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+M7](#the-trial-of-m7) showed. The preview installs as
+`dev.spwnd.aulora.preview`, next to the released app.
 
 | Part | State |
 | --- | --- |
@@ -15,10 +16,9 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 
 ### Before a release
 
-- An app icon. There is none yet.
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- The statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
-- The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
+- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
+- Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
 
@@ -242,7 +242,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 apps/mobile-android/build.sh             # everything, for phones and the store
 apps/mobile-android/build.sh arm64-v8a   # only for a current phone, which is quicker
 ~/Android/Sdk/platform-tools/adb install -r target/android-spike/release/aulora-spike.apk
-~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.MainActivity
+~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.preview/dev.spwnd.aulora.MainActivity
 ```
 
 This is a release build: optimized, shrunk by R8, and not debuggable. `aulora-spike.aab`, beside the APK,
@@ -324,15 +324,16 @@ Android variants in another way:
    `releaseRuntimeClasspath` in [build.gradle](packaging/app/build.gradle), with a rule that takes `jvm` where a
    library has nothing else. That is what the plugin does today.
 
-**From outside**, with the same names as in today's release workflow: `BUILD_NUMBER` and
-`RELEASE_VERSION`, and for the owner's key `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. New is `ANDROID_CERT_SHA256`, the fingerprint of the owner's
-certificate. The checks compare that, and call every other key a test key. With `AULORA_RELEASE_BUILD=true`
-nothing is built unless all of them are there, and the checks refuse a test key.
+**Two forms.** Without an option it is the preview: `dev.spwnd.aulora.preview`, "Aulora Preview", with a test key and the
+trial of M7. `--ship` builds the one that replaces 1.x, and doesn't sign it. [sign.sh](sign.sh) does, and only it ever
+sees the owner's key. [The packages for phones](../../../docs/rust-redesign/phone-packages.md) has the whole way.
 
-Without a key, `build.sh` makes a test key and uses it again for later builds, so that a phone takes them as
-updates. CI keeps its own in the cache of the workflow, apart from yours. If that is ever dropped, remove the
-app from the phone once.
+The classes are in `dev.spwnd.aulora` in both, because the icon on people's home screens belongs to
+`dev.spwnd.aulora.MainActivity`. What the system has to know of a part that not every package has is in
+[manifests](manifests/calls.xml), and `build.sh` says which of them it adds.
+
+The test key is made once and used again for later builds, so that a phone takes them as updates. CI keeps its own in the
+cache of the workflow, apart from yours. If that is ever dropped, remove the app from the phone once.
 
 **Everything is pinned.** [gradle.lock](packaging/gradle.lock) has Gradle's own checksum.
 `packaging/gradle/verification-metadata.xml` has one for every plugin and library, also those that
@@ -359,8 +360,10 @@ the checks refuse a package that has it.
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
-**Firebase Cloud Messaging** is in the app, for notices that arrive while it is closed. It does nothing yet:
-it needs a Firebase project, and until then it doesn't contact Google.
+**Firebase Cloud Messaging** brings notices while the app is closed, in [`notices.rs`](src/notices.rs) and
+[`push.rs`](src/callbacks/push.rs). A push has only IDs: the app asks its own server what it is about. Google hears of a phone
+only once someone wants notices from a server that has a relay. Without a Firebase project in the package it never does,
+and [google.py](google.py) brings the project's values into a release.
 [check-apk.sh](check-apk.sh) uses it to show that packaging works: its services are in the manifest, a class
 that only its own shrinker rules keep is there, and so is native code from a library. No class may name another
 that isn't there, because the shrinker doesn't say so. A real message needs the owner's project.

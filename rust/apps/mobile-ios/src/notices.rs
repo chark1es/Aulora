@@ -1,0 +1,270 @@
+//! Notices of the system. `aulora-screens` decides which there are and what they say. This shows
+//! them, finds out where a touch on one leads, and says where Apple finds this phone.
+
+use std::{
+    cell::{Cell, OnceCell},
+    fs,
+    path::PathBuf,
+    ptr::NonNull,
+};
+
+use aulora_api::{Id, notifications::PushTarget};
+use aulora_client_notices::Notice;
+use aulora_screens::{
+    Client,
+    alerts::{Alert, Allowed},
+};
+use block2::{DynBlock, RcBlock};
+use dispatch2::DispatchQueue;
+use objc2::{
+    AnyThread, MainThreadMarker, define_class, msg_send,
+    rc::Retained,
+    runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject},
+};
+use objc2_foundation::{NSArray, NSError, NSString};
+use objc2_ui_kit::{UIApplication, UIApplicationOpenNotificationSettingsURLString};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+    UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+};
+
+use crate::{app, shared};
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and no Drop here.
+    #[unsafe(super(NSObject))]
+    #[name = "AuloraNotices"]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for Delegate {
+        /// The app is in front. What came with a push it knows by itself, and decides anew.
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn comes(
+            &self,
+            _: &UNUserNotificationCenter,
+            notification: &UNNotification,
+            show: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+        ) {
+            let along = notification.request().content().userInfo();
+            let pushed =
+                shared::push(&along).is_some() || shared::text(&along, shared::PUSHED).is_some();
+            show.call((if pushed {
+                UNNotificationPresentationOptions::empty()
+            } else {
+                UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound
+            },));
+        }
+
+        /// Someone touched one, perhaps so that the app starts.
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn touched(
+            &self,
+            _: &UNUserNotificationCenter,
+            response: &UNNotificationResponse,
+            done: &DynBlock<dyn Fn()>,
+        ) {
+            let along = response.notification().request().content().userInfo();
+            let own = shared::text(&along, shared::ID);
+            let place = shared::text(&along, shared::PLACE);
+            let push = shared::push(&along);
+            on_main(move |mtm| {
+                app::start(mtm);
+                app::tell(|client, now| match (own, push) {
+                    (Some(id), _) => {
+                        let place = place.and_then(|text| serde_json::from_str(&text).ok());
+                        client.tapped(&id, place, now)
+                    }
+                    (None, Some((server, wake))) => client.tapped_push(&server, Id::new(wake), now),
+                    (None, None) => vec![],
+                });
+            });
+            done.call(());
+        }
+    }
+);
+
+/// iOS says most of this in a thread of its own.
+fn on_main(then: impl FnOnce(MainThreadMarker) + Send + 'static) {
+    DispatchQueue::main().exec_async(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            then(mtm);
+        }
+    });
+}
+
+/// Before the app has finished its start, or iOS forgets the touch that started it.
+pub fn begin() {
+    thread_local! {
+        /// The system holds it weakly.
+        static DELEGATE: OnceCell<Retained<Delegate>> = const { OnceCell::new() };
+    }
+    DELEGATE.with(|own| {
+        let delegate = own.get_or_init(|| {
+            let new = Delegate::alloc().set_ivars(());
+            // SAFETY: NSObject's initializer.
+            unsafe { msg_send![super(new), init] }
+        });
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        center.setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
+    });
+}
+
+/// Asks iOS whether the app may show notices.
+pub fn look() {
+    let found = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: valid for the whole call.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        let allowed = match status {
+            UNAuthorizationStatus::NotDetermined => Allowed::NotAsked,
+            UNAuthorizationStatus::Denied => Allowed::No,
+            _ => Allowed::Yes,
+        };
+        on_main(move |_| app::tell(|client, now| client.allowed(allowed, now)));
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&found);
+}
+
+/// Where Apple finds this phone, or nothing if it couldn't say.
+pub fn found(token: Option<Vec<u8>>) {
+    let token: Option<String> =
+        token.map(|bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+    app::tell(|client, now| client.reachable_at(token.map(|token| PushTarget::Ios { token }), now));
+}
+
+pub struct Notices {
+    files: shared::Files,
+    /// The other process may have left something.
+    reads: Cell<bool>,
+}
+
+impl Notices {
+    /// `own` is a folder of the app, for a build without the group.
+    pub fn new(own: PathBuf) -> Self {
+        let folder = shared::folder().unwrap_or(own);
+        // Without it, everything works until the app ends.
+        let _ = fs::create_dir_all(&folder);
+        Self {
+            files: shared::Files(folder),
+            reads: Cell::new(true),
+        }
+    }
+
+    pub fn folder(&self) -> &PathBuf {
+        &self.files.0
+    }
+
+    pub fn kept(&self) -> Option<String> {
+        fs::read_to_string(shared::kept(&self.files.0)).ok()
+    }
+
+    /// The app came to the front.
+    pub fn comes(&self) {
+        self.reads.set(true);
+    }
+
+    /// Takes over what the other process left, once the accounts are here, and drops the files of
+    /// those that aren't any more.
+    pub fn take_over(
+        &self,
+        client: &mut Client,
+        now: aulora_account::Now,
+    ) -> Vec<aulora_account::Do> {
+        let Some(owners) = client.owners().filter(|_| self.reads.take()) else {
+            return vec![];
+        };
+        let mut out = vec![];
+        let there = fs::read_dir(&self.files.0).into_iter().flatten().flatten();
+        for file in there {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let owner = name.strip_prefix("push-").or(name.strip_prefix("app-"));
+            let Some(owner) = owner else { continue };
+            if !owners.iter().any(|own| own == owner) {
+                let _ = fs::remove_file(file.path());
+            } else if name.starts_with("push-")
+                && let Ok(text) = fs::read_to_string(file.path())
+            {
+                out.extend(client.reopened(owner, &text, now));
+                let _ = fs::remove_file(file.path());
+            }
+        }
+        out
+    }
+
+    /// Everything that the client wants of the system.
+    pub fn carry_out(&self, alert: Alert, mtm: MainThreadMarker) {
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        match alert {
+            Alert::Hide(id) => hide(&center, id),
+            Alert::Show(notice) => show(&center, &notice),
+            Alert::Badge(badge) => {
+                let count = usize::try_from(badge.count).unwrap_or_default();
+                center.setBadgeCount_withCompletionHandler(count.cast_signed(), None);
+            }
+            Alert::AskPermission => {
+                let answered = RcBlock::new(|_: Bool, _: *mut NSError| look());
+                center.requestAuthorizationWithOptions_completionHandler(
+                    UNAuthorizationOptions::Alert
+                        | UNAuthorizationOptions::Badge
+                        | UNAuthorizationOptions::Sound,
+                    &answered,
+                );
+            }
+            Alert::OpenSettings => {
+                // SAFETY: a constant since iOS 16.
+                let page = unsafe { UIApplicationOpenNotificationSettingsURLString };
+                app::open_page(&page.to_string(), mtm);
+            }
+            // The app's delegate hears the answer.
+            Alert::FindAddress => {
+                UIApplication::sharedApplication(mtm).registerForRemoteNotifications();
+            }
+            Alert::DropAddress => {
+                UIApplication::sharedApplication(mtm).unregisterForRemoteNotifications();
+            }
+            Alert::Keep(text) => shared::write(&shared::kept(&self.files.0), &text),
+            Alert::Ledger { owner, text } => shared::write(&self.files.of_app(&owner), &text),
+            // Only the other process gets pushes.
+            Alert::Done(..) => {}
+        }
+    }
+}
+
+fn show(center: &UNUserNotificationCenter, notice: &Notice) {
+    let content = UNMutableNotificationContent::new();
+    shared::fill(&content, notice, false);
+    let id = NSString::from_str(&notice.id);
+    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+    // If iOS refuses it, For you still has it.
+    center.addNotificationRequest_withCompletionHandler(&request, None);
+}
+
+/// Those that came with a push have a name of Apple's, and ours comes along with them.
+fn hide(center: &UNUserNotificationCenter, id: String) {
+    let own = NSString::from_str(&id);
+    center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&[&*own]));
+    let there = RcBlock::new(move |all: NonNull<NSArray<UNNotification>>| {
+        // SAFETY: valid for the whole call.
+        let all = unsafe { all.as_ref() };
+        let gone: Vec<Retained<NSString>> = all
+            .to_vec()
+            .into_iter()
+            .map(|one| one.request())
+            .filter(|one| {
+                let along = one.content().userInfo();
+                shared::text(&along, shared::ID).as_deref() == Some(id.as_str())
+            })
+            .map(|one| one.identifier())
+            .collect();
+        if !gone.is_empty() {
+            UNUserNotificationCenter::currentNotificationCenter()
+                .removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&gone));
+        }
+    });
+    center.getDeliveredNotificationsWithCompletionHandler(&there);
+}

@@ -4,7 +4,7 @@
 
     <instrumentation
         android:name=".DeviceTests"
-        android:targetPackage="dev.spwnd.aulora.rustspike.device" />
+        android:targetPackage="dev.spwnd.aulora.device" />
 
     <application android:label="Aulora device tests">
         <!-- Leaks on purpose, away from the tests. -->

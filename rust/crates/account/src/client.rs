@@ -39,6 +39,8 @@ pub struct Accounts {
     stuck: bool,
     /// Whether a window is shown.
     visible: bool,
+    /// Whether everything is heard without one. See [`Accounts::keep_hearing`].
+    hears: bool,
     /// The way back from the browser, if it came before they were.
     arrived: Option<(String, i64)>,
     told: Vec<Told>,
@@ -57,6 +59,7 @@ impl Accounts {
             ready: false,
             stuck: false,
             visible: false,
+            hears: false,
             arrived: None,
             told: vec![],
         };
@@ -278,7 +281,7 @@ impl Accounts {
         let mut out = account.start(now.ticks, &mut self.tickets);
         if !self.visible {
             // The app was left before the sign-ins were here.
-            out.extend(account.background(now.ticks, &mut self.tickets));
+            out.extend(account.background(self.hears, now.ticks, &mut self.tickets));
         }
         self.accounts.push(account);
         self.pass_on();
@@ -520,14 +523,23 @@ impl Accounts {
         out
     }
 
+    /// For an app that goes on without a window and tells its person about new messages, such
+    /// as from the tray of a computer. Then no stream rests while no window is shown, and the
+    /// counts go on. Call it once, before the first [`Accounts::shown`]. A phone never does:
+    /// there a push says that something is new.
+    pub fn keep_hearing(&mut self, on: bool) {
+        self.hears = on;
+    }
+
     /// A window is shown, or none is any more.
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.visible = shown;
+        let hears = self.hears;
         self.everyone(|account, tickets| {
             if shown {
                 account.foreground(now.ticks, tickets)
             } else {
-                account.background(now.ticks, tickets)
+                account.background(hears, now.ticks, tickets)
             }
         })
     }

@@ -137,7 +137,8 @@ so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
 [`parts.json`](../../rust/deploy/release/parts.json) names the files that each platform brings. Its worker
 
 1. replaces the job in `rust-release-<name>.yml`, which uploads them as the artifact `part-<name>`,
-2. signs them as 1.x did, so that apps update in place. [What desktop packages need](desktop-packages.md),
+2. signs them as 1.x did, so that apps update in place. What [desktop packages](desktop-packages.md) and
+   [those for phones](phone-packages.md) need,
 3. sets `"ready": true`. From then on a missing or an extra file stops the release.
 
 The web client has no artifact. It becomes part of the image `proxy`, in place of the two pages in

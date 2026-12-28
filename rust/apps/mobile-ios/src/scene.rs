@@ -7,11 +7,11 @@ use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::deck::{Deck, Stack};
 use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
-use objc2::runtime::NSObjectProtocol;
+use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, ns_string};
+use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSize, ns_string};
 use objc2_ui_kit::{
-    NSLayoutConstraint, NSObjectUIAccessibility, UIApplicationDelegate, UIButton,
+    NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate, UIButton,
     UIButtonConfiguration, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
     UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene,
     UIWindowSceneDelegate,
@@ -20,6 +20,7 @@ use objc2_ui_kit::{
 use crate::app;
 use crate::call::CallScreen;
 use crate::form::Form;
+use crate::notices;
 use crate::ring::Card;
 use crate::screen::{self, Place};
 use crate::sound::Bell;
@@ -33,7 +34,23 @@ define_class!(
     pub struct AppDelegate;
 
     unsafe impl NSObjectProtocol for AppDelegate {}
-    unsafe impl UIApplicationDelegate for AppDelegate {}
+    unsafe impl UIApplicationDelegate for AppDelegate {
+        #[unsafe(method(application:didFinishLaunchingWithOptions:))]
+        fn started(&self, _: &UIApplication, _: Option<&AnyObject>) -> bool {
+            notices::begin();
+            true
+        }
+
+        #[unsafe(method(application:didRegisterForRemoteNotificationsWithDeviceToken:))]
+        fn found(&self, _: &UIApplication, token: &NSData) {
+            notices::found(Some(token.to_vec()));
+        }
+
+        #[unsafe(method(application:didFailToRegisterForRemoteNotificationsWithError:))]
+        fn lost(&self, _: &UIApplication, _: &NSError) {
+            notices::found(None);
+        }
+    }
 );
 
 define_class!(
