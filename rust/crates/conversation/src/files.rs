@@ -561,12 +561,19 @@ impl Files {
         Some(&own.text)
     }
 
-    /// Those where everything is answered now, each with its text. They are over with this.
-    pub(crate) fn granted(&mut self) -> Vec<(Id, Slot, String)> {
+    /// Those where everything is answered now, each with its text. They are over with this. One
+    /// that nobody could send yet stays: `can_tell` says whether what is written there is known.
+    pub(crate) fn granted(
+        &mut self,
+        can_tell: impl Fn(&Id, &Slot, &str) -> bool,
+    ) -> Vec<(Id, Slot, String)> {
         let mut granted = vec![];
         for wish in std::mem::take(&mut self.wishes) {
             match Slot::named(&wish.slot) {
-                Some(slot) if self.question(&wish.channel, &slot).is_none() => {
+                Some(slot)
+                    if self.question(&wish.channel, &slot).is_none()
+                        && can_tell(&wish.channel, &slot, &wish.text) =>
+                {
                     granted.push((wish.channel, slot, wish.text));
                     self.changed = true;
                 }

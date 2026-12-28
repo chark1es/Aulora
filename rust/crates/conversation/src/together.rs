@@ -1075,6 +1075,28 @@ fn a_message_waits_for_the_answer_about_its_photo_also_after_a_restart() {
 }
 
 #[test]
+fn an_answer_can_come_before_the_conversation_is_open_again() {
+    let mut app = App::in_c();
+    app.write("c", "the lake");
+    app.asks();
+    app.press_send();
+    app.starts_again();
+    let file = app.added()[0].file;
+    app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
+    assert!(!app.has_to_send(), "nobody could send it");
+    // It opens, and its draft is still on the way.
+    app.slow = true;
+    app.open("c");
+    assert!(!app.has_to_send());
+    app.slow = false;
+    app.settle();
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake");
+    assert!(app.has_to_send());
+    app.call(|talks, accounts, now| talks.pause(accounts, now));
+    assert!(!app.has_to_send(), "only once");
+}
+
+#[test]
 fn a_message_stays_if_someone_goes_on_writing_or_takes_it_back() {
     // They change the text, press Send again, or press Escape on the question.
     for how in ["writes", "presses", "escapes"] {

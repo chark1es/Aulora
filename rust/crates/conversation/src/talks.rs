@@ -453,6 +453,7 @@ impl Talks {
             Came::Draft(channel, slot, text) => {
                 if let Some(talk) = self.talks.get_mut(&channel) {
                     talk.talk.found_draft(slot, text);
+                    self.go_files(accounts, now, step);
                 }
             }
             Came::Unfinished(channel, found) => {
@@ -615,7 +616,14 @@ impl Talks {
 
     /// Lets everything about files go on that can, after every change.
     fn go_files(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
-        for (channel, slot, text) in self.files.granted() {
+        // After a restart someone can answer before the conversation is open, or before its draft
+        // has come from the store.
+        let talks = &self.talks;
+        let granted = self.files.granted(|channel, slot, text| {
+            let talk = talks.get(channel);
+            talk.is_some_and(|talk| text.is_empty() || talk.talk.has_draft(slot))
+        });
+        for (channel, slot, text) in granted {
             let talk = self.get(&channel);
             // Otherwise half a sentence could leave with the last answer.
             let is_same = talk.is_some_and(|talk| talk.draft(&slot) == text);
