@@ -128,8 +128,9 @@ pub fn Grid(
         look();
     };
     Effect::new(move |_| {
-        size.track();
-        version.track();
+        // Whoever gives a memo needs it read, or nobody hears of it.
+        size.with(|_| ());
+        version.with(|_| ());
         once_drawn(look);
     });
     let resized = window_event_listener(resize, move |_| look());

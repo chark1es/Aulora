@@ -185,7 +185,7 @@ pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
     let file = Signal::derive(move || page.file());
     let title = Memo::new(move |_| file.with(|file| file.as_ref().map(name)));
     Effect::new(move |_| {
-        title.track();
+        title.with(|_| ());
         page.gone.track();
         if place.visible.get() {
             shell.retitle();

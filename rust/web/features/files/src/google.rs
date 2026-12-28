@@ -141,7 +141,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
         });
     };
     Effect::new(move |_| {
-        links.track();
+        links.with(|_| ());
         news.track();
         look();
     });
