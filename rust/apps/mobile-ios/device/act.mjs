@@ -41,7 +41,20 @@ export async function person(name) {
     if (!answer.ok) throw new Error(`the file ${id}: ${answer.status}`);
     return Buffer.from(await answer.arrayBuffer());
   };
-  return { user: session.user, run, ask, file };
+  /** A file for a message in this channel. It has to be small enough for one part. */
+  const upload = async (channel, about, bytes) => {
+    const place = { kind: "channel", id: channel };
+    const { id } = await run("attachments.start", { place, size: bytes.length, ...about });
+    const headers = { authorization: `Bearer ${session.token}` };
+    const sent = await fetch(`${SITE}/v2/attachments/${id}/original/0`, {
+      method: "PUT",
+      headers,
+      body: bytes,
+    });
+    if (!sent.ok) throw new Error(`the upload of ${about.name}: ${sent.status}`);
+    return run("attachments.finish", { id });
+  };
+  return { user: session.user, run, ask, file, upload };
 }
 
 /** The same with IDs in place of their names. */

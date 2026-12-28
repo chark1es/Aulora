@@ -31,7 +31,8 @@ permissions:
 jobs:
   server:
     runs-on: macos-15
-    timeout-minutes: 75
+    # A net, not a goal. prove.sh prints how long each start of the runner took.
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     defaults:

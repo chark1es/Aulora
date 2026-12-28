@@ -57,7 +57,8 @@ done
 cp "$work/ca.pem" "$out/ca.pem"
 export NODE_EXTRA_CA_CERTS=$out/ca.pem
 node "$people"
-node "$here/sections.mjs" "$out/ids.json"
+node "$(dirname "$people")/photo.mjs" "$work/photo.jpg"
+node "$here/sections.mjs" "$out/ids.json" "$work/photo.jpg"
 nohup node "$here/act.mjs" "$out/ids.json" --listen > "$out/act.txt" 2>&1 &
 for _ in {1..20}; do
   grep -q listens "$out/act.txt" && exit 0

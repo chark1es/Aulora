@@ -13,11 +13,14 @@ use crate::{
 };
 
 const MIRA: &str = "Mira Solen";
-/// A voice channel, from `sections.mjs`.
+/// From `sections.mjs`: a voice channel, one where only [`searches`] writes, and one with a photo.
 const FIRE: &str = "fireside";
+const MARKS: &str = "trail-marks";
+const VIEWS: &str = "hut-views";
 
-fn says(words: &str) -> String {
-    let args = format!(r#"{{"channel": "@lake", "body": "{words}"}}"#);
+/// Mira writes in the channel that has this name in `ids.json`.
+fn says(channel: &str, words: &str) -> String {
+    let args = format!(r#"{{"channel": "@{channel}", "body": "{words}"}}"#);
     does("mira", "chat.send", &args)
 }
 
@@ -32,7 +35,7 @@ fn open(channel: &str) -> App {
 pub fn answers() {
     let (said, own) = (once("Who brings the rope"), once("It is in the car"));
     let app = open(LAKE);
-    says(&said);
+    says("lake", &said);
     app.contains(Kind::Row, &said).tap();
     if leaves_out("reply") {
         way_back(&app).tap();
@@ -53,7 +56,7 @@ pub fn answers() {
 pub fn reacts() {
     let said = once("The hut has a new roof");
     let app = open(LAKE);
-    let sent = says(&said);
+    let sent = says("lake", &said);
     app.contains(Kind::Row, &said).tap();
     app.element(Kind::Row, "More emojis…").tap();
     app.element(Kind::Search, "Search emojis").tap();
@@ -153,17 +156,17 @@ pub fn searches() {
     const LATER: usize = 30;
     let words = once("Kestrel").replace(' ', "");
     let said = format!("{words} is where the ford is");
-    says(&said);
+    says("marks", &said);
     for at in 1..=LATER {
-        says(&format!("Mark {at} is on the left"));
+        says("marks", &format!("Mark {at} is on the left"));
     }
-    let app = open(LAKE);
+    let app = open(MARKS);
     go_back(&app);
     app.element(Kind::Button, "Search").tap();
     let field = app.element(Kind::Search, "Search messages");
     field.tap();
     app.types(&words);
-    let found = app.begins(Kind::Row, &format!("{MIRA} · {LAKE}, {said}"));
+    let found = app.begins(Kind::Row, &format!("{MIRA} · {MARKS}, {said}"));
     found.tap();
     app.element(Kind::Area, "Message").wait();
     app.contains(Kind::Row, &format!(": {said}")).wait();
@@ -201,7 +204,7 @@ pub fn explains_calls() {
     assert!(!join.is_there(), "there is a way into a call");
 }
 
-/// After the photo, which it opens, and before the search, which writes a lot below it.
+/// Apple's audit, on each of the screens above.
 pub fn everyone_can_use_it() {
     let mut audits = Audits::default();
     let app = open(CHANNEL);
@@ -239,7 +242,7 @@ pub fn everyone_can_use_it() {
     app.begins(Kind::Text, "Calls aren").wait();
     audits.look(&app, "no-calls");
 
-    let app = open(LAKE);
+    let app = open(VIEWS);
     app.like(Kind::Row, "*, Picture, *").tap();
     opened(&app);
     audits.look(&app, "photo");
