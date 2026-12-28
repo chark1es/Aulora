@@ -442,7 +442,13 @@ def fill(source, version, programs):
     return text
 
 
-def feed(version, notes, date, base, part, folder):
+def oldest(parts):
+    """The oldest system for each kind, as 1.9.2 reads it from the feed. Without it, its
+    updater would replace an app that works with one that doesn't start."""
+    return {kind: need for part in parts.values() for kind, need in part.get("needs", {}).items()}
+
+
+def feed(version, notes, date, base, part, folder, needs):
     """By this desktop apps of 2.x find their updates, and apps of 1.9.2 find 2.0 once
     their server has moved. It never becomes a file latest.json of a release: there
     every app and server of 1.x would find it."""
@@ -457,6 +463,7 @@ def feed(version, notes, date, base, part, folder):
         "version": version,
         "notes": notes,
         "pub_date": date,
+        "needs": needs,
         "platforms": platforms,
     }
 
@@ -479,6 +486,9 @@ def page(version, base, release, parts, stores):
         "| --- | --- |",
         *(f"| {system} | {link} |" for system, link in rows),
         "| Browser | Open the address of your workspace |",
+        "",
+        f"**Oldest systems:** {' · '.join(need['name'] for need in oldest(parts).values())}. On an older "
+        "one, keep the app that you have and open your workspace in a browser.",
         "",
         "Install it over the old app. Your workspaces stay, and you sign in again. Unsent messages "
         "don't move, so export them in the old app first.",
@@ -544,7 +554,7 @@ def assemble(given, out, facts, parts):
     (out / "aulora-server.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     if parts["desktop"]["ready"]:
         update = feed(version, facts["notes"], facts["date"], base, parts["desktop"],
-                      given / "parts/desktop")
+                      given / "parts/desktop", oldest(parts))
         (out / "aulora-apps.json").write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n")
     if stable:
         text = page(version, base, f"{releases}/tag/{tag}", parts, facts["stores"])
