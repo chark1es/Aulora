@@ -244,7 +244,9 @@ fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
         Some(when) => format!("{when} · {}", row.detail),
         None => row.detail.clone(),
     };
-    content.setSecondaryText(filled(&detail).as_deref());
+    if row.marks.is_empty() {
+        content.setSecondaryText(filled(&detail).as_deref());
+    }
     // SAFETY: constants on every iOS.
     let (body, headline, small) = unsafe {
         (
@@ -265,6 +267,13 @@ fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
         (false, false) => |p| p.text,
     };
     text(&title, style, 0, ink);
+    if !row.marks.is_empty() {
+        // What stands before the detail moves them.
+        let before = detail.encode_utf16().count() - row.detail.encode_utf16().count();
+        let marks: Vec<Mark> = row.marks.iter().map(|mark| mark.after(before)).collect();
+        let words = rich(&detail, &marks, |p| p.text_muted, small);
+        content.setSecondaryAttributedText(Some(&words));
+    }
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted
     });
@@ -325,11 +334,7 @@ fn piece(words: &str, prose: &Prose) -> Retained<NSMutableAttributedString> {
         to,
         look,
     });
-    let inner = prose.marks.iter().map(|mark| Mark {
-        from: mark.from + after,
-        to: mark.to + after,
-        look: mark.look.clone(),
-    });
+    let inner = prose.marks.iter().map(|mark| mark.after(after));
     let marks: Vec<Mark> = whole.into_iter().chain(inner).collect();
     rich(&all, &marks, ink, style)
 }
@@ -603,6 +608,19 @@ impl List {
         self.setDefinesPresentationContext(true);
     }
 
+    /// The words can be others than those that someone typed, such as an earlier search.
+    fn follow_search(&self) {
+        let is_front = self.view().is_some_and(|view| view.window().is_some());
+        let search = self.navigationItem().searchController();
+        let Some(search) = search.filter(|_| is_front) else {
+            return;
+        };
+        let (bar, words) = (search.searchBar(), app::searched());
+        if bar.text().is_none_or(|text| text.to_string() != words) {
+            bar.setText(Some(&string(&words)));
+        }
+    }
+
     fn row(&self, path: &NSIndexPath) -> Option<Row> {
         let at = usize::try_from(path.row()).ok()?;
         let view = self.ivars().view.borrow();
@@ -628,6 +646,7 @@ impl List {
         if !self.isViewLoaded() {
             return true;
         }
+        self.follow_search();
         let Some(table) = self.tableView() else {
             return true;
         };

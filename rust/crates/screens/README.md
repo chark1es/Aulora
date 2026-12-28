@@ -21,7 +21,8 @@ desktop has its own screens.
 | [`calling`](src/calling.rs) | The call that someone is in |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
-| [`finding`](src/finding.rs) | The search for messages |
+| [`finding`](src/finding.rs) | The search for conversations, people and messages |
+| [`searches`](src/searches.rs) | What someone searched for last |
 | [`pins`](src/pins.rs) | The pinned messages of a conversation |
 | [`threads`](src/threads.rs) | The threads that someone follows |
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
@@ -218,7 +219,8 @@ another screen, and takes the keyboard away. Only the buttons may change.
 ## Search
 
 `Kind::Search` among a list's fields asks for a field above its rows. An app reports every change of it with
-`search`, and `searched` says what is in it. Each result is a row whose `at` says when it was, in the phone's own
+`search`, and `searched` says what is in it. That can change without the keyboard, when someone takes one of their last
+searches, so the field follows it. `Row::marks` are the words in a message that were found. Each result is a row whose `at` says when it was, in the phone's own
 way of writing that.
 
 The index on the phone is filled a channel at a time, the newest first, and only while the app is in front. While the

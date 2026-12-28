@@ -17,6 +17,7 @@ use crate::{
     prose::Prose,
     reacting::in_words,
     setting,
+    text::Mark,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -101,6 +102,12 @@ pub enum Action {
     Join,
     OpenChannel(u64, Id),
     OpenSearch(u64),
+    /// Puts these words into the field of the search.
+    SearchFor(u64, String),
+    /// Shows everything of one kind that the search found, or all kinds again.
+    SearchIn(u64, Option<Scope>),
+    /// Forgets what someone searched for last.
+    ForgetSearches(u64),
     /// Puts what another app shares into the field of this conversation.
     ShareIn(u64, Id),
     MoreResults(u64),
@@ -293,6 +300,9 @@ pub struct Row {
     pub depth: u8,
     /// `detail` is a piece of a longer text, and looks like this.
     pub prose: Option<Prose>,
+    /// How parts of `detail` look, such as the words that a search found. Only without `prose`,
+    /// which has its own.
+    pub marks: Vec<Mark>,
 }
 
 impl Row {
@@ -314,6 +324,13 @@ impl Row {
         let parts = [filled(&title), status, waits, filled(&self.detail)];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
+}
+
+/// What a search can be narrowed to. Messages have no limit of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Conversations,
+    People,
 }
 
 /// What a [`Row::check`] is. The row comes back with the other value after a tap, so the app

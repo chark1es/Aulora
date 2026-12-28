@@ -31,6 +31,7 @@ pub mod reacting;
 mod rooms;
 #[allow(dead_code, reason = "the first section uses it")]
 mod rows;
+mod searches;
 mod sections;
 pub mod setting;
 mod sharing;
@@ -449,8 +450,11 @@ impl Client {
                     self.take(outcome)
                 }
                 Backs::Settings(None) | Backs::Words(None) => vec![],
+                Backs::Words(Some(back)) if back.slot == searches::SLOT => {
+                    self.sections.searches.back(account, back.what, now);
+                    vec![]
+                }
                 Backs::Words(Some(back)) => {
-                    // There is only one part yet that keeps words like this.
                     debug_assert_eq!(back.slot, people::SLOT);
                     let desks = &mut self.sections.people;
                     let outcome = desks.back(&mut self.accounts, account, back.what, now);
@@ -672,6 +676,7 @@ impl Client {
                 _ => accounts.start_over(now),
             });
         }
+        self.remember_search(action, now);
         match action {
             Action::Back => {
                 self.back();
@@ -744,6 +749,15 @@ impl Client {
                 self.notice = None;
                 self.spots.remove(&Spot::Search(*number));
                 self.panes.push(*number, Pane::Search);
+                return vec![];
+            }
+            Action::SearchFor(_, words) => return self.search(words, now),
+            Action::SearchIn(number, scope) => {
+                self.search_in(*number, *scope);
+                return vec![];
+            }
+            Action::ForgetSearches(number) => {
+                self.sections.searches.forget(*number, now);
                 return vec![];
             }
             Action::MoreResults(number) => return self.more_results(*number, now),
@@ -979,6 +993,7 @@ impl Client {
             Pane::Tuning => return self.tuning_view(account, notice),
             Pane::Pins(room) => return self.pins_view(room, notice),
             Pane::Threads => return self.threads_view(account, notice),
+            Pane::Search => return self.search_view(account),
             _ => {}
         }
         let account = self.accounts.account(account)?;
@@ -990,7 +1005,8 @@ impl Client {
             | Pane::Channels(_)
             | Pane::Tuning
             | Pane::Pins(_)
-            | Pane::Threads => {
+            | Pane::Threads
+            | Pane::Search => {
                 return None;
             }
             Pane::Room(room) => {
@@ -1000,11 +1016,6 @@ impl Client {
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
             Pane::File(number, file) => self.file(*number, file, notice),
-            Pane::Search => {
-                let number = account.number;
-                let (talks, finding) = (self.rooms.talks(number), self.finding.get(&number));
-                finding::view(account, &mut self.numbers, talks, finding)
-            }
             Pane::Licences => {
                 let notices = self.licences.get_or_insert_with(Notices::of_this_app);
                 licences::list(account.number, notices)

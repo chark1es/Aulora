@@ -14,6 +14,17 @@ pub struct Mark {
     pub look: Look,
 }
 
+impl Mark {
+    /// The same part, with so many units more before the text.
+    pub fn after(&self, units: usize) -> Self {
+        Self {
+            from: self.from + units,
+            to: self.to + units,
+            look: self.look.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Look {
     Bold,

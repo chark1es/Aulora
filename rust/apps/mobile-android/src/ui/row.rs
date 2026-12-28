@@ -493,13 +493,18 @@ pub fn fill(
         show_prose(env, host, &detail, &content.detail, prose)?;
         show_if(env, detail.as_ref(), !is_rule)?;
     } else {
-        let under = match &when {
+        let before = match &when {
             Some(when) if content.detail.is_empty() => when.clone(),
-            Some(when) => format!("{when} · {}", content.detail),
-            None => content.detail.clone(),
+            Some(when) => format!("{when} · "),
+            None => String::new(),
         };
+        let under = format!("{before}{}", content.detail);
+        // They count from the start of the detail.
+        let moved = units(&before) as usize;
+        let marks: Vec<_> = content.marks.iter().map(|one| one.after(moved)).collect();
+        let marks: Vec<Mark> = marks.iter().map(|one| mark(palette, one)).collect();
         style.dress(env, &detail, Size::Ui, palette.text_muted, &style.body)?;
-        set_text(env, &detail, &under)?;
+        set_rich_text(env, style, &detail, &under, &marks)?;
         show_if(env, detail.as_ref(), !under.is_empty())?;
     }
     let rule = words.get_child_at(env, RULE)?;
