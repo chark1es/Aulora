@@ -180,21 +180,21 @@ impl Book {
 }
 
 /// Work on an account's store, in the thread that has it. Do it in order.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Job {
     pub account: u64,
     pub(crate) me: Id,
     pub(crate) work: Work,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Work {
     Open,
     Keep(Box<Book>),
 }
 
 /// What came of a [`Job`], for [`Notices::back`](crate::Notices::back).
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Back {
     pub(crate) account: u64,
     /// Nothing if the store can't be read now.

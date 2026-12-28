@@ -448,6 +448,12 @@ impl Played {
         self.welcome(cx);
     }
 
+    /// Time goes by for the accounts, in milliseconds. The window's timers have a clock of their
+    /// own, so call `advance_clock` too, and after this.
+    pub fn pass(&mut self, time: u64) {
+        self.ticks += time;
+    }
+
     /// Somebody signs out here.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         let number = self.number;

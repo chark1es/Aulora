@@ -93,8 +93,24 @@ pub fn TextArea(
     }
 }
 
-/// A checkbox with its label. `on_change` decides what becomes of the click:
-/// the box shows `checked` again if nothing does.
+thread_local! {
+    /// Belongs to nothing that is drawn, so it stays as long as the page.
+    static REFUSED: ArcRwSignal<u32> = ArcRwSignal::new(0);
+}
+
+/// Every [`Toggle`] and [`Choice`] shows again what is true. The browser has
+/// changed them with the click, so call this when a change was refused. One that
+/// is still on its way shows the old state until it has arrived.
+pub fn set_back() {
+    REFUSED.with(|refused| refused.update(|n| *n = n.wrapping_add(1)));
+}
+
+fn follow_refusals() {
+    REFUSED.with(Track::track);
+}
+
+/// A checkbox with its label. `on_change` decides what becomes of the click, and
+/// [`set_back`] shows `checked` again.
 #[component]
 pub fn Toggle(
     #[prop(into)] label: Signal<String>,
@@ -107,7 +123,10 @@ pub fn Toggle(
             <input
                 type="checkbox"
                 autocomplete="off"
-                prop:checked=move || checked.get()
+                prop:checked=move || {
+                    follow_refusals();
+                    checked.get()
+                }
                 disabled=move || disabled.get()
                 on:change=move |event| on_change.run(event_target_checked(&event))
             />
@@ -140,7 +159,13 @@ pub fn Choice(
                         .map(|(id, text)| {
                             let own = id.clone();
                             view! {
-                                <option value=id prop:selected=move || value.get() == own>
+                                <option
+                                    value=id
+                                    prop:selected=move || {
+                                        follow_refusals();
+                                        value.get() == own
+                                    }
+                                >
                                     {text}
                                 </option>
                             }

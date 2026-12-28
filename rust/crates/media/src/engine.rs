@@ -36,13 +36,13 @@ use crate::{
     session::{
         Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session, TranscriptNotice, Transcription,
     },
-    settings::{Settings, Suppression},
+    settings::{BackgroundEffect, Settings, Suppression},
     share::{Capture, ShareError, ShareEvent, ShareHost, SourceId, SystemAudio, SystemSound},
     transcriber::{Dial, Dictation, StoppedBecause, TranscriberState},
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
-        BgraFrame, DecodedPicture, I420Frame, Picture, ShareProfile, Tiles, TilesStats, VideoSink,
-        camera_encoding, share_codec, share_profile,
+        BgraFrame, DecodedPicture, I420Frame, Picture, PlaneSink, ShareProfile, Tiles, TilesStats,
+        VideoSink, camera_encoding, share_codec, share_profile,
     },
 };
 
@@ -101,10 +101,15 @@ pub enum Command {
     OptOut(TranscriptId, bool),
     /// Tries again after [`TranscriberState::Stopped`].
     TranscribeAgain,
+    /// This, [`Self::Deafen`] and [`Self::Camera`] count from [`Self::Join`] on, also before
+    /// the server has answered.
     Mute(bool),
     Deafen(bool),
     /// The push-to-talk key went down or up.
     Talk(bool),
+    /// The system took the sound away, such as for a phone call, or gave it back.
+    /// Nothing is sent or played meanwhile, and what the person chose stays.
+    Interrupted(bool),
     Camera(bool),
     Share(SourceId),
     StopSharing,
@@ -117,6 +122,9 @@ pub enum Command {
     Settings(Box<Settings>),
     /// Runs the microphone's meter outside a call, for the settings page.
     TestMicrophone(bool),
+    /// Opens the camera outside a call, for whoever wants to see themselves first. Nobody else
+    /// sees it. Its picture is [`TileKey::OwnCamera`].
+    TestCamera(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,7 +171,8 @@ pub enum Problem {
     /// The share goes on without sound.
     ShareSound(ShareError),
     /// The effect needs a model that this build doesn't have. The camera is off,
-    /// because sending the room unblurred is worse.
+    /// because sending the room unblurred is worse. Say so and ask. After a yes, set
+    /// [`Settings::background_shown`], and turn it on again.
     BackgroundUnavailable,
     /// The server doesn't let us send this, or no longer.
     NotPermitted(Source),
@@ -219,6 +228,8 @@ pub struct CallView {
     pub media: MediaFlags,
     /// The microphone is really being sent now.
     pub transmitting: bool,
+    /// See [`Command::Interrupted`]. Others see us as muted.
+    pub interrupted: bool,
     pub sharing_sound: Option<SystemAudio>,
     /// What our share is sent in: something that everyone here can show.
     pub sharing_codec: Option<VideoCodec>,
@@ -286,6 +297,15 @@ impl Engine {
     /// The newest picture of a tile that [`Command::Show`] made visible.
     pub fn picture(&self, tile: &TileKey) -> Option<Arc<BgraFrame>> {
         self.shared.tiles.latest(tile)
+    }
+
+    /// Gives the pictures of a tile to an app that draws them itself, as phones do, or stops
+    /// that. It still gets them only while [`Command::Show`] makes the tile visible. Set it
+    /// again in each call, because a call takes its tiles with it.
+    ///
+    /// Our own shared screen has no planes, and stays in [`Self::picture`].
+    pub fn draw(&self, tile: &TileKey, sink: Option<PlaneSink>) {
+        self.shared.tiles.set_sink(tile, sink);
     }
 
     /// Someone's voice level, 0 to 1. Read it while drawing a meter.
@@ -460,6 +480,16 @@ async fn abandon(done: Done, control: Arc<dyn CallControl>) {
     }
 }
 
+/// How someone wants to come into a call.
+#[derive(Default)]
+struct Chosen {
+    /// Nothing: as the settings say.
+    muted: Option<bool>,
+    deafened: bool,
+    /// Nothing: as the settings say, and only in a call with pictures.
+    camera: Option<bool>,
+}
+
 struct Driver {
     hosts: Hosts,
     user: UserId,
@@ -485,7 +515,15 @@ struct Driver {
     send_again_at: Option<u64>,
     voice: Option<Voice>,
     testing_microphone: bool,
+    testing_camera: bool,
     talking: bool,
+    /// What they chose since they asked to join. The server's answer comes later, and
+    /// their media only starts with it.
+    chosen: Chosen,
+    interrupted: bool,
+    /// Where the system records by itself: the microphone was opened on this
+    /// connection.
+    opened: bool,
     /// None of our sound may leave yet. Each call has its own, so that a capture
     /// of the last one that is still closing stays silent.
     hold: Arc<AtomicBool>,
@@ -559,7 +597,11 @@ impl Driver {
             send_again_at: None,
             voice: None,
             testing_microphone: false,
+            testing_camera: false,
             talking: false,
+            chosen: Chosen::default(),
+            interrupted: false,
+            opened: false,
             hold: Arc::default(),
             dictation: None,
             dictations: 0,
@@ -679,7 +721,13 @@ impl Driver {
 
     fn command(&mut self, command: Command) {
         let effects = match command {
-            Command::Join(target) => self.session.join(target),
+            Command::Join(target) => {
+                // A second pane can ask for the same call while the first still waits.
+                if !self.session.joining() {
+                    self.chosen = Chosen::default();
+                }
+                self.session.join(target)
+            }
             Command::TakeOver => self.session.take_over(),
             Command::Dismiss => {
                 self.session.dismiss();
@@ -719,15 +767,23 @@ impl Driver {
                 vec![]
             }
             Command::Mute(muted) => {
+                self.chosen.muted = Some(muted);
                 self.media.muted = muted;
                 // Nobody expects to talk while hearing nothing.
-                if !muted && self.media.deafened {
-                    self.set_deafened(false);
+                if !muted {
+                    self.chosen.deafened = false;
+                    if self.media.deafened {
+                        self.set_deafened(false);
+                    }
                 }
                 self.apply_microphone();
                 vec![]
             }
             Command::Deafen(deafened) => {
+                self.chosen.deafened = deafened;
+                if deafened {
+                    self.chosen.muted = Some(true);
+                }
                 self.set_deafened(deafened);
                 self.media.muted |= deafened;
                 self.apply_microphone();
@@ -738,7 +794,14 @@ impl Driver {
                 self.apply_microphone();
                 vec![]
             }
+            Command::Interrupted(interrupted) => {
+                self.interrupted = interrupted;
+                self.apply_sound();
+                self.apply_microphone();
+                vec![]
+            }
             Command::Camera(on) => {
+                self.chosen.camera = Some(on);
                 if on {
                     self.governor.camera_restarted();
                 }
@@ -786,6 +849,10 @@ impl Driver {
             Command::TestMicrophone(on) => {
                 self.testing_microphone = on;
                 self.follow_voice();
+                vec![]
+            }
+            Command::TestCamera(on) => {
+                self.test_camera(on);
                 vec![]
             }
         };
@@ -877,11 +944,18 @@ impl Driver {
                     _ if link != self.link || !self.rights.speak => {}
                     Ok(sink) => {
                         self.solve(Problem::NotSent(Source::Microphone).kind());
+                        // It can have changed while this was on its way.
+                        if let Some(connection) = &self.connection {
+                            connection.set_muted(self.is_muted());
+                        }
                         if let Some(voice) = &self.voice {
                             voice.send_to(Some(sink));
                         }
                     }
-                    Err(error) => self.not_sent(Source::Microphone, &error),
+                    Err(error) => {
+                        self.opened = false;
+                        self.not_sent(Source::Microphone, &error);
+                    }
                 }
                 vec![]
             }
@@ -902,7 +976,7 @@ impl Driver {
             }
             Done::CameraOpen(request, answer) => {
                 // A cancelled one is dropped here, which closes the camera.
-                if request == self.camera_request && self.media.camera {
+                if request == self.camera_request && self.uses_camera() {
                     match answer {
                         Ok(camera) => {
                             self.camera = Some(camera);
@@ -910,6 +984,7 @@ impl Driver {
                         }
                         Err(error) => {
                             self.set_camera(false);
+                            self.test_camera(false);
                             self.problem(Problem::Camera(error));
                         }
                     }
@@ -1141,7 +1216,9 @@ impl Driver {
         self.meter = LinkMeter::default();
         self.next_sample = self.now() + SAMPLE_MS;
         self.follow_roster();
-        connection.set_deafened(self.media.deafened);
+        connection.set_deafened(self.media.deafened || self.interrupted);
+        connection.set_muted(self.is_muted());
+        self.opened = false;
         for (track, size) in &self.shown {
             connection.show(track, Some(*size));
         }
@@ -1188,6 +1265,7 @@ impl Driver {
                 voice.send_to(None);
             }
             self.unpublish(Source::Microphone);
+            self.opened = false;
             self.solve(Problem::NotSent(Source::Microphone).kind());
             self.problem(refused(Source::Microphone));
         }
@@ -1212,7 +1290,15 @@ impl Driver {
         if !self.rights.speak {
             return;
         }
-        let (link, muted) = (self.link, self.media.muted);
+        if self.hosts.transport.records() {
+            // The system asks the person when it opens, and shows that it is open. So
+            // only once they can be heard, and whoever only listens is never asked.
+            if self.opened || !self.transmitting() {
+                return;
+            }
+            self.opened = true;
+        }
+        let (link, muted) = (self.link, self.is_muted());
         self.in_order(
             Box::pin(async move { connection.publish_microphone(muted).await }),
             move |answer| Some(Done::Microphone(link, answer)),
@@ -1251,6 +1337,7 @@ impl Driver {
         if self.camera.as_ref().is_some_and(|open| open.broken.get()) {
             // Another camera could show what nobody meant to show.
             self.set_camera(false);
+            self.test_camera(false);
             self.problem(Problem::Camera(DeviceError::Missing));
         }
         if let Some(share) = &mut self.share
@@ -1307,11 +1394,13 @@ impl Driver {
         if !self.rights.speak {
             self.problem(Problem::NotPermitted(Source::Microphone));
         }
+        let muted = self.chosen.muted.unwrap_or(self.settings.join_muted);
         self.media = MediaFlags {
-            muted: self.settings.join_muted || !self.rights.speak,
+            muted: muted || !self.rights.speak,
+            deafened: self.chosen.deafened,
             ..MediaFlags::default()
         };
-        self.shared.mixer.set_deafened(false);
+        self.apply_sound();
         self.shared.mixer.set_volume(self.settings.output_volume);
         self.follow_voice();
         self.apply_microphone();
@@ -1319,8 +1408,17 @@ impl Driver {
             .session
             .call()
             .is_some_and(|call| call.kind == CallKind::Video);
-        if video && self.settings.join_with_camera {
+        // Whoever hid their room must not show it because of a setting from before.
+        let is_safe = || {
+            self.settings.background_effect == BackgroundEffect::None
+                || self.hosts.effects.segmenter().is_some()
+        };
+        let as_set = video && self.settings.join_with_camera && is_safe();
+        if self.chosen.camera.unwrap_or(as_set) {
             self.set_camera(true);
+        }
+        if !self.media.camera {
+            self.test_camera(false);
         }
     }
 
@@ -1369,6 +1467,7 @@ impl Driver {
     fn transmitting(&self) -> bool {
         self.session.call().is_some()
             && !self.session.holds_sound()
+            && !self.interrupted
             && !self.media.muted
             && !self.media.deafened
             && (!self.settings.push_to_talk || self.talking)
@@ -1379,7 +1478,7 @@ impl Driver {
         if self.session.call().is_none() {
             return;
         }
-        let held = self.session.holds_sound();
+        let held = self.session.holds_sound() || self.interrupted;
         if self.hold.swap(held, Ordering::Relaxed) != held {
             self.apply_microphone();
         }
@@ -1440,17 +1539,31 @@ impl Driver {
             voice.transmit(self.transmitting());
         }
         if let Some(connection) = &self.connection {
-            // Push-to-talk sends silence between words instead, which costs next
-            // to nothing and starts without a delay.
-            connection.set_muted(self.media.muted);
+            connection.set_muted(self.is_muted());
         }
+        if self.hosts.transport.records() {
+            self.publish_microphone();
+        }
+    }
+
+    /// Whether the track is stopped. Push-to-talk and the notice about a transcript
+    /// send silence instead, which costs next to nothing and starts without a delay.
+    /// That is no use where the system records by itself.
+    fn is_muted(&self) -> bool {
+        let silent = self.hosts.transport.records() && !self.transmitting();
+        self.media.muted || self.interrupted || silent
     }
 
     fn set_deafened(&mut self, deafened: bool) {
         self.media.deafened = deafened;
-        self.shared.mixer.set_deafened(deafened);
+        self.apply_sound();
+    }
+
+    fn apply_sound(&self) {
+        let silent = self.media.deafened || self.interrupted;
+        self.shared.mixer.set_deafened(silent);
         if let Some(connection) = &self.connection {
-            connection.set_deafened(deafened);
+            connection.set_deafened(silent);
         }
     }
 
@@ -1482,15 +1595,43 @@ impl Driver {
         }
         self.media.camera = on;
         if on {
-            self.open_camera();
+            // Whoever looked at themselves before has it open already.
+            if !std::mem::take(&mut self.testing_camera) {
+                self.open_camera();
+            }
             self.publish_camera();
         } else {
-            self.camera_request += 1;
-            self.camera = None;
-            self.camera_path.send_to(None);
-            self.shared.tiles.blank(&TileKey::OwnCamera);
+            self.close_camera();
             self.unpublish(Source::Camera);
             self.solve(Problem::NotSent(Source::Camera).kind());
+        }
+    }
+
+    fn close_camera(&mut self) {
+        self.camera_request += 1;
+        self.camera = None;
+        self.camera_path.send_to(None);
+        self.shared.tiles.blank(&TileKey::OwnCamera);
+    }
+
+    fn uses_camera(&self) -> bool {
+        self.media.camera || self.testing_camera
+    }
+
+    /// In a call, the camera is what others see.
+    fn test_camera(&mut self, on: bool) {
+        if on == self.testing_camera || on && self.session.call().is_some() {
+            return;
+        }
+        if on && !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
+            self.problem(Problem::BackgroundUnavailable);
+            return;
+        }
+        self.testing_camera = on;
+        if on {
+            self.open_camera();
+        } else {
+            self.close_camera();
         }
     }
 
@@ -1627,7 +1768,7 @@ impl Driver {
             let sink = Box::new(move |event: ShareEvent<'_>| match event {
                 ShareEvent::Picture(frame) => {
                     slot.push(frame);
-                    if let Picture::Bgra { .. } = frame {
+                    if !matches!(frame, Picture::I420(_)) {
                         shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
                     }
                 }
@@ -1683,11 +1824,12 @@ impl Driver {
             self.talking = false;
         }
         self.apply_microphone();
-        if !self.media.camera {
+        if !self.uses_camera() {
             return;
         }
         if !self.camera_path.apply(&self.settings, &*self.hosts.effects) {
             self.set_camera(false);
+            self.test_camera(false);
             self.problem(Problem::BackgroundUnavailable);
             return;
         }
@@ -1710,11 +1852,15 @@ impl Driver {
 
     /// Tells the server what changed, and the window.
     fn refresh(&mut self) {
+        let told = MediaFlags {
+            muted: self.media.muted || self.interrupted,
+            ..self.media
+        };
         if let Some((call, seat)) = self.session.seat()
-            && self.reported != Some(self.media)
+            && self.reported != Some(told)
         {
-            self.reported = Some(self.media);
-            self.reports.send_replace(Some((call, seat, self.media)));
+            self.reported = Some(told);
+            self.reports.send_replace(Some((call, seat, told)));
         }
         let view = self.view();
         self.publish.send_if_modified(|current| {
@@ -1779,6 +1925,7 @@ impl Driver {
             transcriber: self.transcriber(),
             media: self.media,
             transmitting,
+            interrupted: self.interrupted,
             sharing_sound: self
                 .share
                 .as_ref()
@@ -1807,7 +1954,14 @@ impl DecodedPicture for OwnShare<'_> {
         self.0.size()
     }
     fn write_bgra(&self, out: &mut [u8]) {
+        let is_red_first = matches!(self.0, Picture::Rgba { .. });
         if let Picture::Bgra {
+            stride,
+            data,
+            width,
+            ..
+        }
+        | Picture::Rgba {
             stride,
             data,
             width,
@@ -1820,6 +1974,11 @@ impl DecodedPicture for OwnShare<'_> {
                 .zip(data.chunks(stride.max(1)))
             {
                 to.copy_from_slice(&from[..row]);
+                if is_red_first {
+                    for pixel in to.as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                }
             }
         }
     }

@@ -33,6 +33,7 @@ For everything beyond the lists, an app uses an account's connection through the
 | --- | --- |
 | `follow(number, stream, from, now)`, `unfollow` | A stream, as `Told::News`. Readers of one stream share it |
 | `signal` | Typing and the like, which nobody keeps |
+| `shown(false)` | No window is shown. Streams rest, but not the account's own, and not `calls` for an app that follows it: they ring, and one can be running. So a phone that follows it has to give it back by itself when it may rest |
 | `ask(number, &query)` | One question. `Told::Answer` brings the answer, or why there is none |
 | `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends |
 | `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
@@ -48,6 +49,11 @@ An app gives `Server` a `Trust`, which has to be as strict as the system.
 `Step`: what was told, and a page to open. What other threads bring comes through its callback as `Happened`,
 from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::handle`.
 
+- **A server that never stops sending** must not take the app away from the others. `Desk::handle` takes at most 32
+  events at once. If there are more, `Step::more` says so: give the windows a moment before the next one. Whatever else
+  waits, such as signing out, comes before the rest. If more than 64 MiB of one connection wait for the app, that
+  connection ends, and the next one goes on from the last event that the app has seen. That limit holds on phones too,
+  but `Net::events` still hands them everything at once.
 - **Sign-ins** have an entry each in the key store, because Windows takes 2,560 bytes for one. One more entry
   lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is
   something in the key store. So a computer without one never waits for it, and someone there stays signed in
@@ -59,7 +65,9 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   `aulora_conversation::Talks`. So an app has one of those for each account.
 - **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
 
-The feature `fixtures` has made-up answers of a server for the tests of apps.
+The feature `fixtures` has made-up answers of a server for the tests of apps. `device` is on by default and
+has everything that needs a network, a thread or a key store: `net`, `thread`, `desk`, `hands`, `vault` and
+`shelf`. Without it the crate builds for a browser, whose client has its own of each and uses only the types.
 
 The rules that every part keeps are in
 [the plan](../../../docs/rust-redesign/desktop-client.md#rules-that-every-slice-keeps).

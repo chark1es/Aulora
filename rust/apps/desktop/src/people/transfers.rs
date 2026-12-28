@@ -341,7 +341,7 @@ impl People {
             let _ = this.update(cx, |this, cx| match chosen {
                 Ok(Ok(Some(target))) => this.save_file(number, &file, target, cx),
                 Ok(Err(_)) => {
-                    this.saved(number, &file, Saving::Failed(NO_DIALOG.into()), cx);
+                    this.mark_saving(number, &file, Saving::Failed(NO_DIALOG.into()), cx);
                 }
                 // Nobody chose a place.
                 Ok(Ok(None)) | Err(_) => {}
@@ -377,13 +377,13 @@ impl People {
                     };
                     this.load(number, &file, Variant::Original, sink, cx);
                 }
-                Err(_) => this.saved(number, &file, Saving::Failed(NOT_SAVED.into()), cx),
+                Err(_) => this.mark_saving(number, &file, Saving::Failed(NOT_SAVED.into()), cx),
             });
         })
         .detach();
     }
 
-    fn saved(&mut self, number: u64, file: &Id, how: Saving, cx: &mut Context<Self>) {
+    fn mark_saving(&mut self, number: u64, file: &Id, how: Saving, cx: &mut Context<Self>) {
         if let Some(talking) = self.talking.get_mut(&number) {
             talking.saving.insert(file.clone(), how);
             cx.notify();
@@ -473,7 +473,7 @@ impl People {
             Ok(bytes) => bytes,
             Err(why) => {
                 self.forget_load(number, load);
-                return self.saved(number, &file, Saving::Failed(why), cx);
+                return self.mark_saving(number, &file, Saving::Failed(why), cx);
             }
         };
         let done = from + bytes.0.len() as u64;
@@ -504,7 +504,7 @@ impl People {
                 } else {
                     Saving::Failed(NOT_SAVED.into())
                 };
-                this.saved(number, &file, how, cx);
+                this.mark_saving(number, &file, how, cx);
             });
         })
         .detach();

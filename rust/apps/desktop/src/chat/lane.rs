@@ -10,23 +10,29 @@ use crate::{
     people::{Heard, People},
     workspace::route_to,
 };
-use aulora_api::{Id, chat::Message};
-use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
+use aulora_api::{
+    Id,
+    access::ChannelKind,
+    chat::{Message, Reaction, Reactors},
+};
+use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
     offering::Naming,
 };
+use aulora_desktop_people::Model as Known;
+use aulora_feature::HostAccount as _;
 use aulora_ui_gpui::{
     Field,
-    features::Host,
+    features::{Host, Place as OpenIn},
     kit::{self, Kind},
     rows::{ListState, RowKey, list},
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, Role, SharedString,
-    Stateful, Subscription, Window, div, prelude::*, px,
+    Focusable, KeyDownEvent, ListOffset, Modifiers, MouseButton, PromptButton, PromptLevel, Role,
+    SharedString, Stateful, Subscription, Task, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::{
@@ -79,10 +85,16 @@ enum Action {
         emoji: String,
         name: String,
     },
+    /// Shows who has reacted, or hides that again.
+    Reacted,
     Quote,
     Thread,
+    /// Copies what it says.
+    Copy,
     /// Copies the link to it.
     Link,
+    /// Opens the page about whoever wrote it.
+    Author,
     Edit,
     Pin(bool),
     Delete,
@@ -102,6 +114,15 @@ struct Choosing {
     /// The message that somebody reacts to. Otherwise it is for the composer.
     message: Option<Id>,
     _done: Subscription,
+}
+
+/// Who has reacted to a message.
+struct Reacted {
+    message: Id,
+    /// For each emoji, how many had chosen it when the server was asked, and who. A message
+    /// itself only has the first few.
+    found: BTreeMap<String, (u32, Vec<Id>)>,
+    _asks: Vec<Task<()>>,
 }
 
 pub struct Lane {
@@ -142,6 +163,11 @@ pub struct Lane {
     /// The button that began each of them, or what has taken its place.
     play_keys: BTreeMap<Id, FocusHandle>,
     palette: Option<Choosing>,
+    reacted: Option<Reacted>,
+    /// The people of the workspace, for their pictures.
+    faces: Option<(Entity<Known>, Subscription)>,
+    /// The next reply goes to the channel, too.
+    also: bool,
     editing: Option<Editing>,
     /// The next frame gives the keyboard to the field for editing.
     begins: bool,
@@ -218,7 +244,7 @@ impl Lane {
                 people.open_thread(number, &channel, root, cx)
             });
         }
-        let closing = people.clone();
+        let (closing, own) = (people.clone(), cx.entity_id());
         let follows = [
             cx.subscribe(&people, |this, _, heard: &Heard, cx| this.hear(heard, cx)),
             cx.observe(&people, |this, _, cx| {
@@ -235,6 +261,9 @@ impl Lane {
             composer.observe(cx, |this, cx| this.typed(cx)),
             cx.on_release(move |this, cx| {
                 this.close_plays(cx);
+                if let Some((known, _)) = this.faces.take() {
+                    known.update(cx, |known, cx| known.look_away(own, cx));
+                }
                 let (number, channel, view) = (this.number, this.channel.clone(), this.view);
                 closing.update(cx, |people, cx| {
                     people.with(number, &channel, cx, |talk, now| talk.hide(view, now));
@@ -275,6 +304,9 @@ impl Lane {
             plays: BTreeMap::new(),
             play_keys: BTreeMap::new(),
             palette: None,
+            reacted: None,
+            faces: None,
+            also: false,
             editing: None,
             begins: false,
             ended: None,
@@ -415,6 +447,47 @@ impl Lane {
         self.rows.splice(at..at, new);
         let ids: Vec<Id> = keys.iter().map(|key| key.id.clone()).collect();
         self.meet(&ids, cx);
+    }
+
+    /// The other one in a conversation of two.
+    fn other(&self, cx: &App) -> Option<Id> {
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        let channel = account.lists.channel(&self.channel)?;
+        let mut others = channel.people.iter();
+        let other = others.find(|person| **person != account.kept.user);
+        other.filter(|_| channel.kind == ChannelKind::Dm).cloned()
+    }
+
+    /// Whether that one is there, and what they say about themselves. Nothing without a
+    /// connection, because then nobody knows.
+    pub(super) fn presence(&self, cx: &App) -> Option<String> {
+        let (known, _) = self.faces.as_ref()?;
+        let presence = known.read(cx).people()?.presence(&self.other(cx)?)?;
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        let now = aulora_account::now();
+        let now = account.server_time(now.ticks).unwrap_or(now.unix);
+        Some(aulora_people::words::presence(presence, now))
+    }
+
+    /// Everyone in view needs a picture, and nobody else does.
+    fn show_faces(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.line(cx) else { return };
+        let rows = self.list.in_view().filter_map(|at| line.row(at));
+        let mut users: Vec<Id> = rows.map(|row| row.message.author.clone()).collect();
+        users.extend(self.other(cx));
+        users.sort();
+        users.dedup();
+        if self.faces.is_none()
+            && let Some(access) = self.host.account(cx)
+        {
+            let known = Known::of(&access, cx);
+            let follows = cx.observe(&known, |_, _, cx| cx.notify());
+            self.faces = Some((known, follows));
+        }
+        if let Some((known, _)) = &self.faces {
+            let view = cx.entity_id();
+            known.update(cx, |known, cx| known.look(view, users, cx));
+        }
     }
 
     /// Everyone in these messages needs a name.
@@ -769,11 +842,20 @@ impl Lane {
         let plain = message.system.is_none() && message.deleted_at.is_none();
         let writes = rights.send().is_ok();
         add(rights.react(message).is_ok(), Action::Choose, "React");
+        let reacted = message.deleted_at.is_none() && !message.reactions.is_empty();
+        add(reacted, Action::Reacted, "Who reacted");
         add(plain && writes, Action::Quote, "Quote");
         // Whoever can't reply can still read the replies.
         let thread = message.replies.is_some() || plain && rights.reply(message).is_ok();
         add(in_channel && thread, Action::Thread, "Thread");
+        let says = message
+            .body
+            .as_ref()
+            .is_some_and(|it| !it.trim().is_empty());
+        add(plain && says, Action::Copy, "Copy text");
         add(plain, Action::Link, "Copy link");
+        let is_person = authors::kind(&message.author).is_none();
+        add(is_person, Action::Author, "Profile");
         add(rights.edit(message).is_ok(), Action::Edit, "Edit");
         let pinned = message.pinned_at.is_some();
         let words = if pinned { "Unpin" } else { "Pin" };
@@ -794,6 +876,19 @@ impl Lane {
                 self.react(message.clone(), emoji, cx);
                 self.target = Some(message);
             }
+            Action::Reacted => {
+                self.show_reacted(&message, cx);
+                self.target = Some(message);
+            }
+            Action::Copy => {
+                let body = self.message(&message, cx).and_then(|it| it.body.clone());
+                if let Some(body) = body {
+                    cx.write_to_clipboard(ClipboardItem::new_string(body));
+                    let host = self.host.clone();
+                    host.announce("Text copied", cx);
+                }
+                self.target = Some(message);
+            }
             Action::Quote => {
                 let slot = self.slot();
                 self.with(cx, |talk, now| talk.quote(slot, Some(&message), now));
@@ -809,6 +904,11 @@ impl Lane {
                     host.announce("Link copied", cx);
                 }
                 self.target = Some(message);
+            }
+            Action::Author => {
+                if let Some(author) = self.message(&message, cx).map(|it| it.author.clone()) {
+                    self.open_person(&author, w, cx);
+                }
             }
             Action::Edit => {
                 self.with(cx, |talk, now| talk.start_edit(&message, now));
@@ -834,6 +934,77 @@ impl Lane {
             self.used(&emoji, cx);
         }
         self.with(cx, |talk, now| talk.react(message, emoji, !mine, now));
+    }
+
+    /// Shows who has reacted to a message, or hides that if it is there.
+    fn show_reacted(&mut self, message: &Id, cx: &mut Context<Self>) {
+        let shown = self.reacted.take();
+        if shown.is_some_and(|shown| shown.message == *message) {
+            return;
+        }
+        let Some(reactions) = self.message(message, cx).map(|it| it.reactions.clone()) else {
+            return;
+        };
+        let first = reactions.iter().flat_map(|one| one.users.clone());
+        self.ask_for(first.collect(), cx);
+        let mut asks = vec![];
+        for one in reactions {
+            if one.users.len() >= one.count as usize {
+                continue;
+            }
+            let Some(access) = self.host.account(cx) else {
+                break;
+            };
+            let question = Reactors {
+                message: message.clone(),
+                emoji: one.emoji.clone(),
+                after: None,
+            };
+            let answer = access.ask(&question, cx);
+            asks.push(cx.spawn(async move |this, cx| {
+                // Without an answer, the first few are still there.
+                let Ok(page) = answer.await else { return };
+                let _ = this.update(cx, |this, cx| {
+                    this.ask_for(page.items.clone(), cx);
+                    if let Some(shown) = &mut this.reacted {
+                        shown.found.insert(one.emoji, (one.count, page.items));
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        self.reacted = Some(Reacted {
+            message: message.clone(),
+            found: BTreeMap::new(),
+            _asks: asks,
+        });
+    }
+
+    /// Who has chosen this emoji, as far as that is known.
+    fn who(&self, shown: &Reacted, one: &Reaction, cx: &App) -> String {
+        let found = shown.found.get(&one.emoji);
+        // Somebody else can have reacted since.
+        let found = found.filter(|(count, _)| *count == one.count);
+        let users = found.map_or(&one.users, |(_, users)| users);
+        let mut names: Vec<String> = users
+            .iter()
+            .enumerate()
+            .map(|(at, user)| match &*self.name(user, cx) {
+                "You" if at > 0 => "you".to_owned(),
+                name => name.to_owned(),
+            })
+            .collect();
+        let known = u32::try_from(users.len()).unwrap_or(u32::MAX);
+        match one.count.saturating_sub(known) {
+            0 => {}
+            more => names.push(count(more, "other", "others")),
+        }
+        let last = names.pop().unwrap_or_default();
+        if names.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", names.join(", "))
+        }
     }
 
     fn ask_to_delete(&self, message: Id, w: &mut Window, cx: &mut Context<Self>) {
@@ -919,11 +1090,15 @@ impl Lane {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let (names, channel, number) = (self.names(None, cx), self.channel.clone(), self.number);
-        let slot = self.slot();
+        let (slot, also) = (self.slot(), self.also);
         self.moves = true;
         let sent = self.people.update(cx, |people, cx| {
-            people.send(number, &channel, &slot, &names, cx)
+            people.send(number, &channel, &slot, also, &names, cx)
         });
+        if sent.is_ok() {
+            // It counts for one reply.
+            self.also = false;
+        }
         self.problem = sent.err().and_then(why);
         self.follow_draft(cx);
         cx.notify();
@@ -1011,6 +1186,7 @@ impl Lane {
         let end = end.or_else(|| (top >= count).then(|| count.checked_sub(1)).flatten());
         let seq = end.and_then(|at| Some(line.row(at)?.message.seq));
         self.look_at_pictures(cx);
+        self.show_faces(cx);
         let looks = w.is_window_active() && self.host.is_shown(cx);
         let sight = looks.then_some(seq);
         let (above, below) = (
@@ -1120,7 +1296,13 @@ impl Lane {
                 .unwrap_or("This message was deleted.");
             SharedString::from(format!("{author}: {words}"))
         });
-        let mut spoken = format!("{name}, {time}. {plain}");
+        let machine = authors::kind(&message.author).map(authors::Kind::label);
+        let known = self.faces.as_ref().map(|(known, _)| known.read(cx));
+        let color = known.and_then(|known| known.color(&message.author, colors, cx));
+        let mut spoken = match machine {
+            Some(machine) => format!("{name}, {machine}, {time}. {plain}"),
+            None => format!("{name}, {time}. {plain}"),
+        };
         if let Some(quote) = &quote {
             spoken += &format!(". In reply to {quote}");
         }
@@ -1150,8 +1332,17 @@ impl Lane {
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .when_some(color, |x, color| x.text_color(color))
                                 .child(name.clone()),
                         )
+                        .children(machine.map(|machine| {
+                            div()
+                                .px_1()
+                                .rounded(kit::space(1))
+                                .bg(kit::color(colors.surface_3))
+                                .text_size(kit::small())
+                                .child(machine)
+                        }))
                         .child(
                             div()
                                 .text_size(kit::small())
@@ -1172,11 +1363,12 @@ impl Lane {
             }))
             .child(text)
             .children(self.files(message, here, cx))
-            .children(below);
+            .children(below)
+            .children(self.reacted_lines(message, cx));
         let side = if joined {
             div().flex_none().w(kit::space(9))
         } else {
-            kit::face(colors, &name, 9)
+            self.face(message, &name, cx)
         };
         div()
             .flex()
@@ -1222,6 +1414,31 @@ impl Lane {
             .into_any_element()
     }
 
+    /// The picture of whoever wrote it. A click opens the page about them, which is also among
+    /// the buttons of the message.
+    fn face(&self, message: &Message, name: &str, cx: &Context<Self>) -> Div {
+        let face = match &self.faces {
+            Some((known, _)) => known.read(cx).face(&message.author, 9),
+            None => kit::face(self.host.colors(cx), name, 9).into_any_element(),
+        };
+        let author = message.author.clone();
+        div()
+            .flex_none()
+            .child(face)
+            .when(authors::kind(&author).is_none(), |x| {
+                x.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, w, cx| this.open_person(&author, w, cx)),
+                )
+            })
+    }
+
+    fn open_person(&self, user: &Id, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(route) = aulora_desktop_people::person(user) {
+            self.host.open(&route, OpenIn::OtherPane, w, cx);
+        }
+    }
+
     /// What can be done with a message, over its upper right corner.
     fn bar(&self, message: &Message, cx: &Context<Self>) -> Div {
         let colors = self.host.colors(cx);
@@ -1233,9 +1450,12 @@ impl Lane {
                 Action::React { name, .. } => name.clone().into(),
                 Action::Palette => "More emojis".into(),
                 Action::Choose => "React with an emoji".into(),
+                Action::Reacted => "Show who reacted".into(),
                 Action::Quote => "Quote in a reply".into(),
                 Action::Thread => "Open the thread".into(),
+                Action::Copy => "Copy the text of this message".into(),
                 Action::Link => "Copy the link to this message".into(),
+                Action::Author => "Open the profile of the author".into(),
                 _ => format!("{words} message").into(),
             };
             kit::button(colors, id, words, Kind::Other, true)
@@ -1303,6 +1523,24 @@ impl Lane {
                 .children(reactions)
                 .children(replies)
         })
+    }
+
+    /// A line for each emoji with who has chosen it.
+    fn reacted_lines(&self, message: &Message, cx: &App) -> Vec<Div> {
+        let shown = self.reacted.as_ref();
+        let Some(shown) = shown.filter(|shown| shown.message == message.id) else {
+            return vec![];
+        };
+        if message.deleted_at.is_some() {
+            return vec![];
+        }
+        let colors = self.host.colors(cx);
+        let lines = message.reactions.iter().enumerate().map(|(at, one)| {
+            let id = self.id(&format!("reacted.{}.{at}", message.id));
+            let words = format!("{} {}", one.emoji, self.who(shown, one, cx));
+            kit::note(colors, id, words).pt_1()
+        });
+        lines.collect()
     }
 
     /// What a message says, drawn and in plain words.
@@ -1608,6 +1846,7 @@ impl Render for Lane {
                         .child(self.emoji_button(cx))
                         .children(self.attach_button(cx)),
                 )
+                .children(self.also_button(cx))
                 .into_any_element(),
         };
         div()
@@ -1684,6 +1923,35 @@ impl Lane {
         let each: Vec<_> = each.collect();
         let title = if naming.is_code() { "Emojis" } else { "Names" };
         Some(kit::choices(colors, self.id("names"), title).children(each))
+    }
+
+    /// Whether a reply goes to the channel, too. Only in a thread.
+    fn also_button(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.place == Place::Channel {
+            return None;
+        }
+        let account = self.people.read(cx).accounts().account(self.number)?;
+        let direct = account.lists.channel(&self.channel)?.kind.is_direct();
+        let words = if direct {
+            "Also send to the conversation"
+        } else {
+            "Also send to the channel"
+        };
+        let (drawn, kind) = if self.also {
+            (format!("✓ {words}"), Kind::Main)
+        } else {
+            (words.to_owned(), Kind::Other)
+        };
+        let colors = self.host.colors(cx);
+        let button = kit::button(colors, self.id("also"), drawn, kind, true)
+            .role(Role::CheckBox)
+            .aria_label(words)
+            .aria_toggled(self.also.into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.also = !this.also;
+                cx.notify();
+            }));
+        Some(div().flex().pt_2().child(button))
     }
 
     fn emoji_button(&self, cx: &Context<Self>) -> Stateful<Div> {

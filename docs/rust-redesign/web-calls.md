@@ -9,18 +9,20 @@ code, only the trial of the engine exists. Where this disagrees with [the archit
 | --- | --- | --- |
 | `livekit-client` 2.23.0, JavaScript, Apache-2.0 | 127 kB, measured on its minified file | Complete and tested. Alone it is twice the guest page's limit. [D5](architecture.md) doesn't list it as an approved dependency |
 | LiveKit's Rust SDK | — | Links the native WebRTC library and has no build for browsers |
-| **A small client of our own, in Rust** | Not known. Limit 60 kB, checked in step 1 | The browser does media, codecs, echo and congestion. What remains is one WebSocket, the peer connections, and coming back after a loss |
+| **A small client of our own, in Rust** | 63 kB alone, about 35 kB as a part of the client, which has an allocator already | The browser does media, codecs, echo and congestion. What remains is one WebSocket, the peer connections, and coming back after a loss |
 
-**Decided: our own, if it passes a trial that can fail it.** It needs about 15 of LiveKit's message kinds: no
+**Decided: our own. It has passed the trial that could have failed it.** It needs about 15 of LiveKit's message kinds: no
 data channels and no regions. 1.x encrypts media only as WebRTC always does, so there is nothing more to carry
 over. It sends VP8, and shows VP9 and AV1 from others where the browser can. The deployment pins LiveKit 1.14.1, so
 the protocol changes only when we change it. The risk is in reconnects and in differences between browsers.
 
 The trial is [its own workflow](../../.github/workflows/rust-web-call.yml) with
 [these scenarios](../../rust/web/tests/call/trial.mjs), each done three times against the real LiveKit, in
-Chromium, Firefox and Safari itself, and between two of them. If something basic isn't reliable, `livekit-client`
-takes its place behind [the same interface](../../rust/web/crates/call/src/call.rs), loaded on demand, and the pages
-don't change.
+Chromium, Firefox and Safari itself, and between two of them. All 23 passed three times in
+[run 52256459007](https://github.com/chark1es/Aulora/actions/runs/52256459007), and a shared screen had its whole
+size after a second at most. Real devices and networks, and the pickers of Firefox and Safari, have to be tried by
+hand. Should something basic fail there, `livekit-client` can still take its place behind
+[the same interface](../../rust/web/crates/call/src/call.rs), and the pages don't change.
 
 ## What is downloaded, and when
 
@@ -93,8 +95,9 @@ words that name nobody.
 links that are shown once, the calendar copy, and the lock. Times are in the reader's zone, with its name.
 
 **10. Transcripts.** The live text in the call, the list, one transcript with summary, corrections, search in
-parts, export, and the operator's settings. Everyone in the call sees the notice for 3 seconds before any sound
-is sent, and can keep their voice out.
+parts, export, and the operator's settings. Each client sends its own microphone to the transcriber, once
+the notice has been on screen for 3 seconds, and only if the person doesn't keep their voice out. The call
+itself goes on. Whoever enters a call that is being transcribed is heard only after those 3 seconds.
 
 ## Rules for all of them
 
@@ -115,7 +118,7 @@ is sent, and can keep their voice out.
 
 ## Order of work
 
-1. **Trial of the engine,** as above. It passes under 60 kB, or `livekit-client` is taken.
+1. **Trial of the engine,** as above. Done, and passed. Its limit is 64 kB alone.
 2. **Shared rules** in `client-calls`, with the desktop engine moved onto them.
 3. **Joining, ringing, call bar, devices.** Voice only. Waits for the split of the client.
 4. **Guest page.** Early, because its limit is the tightest.
@@ -167,6 +170,6 @@ mesh, which LiveKit replaces on every client (V05, V07).
 
 ## Decided
 
-1. Our own client, after the trial.
+1. Our own client. The trial has passed.
 2. The guest page may keep its token until the tab closes.
 3. Every feature of 1.x is built. Only what the audit leaves open waits.

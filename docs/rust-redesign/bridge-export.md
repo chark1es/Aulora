@@ -18,7 +18,7 @@ release as the server.
 bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@"; }
 
 bridge status        # phase, backfills and scheduled jobs
-bridge prepare       # finish the counters and wait for every backfill
+bridge prepare       # finish every backfill, and say how long it takes. People can go on working
 bridge drain         # stop new calls and announce the move; messages still work
 bridge freeze        # end calls, let running work finish, then refuse every write
 docker compose stop bot-runner transcriber livekit
@@ -97,8 +97,11 @@ without any:
 2. It pauses scheduled actions. New ones wait, and running ones finish. Writes still work.
 3. It freezes the server, then holds every job that is left.
 
-Each of these reads the list of jobs, in which Convex keeps the finished ones for a week. That is one for each
-message and more, and it is read in pages of 200 inside the engine.
+Each of these reads the list of jobs once, in which Convex keeps the finished ones for a week. That is one for each
+message and more, and it is read in pages of 200 inside the engine: about a minute for 60,000 of them. People can
+write during the first two. Whatever has to be looked at again is newer, so the rest takes seconds.
+
+A waiting action moves to a new entry every minute. So step 3 holds the jobs of each page as soon as it has read it.
 
 **No held job is lost by a rollback.** A mutation that the freeze refuses left nothing behind,
 so it is held and runs again. Scheduled actions are waiting, not cut short, so no push or email

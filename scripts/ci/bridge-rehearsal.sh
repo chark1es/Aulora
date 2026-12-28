@@ -191,8 +191,19 @@ step_accounts() {
 }
 
 step_prepare() {
+  local before after from="$SECONDS" rows
+  before="$(bridge live status)"
   bridge live prepare
-  bridge live status
+  say "the backfills took $((SECONDS - from)) seconds"
+  after="$(bridge live status)"
+  printf '%s\n' "$after"
+  # The cron finishes a server by itself if it sees all messages in one tick.
+  if grep -q 'attachmentScopes: NOT finished' <<< "$before"; then
+    rows="$(sed -n 's/.*attachmentScopes: finished (\([0-9]*\) rows).*/\1/p' <<< "$after")"
+    driver live prepared "$rows"
+  else
+    say "attachmentScopes had finished before, so this run says nothing about its pages"
+  fi
 }
 
 step_freeze() {

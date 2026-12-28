@@ -24,6 +24,12 @@ nobody can write (steps 5 to 9).
   each section can break something.
 - **Bots that run inside the server stand still after the move.** 2.0 has no runner, and whether it will get
   one isn't decided. Run their programs elsewhere, or wait.
+- **Phones are woken only by a push relay.** 2.0 starts none by itself. If yours ran next to the old server
+  (`--profile push-relay`), it goes away with it, and phones get no notifications while they sleep. Step 3 takes
+  it along together with its keys. A relay on another machine goes on, and needs nothing.
+- **The bundled relay doesn't wake phones that use UnifiedPush,** which are those without Google's services. Its
+  version, 1.9.1, would send such a wake to any address that a member's app names, also into your own network. If
+  people need it, keep a relay on another machine, and tell the others that notifications come once the app is open.
 - **Everybody needs the new app, but only after the move.** Then 1.x apps say so and lead there by themselves. In a
   browser it is enough to reload. Don't send links before: the new app can't open your server until step 8. Tell
   people beforehand:
@@ -117,7 +123,7 @@ Tell people when it starts. In `infra/docker` of the old server:
 ```sh
 bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@"; }
 bridge status
-bridge prepare
+bridge prepare       # everybody can still work. It says how long it takes
 bridge drain         # no new calls. Messages still work
 bridge freeze        # from here on nobody can write
 docker compose stop bot-runner transcriber livekit
@@ -157,6 +163,7 @@ be broken. Sign in through a local address or an entry in your own `hosts` file.
 - old messages in a private channel, and an old file
 - sign-in with a second factor, and with each provider that you use
 - the test mail, which has to arrive
+- a notification on a sleeping phone, if you have a push relay
 - a call, if you use them: `auloractl install --calls`, or `--relay`
 
 **If something is wrong, go back now.** [Nothing is lost yet](#the-ways-back).
@@ -195,7 +202,10 @@ Mail and reminders that the new server has sent can't be taken back.
 - `auloractl backup`, then `auloractl restore <name>`, which only tries it. Set `BACKUP_S3_ENDPOINT_URL` for a
   second copy somewhere else.
 - Copy `AULORA_ENCRYPTION_KEY` from `.env` to another machine. No backup can be read without it.
-- Turn on what you use: `auloractl transcriber on` for transcripts.
+- Turn on what you use: `auloractl transcriber on` for transcripts, and `auloractl push-relay on` if step 3 couldn't
+  take the relay along.
+- **Look at the page for bots in the app.** It marks those that stand still since the move. Run their programs
+  elsewhere, or tell people that they will be silent.
 - Point bots and scripts to the new addresses.
 - Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. Old backups hold
   hashes that confirm a guess.

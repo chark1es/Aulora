@@ -9,10 +9,16 @@ on:
       - "rust/crates/api-client/**"
       # What the tests with the real server use of it.
       - "rust/backend/src/access/**"
+      - "rust/backend/src/calls/**"
+      - "rust/backend/src/administration/**"
+      - "rust/backend/src/bots/**"
       - "rust/backend/src/chat/**"
       - "rust/backend/src/identity/**"
+      - "rust/backend/src/licensing/**"
       - "rust/backend/src/mail/**"
+      - "rust/backend/src/operations/**"
       - "rust/backend/src/people/**"
+      - "rust/backend/src/webhooks/**"
       - "rust/backend/src/command.rs"
       - "rust/backend/src/http.rs"
       - "rust/backend/src/hub.rs"
@@ -21,12 +27,14 @@ on:
       - "rust/backend/src/view.rs"
       - "rust/crates/chat/**"
       - "rust/crates/client-board/**"
+      - "rust/crates/client-calls/**"
       - "rust/crates/client-notes/**"
+      - "rust/crates/client-settings/**"
       - "rust/crates/client-chat/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
-      - "rust/crates/ui-gpui/assets/fonts/**"
+      - "rust/crates/ui-gpui/assets/**"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-web.yml"
   pull_request:
@@ -36,10 +44,16 @@ on:
       - "rust/crates/api-client/**"
       # What the tests with the real server use of it.
       - "rust/backend/src/access/**"
+      - "rust/backend/src/calls/**"
+      - "rust/backend/src/administration/**"
+      - "rust/backend/src/bots/**"
       - "rust/backend/src/chat/**"
       - "rust/backend/src/identity/**"
+      - "rust/backend/src/licensing/**"
       - "rust/backend/src/mail/**"
+      - "rust/backend/src/operations/**"
       - "rust/backend/src/people/**"
+      - "rust/backend/src/webhooks/**"
       - "rust/backend/src/command.rs"
       - "rust/backend/src/http.rs"
       - "rust/backend/src/hub.rs"
@@ -48,12 +62,14 @@ on:
       - "rust/backend/src/view.rs"
       - "rust/crates/chat/**"
       - "rust/crates/client-board/**"
+      - "rust/crates/client-calls/**"
       - "rust/crates/client-notes/**"
+      - "rust/crates/client-settings/**"
       - "rust/crates/client-chat/**"
       - "rust/crates/crypto/**"
       - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
-      - "rust/crates/ui-gpui/assets/fonts/**"
+      - "rust/crates/ui-gpui/assets/**"
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-web.yml"
   merge_group:
@@ -90,9 +106,9 @@ jobs:
           relevant=true
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
-              rust/web/ rust/backend/src/access/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs \
-              rust/crates/client-board/ rust/crates/client-chat/ rust/crates/client-notes/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
-              rust/crates/ui-gpui/assets/fonts/ rust/rust-toolchain.toml \
+              rust/web/ rust/backend/src/access/ rust/backend/src/calls/ rust/backend/src/chat/ rust/backend/src/identity/ rust/backend/src/mail/ rust/backend/src/people/ rust/backend/src/command.rs rust/backend/src/http.rs rust/backend/src/hub.rs rust/backend/src/session.rs rust/backend/src/socket.rs rust/backend/src/view.rs rust/backend/src/administration/ rust/backend/src/bots/ rust/backend/src/licensing/ rust/backend/src/operations/ rust/backend/src/webhooks/ \
+              rust/crates/client-board/ rust/crates/client-calls/ rust/crates/client-chat/ rust/crates/client-notes/ rust/crates/crypto/ rust/crates/api/ rust/crates/api-client/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ rust/crates/client-settings/ \
+              rust/crates/ui-gpui/assets/ rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
           fi
@@ -368,7 +384,7 @@ jobs:
           workspaces: rust
           key: web-server
       # First, so that a mistake in the shared rules names itself.
-      - run: cargo test --locked -p aulora-client-chat -p aulora-client-board -p aulora-client-notes --no-fail-fast
+      - run: cargo test --locked -p aulora-client-chat -p aulora-client-board -p aulora-client-calls -p aulora-client-notes --no-fail-fast
       - run: cargo build --locked -p aulora-backend --bin aulora
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, mem};
 
-use aulora_account::{Accounts, Do, Now, Told};
+use aulora_account::{Do, Now, Told};
 use aulora_api::{
     Command, Id,
     chat::{MarkRead, SeeThread, SeeThreads},
@@ -13,7 +13,7 @@ use aulora_api_client::News;
 use aulora_client_chat::unread::Total;
 
 use crate::{
-    Back, Choices, Cue, Edit, Inbox, Outcome, Place, Settings, Step, View,
+    Back, Choices, Cue, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
     account::{Cx, One, Shared},
     choices::{One as Single, split},
 };
@@ -51,7 +51,7 @@ impl Notices {
 
     /// Pass on all of [`Accounts::told`], after every use of the accounts. Also call it if
     /// nothing was told: the accounts can know more than before.
-    pub fn told(&mut self, accounts: &mut Accounts, told: &[Told], now: Now) -> Step {
+    pub fn told(&mut self, accounts: &mut dyn Host, told: &[Told], now: Now) -> Step {
         let mut step = Step::default();
         self.meet(accounts, &mut step);
         for one in told {
@@ -99,15 +99,17 @@ impl Notices {
 
     /// Whether the accounts know something that this doesn't yet, for an app that can't call
     /// [`Notices::told`] after each use of them. It is quick. Then call it with nothing.
-    pub fn is_behind(&self, accounts: &Accounts) -> bool {
-        let all = accounts.all();
-        let mut all = all.iter().map(|own| (self.ones.get(&own.number), own));
-        let behind = all.any(|(one, own)| one.is_none_or(|one| one.is_behind(own)));
-        behind || self.ones.len() != accounts.all().len()
+    pub fn is_behind(&self, accounts: &dyn Host) -> bool {
+        let all = accounts.numbers();
+        let behind = |number: &u64| match (self.ones.get(number), accounts.account(*number)) {
+            (Some(one), Some(own)) => one.is_behind(own),
+            _ => true,
+        };
+        self.ones.len() != all.len() || all.iter().any(behind)
     }
 
     /// What came of a [`Job`](crate::Job).
-    pub fn back(&mut self, accounts: &mut Accounts, back: Back, now: Now) -> Step {
+    pub fn back(&mut self, accounts: &mut dyn Host, back: Back, now: Now) -> Step {
         let mut step = Step::default();
         self.with(accounts, back.account, &mut step, now, |one, cx| {
             one.opened(back.book, cx);
@@ -115,8 +117,9 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
-    /// Call it when [`Step::wake`] says so.
-    pub fn tick(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+    /// Call it when [`Step::wake`] says so. Unlike the others it takes any [`Host`] by its type,
+    /// so that an app can pass this method on as it is.
+    pub fn tick(&mut self, accounts: &mut impl Host, now: Now) -> Step {
         self.finish(accounts, Step::default(), now)
     }
 
@@ -125,7 +128,7 @@ impl Notices {
     /// [`Step::jobs`] are done.
     pub fn reopened(
         &mut self,
-        accounts: &mut Accounts,
+        accounts: &mut dyn Host,
         number: u64,
         ledger: &str,
         now: Now,
@@ -139,7 +142,7 @@ impl Notices {
 
     /// Everything that is in front of someone now, over all windows. Empty if no window has the
     /// focus. Nothing in there is announced, and it counts as seen.
-    pub fn front(&mut self, accounts: &mut Accounts, front: Vec<View>, now: Now) -> Step {
+    pub fn front(&mut self, accounts: &mut dyn Host, front: Vec<View>, now: Now) -> Step {
         let mut step = Step::default();
         self.shared.front = front;
         for view in self.shared.front.clone() {
@@ -152,7 +155,7 @@ impl Notices {
 
     /// The difference between local time and UTC in minutes. Tell it at every start, and when
     /// it changes.
-    pub fn zone(&mut self, accounts: &mut Accounts, zone: i32, now: Now) -> Step {
+    pub fn zone(&mut self, accounts: &mut dyn Host, zone: i32, now: Now) -> Step {
         self.shared.zone = zone;
         self.finish(accounts, Step::default(), now)
     }
@@ -161,7 +164,7 @@ impl Notices {
     /// came of it, now or after a later call. It needs no live connection.
     pub fn woken(
         &mut self,
-        accounts: &mut Accounts,
+        accounts: &mut dyn Host,
         number: u64,
         wake: Option<Id>,
         now: Now,
@@ -185,7 +188,7 @@ impl Notices {
     /// after the next [`Notices::back`].
     pub fn touched(
         &mut self,
-        accounts: &mut Accounts,
+        accounts: &mut dyn Host,
         id: &str,
         now: Now,
     ) -> (Option<(u64, Place)>, Step) {
@@ -205,13 +208,20 @@ impl Notices {
         (found, self.finish(accounts, step, now))
     }
 
+    /// Whose notice this is, by [`Notice::id`](crate::Notice::id). Nothing if nobody is signed in
+    /// to that account any more.
+    pub fn whose(&self, id: &str) -> Option<u64> {
+        let mut all = self.ones.iter();
+        all.find_map(|(number, one)| one.own_id(id).map(|_| *number))
+    }
+
     /// The app has something to say that no server tells of, such as that a long task is done.
     /// It is decided like everything else: not while this device is quiet, and not if the place
     /// is in front of someone. `route` names that place for the app, with IDs and no content. A
     /// later one for the same place replaces it.
     pub fn tell(
         &mut self,
-        accounts: &mut Accounts,
+        accounts: &mut dyn Host,
         number: u64,
         route: &str,
         title: &str,
@@ -230,7 +240,7 @@ impl Notices {
     /// someone lost what it leads to.
     pub fn take_back(
         &mut self,
-        accounts: &mut Accounts,
+        accounts: &mut dyn Host,
         number: u64,
         route: &str,
         now: Now,
@@ -243,7 +253,7 @@ impl Notices {
     }
 
     /// This person doesn't want to answer the call. So they didn't miss it.
-    pub fn declined(&mut self, accounts: &mut Accounts, number: u64, call: &Id, now: Now) -> Step {
+    pub fn declined(&mut self, accounts: &mut dyn Host, number: u64, call: &Id, now: Now) -> Step {
         let mut step = Step::default();
         self.with(accounts, number, &mut step, now, |one, cx| {
             one.decline(call, cx);
@@ -252,7 +262,7 @@ impl Notices {
     }
 
     /// Someone has the list of this account open, or closed it. Only then it has words.
-    pub fn list(&mut self, accounts: &mut Accounts, number: u64, open: bool, now: Now) -> Step {
+    pub fn list(&mut self, accounts: &mut dyn Host, number: u64, open: bool, now: Now) -> Step {
         if let Some(one) = self.ones.get_mut(&number) {
             one.listed = open;
         }
@@ -262,7 +272,7 @@ impl Notices {
     }
 
     /// Marks one entry as seen. For a message that is the channel up to there.
-    pub fn see(&mut self, accounts: &mut Accounts, number: u64, id: &str, now: Now) -> Step {
+    pub fn see(&mut self, accounts: &mut dyn Host, number: u64, id: &str, now: Now) -> Step {
         let mut step = Step::default();
         let Some(one) = self.ones.get_mut(&number) else {
             return self.finish(accounts, step, now);
@@ -294,7 +304,7 @@ impl Notices {
     }
 
     /// Marks everything as seen that is in the list now. What came since isn't among it.
-    pub fn see_all(&mut self, accounts: &mut Accounts, number: u64, now: Now) -> Step {
+    pub fn see_all(&mut self, accounts: &mut dyn Host, number: u64, now: Now) -> Step {
         let mut step = Step::default();
         let server = server(accounts, number, now);
         let (Some(one), Some(account)) = (self.ones.get_mut(&number), accounts.account(number))
@@ -323,13 +333,13 @@ impl Notices {
 
     /// Changes a choice on the server. [`Choices`] has it at once, and says that it is being
     /// saved. If the server refuses it, it goes back and [`Step::says`] has the reason.
-    pub fn choose(&mut self, accounts: &mut Accounts, number: u64, edit: &Edit, now: Now) -> Step {
+    pub fn choose(&mut self, accounts: &mut dyn Host, number: u64, edit: &Edit, now: Now) -> Step {
         let mut step = Step::default();
         let (Some(one), Some(account)) = (self.ones.get_mut(&number), accounts.account(number))
         else {
             return self.finish(accounts, step, now);
         };
-        for single in split(&one.choices, &account.lists, edit) {
+        for single in split(&one.choices, account.lists(), edit) {
             match send(accounts, number, &single, now) {
                 Some((op, dos)) => {
                     step.dos.extend(dos);
@@ -343,7 +353,7 @@ impl Notices {
     }
 
     /// Changes what is chosen for this device. The app keeps it.
-    pub fn set(&mut self, accounts: &mut Accounts, settings: Settings, now: Now) -> Step {
+    pub fn set(&mut self, accounts: &mut dyn Host, settings: Settings, now: Now) -> Step {
         self.shared.settings = settings;
         let step = Step {
             changed: true,
@@ -380,21 +390,30 @@ impl Notices {
     }
 
     /// For you, in one account.
-    pub fn inbox(&self, accounts: &Accounts, number: u64, now: Now) -> Option<Inbox> {
+    pub fn inbox(&self, accounts: &dyn Host, number: u64, now: Now) -> Option<Inbox> {
         let account = accounts.account(number)?;
         let one = self.ones.get(&number)?;
         Some(one.inbox(account, server(accounts, number, now)))
     }
 
     /// The numbers of one account.
-    pub fn waiting(&self, accounts: &Accounts, number: u64, now: Now) -> Total {
+    pub fn waiting(&self, accounts: &dyn Host, number: u64, now: Now) -> Total {
         let one = self.ones.get(&number).zip(accounts.account(number));
         one.map_or_else(Total::default, |(one, account)| {
             one.waiting(account, server(accounts, number, now))
         })
     }
 
-    pub fn badge(&self, accounts: &Accounts, now: Now) -> Badge {
+    /// The part of [`Notices::waiting`] that is in channels and conversations, for an app whose
+    /// chat has a number of its own.
+    pub fn in_chat(&self, accounts: &dyn Host, number: u64, now: Now) -> Total {
+        let one = self.ones.get(&number).zip(accounts.account(number));
+        one.map_or_else(Total::default, |(one, account)| {
+            one.in_chat(account, server(accounts, number, now))
+        })
+    }
+
+    pub fn badge(&self, accounts: &dyn Host, now: Now) -> Badge {
         if !self.shared.settings.badge {
             return Badge::default();
         }
@@ -409,7 +428,7 @@ impl Notices {
     // Behind it.
 
     /// Sees who is signed in.
-    fn meet(&mut self, accounts: &Accounts, step: &mut Step) {
+    fn meet(&mut self, accounts: &dyn Host, step: &mut Step) {
         let gone = |number: &u64| accounts.account(*number).is_none();
         let gone: Vec<u64> = self.ones.keys().copied().filter(gone).collect();
         for number in gone {
@@ -417,10 +436,13 @@ impl Notices {
                 one.leave(step);
             }
         }
-        for account in accounts.all() {
-            self.ones.entry(account.number).or_insert_with(|| {
+        for number in accounts.numbers() {
+            let Some(account) = accounts.account(number) else {
+                continue;
+            };
+            self.ones.entry(number).or_insert_with(|| {
                 step.changed = true;
-                One::new(account, step)
+                One::new(number, account, step)
             });
         }
         self.shared.many = self.ones.len() > 1;
@@ -428,7 +450,7 @@ impl Notices {
 
     fn with(
         &mut self,
-        accounts: &mut Accounts,
+        accounts: &mut dyn Host,
         number: u64,
         step: &mut Step,
         now: Now,
@@ -448,7 +470,7 @@ impl Notices {
         }
     }
 
-    fn finish(&mut self, accounts: &mut Accounts, mut step: Step, now: Now) -> Step {
+    fn finish(&mut self, accounts: &mut dyn Host, mut step: Step, now: Now) -> Step {
         self.meet(accounts, &mut step);
         let numbers: Vec<u64> = self.ones.keys().copied().collect();
         for number in numbers {
@@ -462,7 +484,7 @@ impl Notices {
         step
     }
 
-    fn wake(&self, accounts: &Accounts, now: Now) -> Option<u64> {
+    fn wake(&self, accounts: &dyn Host, now: Now) -> Option<u64> {
         let ones = self.ones.iter();
         let due = ones.filter_map(|(number, one)| one.due(now, server(accounts, *number, now)));
         let settings = &self.shared.settings;
@@ -473,14 +495,14 @@ impl Notices {
     }
 }
 
-fn server(accounts: &Accounts, number: u64, now: Now) -> i64 {
+fn server(accounts: &dyn Host, number: u64, now: Now) -> i64 {
     let account = accounts.account(number);
     let time = account.and_then(|account| account.server_time(now.ticks));
     time.unwrap_or(now.unix)
 }
 
 fn mark<C: Command>(
-    accounts: &mut Accounts,
+    accounts: &mut dyn Host,
     one: &mut One,
     command: &C,
     now: Now,
@@ -492,7 +514,7 @@ fn mark<C: Command>(
     }
 }
 
-fn send(accounts: &mut Accounts, number: u64, single: &Single, now: Now) -> Option<(Id, Vec<Do>)> {
+fn send(accounts: &mut dyn Host, number: u64, single: &Single, now: Now) -> Option<(Id, Vec<Do>)> {
     match single.clone() {
         Single::Level(channel, level) => accounts.change(number, &SetLevel { channel, level }, now),
         Single::Mute(channel, mute) => accounts.change(number, &SetMute { channel, mute }, now),
