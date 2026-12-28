@@ -23,6 +23,7 @@ pub use hook::{Happening, MessageHook, Posted};
 pub(crate) use {
     hook::recall,
     send::{Post, post, send},
+    store::messages_for,
 };
 
 use crate::{

@@ -26,8 +26,8 @@ mod views;
 // Some of these wait for the features that will call them.
 #[allow(unused_imports)]
 pub(crate) use account::{
-    account_created, account_deleted, claim_owner, email_changed, may_register, remove_bot,
-    save_bot,
+    account_created, account_deleted, claim_owner, email_changed, may_register, name_bot,
+    remove_bot, save_bot,
 };
 #[allow(unused_imports)]
 pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
@@ -128,7 +128,8 @@ pub(crate) async fn audit(
     audit_as(ctx, actor.as_ref(), action, target, metadata).await
 }
 
-async fn audit_as(
+/// The same for a tool that acts for someone who isn't signed in at the moment.
+pub(crate) async fn audit_as(
     ctx: &mut Ctx,
     actor: Option<&Id>,
     action: &str,

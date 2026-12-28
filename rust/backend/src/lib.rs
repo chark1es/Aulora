@@ -6,6 +6,7 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod bots;
 mod chat;
 mod command;
 mod env;
@@ -27,6 +28,7 @@ mod socket;
 #[path = "../tests/support/mod.rs"]
 mod support;
 mod view;
+mod webhooks;
 
 pub use address::{Address, Proxies};
 pub use chat::{Happening, MessageHook, Posted};
@@ -69,6 +71,8 @@ pub fn modules() -> Vec<Module> {
         identity::module(),
         mail::module(),
         chat::module(),
+        bots::module(),
+        webhooks::module(),
     ]
 }
 

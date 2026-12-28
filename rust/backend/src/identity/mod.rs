@@ -15,7 +15,7 @@ mod sign_in;
 mod visit;
 
 pub(crate) use oidc::Cache;
-pub(crate) use sessions::confirmed;
+pub(crate) use sessions::{confirmed, end_for_bot, start_for_bot};
 pub(crate) use settings::group_role_map;
 pub use {
     factor::recover_factor,
