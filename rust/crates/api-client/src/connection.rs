@@ -110,9 +110,9 @@ pub enum Effect {
     Close,
     Send(Client),
     /// Ask over HTTP whether the session is good, because a page can't see
-    /// why a socket was refused. Answer with [`Connection::probed`]. A
-    /// [native](Connection::native) client never gets this.
-    Probe,
+    /// why a socket was refused. Answer with [`Connection::probed`] and this
+    /// number. A [native](Connection::native) client never gets this.
+    Probe(u64),
     /// Call [`Connection::tick`] after this long. Replaces an earlier one.
     Wake(u64),
     Tell(News),
@@ -178,6 +178,10 @@ pub struct Connection {
     away: bool,
     /// It can't see why the server refused a socket.
     page: bool,
+    /// The probe whose answer still counts.
+    probe: u64,
+    /// Changes with every sign-in and sign-out.
+    session: u64,
     /// 0 to 1, for jitter.
     random: fn() -> f64,
 }
@@ -203,6 +207,8 @@ impl Connection {
             ahead: None,
             away: false,
             page: true,
+            probe: 0,
+            session: 0,
             random,
         }
     }
@@ -236,7 +242,35 @@ impl Connection {
     /// For a page. Checks the session first, so that the sign-in page causes no
     /// refused socket.
     pub fn start(&mut self) -> Effects {
-        vec![Effect::Probe]
+        vec![self.ask_session()]
+    }
+
+    fn ask_session(&mut self) -> Effect {
+        self.probe += 1;
+        Effect::Probe(self.probe)
+    }
+
+    /// Another session counts from here on, so what is still asked about the
+    /// last one says nothing.
+    fn change_session(&mut self) {
+        self.session += 1;
+        self.probe += 1;
+    }
+
+    /// Remember this with every request that carries the session, for
+    /// [`Connection::expired`].
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    /// A request found that the session is over. `session` is the one that it
+    /// was sent with, so that a late answer can't end a newer session.
+    pub fn expired(&mut self, session: u64) -> Effects {
+        if session == self.session && self.link != Link::Suspended {
+            self.sign_out()
+        } else {
+            vec![]
+        }
     }
 
     fn open(&mut self, now: u64) -> Effects {
@@ -298,13 +332,17 @@ impl Connection {
         if self.link == Link::Suspended {
             self.user = None;
         }
+        self.change_session();
         self.failures = 0;
         self.open(now)
     }
 
-    /// The answer to [`Effect::Probe`]. `None` when nothing answered. Also say
-    /// `Some(false)` when any other request finds that the session is over.
-    pub fn probed(&mut self, signed_in: Option<bool>, now: u64) -> Effects {
+    /// The answer to the [`Effect::Probe`] with this number. `None` when nothing
+    /// answered. One that comes too late changes nothing.
+    pub fn probed(&mut self, probe: u64, signed_in: Option<bool>, now: u64) -> Effects {
+        if probe != self.probe {
+            return vec![];
+        }
         match (self.link, signed_in) {
             (Link::SignedOut | Link::Suspended, _) => vec![],
             (_, Some(false)) => self.sign_out(),
@@ -333,6 +371,7 @@ impl Connection {
     /// The server knows someone else here. Their session must not carry this
     /// account's work, not even once.
     fn suspend(&mut self, user: Id) -> Effects {
+        self.change_session();
         self.relayed.clear();
         self.retry = None;
         self.asked = None;
@@ -365,6 +404,7 @@ impl Connection {
     /// Everything that waits, also for other accounts, fails now.
     pub fn sign_out(&mut self) -> Effects {
         // Another account may sign in next. Nothing of this one goes with it.
+        self.change_session();
         self.user = None;
         self.streams.clear();
         self.relayed.clear();
@@ -399,7 +439,7 @@ impl Connection {
         self.become_link(Link::Offline, &mut out);
         self.back_off(now, &mut out);
         if refused && self.page {
-            out.push(Effect::Probe);
+            out.push(self.ask_session());
         }
         out
     }
@@ -713,6 +753,8 @@ impl Connection {
                 return self.suspend(user);
             }
             Server::Welcome { epoch, user, .. } => {
+                // Better proof of the session than any probe on its way.
+                self.probe += 1;
                 self.adopt(&user, now);
                 self.epoch = epoch;
                 self.ahead = Some(epoch - now as i64);
@@ -950,8 +992,8 @@ mod tests {
     /// Online at time 0 under epoch 1000.
     fn online() -> Connection {
         let mut c = Connection::new(|| 1.);
-        assert_eq!(c.start(), [Effect::Probe]);
-        assert!(c.probed(Some(true), 0).contains(&Effect::Open));
+        assert_eq!(c.start(), [Effect::Probe(1)]);
+        assert!(c.probed(1, Some(true), 0).contains(&Effect::Open));
         c.received(welcome(1000), 0);
         assert_eq!(c.link(), Link::Online);
         c
@@ -961,11 +1003,42 @@ mod tests {
     fn a_missing_session_opens_no_socket() {
         let mut c = Connection::new(|| 0.);
         c.start();
-        let out = c.probed(Some(false), 0);
+        let out = c.probed(1, Some(false), 0);
         assert!(!out.contains(&Effect::Open));
         assert_eq!(c.link(), Link::SignedOut);
         assert!(c.tick(1_000_000).is_empty() && c.nudge(1_000_000).is_empty());
         assert!(c.signed_in(5).contains(&Effect::Open));
+    }
+
+    #[test]
+    fn a_late_answer_about_a_session_cant_end_a_newer_one() {
+        let probe = |out: &[Effect]| {
+            let found = out.iter().find_map(|e| match e {
+                Effect::Probe(number) => Some(*number),
+                _ => None,
+            });
+            found.expect("a probe")
+        };
+        // Asked while nobody was signed in, and answered after a sign-in.
+        let mut c = Connection::new(|| 0.);
+        let first = probe(&c.start());
+        c.signed_in(1);
+        assert!(c.probed(first, Some(false), 2).is_empty());
+        // The refused socket is asked about. Then another one works.
+        let second = probe(&c.closed(3));
+        c.tick(1000);
+        c.received(welcome(1), 1001);
+        assert!(c.probed(second, Some(false), 1002).is_empty());
+        assert_eq!(c.link(), Link::Online);
+
+        // The same for any other request.
+        let session = c.session();
+        c.sign_out();
+        c.signed_in(1003);
+        assert!(c.expired(session).is_empty());
+        assert_eq!(c.link(), Link::Connecting);
+        c.expired(c.session());
+        assert_eq!(c.link(), Link::SignedOut);
     }
 
     #[test]
@@ -1330,7 +1403,7 @@ mod tests {
         let mut c = Connection::native(|| 1.);
         assert!(c.signed_in(0).contains(&Effect::Open));
         let out = c.closed(1);
-        assert!(!out.contains(&Effect::Probe));
+        assert!(!out.iter().any(|e| matches!(e, Effect::Probe(_))));
         assert_eq!(wake(&out), FIRST_DELAY);
         c.tick(1 + FIRST_DELAY);
         assert_eq!(c.link(), Link::Connecting);
@@ -1355,7 +1428,7 @@ mod tests {
         let mut c = Connection::new(|| 0.);
         c.start();
         assert!(sent(&c.command(id("op-1"), "a.b", json!({}), 0)).is_empty());
-        c.probed(Some(true), 0);
+        c.probed(1, Some(true), 0);
         assert_eq!(commands(&c.received(welcome(1), 1)), ["op-1"]);
     }
 
@@ -1420,7 +1493,7 @@ mod tests {
             assert!(c.tick(now).contains(&Effect::Open));
             let out = c.closed(now);
             assert!(
-                out.contains(&Effect::Probe),
+                out.iter().any(|e| matches!(e, Effect::Probe(_))),
                 "a refused socket is explained"
             );
             delays.push(wake(&out));
@@ -1501,7 +1574,7 @@ mod tests {
     fn a_socket_that_never_opens_is_given_up_on() {
         let mut c = Connection::new(|| 0.);
         c.start();
-        assert_eq!(wake(&c.probed(Some(true), 0)), ANSWER);
+        assert_eq!(wake(&c.probed(1, Some(true), 0)), ANSWER);
         assert_eq!(c.tick(ANSWER)[0], Effect::Close);
         assert_eq!(c.link(), Link::Offline);
     }
@@ -1522,7 +1595,7 @@ mod tests {
         assert_eq!(told(&out), [News::Link(Link::Suspended), mira]);
         // By itself it stays that way.
         assert!(c.tick(1_000_000).is_empty() && c.nudge(1_000_000).is_empty());
-        assert!(c.probed(Some(true), 1_000_000).is_empty());
+        assert!(c.probed(1, Some(true), 1_000_000).is_empty());
         assert!(c.closed(1_000_000).is_empty());
         assert!(sent(&c.command(id("op-2"), "a.b", json!({}), 4)).is_empty());
 
@@ -1553,7 +1626,7 @@ mod tests {
         c.belongs_to(id("eli"));
         c.start();
         c.command(id("op-1"), "a.b", json!({}), 0);
-        c.probed(Some(true), 0);
+        c.probed(1, Some(true), 0);
         assert!(sent(&c.received(welcome_as("mira", 1), 1)).is_empty());
         assert_eq!(c.link(), Link::Suspended);
     }
@@ -1578,7 +1651,7 @@ mod tests {
                 c.tick(1_000_000),
                 c.nudge(1_000_000),
                 c.foreground(1_000_000),
-                c.probed(Some(true), 1_000_000),
+                c.probed(1, Some(true), 1_000_000),
                 c.closed(1_000_000),
                 c.received(welcome(2000), 1_000_000),
                 follow(&mut c, None),

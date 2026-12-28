@@ -44,8 +44,8 @@ impl App {
                 // Drop the socket. Don't call `closed` for it.
                 Effect::Close => {}
                 Effect::Send(frame) => self.sent.push(frame),
-                // Ask over HTTP who is signed in, then call `probed`.
-                Effect::Probe => {}
+                // Ask over HTTP who is signed in, then call `probed` with the number.
+                Effect::Probe(_number) => {}
                 // Set the one timer, which calls `tick`.
                 Effect::Wake(_after) => {}
                 // For the views and the storage.
@@ -61,7 +61,7 @@ let mut app = App::default();
 let mut connection = Connection::new(|| 0.5);
 
 app.run(connection.start());
-app.run(connection.probed(Some(true), 0));
+app.run(connection.probed(1, Some(true), 0));
 // Nothing is stored yet, so begin with a snapshot. The reader goes back to
 // `unsubscribe` when the view closes.
 let (_reader, effects) = connection.subscribe("channel:general", None);
@@ -86,7 +86,7 @@ know the account before connecting, say so with `belongs_to`.
 | --- | --- |
 | Someone signed in | `signed_in` |
 | Someone signs out | `sign_out`, first of all: before the stored data goes and before the server is asked |
-| Another request finds that the session is over | `probed(Some(false), now)` |
+| Another request finds that the session is over | `expired`, with the `session()` that the request was sent with |
 | The network went away | `offline` |
 | The network came back, or the device woke up | `nudge` |
 | Someone touched the device, or nobody has for five minutes | `activity` |

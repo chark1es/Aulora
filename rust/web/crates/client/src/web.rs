@@ -467,7 +467,7 @@ impl Live {
                     let _ = socket.socket.send_with_str(&text);
                 }
             }
-            Effect::Probe => {
+            Effect::Probe(number) => {
                 let live = self.clone();
                 spawn_local(async move {
                     let signed_in = match Http::session().ask(&GetMe {}).await {
@@ -476,7 +476,7 @@ impl Live {
                         // A proxy without its server isn't an answer.
                         Err(_) => None,
                     };
-                    live.act(|c, now| c.probed(signed_in, now));
+                    live.act(|c, now| c.probed(number, signed_in, now));
                 });
             }
             Effect::Wake(milliseconds) => {
