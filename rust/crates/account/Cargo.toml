@@ -5,6 +5,20 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+default = ["device"]
+# Everything but the decisions: requests, threads, stores and the key store. A browser has its
+# own of each, and takes only the types and the lists.
+device = [
+    "dep:aulora-storage",
+    "dep:bytes",
+    "dep:futures-util",
+    "dep:http-body",
+    "dep:reqwest",
+    "dep:rustix",
+    "dep:rustls",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+]
 # Synthetic answers of a server, for the tests of apps.
 fixtures = []
 
@@ -12,22 +26,22 @@ fixtures = []
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
 aulora-client-chat = { path = "../client-chat" }
-aulora-storage = { path = "../storage" }
+aulora-storage = { path = "../storage", optional = true }
 # Both only to see how far a part of a file has got. `reqwest` has them.
-bytes = "1"
-http-body = "1"
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+bytes = { version = "1", optional = true }
+http-body = { version = "1", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 # Neither of these brings certificates of its own. The app says whom to trust.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { workspace = true }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["__rustls-tls", "connect", "handshake"] }
+tokio = { workspace = true, optional = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["__rustls-tls", "connect", "handshake"], optional = true }
 
 # The clock that goes on while the computer sleeps.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["time"] }
+rustix = { version = "1", features = ["time"], optional = true }
 
 [dev-dependencies]
 zeroize = "1"

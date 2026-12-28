@@ -35,8 +35,6 @@ use serde_json::Value;
 
 /// A long list of edits fits. Content comes as an upload.
 const MOST_JSON: usize = 4 * 1024 * 1024;
-/// Access is checked again after this much of a download.
-const STEP: usize = 1024 * 1024;
 
 pub(super) trait Act: Action {
     fn act(
@@ -520,8 +518,8 @@ async fn download(
     let session = ticket.session().as_str().as_bytes().to_vec();
     let actor = Actor::new(ticket.user.as_str(), session, 0);
     let room = state.files().download().await?;
-    let bytes = log(&state).await?.bytes(&actor, file, revision).await;
-    let bytes = bytes.map_err(from_log)?.chunk(STEP);
+    let bytes = log(&state).await?.parts(&actor, file, revision).await;
+    let bytes = bytes.map_err(from_log)?;
     let size = bytes.len() as u64;
     let Ok(range) = serve::range(&headers, size) else {
         return serve::unsatisfiable(size);
@@ -544,10 +542,10 @@ async fn download(
         Some(range) => bytes.range(range.start as usize, range.end as usize),
         None => bytes,
     };
-    // The place in memory is given back when the last byte is out.
+    // The place is given back when the last byte is out.
     let body = stream::try_unfold((bytes, room), |(mut bytes, room)| async move {
         let step = match bytes.next().await {
-            Ok(step) => step.map(Bytes::copy_from_slice),
+            Ok(step) => step.map(Bytes::from),
             Err(e) => {
                 let failure = from_log(e).into_failure();
                 return Err(std::io::Error::other(failure.message));

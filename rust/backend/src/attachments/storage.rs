@@ -121,6 +121,30 @@ impl Storage {
         }
     }
 
+    /// At most `length` bytes of an object from `from` on, and fewer only where it ends.
+    pub(crate) async fn get_part(
+        &self,
+        key: &str,
+        from: usize,
+        length: usize,
+    ) -> Result<Option<Vec<u8>>, Fault> {
+        let action = self.bucket.get_object(Some(&self.credentials), key);
+        let last = (from + length).saturating_sub(1);
+        let mut request = Request::get(action.sign(SIGNED_FOR).to_string())
+            .header("range", format!("bytes={from}-{last}"));
+        request.max_reply = length;
+        request.timeout = PATIENCE;
+        let reply = self.send(request).await?;
+        match reply.status {
+            404 => Ok(None),
+            // It ends before that.
+            416 => Ok(Some(Vec::new())),
+            // Anything else would be bytes from another place.
+            206 => Ok(Some(reply.body)),
+            _ => Err(Fault::Failed),
+        }
+    }
+
     /// Deleting what isn't there succeeds.
     pub(crate) async fn delete(&self, key: &str) -> Result<(), Fault> {
         self.writable()?;
