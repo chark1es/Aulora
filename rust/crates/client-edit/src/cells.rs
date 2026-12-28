@@ -40,7 +40,7 @@ const NUMBERS: [(&str, &str, &str); 13] = [
     ("text", "Text", "@"),
 ];
 /// In points.
-const SIZES: [u32; 9] = [8, 10, 11, 12, 14, 18, 24, 36, 48];
+pub(crate) const SIZES: [u32; 9] = [8, 10, 11, 12, 14, 18, 24, 36, 48];
 
 /// The cells that somebody has chosen on a sheet.
 pub struct Chosen<'a> {

@@ -5,10 +5,12 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::Range,
 };
 
-use aulora_api::documents::{Content, Edits, Image};
+use aulora_api::documents::{Content, Edits, Image, TextFormat};
 use aulora_client_edit::{
+    canvas::Look as Way,
     format::{self, Marks, Toggle},
     grid::Layout,
     look::{Line, Look, Spot, Table, cell_change, line_change, lines, meant, name_of, tables},
@@ -20,15 +22,16 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, KeyDownEvent, Modifiers,
-    Role, ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*,
-    px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontStyle, FontWeight,
+    HighlightStyle, Hsla, KeyDownEvent, Modifiers, Role, ScrollHandle, SharedString, Stateful,
+    StrikethroughStyle, StyledText, Subscription, UnderlineStyle, UniformListScrollHandle, Window,
+    div, prelude::*, px,
 };
 
 use crate::{
     album::Album,
-    canvas::{Slides as _, Stage},
-    cells::Forms as _,
+    canvas::{Slides as _, Stage, legible, shade, swatch},
+    cells::{Forms as _, Group},
     grid::{Grid, Grids as _, Part},
 };
 
@@ -111,6 +114,12 @@ pub struct Paper {
     is_old: bool,
     /// Somebody changes how the line looks that they are at, so it stays open.
     stays: bool,
+    /// The letters of the open line that are selected, counted from zero.
+    letters: Option<Range<usize>>,
+    /// Follows what is selected there.
+    hears: Option<Subscription>,
+    /// Which of the ways are open in which a line can look.
+    pub group: Option<Group>,
     scroll: ScrollHandle,
     /// Of the lines of a text.
     rows: UniformListScrollHandle,
@@ -132,6 +141,9 @@ impl Paper {
             now: None,
             is_old: false,
             stays: false,
+            letters: None,
+            hears: None,
+            group: None,
             scroll: ScrollHandle::new(),
             rows: UniformListScrollHandle::new(),
         }
@@ -313,6 +325,19 @@ impl Paper {
         (*value != *self.before).then(|| value.to_string())
     }
 
+    /// The letters that somebody has selected in the line that they are at. What they have typed
+    /// isn't in the file yet, so nothing is said of that.
+    fn selected(&self, cx: &App) -> Option<Range<usize>> {
+        let Some(Editing::Line(_, field)) = &self.editing else {
+            return None;
+        };
+        let part = field.selection(cx).filter(|part| !part.is_empty())?;
+        let count = |bytes: &str| bytes.chars().count();
+        let (front, chosen) = (self.before.get(..part.start)?, self.before.get(part)?);
+        let from = count(front);
+        self.typed(cx).is_none().then(|| from..from + count(chosen))
+    }
+
     /// Another number for other words, and 0 if nothing would be lost.
     pub fn revision(&self, cx: &App) -> u64 {
         self.typed(cx)
@@ -353,6 +378,34 @@ pub fn marked<T: Styled>(text: T, marks: Marks) -> T {
         text.line_through()
     } else {
         text
+    }
+}
+
+/// How a part of a line looks that says something of itself. All letters of a line have one size
+/// here.
+fn highlight(format: &TextFormat, behind: Hsla) -> HighlightStyle {
+    let weight = |is| match is {
+        true => FontWeight::BOLD,
+        false => FontWeight::NORMAL,
+    };
+    let slant = |is| match is {
+        true => FontStyle::Italic,
+        false => FontStyle::Normal,
+    };
+    let color = format.color.as_deref().and_then(shade);
+    HighlightStyle {
+        color: color.map(|color| legible(Some(color), Some(behind))),
+        font_weight: format.bold.map(weight),
+        font_style: format.italic.map(slant),
+        underline: (format.underline == Some(true)).then(|| UnderlineStyle {
+            thickness: px(1.),
+            ..UnderlineStyle::default()
+        }),
+        strikethrough: (format.strike == Some(true)).then(|| StrikethroughStyle {
+            thickness: px(1.),
+            ..StrikethroughStyle::default()
+        }),
+        ..HighlightStyle::default()
     }
 }
 
@@ -418,8 +471,17 @@ pub trait Shows: Sized + 'static {
         let field = editing.field();
         field.set_value(text.clone(), cx);
         w.focus(&field.focus_handle(cx), cx);
+        // A field tells of every letter, and only a selection changes what is around it.
+        let hears = field.observe(cx, |this, cx| {
+            let now = this.paper().selected(cx);
+            if this.paper().letters != now {
+                this.paper_mut().letters = now;
+                cx.notify();
+            }
+        });
         let paper = self.paper_mut();
         (paper.editing, paper.before) = (Some(editing), text);
+        (paper.letters, paper.hears) = (None, Some(hears));
         cx.notify();
     }
 
@@ -584,6 +646,9 @@ pub trait Shows: Sized + 'static {
     /// Whether a key was for the line or the cell that somebody changes.
     fn paper_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let stroke = &event.keystroke;
+        if stroke.modifiers == Modifiers::secondary_key(cx) {
+            return !event.is_held && self.mark_key(&stroke.key, w, cx);
+        }
         if stroke.modifiers != Modifiers::default() {
             return false;
         }
@@ -610,6 +675,29 @@ pub trait Shows: Sized + 'static {
             "escape" => self.leave(w, cx),
             _ => return false,
         }
+        true
+    }
+
+    /// Makes the selected letters bold and the like, or the whole line, with the usual keys.
+    fn mark_key(&mut self, key: &str, w: &Window, cx: &mut Context<Self>) -> bool {
+        let wanted = match key {
+            "b" => "bold",
+            "i" => "italic",
+            "u" => "underline",
+            _ => return false,
+        };
+        let paper = self.paper();
+        let (Some(Editing::Line(spot, field)), Some(held)) = (&paper.editing, &paper.held) else {
+            return false;
+        };
+        if !field.focus_handle(cx).is_focused(w) || !self.may_restructure(cx) {
+            return false;
+        }
+        let all = format::at_line(&held.content, *spot, paper.letters.as_ref());
+        let Some(own) = all.into_iter().find(|own| own.offer.key == wanted) else {
+            return false;
+        };
+        self.restyle(own.offer.edits, cx);
         true
     }
 
@@ -656,6 +744,74 @@ pub trait Shows: Sized + 'static {
         div().flex().flex_wrap().gap_2().py_2().children(all)
     }
 
+    /// One way in which something can look: a colour, or a button with words.
+    fn drawn_choice(
+        &self,
+        look: Way,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, Edits, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let colors = self.at().colors(cx);
+        let may = self.may_restructure(cx);
+        let id = self.part(&format!("look.{}", look.key));
+        let is_ink = look.key.starts_with("ink.");
+        let button = if is_ink || look.key.starts_with("fill.") {
+            swatch(colors, id, &look, is_ink)
+        } else {
+            let kind = if look.on { Kind::Main } else { Kind::Other };
+            kit::button(colors, id, look.words, kind, may)
+        };
+        let edits = look.edits;
+        button.aria_selected(look.on).when(may, |x| {
+            x.on_click(cx.listener(move |this, _, _, cx| act(this, edits.clone(), cx)))
+        })
+    }
+
+    /// How the open line looks, or the letters that are selected in it.
+    fn drawn_letters(&self, held: &Held, spot: Spot, cx: &Context<Self>) -> Div {
+        let paper = self.paper();
+        let part = paper.letters.as_ref();
+        let colors = self.at().colors(cx);
+        let is_empty = paper.before.is_empty();
+        let groups = [
+            (Group::Colors, "line.colors", "Colours"),
+            (Group::Sizes, "line.sizes", "Sizes"),
+        ];
+        let groups = groups.map(|(group, key, words)| {
+            let open = paper.group == Some(group);
+            self.press(key, words, true, cx, move |this, _, cx| {
+                this.paper_mut().group = (!open).then_some(group);
+                cx.notify();
+            })
+            .aria_expanded(open)
+        });
+        let looks = match paper.group {
+            Some(Group::Colors) => format::inks(&held.content, spot, part),
+            Some(Group::Sizes) => format::sizes(&held.content, spot, part),
+            _ => vec![],
+        };
+        let looks: Vec<_> = looks
+            .into_iter()
+            .map(|look| self.drawn_choice(look, cx, Self::restyle))
+            .collect();
+        let whose = match part {
+            Some(_) => {
+                "These are for the selected letters. Lists and sides are for the whole line."
+            }
+            None => "These are for the whole line. Select some letters to change only those.",
+        };
+        let line = || div().flex().flex_wrap().gap_2();
+        div()
+            .w_full()
+            .child(self.styles(format::at_line(&held.content, spot, part), cx))
+            // Nothing in an empty line could have a colour.
+            .when(!is_empty, |x| {
+                x.child(line().children(groups))
+                    .child(line().py_2().children(looks))
+                    .child(kit::note(colors, self.part("line.whose"), whose))
+            })
+    }
+
     fn drawn_lines(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
         if matches!(held.content, Content::Deck(_)) {
             return self.drawn_deck(held, w, cx);
@@ -694,7 +850,7 @@ pub trait Shows: Sized + 'static {
             return div()
                 .w_full()
                 .child(self.field_row(field, w, cx))
-                .children(held.map(|held| self.styles(format::at_line(&held.content, own), cx)))
+                .children(held.map(|held| self.drawn_letters(held, own, cx)))
                 .child(self.offers(all.unwrap_or_default(), cx))
                 .into_any_element();
         }
@@ -728,6 +884,13 @@ pub trait Shows: Sized + 'static {
             Look::Missing => format!("[{}]", line.text),
             _ => line.text.clone(),
         };
+        let front = shown.len() - line.text.len();
+        let page = kit::color(colors.chat).into();
+        let parts = line.parts.iter().map(|part| {
+            let range = part.range.start + front..part.range.end + front;
+            (range, highlight(&part.format, page))
+        });
+        let shown = StyledText::new(shown).with_highlights(parts.collect::<Vec<_>>());
         let changes = may && line.locked.is_none();
         let row: Stateful<Div> = match line.spot.filter(|_| changes) {
             Some(spot) => {

@@ -8,11 +8,10 @@ use aulora_client_edit::{
     format::at_cells,
     look::Table,
 };
-use aulora_ui_gpui::kit::{self, Kind};
+use aulora_ui_gpui::kit;
 use gpui::{Context, Div, Stateful, Window, div, prelude::*};
 
 use crate::{
-    canvas::swatch,
     grid::{Grids, WAITS},
     paper::{Held, Shows},
 };
@@ -98,7 +97,9 @@ pub trait Forms: Grids {
             })
         });
         let line = |looks: Vec<Look>| {
-            let looks = looks.into_iter().map(|look| self.drawn_form_look(look, cx));
+            let looks = looks
+                .into_iter()
+                .map(|look| self.drawn_choice(look, cx, Self::form_cells));
             let looks: Vec<_> = looks.collect();
             div().flex().flex_wrap().gap_1().children(looks)
         };
@@ -126,23 +127,6 @@ pub trait Forms: Grids {
             )
             .children(group)
             .children(self.join_question(may, cx))
-    }
-
-    fn drawn_form_look(&self, look: Look, cx: &Context<Self>) -> Stateful<Div> {
-        let colors = self.at().colors(cx);
-        let may = self.may_restructure(cx);
-        let id = self.part(&format!("look.{}", look.key));
-        let is_ink = look.key.starts_with("ink.");
-        let button = if is_ink || look.key.starts_with("fill.") {
-            swatch(colors, id, &look, is_ink)
-        } else {
-            let kind = if look.on { Kind::Main } else { Kind::Other };
-            kit::button(colors, id, look.words, kind, may)
-        };
-        let edits = look.edits;
-        button.aria_selected(look.on).when(may, |x| {
-            x.on_click(cx.listener(move |this, _, _, cx| this.form_cells(edits.clone(), cx)))
-        })
     }
 
     /// Changes how the chosen cells look. They stay chosen.

@@ -5,7 +5,8 @@ use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Code, Server,
     documents::{
-        Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextKind, Word,
+        Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextFormat, TextKind,
+        Word, WordEdit,
     },
 };
 use aulora_ui_gpui::kit;
@@ -1432,6 +1433,55 @@ fn a_line_far_down_in_a_word_file_comes_into_view(cx: &mut TestAppContext) {
         "{line:?} in {document:?}"
     );
     assert_eq!(stage.focused(cx), "Find in this file");
+}
+
+#[gpui::test]
+fn a_part_of_a_line_is_changed_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let has = |revision: i64, runs: &Value| {
+        let mut content = serde_json::to_value(lines_of(&["The boat house", "The lake"])).unwrap();
+        content["holds"]["blocks"][0]["runs"] = runs.clone();
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    let first = has(1, &json!([]));
+    let mut stage = open_as("walk.docx", "docx", &first["content"], cx);
+    press_on(&stage, "Change: The boat house", cx);
+    says(&mut stage, "These are for the whole line.", cx);
+    // The word at its end.
+    stage.press("shift-left shift-left shift-left shift-left shift-left", cx);
+    says(&mut stage, "These are for the selected letters.", cx);
+    let mac = cfg!(target_os = "macos");
+    stage.press(if mac { "cmd-b" } else { "ctrl-b" }, cx);
+    let step = |edits: &Value, format: TextFormat| {
+        let steps: Vec<WordEdit> = serde_json::from_value(edits["steps"].clone()).unwrap();
+        let wanted = WordEdit::FormatText {
+            paragraph: 0,
+            seen: "The boat house".into(),
+            start: 9,
+            end: 14,
+            format,
+            clear: false,
+        };
+        assert_eq!(steps, [wanted]);
+    };
+    let bold = json!([{"start": 0, "end": 9, "format": {}},
+        {"start": 9, "end": 14, "format": {"bold": true}}]);
+    let edits = saves(&mut stage, &has(2, &bold), cx);
+    let format = TextFormat {
+        bold: Some(true),
+        ..TextFormat::default()
+    };
+    step(&edits, format);
+
+    // The same letters are still selected, for whatever comes next.
+    says(&mut stage, "These are for the selected letters.", cx);
+    press_on(&stage, "Colours", cx);
+    press_on(&stage, "Text: red", cx);
+    let edits = saves(&mut stage, &has(3, &bold), cx);
+    let format = TextFormat {
+        color: Some("d93025".into()),
+        ..TextFormat::default()
+    };
+    step(&edits, format);
 }
 
 /// The slide that is shown, as the list of slides names it.

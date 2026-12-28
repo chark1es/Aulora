@@ -5,14 +5,14 @@ use std::{borrow::Cow, collections::HashMap, ops::Range, sync::Arc};
 
 use crate::{
     dates::{EARLY, Moment, moment},
-    format::{Marks, of_cell, of_paragraph, of_text},
+    format::{Marks, of_cell, of_style},
     grid::Area,
     numbers,
 };
 
 use aulora_api::documents::{
     Block, CellContent, CellFormat, CellResult, Content, Edits, GridEdit, Horizontal, ListKind,
-    Paragraph, SheetEdit, SlideEdit, TextEdit, Word, WordEdit,
+    Paragraph, Run, SheetEdit, SlideEdit, TextEdit, TextFormat, Word, WordEdit,
 };
 
 /// Where a line is, in the words of an edit.
@@ -51,7 +51,38 @@ pub struct Line {
     pub look: Look,
     /// Why it can't be changed here.
     pub locked: Option<String>,
+    /// How it looks where a part says nothing else.
     pub marks: Marks,
+    pub parts: Vec<Part>,
+}
+
+/// Letters that say something of their own look, counted in bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub range: Range<usize>,
+    pub format: TextFormat,
+}
+
+/// The server counts letters, and what is drawn counts bytes.
+fn parts(text: &str, runs: &[Run]) -> Vec<Part> {
+    let own = |run: &&Run| run.start < run.end && run.format != TextFormat::default();
+    let mut own = runs.iter().filter(own).peekable();
+    if own.peek().is_none() {
+        return vec![];
+    }
+    let mut ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    ends.push(text.len());
+    let byte = |at: usize| ends[at.min(ends.len() - 1)];
+    let mut done = 0;
+    let all = own.filter_map(|run| {
+        let range = byte(run.start).max(done)..byte(run.end);
+        done = done.max(range.end);
+        (!range.is_empty()).then(|| Part {
+            range,
+            format: run.format.clone(),
+        })
+    });
+    all.collect()
 }
 
 fn plain(text: &str, look: Look) -> Line {
@@ -61,6 +92,7 @@ fn plain(text: &str, look: Look) -> Line {
         look,
         locked: None,
         marks: Marks::default(),
+        parts: vec![],
     }
 }
 
@@ -77,6 +109,7 @@ fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool, marks: Marks) -> L
         look,
         locked: of.locked.first().map(|locked| locked.reason.clone()),
         marks,
+        parts: parts(&of.text, &of.runs),
     }
 }
 
@@ -123,7 +156,8 @@ pub fn lines(content: &Content) -> Vec<Line> {
                             text: own.text.clone(),
                             look,
                             locked: own.locked.first().map(|locked| locked.reason.clone()),
-                            marks: of_text(&own.runs),
+                            marks: Marks::default(),
+                            parts: parts(&own.text, &own.runs),
                         });
                     }
                 }
@@ -143,7 +177,7 @@ fn block_lines(
 ) {
     match block {
         Block::Paragraph(own) => {
-            let marks = of_paragraph(word, own.style.as_ref(), &own.runs);
+            let marks = of_style(word, own.style.as_ref());
             all.push(paragraph(own, heading(own.style.as_ref()), cell, marks));
         }
         Block::Table(table) => {

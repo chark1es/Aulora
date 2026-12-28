@@ -1,5 +1,6 @@
-//! How a line or a cell looks, and changing that: bold and the like, headings, lists and which
-//! side a text is on. It is for the whole line or the whole cell.
+//! How a line or a cell looks, and changing that: bold and the like, colours and sizes, headings,
+//! lists and which side a text is on. In a line it can be for a part of the letters, and in a
+//! table for several cells.
 
 use aulora_api::documents::{
     Align, CellFormat, Content, Edits, Horizontal, ListItem, ListKind, Run, SheetEdit, SlideEdit,
@@ -36,20 +37,32 @@ const HEADINGS: [(&str, &str); LEVELS as usize] = [
     ("heading.3", "Heading 3"),
 ];
 
-fn marks(runs: &[Run], given: &TextFormat) -> Marks {
-    let all = |own: fn(&TextFormat) -> Option<bool>| {
-        let mut shown = runs.iter().filter(|run| run.end > run.start).peekable();
-        let given = own(given).unwrap_or(false);
-        if shown.peek().is_none() {
-            return given;
-        }
-        shown.all(|run| own(&run.format).unwrap_or(given))
+/// What every letter in the range says of itself, or else its style.
+fn all<T: Clone + PartialEq>(
+    runs: &[Run],
+    given: &TextFormat,
+    range: &Range<usize>,
+    own: impl Fn(&TextFormat) -> Option<T>,
+) -> Option<T> {
+    let style = own(given);
+    let inside = |run: &&Run| run.start.max(range.start) < run.end.min(range.end);
+    let mut said = runs
+        .iter()
+        .filter(inside)
+        .map(|run| own(&run.format).or_else(|| style.clone()));
+    let Some(first) = said.next() else {
+        return style;
     };
+    said.all(|own| own == first).then_some(first).flatten()
+}
+
+fn marks(runs: &[Run], given: &TextFormat, range: &Range<usize>) -> Marks {
+    let is = |own: fn(&TextFormat) -> Option<bool>| all(runs, given, range, own).unwrap_or(false);
     Marks {
-        bold: all(|it| it.bold),
-        italic: all(|it| it.italic),
-        underline: all(|it| it.underline),
-        strike: all(|it| it.strike),
+        bold: is(|it| it.bold),
+        italic: is(|it| it.italic),
+        underline: is(|it| it.underline),
+        strike: is(|it| it.strike),
     }
 }
 
@@ -66,17 +79,16 @@ fn given(styles: &[Style], id: Option<&String>) -> TextFormat {
         all.italic = all.italic.or(own.format.italic);
         all.underline = all.underline.or(own.format.underline);
         all.strike = all.strike.or(own.format.strike);
+        all.size = all.size.or(own.format.size);
+        all.color = all.color.or_else(|| own.format.color.clone());
         next = own.based_on.as_ref();
     }
     all
 }
 
-pub(crate) fn of_paragraph(word: &Word, style: Option<&String>, runs: &[Run]) -> Marks {
-    marks(runs, &given(&word.styles, style))
-}
-
-pub(crate) fn of_text(runs: &[Run]) -> Marks {
-    marks(runs, &TextFormat::default())
+/// What a line looks like where its letters say nothing.
+pub(crate) fn of_style(word: &Word, style: Option<&String>) -> Marks {
+    marks(&[], &given(&word.styles, style), &(0..0))
 }
 
 pub(crate) fn of_cell(format: Option<&CellFormat>) -> Marks {
@@ -149,6 +161,144 @@ const LISTS: [(&str, &str, ListKind); 2] = [
     ("list.number", "Numbered list", ListKind::Number),
 ];
 
+/// The letters of a line that a change is for.
+struct Letters<'a> {
+    spot: Spot,
+    text: &'a str,
+    runs: &'a [Run],
+    given: TextFormat,
+    range: Range<usize>,
+}
+
+impl<'a> Letters<'a> {
+    /// `part` counts letters. Nothing in an empty line could be bold.
+    fn find(content: &'a Content, spot: Spot, part: Option<&Range<usize>>) -> Option<Self> {
+        let (text, runs, given) = match (content, spot) {
+            (Content::Word(word), Spot::Paragraph(paragraph)) => {
+                let (own, _) = find(&word.blocks, paragraph, None)?;
+                let given = given(&word.styles, own.style.as_ref());
+                (own.text.as_str(), own.runs.as_slice(), given)
+            }
+            (Content::Deck(deck), Spot::Slide { .. }) => {
+                let own = deck_line(deck, spot)?;
+                (
+                    own.text.as_str(),
+                    own.runs.as_slice(),
+                    TextFormat::default(),
+                )
+            }
+            _ => return None,
+        };
+        let count = text.chars().count();
+        let part = part.map(|part| part.start.min(count)..part.end.min(count));
+        let range = part.filter(|part| !part.is_empty()).unwrap_or(0..count);
+        (count > 0).then_some(Self {
+            spot,
+            text,
+            runs,
+            given,
+            range,
+        })
+    }
+
+    fn says<T: Clone + PartialEq>(&self, own: impl Fn(&TextFormat) -> Option<T>) -> Option<T> {
+        all(self.runs, &self.given, &self.range, own)
+    }
+
+    fn set(&self, format: TextFormat) -> Edits {
+        let (seen, clear) = (self.text.to_owned(), false);
+        let Range { start, end } = self.range;
+        match self.spot {
+            Spot::Paragraph(paragraph) => Edits::Word(vec![WordEdit::FormatText {
+                paragraph,
+                seen,
+                start,
+                end,
+                format,
+                clear,
+            }]),
+            Spot::Slide {
+                slide,
+                text,
+                paragraph,
+            } => Edits::Deck(vec![SlideEdit::FormatText {
+                slide,
+                text,
+                paragraph,
+                seen,
+                start,
+                end,
+                format,
+                clear,
+            }]),
+        }
+    }
+
+    fn toggles(&self) -> [Toggle; 4] {
+        let marks = marks(self.runs, &self.given, &self.range);
+        each(marks).map(|(key, words, on, format)| toggle(key, words, on, self.set(format)))
+    }
+}
+
+/// Colours for the letters of a line, or for a part of them.
+pub fn inks(content: &Content, spot: Spot, part: Option<&Range<usize>>) -> Vec<Look> {
+    let Some(letters) = Letters::find(content, spot, part) else {
+        return vec![];
+    };
+    let own = letters.says(|format| format.color.clone());
+    let all = COLORS.iter().filter_map(|(name, color)| {
+        let color = (*color)?;
+        let low = name.to_lowercase();
+        Some(Look {
+            key: format!("ink.{low}"),
+            words: format!("Text: {low}"),
+            on: own
+                .as_ref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(color)),
+            color: Some(color),
+            edits: letters.set(TextFormat {
+                color: Some(color.to_owned()),
+                ..TextFormat::default()
+            }),
+        })
+    });
+    all.collect()
+}
+
+/// How large the letters of a line are, or a part of them.
+pub fn sizes(content: &Content, spot: Spot, part: Option<&Range<usize>>) -> Vec<Look> {
+    let Some(letters) = Letters::find(content, spot, part) else {
+        return vec![];
+    };
+    let own = letters.says(|format| format.size);
+    let all = SIZES.iter().map(|&size| Look {
+        key: format!("size.{size}"),
+        words: size.to_string(),
+        // Texts count in half points.
+        on: own == Some(size * 2),
+        color: None,
+        edits: letters.set(TextFormat {
+            size: Some(size * 2),
+            ..TextFormat::default()
+        }),
+    });
+    all.collect()
+}
+
+fn deck_line(deck: &Deck, spot: Spot) -> Option<&SlideParagraph> {
+    let Spot::Slide {
+        slide,
+        text,
+        paragraph,
+    } = spot
+    else {
+        return None;
+    };
+    let mut shapes = deck.slides.get(slide)?.shapes.iter();
+    let shape = shapes.find(|shape| shape.text == Some(text))?;
+    shape.paragraphs.get(paragraph)
+}
+
 fn word_line(word: &Word, wanted: usize) -> Vec<Toggle> {
     let Some((own, _)) = find(&word.blocks, wanted, None) else {
         return vec![];
@@ -165,21 +315,6 @@ fn word_line(word: &Word, wanted: usize) -> Vec<Toggle> {
         }])
     };
     let mut all = vec![];
-    // There is nothing in an empty one that could be bold.
-    if !own.text.is_empty() {
-        let marks = of_paragraph(word, own.style.as_ref(), &own.runs);
-        all.extend(each(marks).map(|(key, words, on, format)| {
-            let edit = WordEdit::FormatText {
-                paragraph,
-                seen: seen(),
-                start: 0,
-                end: own.text.chars().count(),
-                format,
-                clear: false,
-            };
-            toggle(key, words, on, Edits::Word(vec![edit]))
-        }));
-    }
     for (level, (key, words)) in (1..=LEVELS).zip(HEADINGS) {
         let mut styles = word.styles.iter();
         let style = styles.find(|own| own.kind == "paragraph" && own.heading == Some(level));
@@ -209,25 +344,35 @@ fn word_line(word: &Word, wanted: usize) -> Vec<Toggle> {
     all
 }
 
-/// How a line of a document or of a slide looks, and what can be changed about it.
-pub fn at_line(content: &Content, spot: Spot) -> Vec<Toggle> {
-    let (deck, (slide, text, paragraph)) = match (content, spot) {
-        (Content::Word(word), Spot::Paragraph(paragraph)) => return word_line(word, paragraph),
-        (
-            Content::Deck(deck),
-            Spot::Slide {
-                slide,
-                text,
-                paragraph,
-            },
-        ) => (deck, (slide, text, paragraph)),
-        _ => return vec![],
-    };
-    let own = deck.slides.get(slide).and_then(|slide| {
-        let shape = slide.shapes.iter().find(|shape| shape.text == Some(text))?;
-        shape.paragraphs.get(paragraph)
+/// How a line of a document or of a slide looks, and what can be changed about it. Bold and the
+/// like are for `part`, which counts letters, and everything else is for the whole line.
+pub fn at_line(content: &Content, spot: Spot, part: Option<&Range<usize>>) -> Vec<Toggle> {
+    let letters = Letters::find(content, spot, part);
+    let mut all: Vec<Toggle> = letters
+        .map(|own| own.toggles())
+        .into_iter()
+        .flatten()
+        .collect();
+    all.extend(match (content, spot) {
+        (Content::Word(word), Spot::Paragraph(paragraph)) => word_line(word, paragraph),
+        (Content::Deck(deck), Spot::Slide { .. }) => slide_line(deck, spot),
+        _ => vec![],
     });
-    let Some(own) = own else { return vec![] };
+    all
+}
+
+fn slide_line(deck: &Deck, spot: Spot) -> Vec<Toggle> {
+    let (
+        Some(own),
+        Spot::Slide {
+            slide,
+            text,
+            paragraph,
+        },
+    ) = (deck_line(deck, spot), spot)
+    else {
+        return vec![];
+    };
     let change = |align, list, no_list| {
         Edits::Deck(vec![SlideEdit::FormatParagraph {
             slide,
@@ -241,21 +386,6 @@ pub fn at_line(content: &Content, spot: Spot) -> Vec<Toggle> {
         }])
     };
     let mut all = vec![];
-    if !own.text.is_empty() {
-        all.extend(each(of_text(&own.runs)).map(|(key, words, on, format)| {
-            let edit = SlideEdit::FormatText {
-                slide,
-                text,
-                paragraph,
-                seen: own.text.clone(),
-                start: 0,
-                end: own.text.chars().count(),
-                format,
-                clear: false,
-            };
-            toggle(key, words, on, Edits::Deck(vec![edit]))
-        }));
-    }
     for (key, words, kind) in LISTS {
         let on = own.list == Some(kind);
         all.push(toggle(
@@ -353,7 +483,7 @@ mod tests {
     #[test]
     fn a_line_is_bold_only_if_all_of_it_is() {
         let plain = TextFormat::default();
-        let is = |runs: &[Run], given| marks(runs, given).bold;
+        let is = |runs: &[Run], given| marks(runs, given, &(0..4)).bold;
         assert!(is(&[run(0, 2, Some(true)), run(2, 4, Some(true))], &plain));
         assert!(!is(&[run(0, 2, Some(true)), run(2, 4, None)], &plain));
         assert!(!is(&[], &plain));
@@ -378,7 +508,7 @@ mod tests {
     }
 
     fn of(content: &Content, key: &str) -> Toggle {
-        let all = at_line(content, Spot::Paragraph(0));
+        let all = at_line(content, Spot::Paragraph(0), None);
         let found = all.into_iter().find(|toggle| toggle.offer.key == key);
         found.unwrap_or_else(|| panic!("no {key}"))
     }
@@ -418,7 +548,7 @@ mod tests {
             no_list: false,
         };
         assert!(heading.on && heading.offer.edits == Edits::Word(vec![wanted]));
-        let all = at_line(&content, Spot::Paragraph(0));
+        let all = at_line(&content, Spot::Paragraph(0), None);
         // The document has no second level, and the server would refuse one.
         assert!(all.iter().all(|one| one.offer.key != "heading.2"));
         // Another kind of list keeps how far in it is.
@@ -431,7 +561,54 @@ mod tests {
         assert_eq!((list.unwrap().level, *no_list), (2, false));
         // Nothing in an empty line can be bold.
         (own.text, own.runs) = (String::new(), vec![]);
-        let all = at_line(&word(own), Spot::Paragraph(0));
+        let all = at_line(&word(own), Spot::Paragraph(0), None);
         assert!(all.iter().all(|one| one.offer.key != "bold"));
+    }
+
+    #[test]
+    fn a_part_of_a_line_gets_its_own_look() {
+        let mut red = run(2, 6, Some(true));
+        (red.format.color, red.format.size) = (Some("D93025".into()), Some(28));
+        let own = Paragraph {
+            index: 0,
+            text: "Öl für alle".into(),
+            locked: vec![],
+            runs: vec![run(0, 2, Some(true)), red, run(6, 11, None)],
+            style: None,
+            align: None,
+            list: None,
+        };
+        let content = word(own);
+        let spot = Spot::Paragraph(0);
+        let bold = |part: Option<Range<usize>>| {
+            let all = at_line(&content, spot, part.as_ref());
+            let found = all.into_iter().find(|toggle| toggle.offer.key == "bold");
+            let Toggle { offer, on } = found.unwrap();
+            let Edits::Word(edits) = offer.edits else {
+                unreachable!()
+            };
+            let WordEdit::FormatText { start, end, .. } = edits[0] else {
+                unreachable!()
+            };
+            (on, start, end)
+        };
+        assert_eq!(bold(Some(0..5)), (true, 0, 5));
+        assert_eq!(bold(Some(3..7)), (false, 3, 7));
+        // Without a selection, or with one that is only a caret, it is the whole line.
+        assert_eq!(
+            (bold(None), bold(Some(3..3))),
+            ((false, 0, 11), (false, 0, 11))
+        );
+        // One that is longer than the line ends with it.
+        assert_eq!(bold(Some(7..99)), (false, 7, 11));
+        let on = |looks: Vec<Look>| {
+            let mut on = looks.into_iter().filter(|look| look.on);
+            on.next().map(|look| look.key)
+        };
+        let ink = |part: Range<usize>| on(inks(&content, spot, Some(&part)));
+        assert_eq!(ink(2..6).as_deref(), Some("ink.red"));
+        assert_eq!(ink(1..6), None);
+        let size = on(sizes(&content, spot, Some(&(3..5))));
+        assert_eq!(size.as_deref(), Some("size.14"));
     }
 }
