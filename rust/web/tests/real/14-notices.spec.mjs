@@ -139,8 +139,16 @@ test.describe("before the rules are here", () => {
   test.use({ serviceWorkers: "block" });
 
   test("the settings of this browser can be changed already", async ({ owner }) => {
-    const held = [];
-    await owner.context.route(/\/assets\/part-notices\./, (route) => held.push(route));
+    let held = 0;
+    let release;
+    const released = new Promise((resolve) => {
+      release = resolve;
+    });
+    await owner.context.route(/\/assets\/part-notices\./, async (route) => {
+      held += 1;
+      await released;
+      await route.continue();
+    });
     const page = await owner.open("/settings/notifications");
     const sounds = section(page, "Sounds in this browser");
     const left = sounds.getByLabel("Someone leaves", { exact: true });
@@ -151,11 +159,13 @@ test.describe("before the rules are here", () => {
     // What only the rules can do waits for them.
     await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeDisabled();
     await expect(section(page, "When Aulora is closed").getByRole("status")).toHaveText("Looking…");
-    await expect.poll(() => held.length).toBeGreaterThan(0);
+    await expect.poll(() => held).toBeGreaterThan(0);
 
-    await owner.context.unroute(/\/assets\/part-notices\./);
-    for (const route of held.splice(0)) await route.continue();
+    release();
     await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeEnabled();
+    // Not before the part is here: the end of a route lets go of what it holds by itself, and
+    // then the function above has nothing to continue.
+    await owner.context.unrouteAll({ behavior: "wait" });
     // They begin with what was chosen meanwhile.
     await expect(left).not.toBeChecked();
     await expect(sounds.getByLabel("Volume")).toHaveValue("25");
