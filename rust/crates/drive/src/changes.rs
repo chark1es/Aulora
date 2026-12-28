@@ -67,6 +67,10 @@ impl Changes {
         own.map(|(_, change)| change)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.going.is_empty()
+    }
+
     pub fn start(&mut self, hub: &mut Hub, file: &Id, known: Option<&File>, change: Change) -> u64 {
         let change = match change {
             Change::Rename(name) => Change::Rename(name.trim().to_owned()),

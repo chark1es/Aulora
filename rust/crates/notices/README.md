@@ -15,6 +15,7 @@ and which number the app's icon has. It has no view, thread, clock, network or f
 | [`Settings`](src/settings.rs) | What they chose for this device: content, sounds, quiet hours, a pause, the badge |
 | [`Inbox`, `Entry`](src/list.rs) | For you |
 | [`Job`](src/book.rs) | What the device remembers, sealed in the account's store |
+| [`Host`, `Known`, `Roster`](src/host.rs) | What the rules need of whoever has the accounts |
 
 ## Use it
 
@@ -42,6 +43,12 @@ the accounts themselves, such as a name, is told to nobody.
 | `zone(minutes)` | At the start, and when the difference to UTC changes |
 
 `inbox`, `waiting` (one account) and `badge` (all of them) say what to draw.
+
+## Without `Accounts`
+
+The rules ask a [`Host`](src/host.rs) for everything, and a `&mut Accounts` is one by itself. The web client has
+its own connection and lists, so it brings its own host. Such a host can carry out everything itself and return
+no `dos`. It still tells `Notices::told` what came of it, but never from inside of a call by the rules.
 
 ## On a phone
 

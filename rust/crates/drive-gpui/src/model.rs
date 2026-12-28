@@ -3,7 +3,7 @@
 //! from the interface's thread.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -19,7 +19,9 @@ use aulora_client_files::viewer::{Can, Pdf};
 use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
-use gpui::{App, Context, Entity, EventEmitter, RenderImage, Subscription, Task};
+use gpui::{
+    App, Context, Entity, EventEmitter, Global, RenderImage, Subscription, Task, WeakEntity,
+};
 
 use crate::adding::{Adding, Batch, Chosen, Goal, gather};
 
@@ -32,8 +34,6 @@ const CAN: Can = Can {
 const MOST_SIDE: u32 = 4096;
 /// The largest file that a view takes into memory.
 pub const MOST_SHOWN: i64 = 60 * 1024 * 1024;
-/// Of a picture of a page. Hardly one is larger.
-const MOST_PAGE: u64 = 16 * 1024 * 1024;
 const CLOSED: &str = "You aren’t signed in here any more.";
 const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough space?";
 
@@ -50,9 +50,16 @@ pub enum Picture {
     Failed,
 }
 
+/// The windows keep what they have drawn, until somebody says that it is gone.
+pub fn let_go(gone: impl IntoIterator<Item = Picture>, cx: &mut App) {
+    for picture in gone {
+        if let Picture::Here(picture) = picture {
+            cx.drop_image(picture, None);
+        }
+    }
+}
+
 type Targets = Arc<Mutex<HashMap<u64, PathBuf>>>;
-/// A picture of one page of a PDF.
-type Page = (Id, u32, u32);
 
 pub struct Files {
     access: Access,
@@ -67,18 +74,32 @@ pub struct Files {
     shown: HashMap<u64, Vec<u8>>,
     /// Pictures that somebody looks at, by the number of the view.
     pictures: HashMap<u64, Picture>,
-    pages: HashMap<Page, Picture>,
-    /// Pages that the server refused once. The next time is the last one.
-    refused: HashSet<Page>,
     last_view: u64,
     channels: Vec<Id>,
     _follows: [Subscription; 2],
 }
 
+/// The files of each account that has them open, by its number.
+#[derive(Default)]
+struct Known(HashMap<u64, WeakEntity<Files>>);
+impl Global for Known {}
+
 /// Every view of an account's files shares one.
 pub fn files(access: &Access, cx: &mut App) -> Entity<Files> {
     let own = access.clone();
-    access.share("files", cx, move |cx| Files::new(own, cx))
+    let files = access.share("files", cx, move |cx| Files::new(own, cx));
+    let known = &mut cx.default_global::<Known>().0;
+    known.retain(|_, files| files.upgrade().is_some());
+    known.insert(access.number(), files.downgrade());
+    files
+}
+
+/// Whether something of this account is lost if the app ends now.
+pub fn is_changing(number: u64, cx: &App) -> bool {
+    let known = cx.try_global::<Known>();
+    let files = known.and_then(|known| known.0.get(&number)?.upgrade());
+    let files = files.as_ref().map(|files| files.read(cx));
+    files.is_some_and(|files| files.drive(cx).is_some_and(Drive::has_changes))
 }
 
 impl Files {
@@ -114,8 +135,6 @@ impl Files {
             targets: Targets::default(),
             shown: HashMap::new(),
             pictures: HashMap::new(),
-            pages: HashMap::new(),
-            refused: HashSet::new(),
             last_view: 0,
             channels: vec![],
             _follows: follows,
@@ -124,6 +143,11 @@ impl Files {
             this.follow(step, cx);
         }
         this
+    }
+
+    /// For a part that asks the server itself, such as the pages of a PDF.
+    pub fn access(&self) -> &Access {
+        &self.access
     }
 
     pub fn account<'a>(&self, cx: &'a App) -> Option<&'a Account> {
@@ -355,7 +379,7 @@ impl Files {
     }
 
     pub fn close_picture(&mut self, view: u64, cx: &mut Context<Self>) {
-        self.pictures.remove(&view);
+        let_go(self.pictures.remove(&view), cx);
         let loads = self.drive(cx).map(Drive::loads).unwrap_or_default();
         let own = loads.into_iter().find(|load| load.to == To::View(view));
         if let Some(load) = own {
@@ -366,63 +390,6 @@ impl Files {
 
     pub fn picture(&self, view: u64) -> Option<&Picture> {
         self.pictures.get(&view)
-    }
-
-    pub fn page(&self, file: &Id, page: u32, width: u32) -> Option<&Picture> {
-        self.pages.get(&(file.clone(), page, width))
-    }
-
-    /// Loads pictures of pages that come into view, and forgets those that are out of it.
-    pub fn show_pages(
-        &mut self,
-        file: &Id,
-        wanted: Vec<aulora_client_files::pages::Picture>,
-        cx: &mut Context<Self>,
-    ) {
-        let near = |page: u32| wanted.iter().any(|it| it.page.abs_diff(page) <= 2);
-        self.pages
-            .retain(|(of, page, _), _| of != file || near(*page));
-        for one in wanted {
-            let key = (file.clone(), one.page, one.width);
-            if self.pages.contains_key(&key) {
-                continue;
-            }
-            self.pages.insert(key.clone(), Picture::Loading);
-            // Without a range it could be a small picture only.
-            let bytes = 0..MOST_PAGE;
-            let fetched = self.access.fetch(&one.path, Some(bytes), cx);
-            let executor = cx.background_executor().clone();
-            cx.spawn(async move |this, cx| {
-                let fetched = fetched.await;
-                let refused = fetched.is_err();
-                let drawn = match fetched {
-                    Ok(bytes) => {
-                        let work = async move { picture::drawn(&bytes.0, MOST_SIDE) };
-                        executor.spawn(work).await
-                    }
-                    Err(_) => None,
-                };
-                let _ = this.update(cx, |this, cx| {
-                    let drawn = drawn.map_or(Picture::Failed, Picture::Here);
-                    let (file, ..) = key.clone();
-                    if let Some(page) = this.pages.get_mut(&key) {
-                        *page = drawn;
-                    }
-                    if refused && this.refused.insert(key.clone()) {
-                        // Mostly its address has ended. It is asked for again under a new one.
-                        this.pages.remove(&key);
-                        this.call(cx, |drive, now| drive.renew_pages(&file, true, now));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-    }
-
-    pub fn close_pages(&mut self, file: &Id) {
-        self.pages.retain(|(of, ..), _| of != file);
-        self.refused.retain(|(of, ..)| of != file);
     }
 
     // What someone adds.

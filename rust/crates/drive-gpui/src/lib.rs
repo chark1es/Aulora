@@ -4,7 +4,6 @@
 mod adding;
 mod browser;
 mod doc;
-mod look;
 mod model;
 mod open;
 mod paper;
@@ -15,7 +14,7 @@ mod tests;
 use std::rc::Rc;
 
 use aulora_api::Id;
-use aulora_feature::{Access, HostAccount as _};
+use aulora_feature::{Access, HostAccount as _, account};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Screen},
     kit,
@@ -27,7 +26,12 @@ use gpui::{
 };
 
 use crate::{
-    browser::Browser, doc::DocView, model::files, open::FileView, paper::Works, section::Section,
+    browser::Browser,
+    doc::DocView,
+    model::{files, is_changing},
+    open::FileView,
+    paper::Works,
+    section::Section,
 };
 
 /// The first part of every route here.
@@ -60,6 +64,11 @@ impl Feature for DriveFeature {
     /// The IDs are the server's. They tell nothing by themselves.
     fn restore(&self, _: &Route) -> Restore {
         Restore::Reopen
+    }
+
+    fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
+        let number = account(server, cx)?.number();
+        is_changing(number, cx).then(|| "A change to a file is still on its way.".into())
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
@@ -107,6 +116,10 @@ impl<V: Render + Focusable + Works> Screen for Shown<V> {
 
     fn unsaved(&self, cx: &App) -> bool {
         self.revision(cx) != 0
+    }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.0.clone().update(cx, |view, cx| view.find(w, cx))
     }
 }
 
@@ -165,6 +178,11 @@ impl Page {
 impl Works for Page {
     fn revision(&self, cx: &App) -> u64 {
         self.screen().map_or(0, |screen| screen.revision(cx))
+    }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        let screen = self.screen().cloned();
+        screen.is_some_and(|screen| screen.find(w, cx))
     }
 }
 

@@ -7,17 +7,17 @@ use aulora_api::{
     Failure, Id,
     documents::{Content, Edits},
     files::{
-        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, PageSource,
-        PageText, Pages, Side, Version, Viewed,
+        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, Side, Version,
+        Viewed,
     },
 };
+use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
     conflict::Compared,
     history::Versions,
-    pages::{self, Column},
     session::{Draft, Effect, Request, Session, State, Stop, Target},
     view::{Reading, Step},
-    viewer::{Can, Pdf, Shown, Viewer, shown},
+    viewer::{Can, Shown, Viewer, shown},
 };
 use serde_json::Value;
 
@@ -53,12 +53,12 @@ pub struct Sheet {
     problems: BTreeMap<i64, String>,
     /// The version that the views show.
     current: Option<i64>,
-    pages: Option<Column>,
-    texts: BTreeMap<u32, PageText>,
     versions: Option<Versions>,
     versions_asked: bool,
     links: BTreeMap<Id, Option<DriveLink>>,
     session: Option<Session>,
+    /// What each version has become by a save from here alone.
+    own: BTreeMap<i64, i64>,
     leaves: Option<u64>,
     /// Charts in it show old numbers until Excel opens it.
     stale_charts: bool,
@@ -83,12 +83,11 @@ impl Sheet {
             readings: BTreeMap::new(),
             problems: BTreeMap::new(),
             current: None,
-            pages: None,
-            texts: BTreeMap::new(),
             versions: None,
             versions_asked: false,
             links: BTreeMap::new(),
             session: None,
+            own: BTreeMap::new(),
             leaves: None,
             stale_charts: false,
             opening: false,
@@ -136,15 +135,6 @@ impl Sheet {
     /// Why the content of a version can't be shown.
     pub fn problem(&self, revision: i64) -> Option<&str> {
         self.problems.get(&revision).map(String::as_str)
-    }
-
-    /// The pages of a PDF, once the server has said how large they are.
-    pub fn pages(&self) -> Option<&Column> {
-        self.pages.as_ref()
-    }
-
-    pub fn page_text(&self, page: u32) -> Option<&PageText> {
-        self.texts.get(&page)
     }
 
     /// Latest first. Nothing before [`Drive::history`](crate::Drive::history).
@@ -546,93 +536,6 @@ impl Sheets {
         news
     }
 
-    pub fn paged(
-        &mut self,
-        hub: &mut Hub,
-        id: &Id,
-        revision: i64,
-        answer: Result<Pages, Failure>,
-        now: Now,
-    ) {
-        let Some(sheet) = self.open.get_mut(id) else {
-            return;
-        };
-        // Another version is there by now.
-        if sheet
-            .file
-            .as_ref()
-            .is_some_and(|file| file.revision != revision)
-        {
-            return;
-        }
-        let same = sheet.current == Some(revision);
-        if let Some(pages) = sheet.pages.as_mut().filter(|_| same) {
-            pages.renewed(answer.ok(), now.server);
-        } else {
-            match answer {
-                Ok(new) => {
-                    let of = PageSource::File {
-                        file: id.clone(),
-                        revision,
-                    };
-                    sheet.pages = Some(Column::new(of, new, now.server));
-                    (sheet.current, sheet.texts) = (Some(revision), BTreeMap::new());
-                }
-                Err(why) => sheet.fail(revision, refusal(&why)),
-            }
-        }
-        hub.say(Say::File(id.clone()));
-    }
-
-    /// The address of the pictures of pages has ended, or the server `refused` one.
-    pub fn renew_pages(&mut self, hub: &mut Hub, id: &Id, refused: bool, now: Now) {
-        let Some(sheet) = self.open.get_mut(id) else {
-            return;
-        };
-        let question = sheet
-            .pages
-            .as_mut()
-            .and_then(|it| it.renew(refused, now.server));
-        if let Some(question) = question
-            && let PageSource::File { revision, .. } = question.of
-        {
-            let file = id.clone();
-            hub.send(question, Asked::Pages { file, revision });
-        }
-    }
-
-    pub fn read_page(&mut self, hub: &mut Hub, id: &Id, page: u32) {
-        let Some(sheet) = self.open.get(id) else {
-            return;
-        };
-        if let (Some(pages), Some(revision)) = (&sheet.pages, sheet.current)
-            && !sheet.texts.contains_key(&page)
-        {
-            let file = id.clone();
-            let asked = Asked::PageText {
-                file,
-                revision,
-                page,
-            };
-            hub.send(pages.text(page), asked);
-        }
-    }
-
-    pub fn page_text(
-        &mut self,
-        hub: &mut Hub,
-        id: &Id,
-        (revision, page): (i64, u32),
-        answer: Result<PageText, Failure>,
-    ) {
-        if let (Some(sheet), Ok(text)) = (self.open.get_mut(id), answer)
-            && sheet.current == Some(revision)
-        {
-            sheet.texts.insert(page, text);
-            hub.say(Say::File(id.clone()));
-        }
-    }
-
     pub fn history(&mut self, hub: &mut Hub, id: &Id) {
         if let Some(sheet) = self.open.get_mut(id) {
             match &mut sheet.versions {
@@ -680,15 +583,27 @@ impl Sheets {
     // What someone types.
 
     /// Somebody typed. Each step counts places as the one before it left them.
-    pub fn edit(&mut self, hub: &mut Hub, id: &Id, edits: Edits, now: Now) -> Result<(), String> {
+    /// `seen` is the version that they had on screen, if it can be another one than the newest.
+    pub fn edit(
+        &mut self,
+        hub: &mut Hub,
+        id: &Id,
+        seen: Option<i64>,
+        edits: Edits,
+        now: Now,
+    ) -> Result<(), String> {
         let sheet = self.open.get_mut(id).ok_or(NOT_HERE)?;
         let may = sheet.shown.as_ref().is_some_and(|shown| shown.edit);
-        let base = sheet
-            .current
+        let base = seen
+            .map(|seen| sheet.became(seen))
+            .or(sheet.current)
             .or(sheet.file.as_ref().map(|file| file.revision));
         let (true, Some(base)) = (may, base) else {
             return Err(CANT_EDIT.into());
         };
+        if let Some(why) = waits(sheet.unsaved().as_ref(), &edits) {
+            return Err(why.into());
+        }
         let file = id.clone();
         let target = Target::File { file, base };
         let session = sheet
@@ -722,10 +637,19 @@ impl Sheets {
         let Some(session) = &mut sheet.session else {
             return News::default();
         };
+        let old = base_of(session);
+        // Whoever has the version before it on screen has other places than this one.
+        let moves = session.unsaved().as_ref().is_some_and(is_structure);
         let effect = match &answer {
             Ok(edited) => session.answered(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered(Err(Some(why)), now.ticks),
         };
+        // Nothing but this person's own changes lies between the two.
+        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, base_of(session))
+            && !moves
+        {
+            sheet.own.insert(old, new);
+        }
         let stop = session.stop().cloned();
         sheet.write_down(hub);
         match (effect, stop) {
@@ -911,13 +835,31 @@ fn way(file: &File) -> aulora_api::files::Way {
     }
 }
 
+fn base_of(session: &Session) -> Option<i64> {
+    match session.target() {
+        Target::File { base, .. } => Some(*base),
+        Target::Google { .. } => None,
+    }
+}
+
 impl Sheet {
+    /// The version that this one has become by what was saved here alone. A screen that shows
+    /// the old one with those changes in it shows the new one.
+    fn became(&self, seen: i64) -> i64 {
+        let mut now = seen;
+        // Each save makes a larger number, so this ends.
+        while let Some(next) = self.own.get(&now).filter(|next| **next > now) {
+            now = *next;
+        }
+        now
+    }
+
     /// Asks for what a view of the current version needs.
     fn follow(&mut self, hub: &mut Hub) {
-        let (Some(file), Some(shown)) = (&self.file, &self.shown) else {
+        let (Some(file), Some(_)) = (&self.file, &self.shown) else {
             return;
         };
-        let (revision, viewer) = (file.revision, shown.viewer);
+        let revision = file.revision;
         let unsaved = self.session.as_ref().is_some_and(|it| {
             // After a stop somebody has to see how the file is now.
             it.draft().is_some() && it.stop().is_none()
@@ -926,19 +868,11 @@ impl Sheet {
         if self.current == Some(revision) || unsaved {
             return;
         }
-        match viewer {
-            Viewer::Pages(Pdf::Server) => {
-                let file = self.id.clone();
-                let of = PageSource::File {
-                    file: file.clone(),
-                    revision,
-                };
-                let question = pages::ask(of);
-                hub.send(question, Asked::Pages { file, revision });
-            }
-            _ if self.has_content() => self.read(hub, revision),
-            // The view loads the bytes itself.
-            _ => self.current = Some(revision),
+        if self.has_content() {
+            self.read(hub, revision);
+        } else {
+            // The view loads the bytes, or the pages of a PDF, itself.
+            self.current = Some(revision);
         }
     }
 

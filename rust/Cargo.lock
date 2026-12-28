@@ -796,6 +796,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-edit"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+]
+
+[[package]]
 name = "aulora-client-emoji"
 version = "0.1.0"
 
@@ -847,6 +854,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
  "aulora-storage",
@@ -913,12 +921,15 @@ dependencies = [
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
+ "aulora-desktop-people",
  "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-pdf-view",
+ "aulora-people",
  "aulora-player",
  "aulora-preferences",
  "aulora-prose",
@@ -987,6 +998,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-desktop-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-people",
+ "aulora-storage",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-documents"
 version = "0.1.0"
 dependencies = [
@@ -1004,6 +1035,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-storage",
@@ -1017,11 +1049,13 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1334,6 +1368,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-pdf-view"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-people"
 version = "0.1.0"
 dependencies = [
@@ -1531,8 +1580,10 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
+ "aulora-client-files",
  "aulora-connections",
  "aulora-feature",
  "aulora-storage",

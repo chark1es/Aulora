@@ -159,6 +159,12 @@ impl Drive {
         self.changes.of(file)
     }
 
+    /// Whether a new name, place or the like is on its way. It is lost if the app ends now.
+    /// Everything else goes on after a restart.
+    pub fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
     /// New content for this file is on its way.
     pub fn is_saving(&self, file: &Id) -> bool {
         self.saves.is_busy(file)
@@ -315,23 +321,27 @@ impl Drive {
         self.finish(now)
     }
 
-    /// The text of a page of a PDF, to select, search and read aloud.
-    pub fn read_page(&mut self, file: &Id, page: u32, now: Now) -> Out {
-        self.sheets.read_page(&mut self.hub, file, page);
-        self.finish(now)
-    }
-
-    /// Call it when [`pictures`](aulora_client_files::pages::Column::pictures) of the pages is
-    /// empty although some are in view, or if the server `refused` one.
-    pub fn renew_pages(&mut self, file: &Id, refused: bool, now: Now) -> Out {
-        self.sheets.renew_pages(&mut self.hub, file, refused, now);
-        self.finish(now)
-    }
-
     /// Someone typed. It is written down at once, and saved after a short pause. If it can't be
     /// changed, this says why, and the view has to take it back.
     pub fn edit(&mut self, file: &Id, edits: Edits, now: Now) -> (Result<(), String>, Out) {
-        let result = self.sheets.edit(&mut self.hub, file, edits, now);
+        let result = self.sheets.edit(&mut self.hub, file, None, edits, now);
+        self.soon(now);
+        (result, self.finish(now))
+    }
+
+    /// The same for a screen that shows the version `seen`, which others can have replaced by
+    /// now. The places in `edits` are those of that version, and the server finds them in the
+    /// newer one or says that they don't fit any more.
+    pub fn edit_seen(
+        &mut self,
+        file: &Id,
+        seen: i64,
+        edits: Edits,
+        now: Now,
+    ) -> (Result<(), String>, Out) {
+        let result = self
+            .sheets
+            .edit(&mut self.hub, file, Some(seen), edits, now);
         self.soon(now);
         (result, self.finish(now))
     }
@@ -659,9 +669,15 @@ impl Drive {
         self.finish(now)
     }
 
-    /// As [`Drive::edit`].
-    pub fn edit_doc(&mut self, google: &Id, edits: Edits, now: Now) -> (Result<(), String>, Out) {
-        let result = self.docs.edit(&mut self.hub, google, edits, now);
+    /// As [`Drive::edit_seen`]. `seen` is [`Doc::revision`] of what is on screen.
+    pub fn edit_doc(
+        &mut self,
+        google: &Id,
+        seen: &str,
+        edits: Edits,
+        now: Now,
+    ) -> (Result<(), String>, Out) {
+        let result = self.docs.edit(&mut self.hub, google, seen, edits, now);
         self.soon(now);
         (result, self.finish(now))
     }
@@ -1061,17 +1077,6 @@ impl Drive {
                     .sheets
                     .viewed(hub, &file, revision, parsed(answer), now);
                 self.learn(&file, news, now);
-            }
-            Asked::Pages { file, revision } => {
-                self.sheets.paged(hub, &file, revision, parsed(answer), now);
-            }
-            Asked::PageText {
-                file,
-                revision,
-                page,
-            } => {
-                let at = (revision, page);
-                self.sheets.page_text(hub, &file, at, parsed(answer));
             }
             Asked::Edit(file) => {
                 let news = self.sheets.edited_answer(hub, &file, parsed(answer), now);

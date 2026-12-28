@@ -130,6 +130,15 @@ has() { grep "$@" > /dev/null; }
 get() { curl -sS --max-time 20 "$@"; }
 status() { get -o /dev/null -w '%{http_code}' "$@"; }
 
+# The bucket itself, past the server: `object <curl options> "$(url <key>)"`.
+address() {
+  docker inspect -f '{{(index .NetworkSettings.Networks "aulora_data").IPAddress}}' "$(compose ps -q minio)"
+}
+object() {
+  curl -sS --aws-sigv4 'aws:amz:us-east-1:s3' --user "aulora:$(setting S3_SECRET_KEY)" "$@"
+}
+url() { echo "http://$(address):9000/aulora/$1"; }
+
 # Puts one of the signed releases where the installation looks for news.
 announce() {
   cp "$share/$1.json" "$work/release.json"
