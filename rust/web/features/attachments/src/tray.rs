@@ -40,7 +40,8 @@ struct Job {
     shell: Shell,
     tray: Tray,
     row: Row,
-    file: File,
+    /// What is sent, which needn't be the file as it was picked.
+    body: Blob,
     small: Option<Blob>,
     upload: RefCell<Upload>,
 }
@@ -198,7 +199,11 @@ async fn begin(shell: Shell, tray: Tray, jobs: Jobs, row: Row, file: File) {
         fail("This can't be read. A folder can't be attached.".into());
         return;
     }
-    let picture = picture::read(&file).await;
+    // Every file enters here, picked, dropped or pasted. Before this leaves the
+    // branch, `client-clean` has to take the place and the like out of it, as
+    // 1.x does. Everything below is about what is left.
+    let body: Blob = file.clone().into();
+    let picture = picture::read(&body, &file.type_()).await;
     let Some(place) = tray.place.try_get_value() else {
         return;
     };
@@ -212,7 +217,7 @@ async fn begin(shell: Shell, tray: Tray, jobs: Jobs, row: Row, file: File) {
         } else {
             kind
         },
-        size: row.size,
+        size: body.size() as u64,
         dimensions: picture.map(|p| format!("{}x{}", p.width, p.height)),
         blurhash: None,
         thumbnail_size: small.as_ref().map(|small| small.size() as u64),
@@ -229,7 +234,7 @@ async fn begin(shell: Shell, tray: Tray, jobs: Jobs, row: Row, file: File) {
         shell,
         tray,
         row: row.clone(),
-        file,
+        body,
         small,
         upload: RefCell::new(Upload::new(record)),
     });
@@ -317,7 +322,7 @@ impl Job {
             },
             Next::Send(part) => {
                 let whole: Option<&Blob> = match part.piece.variant {
-                    Variant::Original => Some(&self.file),
+                    Variant::Original => Some(&self.body),
                     Variant::Thumbnail => self.small.as_ref(),
                 };
                 let (from, to) = (part.bytes.start as f64, part.bytes.end as f64);

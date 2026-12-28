@@ -4,7 +4,7 @@ use js_sys::Promise;
 use leptos::prelude::{document, window};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, CanvasRenderingContext2d, File, HtmlCanvasElement, ImageBitmap};
+use web_sys::{Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
 
 /// The longer side of the small one.
 const SIDE: f64 = 640.;
@@ -18,8 +18,7 @@ pub struct Picture {
 }
 
 /// `None` for what this browser can't draw.
-pub async fn read(file: &File) -> Option<Picture> {
-    let kind = file.type_();
+pub async fn read(file: &Blob, kind: &str) -> Option<Picture> {
     // A drawing has no size of its own, and is never shown as a picture.
     if !kind.starts_with("image/") || kind.starts_with("image/svg") {
         return None;
