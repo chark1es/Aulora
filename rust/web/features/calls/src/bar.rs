@@ -1,7 +1,7 @@
 //! The present call, above every view for as long as it lasts, and why it is
 //! over.
 use crate::{
-    desk::{Desk, Trouble, on_change},
+    desk::{Desk, Trouble, can_share, on_change},
     text,
 };
 use aulora_client_calls::{Link, Notice, Session, Target};
@@ -64,7 +64,9 @@ fn present(desk: Desk) -> AnyView {
         request_animation_frame(move || {
             let page = document();
             let lost = page.active_element().is_none_or(|e| e.tag_name() == "BODY");
-            if let Some(button) = mute.get_untracked().filter(|_| lost) {
+            // The call can be over by now.
+            let button = mute.try_get_untracked().flatten();
+            if let Some(button) = button.filter(|_| lost) {
                 let _ = button.focus();
             }
         });
@@ -82,6 +84,8 @@ fn present(desk: Desk) -> AnyView {
     let is = move |what: fn(&Session) -> bool| desk.read(what) == Some(true);
     let quiet = move || is(|session| session.media().muted || session.media().deafened);
     let deaf = move || is(|session| session.media().deafened);
+    let films = move || is(|session| session.media().camera);
+    let shares = move || is(|session| session.media().sharing);
     let alone = move || {
         let now = desk.clock.get();
         desk.read(|session| session.alone_left(now)).flatten()
@@ -138,6 +142,26 @@ fn present(desk: Desk) -> AnyView {
             >
                 "Deafen"
             </button>
+            <Show when=move || is(|session| session.rights().camera)>
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || films().to_string()
+                    on:click=move |_| desk.turn_camera(!films())
+                >
+                    "Camera"
+                </button>
+            </Show>
+            <Show when=move || is(|session| session.rights().share) && can_share()>
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || shares().to_string()
+                    on:click=move |_| desk.share(!shares())
+                >
+                    "Share screen"
+                </button>
+            </Show>
             <button
                 class="button danger"
                 type="button"
@@ -146,7 +170,15 @@ fn present(desk: Desk) -> AnyView {
                 "Leave"
             </button>
         </section>
-        {move || desk.trouble.get().map(|trouble| problem(desk, trouble))}
+        {move || {
+            desk.trouble
+                .get()
+                .map(|trouble| {
+                    let (text, button) = text::trouble(trouble);
+                    problem(desk, text, &[(button, Desk::try_again)])
+                })
+        }}
+        {move || desk.picture.get().map(|trouble| unseen(desk, trouble))}
         <div role="status">
             // Said once and not every second.
             <Show when=move || alone().is_some()>
@@ -176,18 +208,46 @@ fn present(desk: Desk) -> AnyView {
     .into_any()
 }
 
-fn problem(desk: Desk, trouble: Trouble) -> AnyView {
-    let (text, button) = text::trouble(trouble);
+/// What is wrong, and what each button does about it.
+fn problem(desk: Desk, text: &'static str, ways: &[(&'static str, fn(Desk))]) -> AnyView {
+    let ways: Vec<AnyView> = ways
+        .iter()
+        .map(|&(name, act)| {
+            view! {
+                " "
+                <button class="button" type="button" on:click=move |_| act(desk)>
+                    {name}
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
     view! {
         <p class="notice" role="alert">
             {text}
-            " "
-            <button class="button" type="button" on:click=move |_| desk.try_again()>
-                {button}
-            </button>
+            {ways}
         </p>
     }
     .into_any()
+}
+
+/// One can also do without a picture, so these go away.
+fn unseen(desk: Desk, trouble: Trouble) -> AnyView {
+    let (text, button) = text::picture(trouble);
+    let act: fn(Desk) = match trouble {
+        Trouble::Still => Desk::restart_camera,
+        Trouble::Lost => Desk::change_camera,
+        Trouble::ShareRefused | Trouble::ShareFailed | Trouble::ShareEnded => {
+            |desk| desk.share(true)
+        }
+        _ => |desk| desk.turn_camera(true),
+    };
+    let mut ways: Vec<(&'static str, fn(Desk))> = vec![(button, act)];
+    if trouble == Trouble::Still {
+        ways.push(("Use another one", Desk::change_camera));
+    }
+    ways.push(("Dismiss", |desk| desk.picture.set(None)));
+    problem(desk, text, &ways)
 }
 
 /// Why this person isn't in the call any more, or couldn't get in.

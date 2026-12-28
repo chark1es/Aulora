@@ -8,6 +8,8 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **Only people of the newest [`Call`](../api/src/calls.rs) are heard.** `Allow` has their identities.
 - **An answer that comes too late** gives its seat back, and names it, so that it can't touch a newer one.
 - **When the call moves to another room,** the new connection comes first and the old one goes after it.
+- **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever
+  somebody chose in front. It never sorts by who speaks, and nothing moves while the pointer is over it.
 - **A server without calls** says so, and [`service`](src/service.rs) has the words: that they aren't set up, or were
   switched off. The button for calls stays there, quiet, and says so when it is pressed. Only the page of a call
   says it by itself. A running call that the server stops then is `Stopped`, not `Ended`.

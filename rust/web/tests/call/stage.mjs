@@ -57,8 +57,6 @@ export class Stage {
 
   constructor(dist, binary, log) {
     Object.assign(this, { dist, binary, log, address: address() });
-    /** How the relay is offered. */
-    this.through = { kinds: ["udp", "tcp"], address: this.address };
   }
 
   async start() {
@@ -82,9 +80,10 @@ export class Stage {
 
   async livekit() {
     const output = openSync(this.log, "a");
+    const config = readFileSync(join(here, "livekit.yaml"), "utf8").replaceAll("ADDRESS", this.address);
     this.process = spawn(
       this.binary,
-      ["--config", join(here, "livekit.yaml"), "--node-ip", this.address],
+      ["--config-body", config, "--node-ip", this.address],
       { stdio: ["ignore", output, output] },
     );
     let ended = false;
@@ -159,20 +158,11 @@ export class Stage {
     return `${stdout}${stderr}`;
   }
 
-  /** Another address of the same relay, which LiveKit doesn't have. */
-  get aside() {
-    if (!this.contained) return null;
-    const what = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
-    const found = execFileSync("docker", ["inspect", "-f", what, this.contained], { encoding: "utf8" });
-    return found.trim() || null;
-  }
-
   /** What the Aulora server answers to `calls.relay`. */
   #relays(user) {
     const username = `${Math.floor(Date.now() / 1000) + 3600}:${user}`;
     const credential = createHmac("sha1", RELAY_SECRET).update(username).digest("base64");
-    const { kinds, address } = this.through;
-    const urls = kinds.map((kind) => `turn:${address}:3478?transport=${kind}`);
+    const urls = ["udp", "tcp"].map((kind) => `turn:${this.address}:3478?transport=${kind}`);
     return [{ urls, username, credential }];
   }
 

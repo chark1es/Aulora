@@ -53,27 +53,37 @@ pub fn camera(width: u32, height: u32, rate: u32) -> Vec<Layer> {
     ladder(width, height, steps, bitrate(width, height))
 }
 
-/// A shared screen in two sizes. Text has to stay readable, so the small one
-/// loses pictures before it loses much of its size. It also has to be cheap: a
-/// browser sends the large one only once there is room for the small one at its
-/// limit, and behind a slow connection that moment may never come.
+/// A shared screen in one size, because it is there to be read. With a small one
+/// beside it, a browser sends the large one only once it believes in enough room
+/// for both, which took 20 seconds in Safari. The server drops pictures for
+/// whoever has less room.
 #[must_use]
-pub fn share(width: u32, height: u32, rate: u32) -> Vec<Layer> {
+pub fn share(width: u32, height: u32, rate: u32) -> Layer {
     let whole = bitrate(width, height);
-    let whole = if rate > 15 { whole / 2 * 3 } else { whole };
-    let mut layers = ladder(width, height, &[(2.0, rate.min(5)), (1.0, rate)], whole);
-    layers[0].bitrate = (whole / 12).max(150_000);
-    layers
+    Layer {
+        quality: 2,
+        rid: "",
+        scale: 1.0,
+        width,
+        height,
+        bitrate: if rate > 15 { whole / 2 * 3 } else { whole },
+        rate,
+    }
 }
 
 /// Which layers to send, after what the server says that anybody wants. A size
-/// that it doesn't name isn't wanted.
+/// that it doesn't name isn't wanted. Somebody who wants one that there isn't
+/// gets the next smaller one, or else the smallest.
 #[must_use]
 pub fn wanted(layers: &[Layer], sizes: &[(u8, bool)]) -> Vec<bool> {
-    layers
-        .iter()
-        .map(|layer| sizes.contains(&(layer.quality, true)))
-        .collect()
+    let mut wanted = vec![false; layers.len()];
+    for (quality, _) in sizes.iter().filter(|(_, on)| *on) {
+        let smaller = layers.iter().rposition(|layer| layer.quality <= *quality);
+        if let Some(layer) = wanted.get_mut(smaller.unwrap_or_default()) {
+            *layer = true;
+        }
+    }
+    wanted
 }
 
 /// Rounds up, so that a window that is dragged wider doesn't ask at every step.
@@ -114,13 +124,11 @@ mod tests {
     }
 
     #[test]
-    fn a_share_keeps_its_whole_size_and_a_quiet_small_one() {
-        let layers = share(1920, 1080, 15);
-        assert_eq!(layers.len(), 2);
-        assert_eq!((layers[1].width, layers[1].rate), (1920, 15));
-        assert_eq!((layers[0].width, layers[0].rate), (960, 5));
-        assert!(share(1920, 1080, 30)[1].bitrate > layers[1].bitrate);
-        assert_eq!((layers[0].bitrate, layers[1].bitrate), (250_000, 3_000_000));
+    fn a_share_has_one_size_from_the_start() {
+        let layer = share(1920, 1080, 15);
+        assert_eq!((layer.width, layer.height, layer.rate), (1920, 1080, 15));
+        assert_eq!(layer.bitrate, 3_000_000);
+        assert_eq!(share(1920, 1080, 30).bitrate, 4_500_000);
     }
 
     #[test]
@@ -132,6 +140,18 @@ mod tests {
         );
         assert_eq!(wanted(&layers, &[(0, true)]), [true, false, false]);
         assert_eq!(wanted(&layers, &[]), [false; 3]);
+    }
+
+    #[test]
+    fn a_picture_with_fewer_sizes_is_sent_for_whatever_is_wanted() {
+        let one = [share(1920, 1080, 15)];
+        for quality in 0..3 {
+            assert_eq!(wanted(&one, &[(quality, true)]), [true]);
+        }
+        assert_eq!(wanted(&one, &[(0, false), (2, false)]), [false]);
+        let two = camera(640, 360, 15);
+        assert_eq!(wanted(&two, &[(0, true), (2, true)]), [true, true]);
+        assert_eq!(wanted(&two, &[(2, true)]), [false, true]);
     }
 
     #[test]

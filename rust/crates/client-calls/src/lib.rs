@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 mod answer;
 mod service;
+pub mod stage;
 pub use answer::{entry, granted};
 pub use service::{Off, Service, stopped};
 
@@ -199,6 +200,12 @@ impl Session {
             notice: None,
             media: Media::default(),
         }
+    }
+
+    /// The account that this is about.
+    #[must_use]
+    pub fn me(&self) -> &Id {
+        &self.me
     }
 
     #[must_use]

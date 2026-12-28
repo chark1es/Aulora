@@ -5,6 +5,7 @@ use aulora_web_calls::{Engine, Open};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
+    task::spawn_local,
     wasm_split::{SplitLoaderError, wasm_split},
 };
 
@@ -68,11 +69,23 @@ part!(
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell)
 });
-part!(calls, draw_call, CALL, feature!(aulora_web_calls::Calls));
+pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
+part!(calls, draw_call, CALL, feature!(CALL_PAGE));
+part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
 
 /// Sound and pictures, for whoever joins a call. It draws nothing.
 #[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]
 fn call_engine() -> Result<Open, SplitLoaderError> {
     Ok(aulora_web_calls::engine())
 }
-pub const CALL_ENGINE: Engine = || Box::pin(async { call_engine().await.ok() });
+/// The stage follows it, and is there when somebody opens the page of the call.
+pub const CALL_ENGINE: Engine = || {
+    Box::pin(async {
+        let open = call_engine().await.ok();
+        spawn_local(async {
+            // If it fails, the page asks again and says so.
+            let _ = STAGE().await;
+        });
+        open
+    })
+};

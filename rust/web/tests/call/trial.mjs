@@ -366,6 +366,8 @@ const scenarios = {
       .sees("a", "b", { source: "share", size: (width) => width >= 1920, most: 25_000 })
       .catch(explained(room, "a", "b", "share", false));
     const took = Date.now() - began;
+    // It is there to be read, and a small one can't be.
+    if (took > 8_000) throw new Error(`the screen was in its whole size only after ${took} ms`);
     await room.hears("a", ["b", "d"]);
     // The sound goes on while the picture is out of sight.
     await room.show("a", "b", "share", 0, 0);
@@ -436,6 +438,8 @@ const scenarios = {
     }
     for (const at of [0, cameras.length - 1]) {
       await room.call("a", "camera", wants(cameras[at]), 640, 360, 15);
+      // Until then, the last pictures of the camera before may still arrive.
+      await pause(1_000);
       await room.sees("b", "a", { color: null }).catch(explained(room, "b", "a"));
     }
     equal("devices that are on", (await tab.run("open_devices")).sort(), ["audio", "video"]);
@@ -731,32 +735,6 @@ const silent = {
   },
 };
 
-/**
- * Which way through the relay a browser takes, to find out why one doesn't. None
- * of these decides anything.
- */
-const relays = {};
-for (const [what, kinds, aside] of [
-  ["over UDP", ["udp"], false],
-  ["over TCP", ["tcp"], false],
-  ["over UDP, at an address that LiveKit doesn't have", ["udp"], true],
-]) {
-  relays[`a relay ${what}`] = async (room) => {
-    const usual = stage.through;
-    const address = aside ? stage.aside : usual.address;
-    stage.through = { kinds, address };
-    try {
-      await room.enter(["a", "b"], { relayOnly: true });
-      return "works";
-    } catch (error) {
-      const ways = await room.do("a", "ways").catch(String);
-      throw new Error(`${error.message}\n${[ways].flat().join("\n")}\n${stage.relayed_log()}`);
-    } finally {
-      stage.through = usual;
-    }
-  };
-}
-
 /** Not every browser has a picker that a test can use, so these are told apart. */
 const extras = {
   async "the browser's own picker"(room) {
@@ -845,8 +823,6 @@ try {
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
-    : names.includes("firefox-relay")
-    ? Object.entries(relays)
     : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
   const began = Date.now();
   /** Why the last scenarios failed, without who and how much. */
@@ -863,7 +839,7 @@ try {
       continue;
     }
     // Only a browser that was started for it promises a picker.
-    const optional = (name in extras && !names.includes("chromium-picker")) || name in relays;
+    const optional = name in extras && !names.includes("chromium-picker");
     const runs = [];
     for (let round = 1; round <= (optional ? 1 : rounds); round += 1) {
       runs.push(await attempt(name, scenario, round));

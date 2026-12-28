@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    stage::{Kind, Place, Stage, Tile},
+    *,
+};
 use aulora_api::calls::{Grant, Participant, PutOut, VideoCodec};
 
 fn id(text: &str) -> Id {
@@ -765,4 +768,90 @@ fn answers_are_read_as_the_server_writes_them() {
         let odd = serde_json::from_str(text).unwrap();
         assert_eq!((entry(&odd), granted(&odd)), (None, None), "{text}");
     }
+}
+
+fn tile(identity: &str, kind: Kind) -> Tile {
+    Tile {
+        identity: identity.into(),
+        kind,
+    }
+}
+
+/// The people on the stage in their order. Whoever left is in brackets.
+fn places(stage: &Stage) -> Vec<String> {
+    let name = |place: &Place| match (place.tile.kind, place.is_left) {
+        (Kind::Share, false) => format!("{} shares", place.tile.identity),
+        (_, true) => format!("({})", place.tile.identity),
+        (Kind::Person, false) => place.tile.identity.clone(),
+    };
+    stage.places().iter().map(name).collect()
+}
+
+fn with(people: &[&str], sharer: Option<&str>) -> Call {
+    Call {
+        participants: people.iter().map(|user| row(user, 1)).collect(),
+        sharer: sharer.map(id),
+        ..call(1)
+    }
+}
+
+#[test]
+fn people_keep_their_order_and_a_share_goes_in_front() {
+    let mut stage = Stage::default();
+    stage.look(&with(&["ana", "me", "ben"], None), &id("me"));
+    assert_eq!(places(&stage), ["ana#1", "me#1", "ben#1"]);
+    assert_eq!(stage.front(), None);
+    stage.look(&with(&["ana", "me", "ben"], Some("ben")), &id("me"));
+    assert_eq!(places(&stage), ["ben#1 shares", "ana#1", "me#1", "ben#1"]);
+    assert_eq!(stage.front(), Some(&tile("ben#1", Kind::Share)));
+    // One's own screen isn't shown to oneself.
+    stage.look(&with(&["ana", "me", "ben"], Some("me")), &id("me"));
+    assert_eq!(places(&stage), ["ana#1", "me#1", "ben#1"]);
+    assert_eq!(stage.front(), None);
+}
+
+#[test]
+fn nothing_moves_under_the_pointer() {
+    let mut stage = Stage::default();
+    let me = id("me");
+    stage.look(&with(&["ana", "me", "ben"], None), &me);
+    stage.hold(true);
+    // Ana goes, Cleo comes and shares.
+    stage.look(&with(&["me", "ben", "cleo"], Some("cleo")), &me);
+    assert_eq!(places(&stage), ["(ana#1)", "me#1", "ben#1"]);
+    assert!(stage.is_left(&tile("ana#1", Kind::Person)));
+    assert_eq!(stage.front(), None);
+    assert!(stage.has_news());
+    // Ana was only gone for a moment.
+    stage.look(&with(&["me", "ben", "cleo", "ana"], Some("cleo")), &me);
+    assert_eq!(places(&stage), ["ana#1", "me#1", "ben#1"]);
+    stage.hold(false);
+    let all = ["cleo#1 shares", "me#1", "ben#1", "cleo#1", "ana#1"];
+    assert_eq!(places(&stage), all);
+    assert_eq!(stage.front(), Some(&tile("cleo#1", Kind::Share)));
+    assert!(!stage.has_news());
+}
+
+#[test]
+fn what_somebody_put_in_front_stays_there_until_it_is_gone() {
+    let mut stage = Stage::default();
+    let me = id("me");
+    let ben = tile("ben#1", Kind::Person);
+    stage.look(&with(&["ana", "me", "ben"], None), &me);
+    stage.hold(true);
+    stage.pin(&ben);
+    assert_eq!(stage.front(), Some(&ben), "a click works at once");
+    stage.hold(false);
+    // A share doesn't take the place of what was chosen.
+    stage.look(&with(&["ana", "me", "ben"], Some("ana")), &me);
+    assert!(stage.is_pinned(&ben));
+    assert_eq!(stage.front(), Some(&ben));
+    stage.pin(&ben);
+    assert_eq!(stage.front(), Some(&tile("ana#1", Kind::Share)));
+    stage.pin(&ben);
+    stage.look(&with(&["ana", "me"], Some("ana")), &me);
+    assert_eq!(stage.front(), Some(&tile("ana#1", Kind::Share)));
+    // And it doesn't jump in front when it comes back.
+    stage.look(&with(&["ana", "me", "ben"], Some("ana")), &me);
+    assert!(!stage.is_pinned(&ben));
 }

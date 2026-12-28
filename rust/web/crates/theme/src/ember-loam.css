@@ -107,6 +107,8 @@ dialog::backdrop { background: var(--scrim); }
 .late { visibility: hidden; animation: late 0s 10s forwards; }
 .late.now { visibility: visible; animation: none; }
 .late p { margin-bottom: 0.5rem; }
+/* Most answers are quicker than this. */
+.soon { visibility: hidden; animation: late 0s 1s forwards; }
 @keyframes late { to { visibility: visible; } }
 
 .sign-in { min-height: 100%; display: grid; place-items: center; padding: 1rem; }
@@ -323,4 +325,26 @@ dialog::backdrop { background: var(--scrim); }
 .call-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .call-place, .call-strip > p, .ringing > p { flex: 1; min-width: 10rem; }
 .call-bar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
-.row.speaking { box-shadow: inset 0.1875rem 0 var(--accent); padding-left: 0.5rem; }
+.stage { display: grid; gap: 0.5rem; }
+.stage-line { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2.75rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: 0.5rem; }
+.tiles.has-front { grid-template-columns: repeat(auto-fill, minmax(min(10rem, 45%), 1fr)); }
+.tile {
+  position: relative; display: grid; place-items: center; overflow: hidden; aspect-ratio: 16 / 9;
+  border: 0.1875rem solid transparent; border-radius: 0.5rem; background: var(--surface-2);
+}
+.tile.speaking { border-color: var(--accent); }
+/* First to the eye. For a screen reader it stays where it is. */
+.tile.front { grid-column: 1 / -1; order: -1; width: min(100%, 120dvh); justify-self: center; }
+.tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tile.screen video { object-fit: contain; }
+.tile video.mirror { transform: scaleX(-1); }
+.letter { font-size: 2rem; color: var(--text-muted); }
+.tile-name {
+  position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 0.125rem 0.5rem;
+  border-top-right-radius: 0.5rem; background: var(--surface-1);
+}
+.tile .button { position: absolute; top: 0.25rem; right: 0.25rem; }
+@media (forced-colors: active) {
+  .tile.speaking { border-color: Highlight; }
+}

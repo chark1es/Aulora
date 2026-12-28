@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent, firefox-relay]
+        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent]
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -190,14 +190,7 @@ jobs:
         working-directory: rust/web
         env:
           BROWSERS: ${{ matrix.browsers }}
-        run: |
-          mkdir -p results/call
-          if [[ $BROWSERS == firefox-relay ]]; then
-            # What Firefox itself says about each candidate goes to its errors.
-            export DEBUG=pw:browser MOZ_LOG=mtransport:5 R_LOG_LEVEL=7 R_LOG_DESTINATION=stderr
-          fi
-          xvfb-run -a node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS" \
-            2> results/call/errors.log || { tail -c 20000 results/call/errors.log; exit 1; }
+        run: xvfb-run -a node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

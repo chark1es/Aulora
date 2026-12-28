@@ -5,7 +5,29 @@ export const measure = (name, value) =>
   base.info().annotations.push({ type: `measure:${name}`, description: String(value) });
 export const phone = () => base.info().project.name.endsWith("-phone");
 
+/**
+ * Collects crashes of the client in this browser: errors that nobody caught,
+ * promises that nobody waited for, and what the client itself says when its code
+ * has stopped. The page still looks alive after one, so other checks can pass.
+ */
+export function watch(context, crashes) {
+  context.on("weberror", (error) => crashes.push(String(error.error()?.stack ?? error.error())));
+  context.on("console", (line) => {
+    if (line.text().startsWith("Aulora stopped at")) crashes.push(line.text());
+  });
+}
+
 export const test = base.extend({
+  /** No test passes with a crash. */
+  crashes: [
+    async ({ context }, use) => {
+      const crashes = [];
+      watch(context, crashes);
+      await use(crashes);
+      expect(crashes).toEqual([]);
+    },
+    { auto: true },
+  ],
   /** Changes the fake server: `await server("sign-in")`. */
   server: async ({ page, baseURL }, use) => {
     const server = async (name, body = {}) => {

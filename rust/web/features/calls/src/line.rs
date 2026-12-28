@@ -15,6 +15,10 @@ pub trait Line {
     fn leave(&self);
     fn allow(&self, identities: Vec<String>);
     fn microphone(&self, constraints: JsValue) -> Opening;
+    fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening;
+    fn share(&self, options: JsValue, rate: u32) -> Opening;
+    fn show(&self, who: String, picture: Source, width: u32, height: u32);
+    fn hide(&self, who: String, picture: Source);
     fn stop(&self, source: Source);
     fn mute(&self, source: Source, muted: bool);
     fn deafen(&self, deaf: bool);
@@ -47,6 +51,20 @@ impl Line for Real {
     fn microphone(&self, constraints: JsValue) -> Opening {
         let call = self.0.clone();
         Box::pin(async move { call.microphone(&constraints).await })
+    }
+    fn camera(&self, constraints: JsValue, width: u32, height: u32, rate: u32) -> Opening {
+        let call = self.0.clone();
+        Box::pin(async move { call.camera(&constraints, width, height, rate).await })
+    }
+    fn share(&self, options: JsValue, rate: u32) -> Opening {
+        let call = self.0.clone();
+        Box::pin(async move { call.share(options, rate).await })
+    }
+    fn show(&self, who: String, picture: Source, width: u32, height: u32) {
+        self.0.show(who, picture, width, height);
+    }
+    fn hide(&self, who: String, picture: Source) {
+        self.0.hide(who, picture);
     }
     fn stop(&self, source: Source) {
         self.0.stop(source);

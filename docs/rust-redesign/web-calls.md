@@ -93,8 +93,9 @@ words that name nobody.
 links that are shown once, the calendar copy, and the lock. Times are in the reader's zone, with its name.
 
 **10. Transcripts.** The live text in the call, the list, one transcript with summary, corrections, search in
-parts, export, and the operator's settings. Everyone in the call sees the notice for 3 seconds before any sound
-is sent, and can keep their voice out.
+parts, export, and the operator's settings. Each client sends its own microphone to the transcriber, once
+the notice has been on screen for 3 seconds, and only if the person doesn't keep their voice out. The call
+itself goes on. Whoever enters a call that is being transcribed is heard only after those 3 seconds.
 
 ## Rules for all of them
 

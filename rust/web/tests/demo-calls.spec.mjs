@@ -89,6 +89,21 @@ class Calls {
     return this.told;
   }
 
+  /** Of that, what is about the camera and the screen. */
+  async pictures(line = 0) {
+    const about = (await this.heard())[line] ?? [];
+    return about.filter(([what]) => ["camera", "share", "stop"].includes(what));
+  }
+
+  /** The size in which a picture was last asked for, or nothing. */
+  async size(who, what = "camera", line = 0) {
+    const about = (await this.heard())[line].filter(
+      ([name, whose, source]) => ["show", "hide"].includes(name) && whose === who && source === what,
+    );
+    const last = about.at(-1);
+    return last?.[0] === "show" ? last.slice(3) : null;
+  }
+
   says(line, what, who = "") {
     return this.rust("engine_says", line, what, who);
   }
@@ -127,10 +142,10 @@ async function arrive(page, server, rust) {
 }
 
 /** Clicks Join, and has the server and LiveKit agree. */
-async function join(page, calls, line = 0) {
+async function join(page, calls, line = 0, more = {}) {
   await calls.answer("calls.start", {
     type: "joined",
-    call: calls.call(seated()),
+    call: calls.call(seated(), more),
     generation: 7,
     created: false,
   });
@@ -240,6 +255,231 @@ test("a refused microphone is explained, and the call goes on without it", async
   await expect(problem).toHaveCount(0);
   const opened = (await calls.heard())[0].filter(([what]) => what === "microphone");
   expect(opened).toHaveLength(3);
+});
+
+test("the camera goes on and off, and moves to a new room", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.press("Enter");
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ camera: true, sharing: false, muted: false });
+  await calls.change(calls.call(seated(), { room: 2 }));
+  await expect.poll(() => calls.pictures(1)).toEqual([["camera", 1280, 720]]);
+  await calls.says(1, "connected");
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.pictures(1)).at(-1)).toEqual(["stop", "camera"]);
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ camera: false });
+});
+
+/** The stage of the call, with its people in their order. */
+async function onStage(page, calls) {
+  await join(page, calls);
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  const stage = page.getByRole("region", { name: "Stage" });
+  await expect(stage).toBeVisible();
+  // Not over it, or everything holds still.
+  await page.mouse.move(0, 0);
+  return { stage, tiles: stage.getByRole("listitem") };
+}
+
+test("the stage shows who is there, who speaks and their pictures", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const { stage, tiles } = await onStage(page, calls);
+  await expect(tiles).toHaveText([/Mira Solen/, /Eli Rowan \(you\)/]);
+  await expect(stage).toContainText("2 people");
+  // Asked for in the size that it has on the screen.
+  const box = await tiles.first().boundingBox();
+  const ratio = await page.evaluate(() => window.devicePixelRatio);
+  await expect
+    .poll(async () => {
+      const [width] = (await calls.size("mira#1")) ?? [0];
+      return Math.abs(width - box.width * ratio) < 16 * ratio;
+    })
+    .toBe(true);
+  expect(await calls.size("eli#7")).toBeNull();
+  // Whoever speaks stays in their place.
+  await calls.says(0, "loud", "eli#7");
+  await expect(tiles).toHaveText([/Mira Solen/, /Eli Rowan \(you\).*Speaking/]);
+  await calls.says(0, "silent", "eli#7");
+  await calls.says(0, "poor", "mira#1");
+  await expect(tiles.first()).toContainText("Poor connection");
+  await calls.says(0, "good", "mira#1");
+  await expect(tiles.first()).not.toContainText("Poor connection");
+  // Playwright's WebKit is built without pictures of a call.
+  if (await page.evaluate(() => "MediaStream" in window)) {
+    await expect(tiles.locator("video")).toHaveCount(0);
+    await calls.says(0, "picture", "mira#1");
+    await calls.says(0, "own picture");
+    await expect(tiles.nth(0).locator("video")).toHaveCount(1);
+    await expect(tiles.nth(1).locator("video.mirror")).toHaveCount(1);
+    await calls.says(0, "no picture", "mira#1");
+    await expect(tiles.nth(0).locator("video")).toHaveCount(0);
+  }
+  // Nobody pays for pictures that nobody sees.
+  await page.goBack();
+  await expect.poll(async () => (await calls.size("mira#1")) ?? [0, 0]).toEqual([0, 0]);
+});
+
+test("a shared screen goes in front, and one can put somebody there", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const { tiles } = await onStage(page, calls);
+  const front = page.locator(".tile.front");
+  await expect(front).toHaveCount(0);
+  await calls.change(calls.call(seated(), { sharer: "mira" }));
+  await expect(tiles).toHaveText([/Mira Solen's screen/, /Mira Solen/, /Eli Rowan/]);
+  await expect(front).toHaveText(/Mira Solen's screen/);
+  const put = tiles.nth(1).getByRole("button", { name: "Put in front" });
+  await put.press("Enter");
+  await expect(put).toHaveAttribute("aria-pressed", "true");
+  await expect(front).toHaveText(/Mira Solen(?!'s)/);
+  await expect(put).toBeFocused();
+  await put.press("Enter");
+  await expect(front).toHaveText(/Mira Solen's screen/);
+  // Its sound goes on elsewhere in the app.
+  await page.goBack();
+  await expect.poll(() => calls.size("mira#1", "share")).toEqual([0, 0]);
+  await calls.change(calls.call(seated()));
+  await expect.poll(() => calls.size("mira#1", "share")).toBeNull();
+});
+
+test("nothing on the stage moves under the pointer", async ({ page, server, rust }, { project }) => {
+  test.skip(Boolean(project.use.hasTouch), "a finger is over nothing");
+  const calls = await arrive(page, server, rust);
+  const { stage, tiles } = await onStage(page, calls);
+  await tiles.nth(1).hover();
+  const before = await tiles.nth(1).boundingBox();
+  await calls.change(
+    calls.call([eli(7), person("theo", 9)], { sharer: "theo" }),
+  );
+  await expect(tiles).toHaveText([/Mira Solen.*Left the call/, /Eli Rowan/]);
+  expect(await tiles.nth(1).boundingBox()).toEqual(before);
+  await expect(stage.getByRole("button", { name: "Show who and what is new" })).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(tiles).toHaveText([/Theo Park's screen/, /Eli Rowan/, /Theo Park/]);
+  await expect(stage.getByRole("button", { name: "Show who and what is new" })).toHaveCount(0);
+});
+
+test("a camera that can't be used is explained, and can be done without", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await rust("engine_picture", "NotReadableError");
+  const camera = button(page, "Camera");
+  await camera.click();
+  const problem = page.getByRole("alert").filter({ hasText: "Nobody sees you" });
+  await expect(problem).toContainText("Another program may have it");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await rust("engine_picture", "");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  // Pulled out in the middle.
+  await calls.says(0, "camera unplugged");
+  await expect(problem).toContainText("the camera was disconnected");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await problem.getByRole("button", { name: "Dismiss" }).click();
+  await expect(problem).toHaveCount(0);
+});
+
+test("whoever's camera sends no picture is told", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await button(page, "Camera").click();
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  await calls.says(0, "camera still");
+  const problem = page
+    .getByRole("alert")
+    .filter({ hasText: "Your camera sends no picture. Choose another one or turn it off and on." });
+  await expect(problem).toBeVisible();
+  // Pictures came after all.
+  await calls.says(0, "camera on");
+  await expect(problem).toHaveCount(0);
+  const opened = ["camera", 1280, 720];
+  const all = [opened];
+  for (const name of ["Turn it off and on", "Use another one"]) {
+    await calls.says(0, "camera still");
+    await problem.getByRole("button", { name }).click();
+    await expect(problem).toHaveCount(0);
+    all.push(["stop", "camera"], opened);
+    await expect.poll(() => calls.pictures()).toEqual(all);
+    await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  }
+});
+
+test("a screen is shared until somebody else shares or the browser ends it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const share = button(page, "Share screen");
+  // Phones can't, and neither can Playwright's WebKit.
+  const can = await page.evaluate(() => Boolean(navigator.mediaDevices?.getDisplayMedia));
+  await expect(share).toHaveCount(can ? 1 : 0);
+  if (!can) return;
+  // Whoever closes the browser's picker knows that nothing is shared.
+  await rust("engine_picture", "NotAllowedError");
+  await share.click();
+  await expect.poll(() => calls.pictures()).toEqual([["share", 15]]);
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "Your screen" })).toHaveCount(0);
+  await rust("engine_picture", "");
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ sharing: true });
+  await calls.says(0, "share ended");
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await calls.change(calls.call(seated(), { sharer: "eli" }));
+  await calls.change(calls.call(seated(), { sharer: "mira" }));
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.pictures()).at(-1)).toEqual(["stop", "share"]);
+  // A new connection needs a new click.
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await calls.change(calls.call(seated(), { room: 2 }));
+  await button(page, "Share again").click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  expect((await calls.pictures(1)).at(-1)).toEqual(["share", 15]);
+});
+
+test("without the right to a camera or a share there is no button", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await expect(button(page, "Camera")).toBeVisible();
+  const rights = { speak: true, camera: false, share: false };
+  await calls.change(calls.call([person("mira", 1), eli(7, { rights })]));
+  await expect(button(page, "Camera")).toHaveCount(0);
+  await expect(button(page, "Share screen")).toHaveCount(0);
+  await expect(button(page, "Mute")).toBeVisible();
 });
 
 test("a browser that plays nothing yet asks for a click", async ({ page, server, rust }) => {
@@ -402,17 +642,31 @@ test("a new room is connected before the old one is left", async ({ page, server
   await expect(bar(page)).toBeVisible();
 });
 
-test("a transcript is announced before any sound leaves", async ({ page, server, rust }) => {
+/** Whether the microphone was quiet, each time that the engine was told. */
+const quiet = async (calls) =>
+  (await calls.heard())[0].filter(([what]) => what === "mute").map(([, , muted]) => muted);
+
+test("whoever enters a call that is being transcribed is told before any sound leaves", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const began = Date.now();
+  await join(page, calls, 0, { transcript: "t" });
+  await expect(bar(page)).toContainText("Being transcribed");
+  expect((await quiet(calls))[0]).toBe(true);
+  await expect.poll(async () => (await quiet(calls)).at(-1)).toBe(false);
+  expect(Date.now() - began).toBeGreaterThanOrEqual(2_900);
+});
+
+// What the transcriber gets is another stream, which waits for the notice by itself.
+test("a call goes on when a transcript starts in the middle", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
-  await calls.heard();
-  const before = calls.told[0].length;
   await calls.change(calls.call(seated(), { transcript: "t" }));
   await expect(bar(page)).toContainText("Being transcribed");
-  const since = async () =>
-    (await calls.heard())[0].slice(before).filter(([what]) => what === "mute");
-  expect(await since()).toEqual([["mute", "microphone", true]]);
-  await expect.poll(async () => (await since()).at(-1)).toEqual(["mute", "microphone", false]);
+  expect(await quiet(calls)).not.toContain(true);
 });
 
 test("whoever is alone is warned and can stay", async ({ page, server, rust }) => {
@@ -482,7 +736,7 @@ test("a server without calls says so, and they can come at any time", async ({
   // Switched off by somebody, which is no riddle for its owner.
   await rust("calls_switched", false);
   await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
-  await quiet.click();
+  await quiet.click({ force: true });
   await expect(said).toHaveText("Calls are switched off in this workspace.");
   await expect(more).toHaveCount(0);
 });
