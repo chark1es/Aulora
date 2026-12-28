@@ -108,8 +108,9 @@ async fn a_backup_code_works_once_even_twice_at_once() {
     assert_eq!(statuses, [200, 400]);
     // Two different codes at once both count, and neither comes back.
     let (one, two) = (challenge().await, challenge().await);
+    let typed = app.codes[1].to_uppercase();
     let (first, second) = tokio::join!(
-        world.answer(&one, &app.codes[1].to_uppercase()),
+        world.answer(&one, &typed),
         world.answer(&two, &app.codes[2])
     );
     let token = first.ok().token();
