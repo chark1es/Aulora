@@ -13,6 +13,8 @@ use std::{
 };
 
 use aulora_account::shelf::{Place, Shelf};
+use aulora_api::Id;
+use aulora_connections::Cabinet;
 use aulora_conversation::{Back, Drawer, Job};
 use aulora_storage::{Account as Owner, KeyProvider, Store};
 
@@ -41,6 +43,11 @@ pub enum Work {
     Settings(Box<setting::Job>),
     /// For any part that keeps only words.
     Words(keeping::Job),
+    /// For what `aulora-connections` keeps of this person.
+    Services {
+        me: Id,
+        job: aulora_connections::Job,
+    },
 }
 
 /// What came of it.
@@ -49,6 +56,7 @@ pub enum Backs {
     Chat(Vec<Back>),
     Settings(Option<Box<setting::Back>>),
     Words(Option<keeping::Back>),
+    Services(aulora_connections::Back),
 }
 
 impl Backs {
@@ -58,6 +66,7 @@ impl Backs {
             Self::Chat(backs) => backs.is_empty(),
             Self::Settings(back) => back.is_none(),
             Self::Words(back) => back.is_none(),
+            Self::Services(_) => false,
         }
     }
 }
@@ -66,6 +75,8 @@ impl Backs {
 #[derive(Default)]
 pub struct Hands {
     drawer: Drawer,
+    /// From the first work for it on.
+    cabinet: Option<Cabinet>,
 }
 
 impl Hands {
@@ -74,6 +85,10 @@ impl Hands {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
             Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
             Work::Words(job) => Backs::Words(job.run(store)),
+            Work::Services { me, job } => {
+                let cabinet = self.cabinet.get_or_insert_with(|| Cabinet::new(&me));
+                Backs::Services(cabinet.run(store, job))
+            }
         }
     }
 }

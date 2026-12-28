@@ -517,7 +517,10 @@ impl Client {
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
         if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
             Loss::Messages
-        } else if !has_none || !settings.changed_pages().is_empty() {
+        } else if !has_none
+            || !settings.changed_pages().is_empty()
+            || self.sections.services.has_words(account)
+        {
             Loss::Perhaps
         } else {
             Loss::Nothing

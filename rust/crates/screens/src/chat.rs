@@ -583,6 +583,7 @@ impl Client {
         }
         out.extend(self.follow_settings(now));
         out.extend(self.follow_threads());
+        out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
         self.follow_making(now);
         out.extend(self.name_readers());
@@ -685,8 +686,9 @@ impl Client {
             Say::Rested => self.rested(account),
             // The phones ask about a file before they hand it over.
             Say::Send { .. } => {}
-            // Nothing on the phones posts anything but messages yet.
-            Say::Written { .. } | Say::Posted => {}
+            Say::Written { id, result } => return self.posted(account, &id, result),
+            // Looked at with everything else, in `follow_services`.
+            Say::Posted => {}
             // The menu of a message asks for them, and the picker keeps its own.
             Say::Recent => {}
             Say::Show {

@@ -6,6 +6,7 @@ mod channels;
 mod files;
 mod flood;
 mod lists;
+mod meetings;
 mod own;
 mod people;
 mod reacting;

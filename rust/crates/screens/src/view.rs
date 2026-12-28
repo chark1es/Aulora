@@ -17,7 +17,7 @@ use crate::{
     pictures::Key,
     prose::Prose,
     reacting::in_words,
-    setting,
+    services, setting,
     text::Mark,
 };
 
@@ -147,6 +147,8 @@ pub enum Action {
     /// Something about people, or about channels beside what is said in them.
     People(u64, people::Act),
     Channels(u64, channels::Act),
+    /// Something about meetings.
+    Services(u64, services::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
     /// Where an entry of that leads.
@@ -217,6 +219,9 @@ pub enum Spot {
     Members(u64),
     Threads(u64),
     ForYou(u64),
+    Meetings(u64),
+    /// The meetings that are over.
+    Past(u64),
     /// Where something from another app goes.
     Sharing,
 }
@@ -234,7 +239,9 @@ impl Spot {
             | Self::Search(number)
             | Self::Members(number)
             | Self::Threads(number)
-            | Self::ForYou(number) => Some(number),
+            | Self::ForYou(number)
+            | Self::Meetings(number)
+            | Self::Past(number) => Some(number),
         }
     }
 }

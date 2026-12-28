@@ -4,6 +4,7 @@
 use std::{
     collections::VecDeque,
     fs,
+    mem::MaybeUninit,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError, mpsc::Sender},
 };
@@ -189,9 +190,35 @@ pub fn allowed(env: &mut Env, context: &Context, files: &Files) -> Result<Allowe
     })
 }
 
+/// How many milliseconds the phone's clocks are ahead of UTC at a moment. Android's C library
+/// knows the same zones as its Java, follows someone who travels, and needs no `Env`.
+#[allow(
+    clippy::useless_conversion,
+    clippy::unnecessary_fallible_conversions,
+    reason = "both have 32 bits on some phones"
+)]
+pub fn offset(at: i64) -> i64 {
+    // After 2038 those phones know no more than what counts at its beginning.
+    let seconds = libc::time_t::try_from(at.div_euclid(1000)).unwrap_or(libc::time_t::MAX);
+    let mut there = MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both places are valid until it returns, and it keeps neither.
+    let found = unsafe { libc::localtime_r(&seconds, there.as_mut_ptr()) };
+    if found.is_null() {
+        return 0;
+    }
+    // SAFETY: it has just been filled in, and began as zeros, which are valid for all of it.
+    let there = unsafe { there.assume_init() };
+    i64::from(there.tm_gmtoff) * 1000
+}
+
 /// How many minutes the local time is ahead of UTC.
-pub fn zone(env: &mut Env, unix: i64) -> Result<i32> {
-    Ok(TimeZone::get_default(env)?.get_offset(env, unix)? / 60_000)
+pub fn zone(unix: i64) -> i32 {
+    i32::try_from(offset(unix) / 60_000).unwrap_or_default()
+}
+
+/// What the zone is called, such as `Europe/Berlin`.
+pub fn zone_name(env: &mut Env) -> Result<String> {
+    TimeZone::get_default(env)?.get_id(env)?.try_to_string(env)
 }
 
 /// Where a touch leads, if this intent is from a notice. Any app can send one like it. It only

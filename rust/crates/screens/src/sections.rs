@@ -8,7 +8,11 @@
 //! it adds one to [`Paper`], and a line to [`Sections::on`] and [`Sections::on_mut`].
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
-use aulora_api::access::{Section, SectionState};
+use aulora_api::{
+    Id,
+    access::{Section, SectionState},
+};
+use aulora_connections::Order;
 
 use crate::{
     Errand, Numbers, Pane,
@@ -18,6 +22,7 @@ use crate::{
     paper::{At, Page, Paper, Typing},
     people,
     searches::Searches,
+    services,
     setting::Desks,
     threads::Threads,
     view::{Action, Row},
@@ -30,7 +35,8 @@ type Opens = fn(u64) -> Action;
 pub(crate) type Fits = fn(&Pane) -> bool;
 
 /// Those that this version has, in the order of their rows, with their names.
-const READY: [(Section, &str, Opens); 0] = [];
+const READY: [(Section, &str, Opens); 1] =
+    [(Section::Meetings, "Meetings", services::open_meetings)];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]
@@ -50,6 +56,10 @@ pub(crate) struct Outcome {
     /// Opens something in this account after that, such as what someone has just made. It
     /// takes nobody out of another workspace.
     pub opens: Vec<(u64, Pane)>,
+    /// For the outbox of an account, in order.
+    pub orders: Vec<(u64, Order)>,
+    /// Meetings whose door has opened to someone who waited there.
+    pub enters: Vec<(u64, Id)>,
 }
 
 impl Outcome {
@@ -62,6 +72,8 @@ impl Outcome {
         self.rescued.extend(other.rescued);
         self.closes.extend(other.closes);
         self.opens.extend(other.opens);
+        self.orders.extend(other.orders);
+        self.enters.extend(other.enters);
     }
 }
 
@@ -124,19 +136,27 @@ pub(crate) struct Sections {
     pub people: people::Desks,
     pub threads: Threads,
     pub searches: Searches,
+    pub services: services::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 4] {
-        [&self.setting, &self.people, &self.threads, &self.searches]
+    fn all(&self) -> [&dyn Part; 5] {
+        [
+            &self.setting,
+            &self.people,
+            &self.threads,
+            &self.searches,
+            &self.services,
+        ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 4] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 5] {
         [
             &mut self.setting,
             &mut self.people,
             &mut self.threads,
             &mut self.searches,
+            &mut self.services,
         ]
     }
 
@@ -145,6 +165,7 @@ impl Sections {
         match paper {
             Paper::Setting(..) => &self.setting,
             Paper::People(_) => &self.people,
+            Paper::Services(_) => &self.services,
         }
     }
 
@@ -152,6 +173,7 @@ impl Sections {
         match paper {
             Paper::Setting(..) => &mut self.setting,
             Paper::People(_) => &mut self.people,
+            Paper::Services(_) => &mut self.services,
         }
     }
 

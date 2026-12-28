@@ -24,6 +24,7 @@ use crate::{
     lasting,
     reach::{Known, Reach},
     rooms::Errand,
+    services,
     view::{Action, Row},
 };
 
@@ -715,6 +716,9 @@ impl Client {
         let place = match self.panes.top() {
             Some(Pane::ForYou) => Place::ForYou,
             Some(Pane::Room(room)) => place_of(room),
+            Some(Pane::Services(services::Pane::Meeting(meeting))) => Place::Meeting {
+                meeting: meeting.clone(),
+            },
             _ => return vec![],
         };
         if self.is_shown {
@@ -808,6 +812,10 @@ impl Client {
             } => {
                 let room = room(channel, Some(thread));
                 self.panes.push(account, Pane::Room(room));
+            }
+            Place::Meeting { meeting } => {
+                let pane = services::Pane::Meeting(meeting.clone());
+                self.panes.push(account, Pane::Services(pane));
             }
             Place::Review { repository, number } => {
                 // GitHub leads from here to an issue too.

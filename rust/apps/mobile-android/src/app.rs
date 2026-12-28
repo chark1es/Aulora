@@ -256,7 +256,8 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         });
     }
     let own = notices::Files::new(folder.as_deref());
-    client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
+    client.use_notices(own.kept().as_deref(), notices::zone(unix()));
+    client.use_zone(notices::zone_name(env)?, notices::offset);
     let context = context.get_application_context(env)?;
     let app = Rc::new(App {
         client: RefCell::new(client),
@@ -1205,8 +1206,11 @@ impl App {
             return Ok(());
         }
         // Both can be others since someone last looked.
-        let zone = notices::zone(env, unix())?;
-        self.run(env, |client, now| client.zone(zone, now))?;
+        let name = notices::zone_name(env)?;
+        self.run(env, |client, now| {
+            client.use_zone(name, notices::offset);
+            client.zone(notices::zone(unix()), now)
+        })?;
         notices::hide_unknown(env, &self.context)?;
         self.look_at_permission(env)?;
         // Android can only ask while the app is in front, so the question may have waited.

@@ -29,6 +29,7 @@ desktop has its own screens.
 | [`threads`](src/threads.rs) | The threads that someone follows |
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
 | [`licences`](src/licences.rs) | What others made that is in the app |
+| [`services`](src/services/mod.rs) | Planned meetings: the lists, one of them with its door, and the form |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -260,6 +261,22 @@ know, because that names the system's settings.
 - `Hint::Share` hands a text to the system, for another app.
 
 [`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
+
+## Meetings
+
+[`services`](src/services/mod.rs) runs one `Services` of [`aulora-connections`](../connections/README.md) for each account,
+also while no screen shows it. Its work goes to the store with everything else, and its orders to the account's outbox.
+
+- **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
+  that says how far the clocks are ahead of UTC at any moment, also one that is months away.
+- **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
+  a time. It is a draft in the account's sealed store until the server has the meeting.
+- **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
+  connection. In another call they are told instead.
+- **Nothing reminds of a meeting on the phone itself.** The server sends a notice when it opens, and that leads here.
+
+A `Call::question` can also be about a meeting whose channel is in use. `Call::goes_on` says that someone is still in a call,
+whatever there is to say about another one: don't give the sound back then.
 
 ## Notices
 

@@ -25,7 +25,7 @@ use crate::{
     Client, Numbers, calling, channels,
     paper::Paper,
     rows::List,
-    threads,
+    services, threads,
     view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, View},
 };
 
@@ -561,6 +561,10 @@ impl Client {
             return;
         }
         for row in &mut view.rows {
+            let meetings = services::open_meetings(number);
+            if row.tap.as_ref().is_some_and(|(tap, _)| *tap == meetings) {
+                row.badge = self.knocks(number);
+            }
             let Some((Action::OpenChannel(_, channel), _)) = &row.tap else {
                 continue;
             };
@@ -627,6 +631,7 @@ impl Client {
         let of = match self.panes.top()? {
             crate::Pane::People(pane) => pane.list(),
             crate::Pane::Channels(pane) => pane.list(),
+            crate::Pane::Services(pane) => pane.list(),
             _ => None,
         };
         Some((*self.panes.here()?, of?))
@@ -733,6 +738,9 @@ impl Client {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
+                    crate::Pane::Services(pane) => {
+                        self.wanted_by_services(account, pane, &mut wanted);
+                    }
                     crate::Pane::Room(room) => {
                         wanted.people.extend(beside::authors(&self.rooms, room));
                     }
