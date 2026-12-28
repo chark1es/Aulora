@@ -369,7 +369,7 @@ impl fmt::Display for Report {
         if self.compared.is_empty() {
             return writeln!(
                 f,
-                "\nImported, but not verified. Run \"aulora import --verify <directory>\" now."
+                "\nImported, but not verified. Now run: auloractl import <folder> --verify"
             );
         }
         writeln!(f, "\nNot verified. The old server is still the real one.")?;
