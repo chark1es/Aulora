@@ -120,18 +120,19 @@ pub(crate) async fn note_observing(db: &mut PgConnection, link: &str) -> Result<
     Ok(())
 }
 
-/// What a complete listing held: revisions, and how many of them are pinned.
+/// What a complete listing held: how many revisions, and which of them pinned.
 pub(crate) async fn note_history(
     db: &mut PgConnection,
     link: &str,
     listing: &[RevisionMeta],
     at: i64,
 ) -> Result<(), Error> {
-    let pinned = listing.iter().filter(|r| r.keep_forever).count();
+    let pinned = listing.iter().filter(|r| r.keep_forever).map(|r| &r.id);
+    let pinned: serde_json::Value = pinned.cloned().collect();
     sqlx::query("UPDATE drive_links SET listed=$2, listed_pinned=$3, listed_at=$4 WHERE id=$1")
         .bind(link)
         .bind(i32::try_from(listing.len()).unwrap_or(i32::MAX))
-        .bind(i32::try_from(pinned).unwrap_or(i32::MAX))
+        .bind(pinned.to_string())
         .bind(at)
         .execute(db)
         .await?;

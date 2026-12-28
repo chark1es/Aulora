@@ -257,7 +257,12 @@ async fn gaps_are_true(world: &World) -> Check {
         let true_ = match (reason.as_str(), detail.as_str()) {
             ("G1", _) => is("left out"),
             ("G2", _) => gone(id) || is("denied"),
-            ("G3", "pin denied or failed") => is("not pinned") && pins < 200,
+            // At Drive's limit only if a listing hid that from the count (RT5e).
+            ("G3", "pin denied or failed") => {
+                let hidden =
+                    |r: &crate::common::fake::Rev| r.pinned && state.was_wrong("left out", &r.id);
+                is("not pinned") && (pins < 200 || file.revisions.iter().any(hidden))
+            }
             ("G4", "download denied or failed") => is("not served"),
             ("G5", "pin-headroom") => pins >= 180,
             ("G5", "pin-limit") => pins >= 200 && is("not pinned"),

@@ -22,7 +22,7 @@ enum Scenario {
     /// Half the final chunk arrives: a resume finishes it.
     Resume,
     Pull,
-    /// A competitor lands in the window: paired, and the interval owed.
+    /// A competitor lands in the window: paired, and the competitor recovered.
     Race,
     /// Both sides changed.
     Diverged,
@@ -85,6 +85,9 @@ struct Outcomes {
     paired: Vec<u8>,
     writes: usize,
     imports: i64,
+    /// What was recovered, and how many pins that cost.
+    captured: Vec<Vec<u8>>,
+    pins: usize,
     owed: Vec<String>,
     gaps: Vec<String>,
     unretired: bool,
@@ -95,7 +98,13 @@ async fn outcomes(world: &World) -> Outcomes {
     let unretired = "SELECT count(*) FROM drive_sessions
                      WHERE link_id=$1 AND state='reconciled' AND NOT retired";
     let imports = "SELECT count(*) FROM drive_imports WHERE link_id=$1";
+    let mut captured = Vec::new();
+    for capture in &status.captures {
+        captured.push(world.bytes(capture.revision).await);
+    }
     Outcomes {
+        captured,
+        pins: world.fake.state().pins_of(&world.drive_file),
         state: status.state,
         reasons: status.reasons,
         drive: world.fake.head_bytes(&world.drive_file),

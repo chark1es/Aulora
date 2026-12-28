@@ -110,6 +110,9 @@ both!(
     l2_the_push_waits_only_while_a_request_could_be_in_flight,
     |shared| {
         let (world, _) = inert_then_committed(shared).await;
+        // An inert session wrote nothing, so its push has no window either.
+        let open = "SELECT count(*) FROM drive_pushes WHERE link_id=$1 AND may_have_written";
+        assert_eq!(world.count(open).await, 1, "only the one that committed");
         world.check().await;
     }
 );

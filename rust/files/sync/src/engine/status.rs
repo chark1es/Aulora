@@ -130,20 +130,30 @@ async fn captures(db: &mut PgConnection, link: &str) -> Result<Vec<Capture>, Err
 /// The last complete listing, and the pins the journal knows of that it does not
 /// show.
 async fn pins(db: &mut PgConnection, link: &Link) -> Result<Pins, Error> {
-    let (listed, shown): (i32, i32) =
-        sqlx::query_as("SELECT listed,listed_pinned FROM drive_links WHERE id=$1")
-            .bind(&link.id)
-            .fetch_one(&mut *db)
-            .await?;
-    let (listed, shown) = (listed.max(0) as usize, shown.max(0) as usize);
-    // Two lower bounds of one number. Their revisions may be the same ones.
-    let known = store::known_pins(db, &link.drive_file).await?.len();
+    let listed: i32 = sqlx::query_scalar("SELECT listed FROM drive_links WHERE id=$1")
+        .bind(&link.id)
+        .fetch_one(&mut *db)
+        .await?;
+    let listed = listed.max(0) as usize;
+    // A pin made since then is in the journal, and one deleted since is not
+    // counted any more.
+    let pinned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT json_array_elements_text(listed_pinned::json) AS id
+             FROM drive_links WHERE id=$1
+           UNION SELECT revision_id FROM drive_pins WHERE drive_file_id=$2 AND state<>'intended')
+           AS p WHERE NOT EXISTS (SELECT FROM drive_pins g WHERE g.drive_file_id=$2
+             AND g.revision_id=p.id AND g.gone_at IS NOT NULL)",
+    )
+    .bind(&link.id)
+    .bind(&link.drive_file)
+    .fetch_one(&mut *db)
+    .await?;
+    let pinned = usize::try_from(pinned).unwrap_or(0);
     let kept = sqlx::query_as(
         "SELECT revision_id, coalesce(reason,state) FROM drive_pins WHERE drive_file_id=$1
          AND state NOT IN ('external','intended') AND gone_at IS NULL ORDER BY at,revision_id",
     );
-    let pinned = shown.max(known);
-    let unpinned = listed - shown.min(listed);
+    let unpinned = listed.saturating_sub(pinned);
     Ok(Pins {
         listed,
         pinned,

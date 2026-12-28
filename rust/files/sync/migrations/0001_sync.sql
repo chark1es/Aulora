@@ -34,10 +34,11 @@ CREATE TABLE drive_links (
     -- Counts the transactions that added observations. A transaction whose
     -- snapshot is older than its lock on this row starts again.
     observed bigint NOT NULL DEFAULT 0,
-    -- What the last complete listing held. Each is a lower bound: a listing may
-    -- leave anything out (fact H).
+    -- What the last complete listing held. A listing may leave anything out, so
+    -- each is a lower bound (fact H).
     listed int NOT NULL DEFAULT 0,
-    listed_pinned int NOT NULL DEFAULT 0,
+    -- The IDs of those it showed pinned, as JSON.
+    listed_pinned text NOT NULL DEFAULT '[]',
     listed_at bigint NOT NULL DEFAULT 0,
     UNIQUE (workspace, file_id, drive_file_id)
 );

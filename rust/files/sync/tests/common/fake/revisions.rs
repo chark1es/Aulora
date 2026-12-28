@@ -209,6 +209,8 @@ impl Fake {
 
     /// Old revisions that other users pinned, `count` of them. Gives their IDs.
     pub fn fill_pins(&self, file: &str, count: usize) -> Vec<String> {
+        // A month before now: older than anything written since.
+        let then = self.clock.now() - 30 * 86_400_000;
         let mut state = self.state();
         let first = state.next_id;
         state.next_id += count as u64;
@@ -219,8 +221,8 @@ impl Fake {
         let old = |(nth, id): (usize, &String)| Rev {
             id: id.clone(),
             bytes: format!("filler {id}").into_bytes(),
-            modified: super::rfc3339(1_700_000_000_000 + nth as i64),
-            made: super::rfc3339(1_700_000_000_000 + nth as i64),
+            modified: super::rfc3339(then + nth as i64),
+            made: super::rfc3339(then + nth as i64),
             user: Some("writer-b".into()),
             gone: false,
             listed_from: 0,
