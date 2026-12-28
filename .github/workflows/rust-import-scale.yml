@@ -36,6 +36,14 @@ jobs:
   messages:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    strategy:
+      # A million alone comes first, so that a fault shows early and nothing larger starts
+      # after it. The second run has both sizes, because only times of one machine can be
+      # compared.
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        messages: ${{ fromJSON(inputs.messages && format('["{0}"]', inputs.messages) || '["1000000", "1000000,5000000"]') }}
     defaults:
       run:
         working-directory: rust
@@ -91,7 +99,7 @@ jobs:
         timeout-minutes: 65
         env:
           AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
-          AULORA_SCALE_MESSAGES: ${{ inputs.messages || '1000000,5000000' }}
+          AULORA_SCALE_MESSAGES: ${{ matrix.messages }}
         run: |
           set -o pipefail
           cargo test --release --locked -p aulora-backend --test import -- --ignored --exact scale::the_time_grows_with_the_history_and_no_faster --nocapture 2>&1 | tee "$RUNNER_TEMP/scale.txt"

@@ -634,12 +634,15 @@ async fn the_time_grows_with_the_history_and_no_faster() {
     let sizes = std::env::var("AULORA_SCALE_MESSAGES").unwrap_or("1000000,5000000".into());
     let mut histories = Vec::new();
     for size in sizes.split(',') {
-        histories.push(measure(size.trim().parse().unwrap()).await);
+        let paces = measure(size.trim().parse().unwrap()).await;
+        // Before a larger one begins.
+        for (what, pace) in PARTS.iter().zip(paces) {
+            assert!(pace <= LIMIT.as_secs_f64(), "{what} is too slow: {pace}");
+        }
+        histories.push(paces);
     }
     for (part, what) in PARTS.iter().enumerate() {
         let paces: Vec<f64> = histories.iter().map(|paces| paces[part]).collect();
-        let slow = paces.iter().any(|pace| *pace > LIMIT.as_secs_f64());
-        assert!(!slow, "{what} is too slow: {paces:?}");
         let (first, last) = (paces[0], paces[paces.len() - 1]);
         assert!(last <= first * GROWTH, "{what} grows too fast: {paces:?}");
     }
