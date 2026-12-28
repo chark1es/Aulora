@@ -1,5 +1,5 @@
 //! How much someone hears of one place: the whole workspace, or one channel or conversation.
-use crate::{engine, start::Which};
+use crate::{rules, start::Which};
 use aulora_api::notifications::{Level, Mute};
 use aulora_client_notices::{Chosen, Edit, Same, Scope};
 use aulora_web_identity::moment;
@@ -50,7 +50,7 @@ pub(crate) fn summary(chosen: &Chosen, now: i64) -> Option<String> {
 pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
     let whole = scope == Scope::Workspace;
     let scope = StoredValue::new(scope);
-    let chosen = Memo::new(move |_| engine::chosen(&scope.get_value()));
+    let chosen = Memo::new(move |_| rules::chosen(&scope.get_value()));
     let level_now = Signal::derive(move || {
         chosen.with(|chosen| match chosen.as_ref().map(|chosen| chosen.level) {
             Some(Same::Yes(None)) if whole => "all".to_owned(),
@@ -106,7 +106,7 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
         })
     });
     let set_level = move |word: String| {
-        engine::choose(Edit::Level(scope.get_value(), level(&word)));
+        rules::choose(Edit::Level(scope.get_value(), level(&word)));
     };
     let set_mute = move |word: String| {
         // From the moment of the click, by the server's clock.
@@ -118,10 +118,10 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
             "until" => return,
             _ => None,
         };
-        engine::choose(Edit::Mute(scope.get_value(), mute));
+        rules::choose(Edit::Mute(scope.get_value(), mute));
     };
     let set_everyone = move |on: bool| {
-        engine::choose(Edit::NoBroadcasts(scope.get_value(), Some(!on)));
+        rules::choose(Edit::NoBroadcasts(scope.get_value(), Some(!on)));
     };
     view! {
         <Show
@@ -147,9 +147,8 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
 
 /// The part behind [`crate::ChannelNotices`].
 pub fn channel(shell: Shell, _: Option<Place>) -> AnyView {
-    engine::ensure(shell);
     let Some(Which(channel)) = use_context::<Which>() else {
         return ().into_any();
     };
-    place(shell, Scope::Channel(channel))
+    rules::once(shell, move || place(shell, Scope::Channel(channel.clone())))
 }

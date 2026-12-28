@@ -1,8 +1,9 @@
 //! The settings: on this device, for the workspace, and which devices there are.
 use crate::{
     choose::{place, summary},
-    device::{self, ON_IPHONE, State},
-    engine, goal, sound,
+    device::{ON_IPHONE, State},
+    engine::unix,
+    goal, rules,
 };
 use aulora_api::notifications::{Devices, Dnd, PushDevice, RevokeDevice};
 use aulora_client_notices::{Content, Cue, Edit, Scope};
@@ -42,22 +43,23 @@ fn options<T>(all: &[(&str, &str, T)]) -> Options {
 
 /// Everything about notices, without a heading of its own.
 pub fn settings(shell: Shell, _: Option<Place>) -> AnyView {
-    engine::ensure(shell);
-    view! {
-        {away(shell)}
-        {device()}
-        {sounds()}
-        {quiet()}
-        {workspace(shell)}
-        {channels(shell)}
-        {devices(shell)}
-    }
-    .into_any()
+    rules::once(shell, move || {
+        view! {
+            {away(shell)}
+            {device()}
+            {sounds()}
+            {quiet()}
+            {workspace(shell)}
+            {channels(shell)}
+            {devices(shell)}
+        }
+        .into_any()
+    })
 }
 
 /// Whether the server may wake this browser.
 fn away(shell: Shell) -> AnyView {
-    let words = || match device::state() {
+    let words = || match rules::state() {
         State::Unknown => "Looking…",
         State::Off => "Off. This browser says nothing while no page of Aulora is open.",
         State::Working => "One moment…",
@@ -76,19 +78,19 @@ fn away(shell: Shell) -> AnyView {
             <h2 id="notices-away">"When Aulora is closed"</h2>
             <p role="status">{words}</p>
             <p class="problem" role="alert">
-                {device::problem}
+                {rules::problem}
             </p>
-            <Show when=|| device::state() == State::Off>
+            <Show when=|| rules::state() == State::Off>
                 <button
                     class="button primary"
                     type="button"
-                    on:click=move |_| device::turn_on(shell)
+                    on:click=move |_| rules::turn_on(shell)
                 >
                     "Turn on notifications"
                 </button>
             </Show>
-            <Show when=|| device::state() == State::On>
-                <button class="button" type="button" on:click=move |_| device::turn_off(shell)>
+            <Show when=|| rules::state() == State::On>
+                <button class="button" type="button" on:click=move |_| rules::turn_off(shell)>
                     "Turn off notifications"
                 </button>
             </Show>
@@ -99,13 +101,13 @@ fn away(shell: Shell) -> AnyView {
 
 fn device() -> AnyView {
     let content = Signal::derive(|| {
-        let own = engine::settings().content;
+        let own = rules::settings().content;
         let found = CONTENTS.iter().find(|(.., content)| *content == own);
         found.map_or("full", |found| found.0).to_owned()
     });
     let set_content = |word: String| {
         if let Some((.., content)) = CONTENTS.iter().find(|(id, ..)| *id == word) {
-            engine::set(|own| own.content = *content);
+            rules::set(|own| own.content = *content);
         }
     };
     view! {
@@ -113,10 +115,10 @@ fn device() -> AnyView {
             <h2 id="notices-device">"In this browser"</h2>
             <Toggle
                 label="Show notifications"
-                checked=Signal::derive(|| engine::settings().on)
-                on_change=|on: bool| engine::set(|own| own.on = on)
+                checked=Signal::derive(|| rules::settings().on)
+                on_change=|on: bool| rules::set(|own| own.on = on)
             />
-            <Show when=|| !engine::settings().on>
+            <Show when=|| !rules::settings().on>
                 <p class="hint">
                     "While this is off, open pages show and play nothing, also no calls."
                 </p>
@@ -132,8 +134,8 @@ fn device() -> AnyView {
             </p>
             <Toggle
                 label="Number in the title of the page"
-                checked=Signal::derive(|| engine::settings().badge)
-                on_change=|on: bool| engine::set(|own| own.badge = on)
+                checked=Signal::derive(|| rules::settings().badge)
+                on_change=|on: bool| rules::set(|own| own.badge = on)
             />
         </section>
     }
@@ -148,7 +150,7 @@ fn sounds() -> AnyView {
     ];
     let row = |(name, listen, cue): (&'static str, &'static str, Cue)| {
         let on = move || {
-            let own = engine::settings().sounds;
+            let own = rules::settings().sounds;
             match cue {
                 Cue::Message => own.message,
                 Cue::Mention => own.mention,
@@ -156,7 +158,7 @@ fn sounds() -> AnyView {
             }
         };
         let set = move |on: bool| {
-            engine::set(|own| match cue {
+            rules::set(|own| match cue {
                 Cue::Message => own.sounds.message = on,
                 Cue::Mention => own.sounds.mention = on,
                 Cue::Ring => own.sounds.ring = on,
@@ -169,8 +171,8 @@ fn sounds() -> AnyView {
                     class="button"
                     type="button"
                     aria-label=listen
-                    disabled=|| engine::settings().sounds.volume == 0
-                    on:click=move |_| sound::play(cue, untrack(engine::settings).sounds.volume)
+                    disabled=|| rules::settings().sounds.volume == 0
+                    on:click=move |_| rules::play(cue)
                 >
                     "Listen"
                 </button>
@@ -179,7 +181,7 @@ fn sounds() -> AnyView {
     };
     let volumes = Signal::derive(|| {
         let mut all = vec![0, 25, 50, 70, 100];
-        let own = engine::settings().sounds.volume;
+        let own = rules::settings().sounds.volume;
         if !all.contains(&own) {
             all.push(own);
             all.sort_unstable();
@@ -194,7 +196,7 @@ fn sounds() -> AnyView {
     });
     let set_volume = |word: String| {
         if let Ok(volume) = word.parse() {
-            engine::set(|own| own.sounds.volume = volume);
+            rules::set(|own| own.sounds.volume = volume);
         }
     };
     view! {
@@ -206,7 +208,7 @@ fn sounds() -> AnyView {
             <Choice
                 label="Volume"
                 options=volumes
-                value=Signal::derive(|| engine::settings().sounds.volume.to_string())
+                value=Signal::derive(|| rules::settings().sounds.volume.to_string())
                 on_change=set_volume
             />
             <p class="hint">
@@ -230,22 +232,22 @@ fn morning() -> i64 {
 }
 
 fn quiet() -> AnyView {
-    let now = || match engine::quiet_until() {
+    let now = || match rules::quiet_until() {
         Some(until) => format!("Quiet until {}.", moment(until)),
         None => "Not quiet now.".to_owned(),
     };
     let paused = || {
-        let until = engine::settings().paused_until;
-        until.is_some_and(|until| until > engine::unix())
+        let until = rules::settings().paused_until;
+        until.is_some_and(|until| until > unix())
     };
-    let hours = untrack(engine::settings).hours;
+    let hours = untrack(rules::settings).hours;
     let from = RwSignal::new(goal::written(hours.from));
     let to = RwSignal::new(goal::written(hours.to));
     // They count as soon as both are times.
     Effect::new(move |before: Option<()>| {
         let times = goal::clock(&from.get()).zip(goal::clock(&to.get()));
         if let (Some(()), Some((from, to))) = (before, times) {
-            engine::set(|own| (own.hours.from, own.hours.to) = (from, to));
+            rules::set(|own| (own.hours.from, own.hours.to) = (from, to));
         }
     });
     let bad = move || goal::clock(&from.get()).is_none() || goal::clock(&to.get()).is_none();
@@ -253,12 +255,12 @@ fn quiet() -> AnyView {
         view! {
             <Toggle
                 label=name
-                checked=Signal::derive(move || engine::settings().hours.days >> at & 1 == 1)
-                on_change=move |_: bool| engine::set(|own| own.hours.days ^= 1 << at)
+                checked=Signal::derive(move || rules::settings().hours.days >> at & 1 == 1)
+                on_change=move |_: bool| rules::set(|own| own.hours.days ^= 1 << at)
             />
         }
     };
-    let pause = |until: Option<i64>| engine::set(|own| own.paused_until = until);
+    let pause = |until: Option<i64>| rules::set(|own| own.paused_until = until);
     view! {
         <section aria-labelledby="notices-quiet">
             <h2 id="notices-quiet">"Quiet times in this browser"</h2>
@@ -267,7 +269,7 @@ fn quiet() -> AnyView {
                 <button
                     class="button"
                     type="button"
-                    on:click=move |_| pause(Some(engine::unix() + HOUR))
+                    on:click=move |_| pause(Some(unix() + HOUR))
                 >
                     "Pause for an hour"
                 </button>
@@ -282,10 +284,10 @@ fn quiet() -> AnyView {
             </div>
             <Toggle
                 label="Quiet hours"
-                checked=Signal::derive(|| engine::settings().hours.on)
-                on_change=|on: bool| engine::set(|own| own.hours.on = on)
+                checked=Signal::derive(|| rules::settings().hours.on)
+                on_change=|on: bool| rules::set(|own| own.hours.on = on)
             />
-            <Show when=|| engine::settings().hours.on>
+            <Show when=|| rules::settings().hours.on>
                 <TextField label="From" kind="time" value=from />
                 <TextField label="Until" kind="time" value=to />
                 <p class="problem" role="alert">
@@ -298,8 +300,8 @@ fn quiet() -> AnyView {
             </Show>
             <Toggle
                 label="Calls ring in quiet times"
-                checked=Signal::derive(|| engine::settings().calls_ring)
-                on_change=|on: bool| engine::set(|own| own.calls_ring = on)
+                checked=Signal::derive(|| rules::settings().calls_ring)
+                on_change=|on: bool| rules::set(|own| own.calls_ring = on)
             />
             <p class="hint">
                 "Messages still count in quiet times. While Aulora is closed, the browser may show that there is something, without a sound."
@@ -311,32 +313,32 @@ fn quiet() -> AnyView {
 
 fn workspace(shell: Shell) -> AnyView {
     let silences = Signal::derive(|| {
-        let own = engine::choices().map(|choices| choices.dnd());
+        let own = rules::choices().map(|choices| choices.dnd());
         let found = SILENCES.iter().find(|(.., dnd)| Some(*dnd) == own);
         found.map_or("", |found| found.0).to_owned()
     });
     let set_silences = |word: String| {
         if let Some((.., dnd)) = SILENCES.iter().find(|(id, ..)| *id == word) {
-            engine::choose(Edit::Dnd(*dnd));
+            rules::choose(Edit::Dnd(*dnd));
         }
     };
     let wanted = |no: fn(&aulora_client_notices::Choices) -> bool| {
-        Signal::derive(move || engine::choices().is_some_and(|choices| !no(&choices)))
+        Signal::derive(move || rules::choices().is_some_and(|choices| !no(&choices)))
     };
     view! {
         <section aria-labelledby="notices-workspace">
             <h2 id="notices-workspace">"In this workspace, on all your devices"</h2>
             {place(shell, Scope::Workspace)}
-            <Show when=|| engine::choices().is_some_and(|choices| choices.is_known())>
+            <Show when=|| rules::choices().is_some_and(|choices| choices.is_known())>
                 <Toggle
                     label="Reviews that wait for me on GitHub"
                     checked=wanted(|choices| choices.no_reviews())
-                    on_change=|on: bool| engine::choose(Edit::NoReviews(!on))
+                    on_change=|on: bool| rules::choose(Edit::NoReviews(!on))
                 />
                 <Toggle
                     label="Services that have to be connected again"
                     checked=wanted(|choices| choices.no_connections())
-                    on_change=|on: bool| engine::choose(Edit::NoConnections(!on))
+                    on_change=|on: bool| rules::choose(Edit::NoConnections(!on))
                 />
                 <Choice
                     label="Do not disturb silences"
@@ -355,9 +357,9 @@ fn workspace(shell: Shell) -> AnyView {
 fn channels(shell: Shell) -> AnyView {
     let own = Memo::new(move |_| {
         let now = shell.live().server_time();
-        let all = engine::channels().into_iter();
+        let all = rules::channels().into_iter();
         all.filter_map(|(id, title)| {
-            let chosen = engine::chosen(&Scope::Channel(id.clone()))?;
+            let chosen = rules::chosen(&Scope::Channel(id.clone()))?;
             Some((id, title, summary(&chosen, now)?))
         })
         .collect::<Vec<_>>()
@@ -396,7 +398,7 @@ fn devices(shell: Shell) -> AnyView {
         });
     };
     Effect::new(move |_| {
-        device::changed();
+        rules::changed();
         load();
     });
     let row = move |one: PushDevice| {
@@ -405,7 +407,7 @@ fn devices(shell: Shell) -> AnyView {
         let id = one.id;
         let remove = move |_| {
             if one.current {
-                device::turn_off(shell);
+                rules::turn_off(shell);
             } else {
                 run(shell, RevokeDevice { device: id.clone() }, move |()| load());
             }

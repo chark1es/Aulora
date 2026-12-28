@@ -88,12 +88,18 @@ pub const NOTICES: aulora_web_notices::Parts = aulora_web_notices::Parts {
 part!(notices, run_notices, NOTICE_ENGINE, |shell, place| {
     aulora_web_notices::engine(shell, place)
 });
-part!(notices, draw_channel, NOTICE_CHANNEL, |shell, place| {
-    aulora_web_notices::channel(shell, place)
-});
-part!(notices, draw_notices, NOTICE_SETTINGS, |shell, place| {
-    aulora_web_notices::settings(shell, place)
-});
+part!(
+    notice_settings,
+    draw_channel,
+    NOTICE_CHANNEL,
+    |shell, place| { aulora_web_notices::channel(shell, place) }
+);
+part!(
+    notice_settings,
+    draw_notices,
+    NOTICE_SETTINGS,
+    |shell, place| { aulora_web_notices::settings(shell, place) }
+);
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
         || ().into_any(),

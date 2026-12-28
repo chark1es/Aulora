@@ -209,6 +209,8 @@ changed in the desktop app so far.
 - **The rules.** They are a part that is loaded two seconds after the first screen. [`page.rs`](features/notices/src/page.rs)
   shows them this page's connection and lists, and [`engine.rs`](features/notices/src/engine.rs) carries out
   what they decide. The chat's number then leaves out what someone doesn't want to hear of.
+- **The settings.** Few people open them, so they and the menu of a channel are another part. They reach the
+  engine only through [`rules.rs`](features/notices/src/rules.rs). A direct call would tie both parts together.
 - **Several tabs.** Each decides for itself, but [one of them](features/notices/src/stage.rs) shows and plays
   for all. A notice is a card in the page that has the focus, and otherwise the system shows it.
 - **Closed pages.** [`device.rs`](features/notices/src/device.rs) turns push on after a click, and registers this

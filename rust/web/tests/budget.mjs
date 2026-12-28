@@ -29,7 +29,8 @@ const limits = [
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
-  ["Later: notices and their settings", /^part-notices\./, 110_000],
+  ["Later: notices", /^part-notices\./, 110_000],
+  ["Later: settings of notices", /^part-notice_settings\./, 40_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
@@ -39,6 +40,8 @@ const waits = {
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
+  // They need the rules, which otherwise come after the first screen.
+  notice_settings: ["Settings of notices", ["settings", "notices", "notice_settings"], 750_000],
 };
 
 // The script that loads the parts says which shared files each of them needs.

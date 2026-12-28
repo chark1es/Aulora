@@ -2,20 +2,22 @@
 use crate::{
     device, goal,
     page::Page,
+    rules::Rules,
     sound,
     stage::{self, Stage},
     start::begun,
 };
 use aulora_account::{Now, Told};
-use aulora_api::{Id, board::GetCard, notifications::GetWake};
+use aulora_api::{Id, Query, board::GetCard, notifications::GetWake};
 use aulora_client_chat::unread;
 use aulora_client_notices::{
-    Apart, Choices, Chosen, Edit, Notices, Outcome, Scope, Settings, Step, View,
+    Apart, Choices, Chosen, Cue, Edit, Notices, Outcome, Scope, Settings, Step, View,
 };
 use aulora_web_client::News;
 use aulora_web_shell::{Place, Route, Shared, Shell};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
+use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -81,22 +83,16 @@ fn matters(news: &News) -> bool {
     }
 }
 
-/// Starts it, once for the page. It draws nothing.
+/// Starts it, once for the page. It draws nothing. A view can need it before the page has
+/// started it, but everything in it lives as long as the page, and not as long as that view.
 pub fn engine(shell: Shell, _: Option<Place>) -> AnyView {
-    ensure(shell);
+    if here().is_none() {
+        match begun().owner() {
+            Some(owner) => owner.with(|| begin(shell)),
+            None => begin(shell),
+        }
+    }
     ().into_any()
-}
-
-/// A view can need it before it was started. Everything in it lives as long as the page, and
-/// not as long as that view.
-pub(crate) fn ensure(shell: Shell) {
-    if here().is_some() {
-        return;
-    }
-    match begun().owner() {
-        Some(owner) => owner.with(|| begin(shell)),
-        None => begin(shell),
-    }
 }
 
 fn begin(shell: Shell) {
@@ -196,6 +192,8 @@ fn begin(shell: Shell) {
     engine.stage.begin();
     begun().above.set(Some(stage::above));
     begun().ringing.set_value(Some(end_ringing));
+    let own: &'static dyn Rules = &Own;
+    begun().rules.set(Some(own));
     device::tell_worker(engine.rules.borrow().settings());
 }
 
@@ -389,8 +387,10 @@ async fn place_of(shell: Shell, wake: Id) -> Option<Route> {
         return Some(route);
     }
     let card = woken.subject;
-    let found = http.ask(&GetCard { card: card.clone() }).await.ok()?;
-    let board = found.board;
+    // Only its board counts here, and the type of a whole card is a lot to load for that.
+    let args = json!({"card": card});
+    let found = http.ask_by_name(GetCard::NAME, &args).await.ok()?;
+    let board = found["board"].as_str().and_then(Id::new)?;
     Some(Route::Card { board, card })
 }
 
@@ -407,11 +407,11 @@ fn read<T>(ask: impl FnOnce(&Notices, &Page) -> Option<T>) -> Option<T> {
     ask(&rules, &page)
 }
 
-pub(crate) fn settings() -> Settings {
+fn settings() -> Settings {
     read(|rules, _| Some(rules.settings().clone())).unwrap_or_else(device::load)
 }
 
-pub(crate) fn quiet_until() -> Option<i64> {
+fn quiet_until() -> Option<i64> {
     let ticks = 0;
     let now = Now {
         ticks,
@@ -420,18 +420,16 @@ pub(crate) fn quiet_until() -> Option<i64> {
     read(|rules, _| rules.quiet_until(now))
 }
 
-/// What is chosen for a scope. Nothing until the server said it.
-pub(crate) fn chosen(scope: &Scope) -> Option<Chosen> {
+fn chosen(scope: &Scope) -> Option<Chosen> {
     let now = workspace().shell().live().server_time();
     read(|rules, page| rules.choices(page.number()?)?.of(page.lists(), scope, now))
 }
 
-pub(crate) fn choices() -> Option<Choices> {
+fn choices() -> Option<Choices> {
     read(|rules, page| rules.choices(page.number()?).cloned())
 }
 
-/// Every channel and conversation, by what this person calls it.
-pub(crate) fn channels() -> Vec<(Id, String)> {
+fn channels() -> Vec<(Id, String)> {
     let all = read(|_, page| {
         let lists = page.lists();
         let open = lists.channels().filter(|channel| !channel.archived);
@@ -447,21 +445,13 @@ pub(crate) fn channels() -> Vec<(Id, String)> {
 
 // What someone does.
 
-pub(crate) fn choose(edit: Edit) {
+fn choose(edit: Edit) {
     if let Some(engine) = here() {
         engine.push(Box::new(move |rules, page, now| match page.number() {
             Some(number) => rules.choose(page, number, &edit, now),
             None => Step::default(),
         }));
     }
-}
-
-/// Changes what is chosen for this device, here and in the other tabs.
-pub(crate) fn set(change: impl FnOnce(&mut Settings)) {
-    let mut settings = untrack(settings);
-    change(&mut settings);
-    device::save(&settings);
-    take(settings);
 }
 
 /// Another tab has changed them, or this one.
@@ -501,5 +491,62 @@ pub(crate) fn look_around() {
 pub(crate) fn with_stage(call: impl FnOnce(&Stage)) {
     if let Some(engine) = here() {
         call(&engine.stage);
+    }
+}
+
+struct Own;
+
+impl Rules for Own {
+    fn settings(&self) -> Settings {
+        settings()
+    }
+
+    fn set(&self, settings: Settings) {
+        device::save(&settings);
+        take(settings);
+    }
+
+    fn quiet_until(&self) -> Option<i64> {
+        quiet_until()
+    }
+
+    fn choices(&self) -> Option<Choices> {
+        choices()
+    }
+
+    fn chosen(&self, scope: &Scope) -> Option<Chosen> {
+        chosen(scope)
+    }
+
+    fn choose(&self, edit: Edit) {
+        choose(edit);
+    }
+
+    fn channels(&self) -> Vec<(Id, String)> {
+        channels()
+    }
+
+    fn play(&self, cue: Cue) {
+        sound::play(cue, untrack(settings).sounds.volume);
+    }
+
+    fn state(&self) -> device::State {
+        device::state()
+    }
+
+    fn problem(&self) -> Option<String> {
+        device::problem()
+    }
+
+    fn changed(&self) -> u32 {
+        device::changed()
+    }
+
+    fn turn_on(&self, shell: Shell) {
+        device::turn_on(shell);
+    }
+
+    fn turn_off(&self, shell: Shell) {
+        device::turn_off(shell);
     }
 }

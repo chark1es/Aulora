@@ -1,4 +1,5 @@
 //! What the first screen has of it: hardly more than the wish to load the rest.
+use crate::rules::Rules;
 use aulora_api::{Id, chat::Unread};
 use aulora_client_chat::unread::Total;
 use aulora_web_client::Link;
@@ -23,7 +24,9 @@ pub(crate) type Ringing = fn(&Id, bool);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Start {
-    parts: Parts,
+    pub parts: Parts,
+    /// Once the part is here, for its settings.
+    pub rules: Shared<Option<&'static dyn Rules>>,
     unread: StoredValue<Option<Signal<BTreeMap<Id, Unread>>>>,
     loading: StoredValue<bool>,
     /// Of the page. What the part makes lives as long as this.
@@ -75,6 +78,7 @@ fn clicked() -> Option<String> {
 pub fn begin(shell: Shell, parts: Parts) {
     let start = Start {
         parts,
+        rules: Shared::new(None),
         unread: StoredValue::new(None),
         loading: StoredValue::new(false),
         owner: StoredValue::new(Owner::current()),

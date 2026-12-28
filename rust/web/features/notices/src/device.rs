@@ -9,6 +9,7 @@ use aulora_api::{
     },
 };
 use aulora_client_notices::Settings;
+use aulora_web_client::decode;
 use aulora_web_shell::{
     Shared, Shell,
     push::{self, Refused, Subscription, Way},
@@ -81,7 +82,7 @@ fn write(key: &str, value: Option<&str>) {
 }
 
 fn parsed(text: &str) -> Settings {
-    serde_json::from_str(text).unwrap_or_default()
+    decode(text.as_bytes()).unwrap_or_default()
 }
 
 pub(crate) fn load() -> Settings {
@@ -323,7 +324,6 @@ pub(crate) fn problem() -> Option<String> {
     here().problem.get()
 }
 
-/// Ask for the list of devices again when this changes.
 pub(crate) fn changed() -> u32 {
     here().changed.get()
 }
