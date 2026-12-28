@@ -2,11 +2,11 @@
 #![cfg(target_family = "wasm")]
 mod parts;
 
+use aulora_api::access::ChannelKind;
 use aulora_web_calls::{Names, Room};
 use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
-use aulora_api::access::ChannelKind;
-use leptos::prelude::*;
 use aulora_web_workspace::workspace;
+use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 
 /// Each package adds its lines, in the order of the rail.

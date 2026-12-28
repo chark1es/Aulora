@@ -3,8 +3,8 @@
 //! The browser does media, codecs, echo and congestion. This does the rest: one
 //! WebSocket, two peer connections, who is heard and seen, and coming back after
 //! a loss. The first modules know no browser and have their tests beside them.
-//! [`Call`] is the interface that the pages use, and `livekit-client` could fill
-//! it too.
+//! `Call` is the interface that the pages use, with `Page` for the way back, and
+//! `livekit-client` could fill them too.
 pub mod layers;
 pub mod plan;
 pub mod room;
@@ -28,4 +28,8 @@ mod sending;
 mod socket;
 
 #[cfg(target_family = "wasm")]
-pub use call::{Call, Page};
+pub use call::{Call, Mine, Page, Status, Track};
+pub use {
+    plan::{Over, State},
+    signal::Source,
+};

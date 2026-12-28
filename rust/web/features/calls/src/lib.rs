@@ -19,8 +19,8 @@ pub use desk::{Names, Place as Room, begin};
 pub use line::{Engine, Line, Open, engine};
 
 use aulora_api::Config;
-use aulora_web_shell::{Draw, Feature, Part, Place, Route, Shell, View};
 use aulora_web_client::Link;
+use aulora_web_shell::{Draw, Feature, Part, Place, Route, Shell, View};
 use leptos::{prelude::*, task::spawn_local};
 
 const CAPABILITY: &str = "calls";

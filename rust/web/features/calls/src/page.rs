@@ -1,7 +1,14 @@
 //! One call at its own address: who is in it, and the way in. The stage with
 //! pictures will be here.
-use crate::{desk::{Desk, desk}, join::is_busy, text};
-use aulora_api::{Id, calls::{Call, CallStatus, Participant}};
+use crate::{
+    desk::{Desk, desk},
+    join::is_busy,
+    text,
+};
+use aulora_api::{
+    Id,
+    calls::{Call, CallStatus, Participant},
+};
 use aulora_client_calls::Target;
 use aulora_web_shell::{Place, Route, Shell};
 use leptos::{prelude::*, task::spawn_local};
@@ -27,7 +34,8 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         }
     });
     let title = Memo::new(move |_| {
-        call.get().map_or_else(|| "Call".to_owned(), |call| text::title(desk, &call))
+        call.get()
+            .map_or_else(|| "Call".to_owned(), |call| text::title(desk, &call))
     });
     Effect::new(move |_| {
         title.track();
@@ -40,7 +48,10 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         Memo::new(move |_| desk.read(|s| s.call().is_some_and(|call| call.id == id)) == Some(true))
     };
     let over = Memo::new(move |_| {
-        call.with(|call| call.as_ref().is_some_and(|call| call.status == CallStatus::Ended))
+        call.with(|call| {
+            call.as_ref()
+                .is_some_and(|call| call.status == CallStatus::Ended)
+        })
     });
     let known = Memo::new(move |_| call.with(Option::is_some));
     let target = StoredValue::new(Target::Call(id));
@@ -82,7 +93,13 @@ fn people(desk: Desk, call: Memo<Option<Call>>) -> impl IntoView {
     let rows = move || call.with(|call| call.as_ref().map_or(vec![], |c| c.participants.clone()));
     let key = |row: &Participant| {
         let media = row.media;
-        (row.user.clone(), row.generation, media.muted, media.deafened, row.silenced)
+        (
+            row.user.clone(),
+            row.generation,
+            media.muted,
+            media.deafened,
+            row.silenced,
+        )
     };
     view! {
         <ul role="list" class="rows" aria-label="In the call">
@@ -111,9 +128,7 @@ fn person(desk: Desk, row: Participant) -> impl IntoView {
         None
     };
     let identity = row.identity;
-    let speaking = Memo::new(move |_| {
-        desk.voices.with(|voices| voices.contains_key(&identity))
-    });
+    let speaking = Memo::new(move |_| desk.voices.with(|voices| voices.contains_key(&identity)));
     view! {
         <li class="row" class:speaking=move || speaking.get()>
             <span>{name} {move || own.get().then_some(" (you)")}</span>

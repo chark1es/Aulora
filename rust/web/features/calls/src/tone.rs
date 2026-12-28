@@ -14,7 +14,10 @@ pub struct Tone {
 }
 
 fn note(context: &AudioContext, hertz: f32, after: f64) -> Result<(), JsValue> {
-    let (begin, end) = (context.current_time() + after, context.current_time() + after + 0.4);
+    let (begin, end) = (
+        context.current_time() + after,
+        context.current_time() + after + 0.4,
+    );
     let (tone, volume) = (context.create_oscillator()?, context.create_gain()?);
     tone.frequency().set_value(hertz);
     // It swells and fades, because a sudden end clicks.

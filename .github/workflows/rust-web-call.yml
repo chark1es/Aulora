@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "rust/web/crates/call/**"
+      - "rust/web/crates/call-trial/**"
       - "rust/web/tests/call/**"
       - "rust/web/Cargo.lock"
       - "rust/rust-toolchain.toml"
@@ -47,12 +48,12 @@ jobs:
           workspaces: rust/web
           key: call-check
       # Each of these says everything that it finds, also after another failed.
-      - run: cargo fmt -p aulora-web-call --check
+      - run: cargo fmt -p aulora-web-call -p aulora-web-call-trial --check
       - run: cargo test --locked -p aulora-web-call --no-fail-fast
         if: ${{ !cancelled() }}
       - run: cargo clippy --locked -p aulora-web-call --all-targets -- -D warnings
         if: ${{ !cancelled() }}
-      - run: cargo clippy --locked -p aulora-web-call --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked -p aulora-web-call -p aulora-web-call-trial --target wasm32-unknown-unknown -- -D warnings
         if: ${{ !cancelled() }}
       - run: for file in tests/call/*js; do node --check "$file" || status=1; done; exit "${status:-0}"
         if: ${{ !cancelled() }}
@@ -75,10 +76,10 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-bindgen@0.2.131
-      - run: cargo build --locked --profile web --target wasm32-unknown-unknown -p aulora-web-call
+      - run: cargo build --locked --profile web --target wasm32-unknown-unknown -p aulora-web-call-trial
       - run: >
           wasm-bindgen --target web --no-typescript --out-name call --out-dir dist/call
-          target/wasm32-unknown-unknown/web/aulora_web_call.wasm
+          target/wasm32-unknown-unknown/web/aulora_web_call_trial.wasm
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine
@@ -101,6 +102,36 @@ jobs:
       - name: Hold the engine to its budget
         shell: bash
         run: node rust/web/tests/call/size.mjs engine | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Where the bytes are, for whoever has to save some. It fails only if it can't
+  # measure.
+  weigh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/web
+          key: call-weigh
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: wasm-bindgen@0.2.131
+      - name: Build it with its names
+        run: |
+          cargo build --locked --profile web --config 'profile.web.strip=false' \
+            --target wasm32-unknown-unknown -p aulora-web-call-trial
+          wasm-bindgen --target web --no-typescript --out-name call --out-dir dist/named \
+            target/wasm32-unknown-unknown/web/aulora_web_call_trial.wasm
+      - name: Weigh it
+        shell: bash
+        run: node tests/weigh.mjs "The call engine" dist/named/call_bg.wasm | tee -a "$GITHUB_STEP_SUMMARY"
 
   linux:
     needs: build
@@ -146,7 +177,7 @@ jobs:
         working-directory: rust/web
         env:
           BROWSERS: ${{ matrix.browsers }}
-        run: node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS"
+        run: xvfb-run -a node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -225,6 +256,8 @@ jobs:
           if [[ $BROWSERS == *chromium* ]]; then
             rust/web/node_modules/.bin/playwright install chromium
           fi
+          brew install coturn
+          echo "TURNSERVER=$(brew --prefix coturn)/bin/turnserver" >> "$GITHUB_ENV"
           sudo safaridriver --enable
       - name: Try it
         working-directory: rust/web

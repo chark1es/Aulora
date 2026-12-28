@@ -4,8 +4,8 @@ use crate::line::{Engine, Line, Open};
 use aulora_api::{
     Code, Id,
     calls::{
-        CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted,
-        JoinCall, LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
+        CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
+        LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
     },
 };
 use aulora_client_calls::{Effect, Line as Number, Session, Target};
@@ -114,8 +114,7 @@ pub(crate) fn desk() -> Desk {
     if let Some(desk) = DESK.get() {
         return desk;
     }
-    let (shell, owner, names, engine) =
-        ROOT.with_borrow(Clone::clone).expect("begin ran first");
+    let (shell, owner, names, engine) = ROOT.with_borrow(Clone::clone).expect("begin ran first");
     // The page owns it, and not the view that happens to be the first.
     let desk = owner.with(|| Desk::new(shell, names, engine));
     DESK.set(Some(desk));
@@ -153,7 +152,11 @@ fn relays(relay: Option<&aulora_api::calls::Relay>) -> Array {
     let list = Array::new();
     if let Some(relay) = relay {
         let server = Object::new();
-        let urls: Array = relay.urls.iter().map(|url| JsValue::from_str(url)).collect();
+        let urls: Array = relay
+            .urls
+            .iter()
+            .map(|url| JsValue::from_str(url))
+            .collect();
         let set = |name: &str, value: &JsValue| {
             let _ = Reflect::set(&server, &name.into(), value);
         };
@@ -275,7 +278,8 @@ impl Desk {
     /// Reads the session, and tracks it.
     pub fn read<T>(self, read: impl FnOnce(&Session) -> T) -> Option<T> {
         self.seen.track();
-        self.session.with_value(|session| session.as_ref().map(read))
+        self.session
+            .with_value(|session| session.as_ref().map(read))
     }
 
     /// Lets the session decide, then does what it says.
@@ -430,7 +434,11 @@ impl Desk {
         });
     }
 
-    fn run<C: aulora_api::Command>(self, command: C, done: impl FnOnce(Option<C::Output>) + 'static) {
+    fn run<C: aulora_api::Command>(
+        self,
+        command: C,
+        done: impl FnOnce(Option<C::Output>) + 'static,
+    ) {
         let live = self.shell.live();
         spawn_local(async move {
             match live.run(&command).await {
@@ -500,7 +508,9 @@ impl Desk {
     }
 
     fn enter(self, ask: u32, target: Target, takeover: bool) {
-        let client = self.session.with_value(|session| session.as_ref().map(Session::client));
+        let client = self
+            .session
+            .with_value(|session| session.as_ref().map(Session::client));
         let Some(client) = client else { return };
         let round = self.round.get_value();
         let done = move |entry| {
@@ -555,7 +565,9 @@ impl Desk {
     async fn grant(self, number: Number) {
         for wait in AGAIN {
             let mut seat = None;
-            self.with_line(number, |one| seat = Some((one.call.clone(), one.generation)));
+            self.with_line(number, |one| {
+                seat = Some((one.call.clone(), one.generation))
+            });
             let Some((call, generation)) = seat else {
                 return;
             };
@@ -570,7 +582,8 @@ impl Desk {
                     };
                     self.act(|session, _| session.granted(number, &answer));
                     self.with_line(number, |one| {
-                        one.line.grant(grant.url, grant.token, relays(relay.as_ref()));
+                        one.line
+                            .grant(grant.url, grant.token, relays(relay.as_ref()));
                     });
                     return;
                 }
@@ -639,7 +652,8 @@ impl Page for Listener {
                 self.desk
                     .connections
                     .update_value(|all| all.retain(|one| one.number != number));
-                self.desk.act(|session, now| session.over(number, lost, now));
+                self.desk
+                    .act(|session, now| session.over(number, lost, now));
             }
         }
     }

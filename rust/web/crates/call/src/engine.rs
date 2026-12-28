@@ -1,10 +1,10 @@
 //! Does what the plan and the room say, one event after the other.
 use crate::{
-    call::Page,
+    call::{Mine, Page, Status, Track},
     js,
     mail::{Event, Mail},
     peer::{Accepted, Peer, configuration},
-    plan::{Do, Health, Over, Plan, State},
+    plan::{Do, Health, Over, Plan},
     room::{News, Room, Step},
     sdp,
     sending::{Capture, Sending, Stage},
@@ -88,7 +88,7 @@ impl Drop for Clock {
 
 pub struct Engine {
     mail: Rc<Mail>,
-    page: Page,
+    page: Rc<dyn Page>,
     relay_only: bool,
     /// The connections of now, for whoever measures them.
     open: Rc<RefCell<Vec<RtcPeerConnection>>>,
@@ -123,7 +123,7 @@ fn nothing() -> Vec<Do> {
 impl Engine {
     pub fn new(
         mail: Rc<Mail>,
-        page: Page,
+        page: Rc<dyn Page>,
         relay_only: bool,
         open: Rc<RefCell<Vec<RtcPeerConnection>>>,
     ) -> Self {
@@ -169,14 +169,7 @@ impl Engine {
                 self.hangup();
                 self.disconnect();
                 drop(clock);
-                self.page.state(match over {
-                    Over::Left => "left",
-                    Over::Removed => "removed",
-                    Over::Displaced => "displaced",
-                    Over::Closed => "closed",
-                    Over::Refused => "refused",
-                    Over::Lost => "lost",
-                });
+                self.page.status(Status::Over(over));
                 return;
             }
         }
@@ -189,12 +182,7 @@ impl Engine {
                 Do::Open { resume } => self.connect(resume),
                 Do::Hangup => self.hangup(),
                 Do::Ping => self.post(&signal::ping(js_sys::Date::now() as u64)),
-                Do::Tell(state) => self.page.state(match state {
-                    State::Connecting => "connecting",
-                    State::Connected => "connected",
-                    State::Resuming => "resuming",
-                    State::Restarting => "restarting",
-                }),
+                Do::Tell(state) => self.page.status(Status::Now(state)),
                 Do::End(over) => return Some(over),
             }
         }
@@ -259,10 +247,10 @@ impl Engine {
             }
             Event::Send(capture) => self.send(capture).await,
             Event::Mute { source, muted } => self.mute(source, muted),
-            Event::Stop(source) => self.stop(source, "off").await,
+            Event::Stop(source) => self.stop(source, Mine::Off).await,
             Event::Ended { source, id } => {
                 if self.sending.iter().any(|sending| sending.is_track(&id)) {
-                    self.stop(source, "lost").await;
+                    self.stop(source, Mine::Lost).await;
                 }
             }
             Event::Volume { who, volume } => {
@@ -308,7 +296,7 @@ impl Engine {
     fn silence(&mut self) {
         for playing in core::mem::take(&mut self.playing) {
             if playing.sound.is_none() {
-                self.page.picture(&playing.who, playing.source.name(), None);
+                self.page.picture(&playing.who, playing.source, None);
             }
         }
     }
@@ -588,7 +576,7 @@ impl Engine {
             self.post(&request);
         } else {
             self.sending.retain(|sending| sending.source != source);
-            self.page.mine(source.name(), "refused");
+            self.page.mine(source, Mine::Refused);
         }
     }
 
@@ -597,7 +585,7 @@ impl Engine {
     }
 
     /// Tells the server and the page whether something of ours is to be had.
-    fn report(&self, source: Source, off: &str) {
+    fn report(&self, source: Source, off: Mine) {
         let Some(sending) = self.sending.iter().find(|sending| sending.source == source) else {
             return;
         };
@@ -607,11 +595,11 @@ impl Engine {
             self.post(&signal::mute(&sending.sid, quiet));
         }
         self.page.mine(
-            source.name(),
+            source,
             match (sending.is_on(), quiet) {
                 (false, _) => off,
-                (true, true) => "muted",
-                (true, false) => "on",
+                (true, true) => Mine::Muted,
+                (true, false) => Mine::On,
             },
         );
     }
@@ -627,7 +615,7 @@ impl Engine {
             .find(|sending| sending.source == source);
         if let Some(sending) = known {
             if sending.replace(capture, &self.mail).await.is_err() {
-                self.page.mine(source.name(), "refused");
+                self.page.mine(source, Mine::Refused);
                 return;
             }
             if source.is_video() && sending.is_known() {
@@ -637,7 +625,7 @@ impl Engine {
         } else {
             self.sending.push(Sending::new(capture, &self.mail));
         }
-        self.report(source, "off");
+        self.report(source, Mine::Off);
         self.publish();
     }
 
@@ -646,10 +634,10 @@ impl Engine {
         if muted {
             self.muted.push(source);
         }
-        self.report(source, "off");
+        self.report(source, Mine::Off);
     }
 
-    async fn stop(&mut self, source: Source, why: &str) {
+    async fn stop(&mut self, source: Source, why: Mine) {
         let Some(sending) = self
             .sending
             .iter_mut()
@@ -668,7 +656,7 @@ impl Engine {
             let sending = self.sending.remove(at);
             let source = sending.source;
             sending.withdraw().await;
-            self.page.mine(source.name(), "refused");
+            self.page.mine(source, Mine::Refused);
             self.publish();
         }
     }
@@ -693,9 +681,9 @@ impl Engine {
             match next {
                 News::Here { who } => page.person(&who, true),
                 News::Gone { who } => page.person(&who, false),
-                News::On { who, source } => page.track(&who, source.name(), "on"),
-                News::Muted { who, source } => page.track(&who, source.name(), "muted"),
-                News::Off { who, source } => page.track(&who, source.name(), "off"),
+                News::On { who, source } => page.track(&who, source, Track::On),
+                News::Muted { who, source } => page.track(&who, source, Track::Muted),
+                News::Off { who, source } => page.track(&who, source, Track::Off),
                 News::Speaking { who, level } => page.speaking(&who, level),
                 News::Connection { who, quality } => page.connection(&who, quality),
             }
@@ -721,7 +709,7 @@ impl Engine {
         };
         stream.add_track(track);
         let sound = if source.is_video() {
-            self.page.picture(&who, source.name(), Some(&stream));
+            self.page.picture(&who, source, Some(&stream));
             None
         } else {
             let Ok(sound) = HtmlAudioElement::new() else {

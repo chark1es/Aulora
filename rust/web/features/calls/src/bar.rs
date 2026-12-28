@@ -18,7 +18,10 @@ fn speaking(desk: Desk) -> Option<String> {
     let speaks = |identity: &str| desk.voices.with(|voices| voices.contains_key(identity));
     let names: Vec<String> = desk
         .read(|session| {
-            let rows = session.call().into_iter().flat_map(|call| &call.participants);
+            let rows = session
+                .call()
+                .into_iter()
+                .flat_map(|call| &call.participants);
             rows.filter(|row| speaks(&row.identity))
                 .map(|row| (row.user.clone(), row.guest.clone()))
                 .collect::<Vec<_>>()
@@ -68,7 +71,9 @@ fn present(desk: Desk) -> impl IntoView {
             desk.clock.track();
             let began = desk.read(|session| session.call().map(|call| call.started_at));
             let now = shell.live().server_time();
-            began.flatten().map_or(String::new(), |began| text::duration(now - began))
+            began
+                .flatten()
+                .map_or(String::new(), |began| text::duration(now - began))
         }),
     };
     let media = Memo::new(move |_| desk.read(Session::media).unwrap_or_default());

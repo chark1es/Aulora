@@ -30,7 +30,9 @@ struct Offer {
 fn offer(desk: Desk, channel: Id, place: &Place) -> Option<Offer> {
     let (available, inside, call) = desk.read(|session| {
         let call = session.of_channel(&channel).cloned();
-        let inside = session.call().is_some_and(|own| own.channel.as_ref() == Some(&channel));
+        let inside = session
+            .call()
+            .is_some_and(|own| own.channel.as_ref() == Some(&channel));
         (session.available(), inside, call)
     })?;
     if !available || inside || !(place.voice || place.direct || call.is_some()) {
@@ -38,7 +40,11 @@ fn offer(desk: Desk, channel: Id, place: &Place) -> Option<Offer> {
     }
     let (text, button) = match call {
         Some(call) if !call.participants.is_empty() => {
-            let verb = if call.participants.len() == 1 { "is" } else { "are" };
+            let verb = if call.participants.len() == 1 {
+                "is"
+            } else {
+                "are"
+            };
             (format!("{} {verb} in the call.", who(desk, &call)), "Join")
         }
         _ if place.voice => ("Nobody is in the call.".to_owned(), "Join"),
