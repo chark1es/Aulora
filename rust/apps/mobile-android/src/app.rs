@@ -11,7 +11,7 @@ use std::{
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
-use aulora_api::identity::Device;
+use aulora_api::{Id, attachments::Variant, identity::Device};
 use aulora_screens::{
     Client,
     chat::{Board, Hint, Room, Said},
@@ -22,12 +22,13 @@ use aulora_ui_android::{Host, widgets::say};
 use jni::{
     Env,
     errors::Result,
-    refs::Global,
+    refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
 
 use crate::{
     android::*,
+    files::{Chosen, Done, Files, Saving},
     net::{self, PhoneKeys},
     ui,
 };
@@ -42,11 +43,19 @@ const AUTHORITY: &str = "This phone doesn’t know who issued the server’s cer
 // Values of public constants in the Android SDK.
 const CONNECTIVITY_SERVICE: &str = "connectivity";
 const POWER_SERVICE: &str = "power";
+/// Marks the answer of the app where someone picks files.
+pub const PICK: jint = 1;
+const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
+const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
+const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
+const NO_PICKER: &str = "No app on this phone can offer files.";
+const SAVING: &str = "Saving…";
+const SAVED: &str = "Saved in Downloads.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
 
 thread_local! {
@@ -58,6 +67,9 @@ pub struct App {
     net: Net,
     /// Nothing here waits for them. They have threads of their own.
     stores: RefCell<Stores<PhoneKeys>>,
+    files: Files,
+    /// Where someone picks files for, while they are in another app.
+    picking: RefCell<Option<Room>>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
@@ -156,6 +168,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
     let folder = private_folder(env, context);
     let net = net::start(env, folder.as_deref())?;
     let stores = net::stores(env, folder.as_deref())?;
+    let files = Files::start(env, context, folder.as_deref())?;
     let device = Device {
         // Such as "Pixel 8". People see it in the list of their sessions.
         name: Build::model(env)?.try_to_string(env)?,
@@ -166,6 +179,8 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         client: RefCell::new(client),
         net,
         stores: RefCell::new(stores),
+        files,
+        picking: RefCell::new(None),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         moves: RefCell::default(),
@@ -260,10 +275,13 @@ impl App {
                 order => self.net.order(order),
             }
         }
-        let (errands, wake) = {
+        let (errands, chores, wake) = {
             let mut client = self.client.borrow_mut();
-            (client.errands(), client.wake())
+            (client.errands(), client.chores(), client.wake())
         };
+        for chore in chores {
+            self.files.carry_out(chore);
+        }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
@@ -299,7 +317,10 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => after.push(hint),
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                    after.push(hint);
+                }
+                Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -328,6 +349,16 @@ impl App {
                     NO_BROWSER.to_owned()
                 }
                 Hint::Say(text) => text,
+                Hint::Save {
+                    account,
+                    file,
+                    name,
+                    mime,
+                    ..
+                } => {
+                    self.save(env, account, &file, (name, mime))?;
+                    continue;
+                }
                 _ => continue,
             };
             let view = activity.get_window(env)?.get_decor_view(env)?;
@@ -361,6 +392,108 @@ impl App {
 
     pub fn send(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
         self.run(env, |client, now| client.send(room, now))
+    }
+
+    /// Lets someone pick files for this room in the phone's own app for that, which has the
+    /// photos too.
+    pub fn attach(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
+        let Some(window) = self.newest() else {
+            return Ok(());
+        };
+        let activity = &window.host.activity;
+        if pick(env, activity).is_ok() {
+            self.picking.replace(Some(room.clone()));
+            // The server says how large a file can be, while someone chooses.
+            return self.run(env, |client, now| client.choosing(room.account, now));
+        }
+        env.exception_clear();
+        self.run(env, |client, _| {
+            client.inform(NO_PICKER);
+            Vec::new()
+        })
+    }
+
+    /// The other app names what someone picked there.
+    pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent) -> Result<()> {
+        // Nobody waits for it if the process ended meanwhile.
+        let Some(room) = self.picking.take() else {
+            return Ok(());
+        };
+        let mut found = Vec::new();
+        let several = intent.get_clip_data(env)?;
+        if several.is_null() {
+            let one = intent.get_data(env)?;
+            if !one.is_null() {
+                found.push(env.new_global_ref(&one)?);
+            }
+        } else {
+            for at in 0..several.get_item_count(env)? {
+                let one = several.get_item_at(env, at)?.get_uri(env)?;
+                if !one.is_null() {
+                    found.push(env.new_global_ref(&one)?);
+                }
+            }
+        }
+        let mut chosen = Vec::new();
+        self.run(env, |client, now| {
+            let mut todo = Vec::new();
+            let owner = client.owner(room.account).map(str::to_owned);
+            let most = client.largest(room.account);
+            for from in found {
+                let (Some(owner), Some(random)) = (&owner, random()) else {
+                    break;
+                };
+                // Only the other thread asks what it is called.
+                let (file, out) = client.attach(&room, "File".into(), now);
+                todo.extend(out);
+                let Some(file) = file else { break };
+                chosen.push(Chosen {
+                    account: room.account,
+                    file,
+                    owner: owner.clone(),
+                    from,
+                    most,
+                    random,
+                });
+            }
+            todo
+        })?;
+        for one in chosen {
+            self.files.take(one);
+        }
+        Ok(())
+    }
+
+    pub fn take_out(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
+        self.run(env, |client, now| client.take_out(room.account, file, now))
+    }
+
+    pub fn try_again(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
+        self.run(env, |client, now| client.try_again(room.account, file, now))
+    }
+
+    fn save(
+        self: &Rc<Self>,
+        env: &mut Env,
+        account: u64,
+        file: &Id,
+        (name, mime): (String, Option<String>),
+    ) -> Result<()> {
+        self.run(env, |client, now| {
+            let (load, out) = client.load(account, file, Variant::Original, now);
+            let owner = client.owner(account).map(str::to_owned);
+            if let (Some(load), Some(owner)) = (load, owner) {
+                client.inform(SAVING);
+                self.files.save(Saving {
+                    account,
+                    load,
+                    owner,
+                    name,
+                    mime,
+                });
+            }
+            out
+        })
     }
 
     pub fn cancel(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
@@ -480,6 +613,7 @@ impl App {
     /// The network or a store has something to say, or the timer is over.
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let (events, stored) = (self.net.events(), self.stores.borrow().events());
+        let files = self.files.events();
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         self.run(env, |client, now| {
@@ -489,6 +623,9 @@ impl App {
             }
             for event in stored {
                 todo.extend(client.stored(event, now));
+            }
+            for done in files {
+                todo.extend(tell(client, done, now));
             }
             todo.extend(client.tick(now));
             todo
@@ -543,6 +680,38 @@ impl App {
         let own = self.client.borrow().report();
         own.into_iter().chain(net::report())
     }
+}
+
+/// Something happened to a file.
+fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
+    match done {
+        Done::Fetching(account, file, fetched) => client.fetching(account, file, fetched),
+        Done::Picked(account, file, picked) => return client.picked(account, file, picked, now),
+        Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
+        Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
+        Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Saved => client.inform(SAVED),
+        Done::Unsaved(account, load, why) => {
+            client.stop(account, load);
+            client.inform(&why);
+        }
+    }
+    Vec::new()
+}
+
+/// Opens the phone's own app for picking files. This one needs no permission, and can read
+/// only what someone picks.
+fn pick(env: &mut Env, activity: &Activity) -> Result<()> {
+    let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
+    let category = env.new_string(CATEGORY_OPENABLE)?;
+    let several = env.new_string(EXTRA_ALLOW_MULTIPLE)?;
+    let any = env.new_string("*/*")?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .add_category(env, &category)?
+        .put_flag(env, &several, true)?
+        .set_type(env, &any)?;
+    activity.start_activity_for_result(env, &intent, PICK)
 }
 
 fn limits(env: &mut Env, context: &Context) -> Result<(bool, bool)> {

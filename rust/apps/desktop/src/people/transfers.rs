@@ -1,0 +1,412 @@
+//! Files of messages between the disk, the screen and the server. `aulora-conversation`
+//! decides about all of them. This only reads, writes and draws, away from the main thread.
+use super::{People, Talking};
+use crate::{disk, picture};
+use aulora_api::{Id, attachments::Variant};
+use aulora_conversation::{About, Added, Part, Read, Slot};
+use gpui::{Context, RenderImage};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+const NOT_SAVED: &str = "This file couldn’t be saved there.";
+/// A picture without a small one is loaded itself, up to this size.
+const LIGHT: u64 = 8 * 1024 * 1024;
+/// How large a picture is kept to draw it in a row.
+const IN_A_ROW: u32 = 720;
+
+/// A picture in a message.
+pub enum Picture {
+    Loading,
+    Here(Arc<RenderImage>),
+    Failed,
+}
+
+/// How a file is being saved to this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saving {
+    Going { done: u64, all: u64 },
+    Done,
+    Failed(String),
+}
+
+/// Where the parts of a download go.
+pub(super) enum Sink {
+    Picture {
+        file: Id,
+        bytes: Vec<u8>,
+    },
+    Save {
+        file: Id,
+        /// Nothing while a part of it is being written.
+        save: Arc<Mutex<Option<disk::Save>>>,
+    },
+}
+
+impl People {
+    // Adding.
+
+    pub fn files(&self, number: u64, channel: &Id, slot: &Slot) -> Vec<Added> {
+        let talking = self.talking.get(&number);
+        talking.map_or(vec![], |talking| talking.talks.added(channel, slot))
+    }
+
+    /// The files that an unsent message waits for.
+    pub fn waits_for(&self, number: u64, message: &Id) -> Vec<Added> {
+        let talking = self.talking.get(&number);
+        talking.map_or(vec![], |talking| talking.talks.waits_for(message))
+    }
+
+    pub fn add_files(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        slot: &Slot,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            let name = path.file_name().map(|name| name.to_string_lossy());
+            let name = name.unwrap_or_default().into_owned();
+            let mut file = None;
+            self.talk(number, cx, |talks, accounts, now| {
+                let (added, step) = talks.add(accounts, channel, slot, name, now);
+                file = added;
+                step
+            });
+            // The message is full, which was said.
+            let Some(file) = file else { return };
+            self.pick_file(number, file, path, cx);
+        }
+    }
+
+    /// Also for one that failed, if someone chooses it again.
+    pub fn pick_file(&mut self, number: u64, file: u64, path: PathBuf, cx: &mut Context<Self>) {
+        let executor = cx.background_executor();
+        let looks = executor.spawn(async move { disk::pick(&path) });
+        cx.spawn(async move |this, cx| {
+            let picked = looks.await;
+            let _ = this.update(cx, |this, cx| {
+                this.talk(number, cx, |talks, accounts, now| match picked {
+                    Ok(picked) => talks.picked(accounts, file, picked, now),
+                    Err(why) => talks.lost(accounts, file, why, now),
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_file(&mut self, number: u64, file: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.remove(accounts, file, now)
+        });
+    }
+
+    pub fn send_file_again(&mut self, number: u64, file: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.send_again(accounts, file, now)
+        });
+    }
+
+    /// Reads what the uploads of an account need next.
+    pub(super) fn read_files(&self, number: u64, reads: Vec<Read>, cx: &mut Context<Self>) {
+        for read in reads {
+            let wanted = read.clone();
+            let executor = cx.background_executor();
+            let reads = executor.spawn(async move { disk::read(&wanted) });
+            cx.spawn(async move |this, cx| {
+                let bytes = reads.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.talk(number, cx, |talks, accounts, now| {
+                        talks.read(accounts, &read, bytes, now)
+                    });
+                });
+            })
+            .detach();
+        }
+    }
+
+    // Files of messages that are here.
+
+    pub fn describe(&mut self, number: u64, channel: &Id, files: Vec<Id>, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.describe(accounts, channel, files, now)
+        });
+    }
+
+    pub fn file(&self, number: u64, file: &Id) -> About<'_> {
+        let talking = self.talking.get(&number);
+        talking.map_or(About::Unknown, |talking| talking.talks.file(file))
+    }
+
+    pub fn picture(&self, number: u64, file: &Id) -> Option<&Picture> {
+        self.talking.get(&number)?.pictures.get(file)
+    }
+
+    pub fn saving(&self, number: u64, file: &Id) -> Option<&Saving> {
+        self.talking.get(&number)?.saving.get(file)
+    }
+
+    /// Loads the pictures among these files, for a view that has them in sight.
+    pub fn show_pictures(&mut self, number: u64, files: &[Id], cx: &mut Context<Self>) {
+        for file in files {
+            let Some(talking) = self.talking.get_mut(&number) else {
+                return;
+            };
+            let About::Here(about) = talking.talks.file(file) else {
+                continue;
+            };
+            let variant = match (&about.thumbnail_url, about.size) {
+                (Some(_), _) => Variant::Thumbnail,
+                (None, ..=LIGHT) => Variant::Original,
+                (None, _) => continue,
+            };
+            if !picture::is_picture(about.mime.as_deref()) || talking.pictures.contains_key(file) {
+                continue;
+            }
+            talking.pictures.insert(file.clone(), Picture::Loading);
+            let sink = Sink::Picture {
+                file: file.clone(),
+                bytes: vec![],
+            };
+            self.load(number, file, variant, sink, cx);
+        }
+    }
+
+    fn load(
+        &mut self,
+        number: u64,
+        file: &Id,
+        variant: Variant,
+        sink: Sink,
+        cx: &mut Context<Self>,
+    ) {
+        let mut load = 0;
+        let mut early = vec![];
+        self.talk(number, cx, |talks, accounts, now| {
+            let (own, mut step) = talks.load(accounts, file, variant, now);
+            load = own;
+            // An empty file is there at once, and its sink isn't yet.
+            early = std::mem::take(&mut step.parts);
+            step
+        });
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.loads.insert(load, sink);
+        }
+        self.take_parts(number, early, cx);
+    }
+
+    /// Saves a file to where someone wants it.
+    pub fn save_file(&mut self, number: u64, file: &Id, target: PathBuf, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let About::Here(about) = talking.talks.file(file) else {
+            return;
+        };
+        let going = Saving::Going {
+            done: 0,
+            all: about.size,
+        };
+        talking.saving.insert(file.clone(), going);
+        cx.notify();
+        let executor = cx.background_executor();
+        let begins = executor.spawn(async move { disk::Save::begin(target) });
+        let file = file.clone();
+        cx.spawn(async move |this, cx| {
+            let begun = begins.await;
+            let _ = this.update(cx, |this, cx| match begun {
+                Ok(save) => {
+                    let save = Arc::new(Mutex::new(Some(save)));
+                    let sink = Sink::Save {
+                        file: file.clone(),
+                        save,
+                    };
+                    this.load(number, &file, Variant::Original, sink, cx);
+                }
+                Err(_) => this.saved(number, &file, Saving::Failed(NOT_SAVED.into()), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn saved(&mut self, number: u64, file: &Id, how: Saving, cx: &mut Context<Self>) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.saving.insert(file.clone(), how);
+            cx.notify();
+        }
+    }
+
+    /// Takes parts of files that have arrived for an account.
+    pub(super) fn take_parts(&mut self, number: u64, parts: Vec<Part>, cx: &mut Context<Self>) {
+        for part in parts {
+            let Some(talking) = self.talking.get_mut(&number) else {
+                return;
+            };
+            match talking.loads.get_mut(&part.load) {
+                Some(Sink::Picture { .. }) => self.take_picture(number, part, cx),
+                Some(Sink::Save { file, save }) => {
+                    let (file, save) = (file.clone(), save.clone());
+                    self.write_part(number, file, save, part, cx);
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn take_picture(&mut self, number: u64, part: Part, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let Some(Sink::Picture { file, bytes }) = talking.loads.get_mut(&part.load) else {
+            return;
+        };
+        let file = file.clone();
+        let failed = part.bytes.is_err();
+        if let Ok(more) = &part.bytes {
+            bytes.extend_from_slice(&more.0);
+        }
+        if !part.is_last {
+            return self.talk(number, cx, |talks, accounts, now| {
+                talks.wrote(accounts, part.load, now)
+            });
+        }
+        let bytes = std::mem::take(bytes);
+        talking.loads.remove(&part.load);
+        if failed {
+            talking.pictures.insert(file, Picture::Failed);
+            return cx.notify();
+        }
+        let executor = cx.background_executor();
+        let draws = executor.spawn(async move { picture::drawn(&bytes, IN_A_ROW) });
+        cx.spawn(async move |this, cx| {
+            let drawn = draws.await.map_or(Picture::Failed, Picture::Here);
+            let _ = this.update(cx, |this, cx| {
+                // Nobody looks any more if it isn't in there.
+                if let Some(talking) = this.talking.get_mut(&number)
+                    && let Some(place) = talking.pictures.get_mut(&file)
+                {
+                    *place = drawn;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn write_part(
+        &mut self,
+        number: u64,
+        file: Id,
+        save: Arc<Mutex<Option<disk::Save>>>,
+        part: Part,
+        cx: &mut Context<Self>,
+    ) {
+        let Part {
+            load,
+            from,
+            bytes,
+            is_last,
+        } = part;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                self.forget_load(number, load);
+                return self.saved(number, &file, Saving::Failed(why), cx);
+            }
+        };
+        let done = from + bytes.0.len() as u64;
+        let executor = cx.background_executor();
+        let writes = executor.spawn(async move {
+            let mut place = save.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut save = place.take()?;
+            save.write(&bytes.0).ok()?;
+            if is_last {
+                save.finish().ok()?;
+            } else {
+                *place = Some(save);
+            }
+            Some(())
+        });
+        cx.spawn(async move |this, cx| {
+            let written = writes.await.is_some();
+            let _ = this.update(cx, |this, cx| {
+                if written && !is_last {
+                    this.progressed(number, &file, done, cx);
+                    return this.talk(number, cx, |talks, accounts, now| {
+                        talks.wrote(accounts, load, now)
+                    });
+                }
+                this.forget_load(number, load);
+                let how = if written {
+                    Saving::Done
+                } else {
+                    Saving::Failed(NOT_SAVED.into())
+                };
+                this.saved(number, &file, how, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn progressed(&mut self, number: u64, file: &Id, now: u64, cx: &mut Context<Self>) {
+        let talking = self.talking.get_mut(&number);
+        if let Some(Saving::Going { done, .. }) = talking.and_then(|it| it.saving.get_mut(file)) {
+            *done = now;
+            cx.notify();
+        }
+    }
+
+    fn forget_load(&mut self, number: u64, load: u64) {
+        if let Some(talking) = self.talking.get_mut(&number) {
+            talking.talks.stop(load);
+            talking.loads.remove(&load);
+        }
+    }
+
+    /// Pictures take much memory, so those of a conversation go with its last view.
+    pub(super) fn forget_pictures(&mut self, number: u64, files: &[Id], cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let gone: Vec<_> = files
+            .iter()
+            .filter_map(|file| talking.pictures.remove(file))
+            .collect();
+        // The windows have them on the graphics card, and can be drawing right now.
+        cx.defer(move |cx| {
+            for picture in gone {
+                if let Picture::Here(picture) = picture {
+                    cx.drop_image(picture, None);
+                }
+            }
+        });
+    }
+}
+
+/// The folder that a dialog for saving opens in.
+pub fn downloads() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let home = PathBuf::from(home.unwrap_or_default());
+    let downloads = home.join("Downloads");
+    if Path::is_dir(&downloads) {
+        downloads
+    } else {
+        home
+    }
+}
+
+impl Talking {
+    /// The files of every message that a conversation shows now.
+    pub(super) fn shown_files(&self, channel: &Id) -> Vec<Id> {
+        let Some(talk) = self.talks.get(channel) else {
+            return vec![];
+        };
+        let lines = std::iter::once(talk.messages());
+        let files = lines.flat_map(|line| (0..line.len()).filter_map(|at| line.row(at)));
+        files
+            .flat_map(|row| row.message.attachments.iter().cloned())
+            .collect()
+    }
+}

@@ -29,18 +29,17 @@ pub(crate) fn chord(key: &str, m: Modifiers) -> Option<Chord> {
 
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
-        self.change_call(
-            |call| {
-                let switch = if mute {
-                    &mut call.muted
-                } else {
-                    &mut call.deafened
-                };
-                *switch = !*switch;
-            },
-            cx,
-        );
-        let call = self.call_state(cx);
+        let mut call = self.call_state(cx);
+        let (switch, request): (_, fn(bool) -> CallRequest) = if mute {
+            (&mut call.muted, CallRequest::Mute)
+        } else {
+            (&mut call.deafened, CallRequest::Deafen)
+        };
+        *switch = !*switch;
+        let request = request(*switch);
+        if !self.ask_call(request, cx) {
+            self.change_call(|now| *now = call, cx);
+        }
         let message = match (mute, call.muted, call.deafened) {
             (true, true, _) => "Microphone muted",
             (true, false, _) => "Microphone on",

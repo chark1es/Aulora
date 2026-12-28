@@ -3,7 +3,13 @@
 use std::rc::Rc;
 
 use aulora_ui_android::Host;
-use jni::{Env, errors::Result, objects::JClass, refs::Reference as _, sys::jlong};
+use jni::{
+    Env,
+    errors::Result,
+    objects::JClass,
+    refs::Reference as _,
+    sys::{jint, jlong},
+};
 
 use crate::{
     android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
@@ -96,6 +102,22 @@ pub fn on_destroy<'local>(
     match app::running() {
         Some(app) => app.close(env, id),
         None => Ok(()),
+    }
+}
+
+/// Another app gave back what someone picked there, or nothing.
+pub fn on_activity_result<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    _: jlong,
+    _: MainActivity<'local>,
+    code: jint,
+    _: jint,
+    intent: Intent<'local>,
+) -> Result<()> {
+    match app::running() {
+        Some(app) if code == app::PICK && !intent.is_null() => app.picked(env, &intent),
+        _ => Ok(()),
     }
 }
 

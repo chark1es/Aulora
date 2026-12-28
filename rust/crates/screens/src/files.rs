@@ -9,12 +9,11 @@ use std::{
 
 use aulora_account::{Accounts, Bytes, Do, Now};
 use aulora_api::{Id, attachments::Variant, chat::Message};
-use aulora_client_files::pages::Column;
-use aulora_conversation::{
-    About, Added, Going as Way, Part, Picked, Read, Slot, Step, Talks, too_large,
-};
+pub use aulora_client_files::words::{clean, fit, size};
+use aulora_client_files::{pages::Column, words::shape};
+use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks, too_large};
+pub use aulora_conversation::{Part, Picked, Read};
 
-pub use crate::words::{clean, size};
 use crate::{
     Client,
     chat::{Hint, Room},
@@ -23,9 +22,6 @@ use crate::{
 
 const OF_PDF: &str = "This version can’t show a PDF from a message yet. Save it to open it.";
 const OF_OTHERS: &str = "Save it to open it in another app.";
-
-/// No side of a picture is longer than that. Whoever says so is wrong.
-const LONGEST_SIDE: u32 = 100_000;
 
 /// What an app can do with a file, beyond saving it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,25 +108,6 @@ impl File {
             format!("{}, {}", self.name, self.detail)
         }
     }
-}
-
-/// Reads `1280x720`. The uploader measured it, so it can be anything.
-fn shape(text: &str) -> Option<(u32, u32)> {
-    let (width, height) = text.split_once('x')?;
-    let side = |text: &str| {
-        let side = text.parse().ok()?;
-        (1..=LONGEST_SIDE).contains(&side).then_some(side)
-    };
-    Some((side(width)?, side(height)?))
-}
-
-/// How large a picture is drawn in a row that is `width` wide, and at most `highest` high.
-/// A small one isn't made larger, and a very long one keeps a side that a finger can hit.
-pub fn fit((wide, high): (u32, u32), width: f32, highest: f32, least: f32) -> (f32, f32) {
-    let (wide, high) = (wide as f32, high as f32);
-    let scale = (width / wide).min(highest / high).min(1.);
-    let side = |length: f32, most: f32| (length * scale).max(least).min(most);
-    (side(wide, width), side(high, highest))
 }
 
 /// How far an app is with a file that it fetches from another app or from a cloud, or makes
@@ -415,6 +392,11 @@ impl Client {
         self.rooms.stop(account, load);
     }
 
+    /// Says on whatever is open what became of saving a file, which only the app knows.
+    pub fn inform(&mut self, text: &str) {
+        self.tell(text);
+    }
+
     /// Whether anything is still being sent or loaded.
     pub fn is_busy(&self) -> bool {
         self.rooms.is_busy()
@@ -568,22 +550,6 @@ mod tests {
             assert_eq!(file.kind, None);
             assert_eq!(file.spoken(), file.name);
         }
-    }
-
-    #[test]
-    fn only_a_shape_that_can_be_true_is_used() {
-        assert_eq!(shape("3x2"), Some((3, 2)));
-        for wrong in ["", "3", "0x5", "-1x5", "3x2x1", "999999999x1"] {
-            assert_eq!(shape(wrong), None, "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_picture_fits_and_a_finger_can_hit_it() {
-        assert_eq!(fit((600, 300), 300., 400., 48.), (300., 150.));
-        assert_eq!(fit((300, 800), 300., 400., 48.), (150., 400.));
-        assert_eq!(fit((100, 100), 300., 400., 48.), (100., 100.));
-        assert_eq!(fit((100_000, 1), 300., 400., 48.), (300., 48.));
     }
 
     fn on_its_way(going: Way, size: Option<u64>) -> Added {

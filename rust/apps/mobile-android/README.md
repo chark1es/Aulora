@@ -43,6 +43,22 @@ account that left this phone. Nothing is ever written in the clear.
 
 When the server ends a session, the account and everything that it showed disappear at once.
 
+## Files in messages
+
+What happens to a file is decided in [`aulora-screens`](../../crates/screens/README.md#files-in-messages), and its
+`Helper` does the work on the disk in threads of its own. [`files`](src/files.rs) adds what only Android can do:
+
+- **Adding.** `+` beside the field opens Android's own app for picking files, which has the photos too. It needs no
+  permission, and the app can read only what someone picks. That is copied into the app's private folder, which is
+  left out of backups, because Android soon takes the right to read it back.
+- **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
+  refused, so that nobody can have it send its own files away.
+- **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once
+  it is complete.
+
+Not there yet: pictures and PDFs in the app, the camera, files that other apps share with this one, and going on with
+an upload while the app is closed. It goes on at the next start.
+
 ## How a screen comes about
 
 1. [`aulora-screens`](../../crates/screens/README.md) knows where someone is and describes the screens, for
@@ -311,6 +327,7 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
 | [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
 | `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
+| `src/files.rs` | Opening what someone picked, and saving into Downloads |
 | `src/callbacks` | What the activities, the network thread and the audio service report |
 | `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |

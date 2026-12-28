@@ -1,8 +1,11 @@
-//! Names and sizes of files. The desktop shares them soon, from `aulora-client-files`.
+//! How a file is written and drawn wherever it shows up: its name, its size, and the room for
+//! its picture. All three come from whoever sent it, so none of them is believed.
 
 const NAMELESS: &str = "File without a name";
 /// Longer names are shortened in their middle. File systems take 255 bytes.
-const LONGEST: usize = 120;
+const LONGEST_NAME: usize = 120;
+/// No side of a picture is longer than that. Whoever says so is wrong.
+const LONGEST_SIDE: u32 = 100_000;
 
 /// The name of a file that somebody else chose, to be shown and to save it under. It is
 /// one name and no path, isn't hidden, and shows its true ending on one line.
@@ -24,20 +27,20 @@ pub fn clean(name: &str) -> String {
     if name.is_empty() {
         return NAMELESS.into();
     }
-    if name.len() <= LONGEST {
+    if name.len() <= LONGEST_NAME {
         return name.into();
     }
     // The ending says what it is, so it stays.
     let ending = name.rfind('.').map_or("", |at| &name[at..]);
     let ending = if ending.len() <= 16 { ending } else { "" };
-    let mut end = LONGEST - ending.len() - '…'.len_utf8();
+    let mut end = LONGEST_NAME - ending.len() - '…'.len_utf8();
     while !name.is_char_boundary(end) {
         end -= 1;
     }
     format!("{}…{ending}", &name[..end])
 }
 
-/// A size as phones write it, in steps of a thousand.
+/// A size as both phones write it, in steps of a thousand.
 pub fn size(bytes: u64) -> String {
     match bytes {
         1 => return "1 byte".into(),
@@ -60,6 +63,25 @@ pub fn size(bytes: u64) -> String {
     unreachable!("the last unit takes everything")
 }
 
+/// Reads `1280x720`. The uploader measured it, so it can be anything.
+pub fn shape(text: &str) -> Option<(u32, u32)> {
+    let (width, height) = text.split_once('x')?;
+    let side = |text: &str| {
+        let side = text.parse().ok()?;
+        (1..=LONGEST_SIDE).contains(&side).then_some(side)
+    };
+    Some((side(width)?, side(height)?))
+}
+
+/// How large a picture is drawn in a row that is `width` wide, and at most `highest` high.
+/// A small one isn't made larger, and a very long one keeps a side that a finger can hit.
+pub fn fit((wide, high): (u32, u32), width: f32, highest: f32, least: f32) -> (f32, f32) {
+    let (wide, high) = (wide as f32, high as f32);
+    let scale = (width / wide).min(highest / high).min(1.);
+    let side = |length: f32, most: f32| (length * scale).max(least).min(most);
+    (side(wide, width), side(high, highest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,9 +102,12 @@ mod tests {
             assert_eq!(clean(name), cleaned, "{name:?}");
         }
         let long = clean(&format!("{}.pdf", "ä".repeat(200)));
-        assert!(long.len() <= LONGEST && long.ends_with("….pdf"), "{long}");
+        assert!(
+            long.len() <= LONGEST_NAME && long.ends_with("….pdf"),
+            "{long}"
+        );
         let odd = clean(&"ä.".repeat(200));
-        assert!(odd.len() <= LONGEST, "{odd}");
+        assert!(odd.len() <= LONGEST_NAME, "{odd}");
     }
 
     #[test]
@@ -102,5 +127,21 @@ mod tests {
             assert_eq!(size(bytes), text);
         }
         assert!(size(u64::MAX).ends_with(" GB"));
+    }
+
+    #[test]
+    fn only_a_shape_that_can_be_true_is_used() {
+        assert_eq!(shape("3x2"), Some((3, 2)));
+        for wrong in ["", "3", "0x5", "-1x5", "3x2x1", "999999999x1"] {
+            assert_eq!(shape(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_picture_fits_and_a_finger_can_hit_it() {
+        assert_eq!(fit((600, 300), 300., 400., 48.), (300., 150.));
+        assert_eq!(fit((300, 800), 300., 400., 48.), (150., 400.));
+        assert_eq!(fit((100, 100), 300., 400., 48.), (100., 100.));
+        assert_eq!(fit((100_000, 1), 300., 400., 48.), (300., 48.));
     }
 }

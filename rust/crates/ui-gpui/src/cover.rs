@@ -107,6 +107,10 @@ impl Shell {
             "close-tab" if cfg!(target_os = "macos") => cx.emit(CloseRequested),
             "quit" | "close-window" | "minimize" | "zoom-window" | "full-screen"
             | "text-larger" | "text-smaller" | "text-reset" => return self.run(id, w, cx),
+            // Someone can add a server during a call, and the microphone can't wait for that.
+            "mute" | "deafen" | "leave-call" if self.call_state(cx).active => {
+                self.call_command(id, cx);
+            }
             _ => return false,
         }
         true
