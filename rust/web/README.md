@@ -306,4 +306,5 @@ The [transcripts](tests/web-transcripts.spec.mjs) and [who is in a call](tests/w
 released client with the fake server, because the real one has none without a transcriber or LiveKit.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
+The [licences](tests/licences.py) of what isn't Cargo code are compared with `Cargo.lock` and with the built client.
 `rust-web.yml` fails when any check fails in any browser.
