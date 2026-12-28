@@ -34,6 +34,38 @@ const UNCERTAIN: &str =
 const UNKNOWN: &str = "This message wasn't sent.";
 const UNDONE: &str = "This change wasn't saved.";
 
+/// Why something failed, as the store keeps it. The server's own words are only here until the
+/// program ends. Never give a number to something else.
+mod reason {
+    pub const UNCERTAIN: u8 = 1;
+    pub const INVALID: u8 = 2;
+    pub const DENIED: u8 = 3;
+    pub const GONE: u8 = 4;
+    pub const CONFLICT: u8 = 5;
+}
+
+fn reason_of(code: Code) -> u8 {
+    match code {
+        Code::Invalid => reason::INVALID,
+        Code::Denied => reason::DENIED,
+        Code::NotFound => reason::GONE,
+        Code::Conflict => reason::CONFLICT,
+        _ => 0,
+    }
+}
+
+/// Nothing for one without a reason, and for one from a newer version.
+fn sentence(reason: u8) -> Option<&'static str> {
+    match reason {
+        reason::UNCERTAIN => Some(UNCERTAIN),
+        reason::INVALID => Some("The server couldn't take this as it is."),
+        reason::DENIED => Some("You weren't allowed to do this."),
+        reason::GONE => Some("What this belongs to isn't here any more, or you can't see it."),
+        reason::CONFLICT => Some("Someone changed the same thing first."),
+        _ => None,
+    }
+}
+
 /// A message without a final answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unsent {
@@ -233,12 +265,7 @@ impl Outbox {
             let (name, args) = read(operation)?;
             let id = Id::new(operation.id.clone())?;
             let failed = operation.state == OperationState::Failed;
-            let reason = || {
-                self.reasons
-                    .get(&id)
-                    .map_or(UNKNOWN, String::as_str)
-                    .to_owned()
-            };
+            let reason = || self.why(&id, operation, UNKNOWN);
             Some(Unsent {
                 failed: failed.then(reason),
                 message: SendMessage::deserialize(&args)
@@ -252,15 +279,21 @@ impl Outbox {
         Ok(store.operations()?.iter().filter_map(unsent).collect())
     }
 
+    fn why(&self, id: &Id, operation: &Operation, otherwise: &str) -> String {
+        let said = self.reasons.get(id).map(String::as_str);
+        let said = said.or_else(|| sentence(operation.reason));
+        said.unwrap_or(otherwise).to_owned()
+    }
+
     /// The same for all other commands.
     pub fn posted(&self, store: &Store) -> Result<Vec<Posted>> {
         let posted = |operation: &Operation| {
             let (name, args) = read(operation)?;
             let id = Id::new(operation.id.clone())?;
             let failed = operation.state == OperationState::Failed;
-            let reason = || self.reasons.get(&id).map_or(UNDONE, String::as_str);
+            let reason = || self.why(&id, operation, UNDONE);
             (name != SendMessage::NAME).then(|| Posted {
-                failed: failed.then(|| reason().to_owned()),
+                failed: failed.then(reason),
                 stream: operation.stream.clone(),
                 name,
                 args,
@@ -276,11 +309,11 @@ impl Outbox {
     /// something was stored, and after [`Outbox::again`].
     ///
     /// A message can end here as failed, so look at [`Outbox::unsent`] again.
-    pub fn due(&mut self, store: &mut Store, epoch: i64, now: u64) -> Vec<Next> {
+    pub fn due(&self, store: &mut Store, epoch: i64, now: u64) -> Vec<Next> {
         if now < self.rest {
             return vec![];
         }
-        self.give_up_old(store, epoch);
+        Self::give_up_old(store, epoch);
         // Until this says so, a restart could lose what was just written. Then
         // nothing is due either.
         let _ = store.confirm_save();
@@ -322,7 +355,7 @@ impl Outbox {
 
     /// What was sent so long ago that the server's answer says nothing any more. "Never heard of
     /// it" would only send it a second time.
-    fn give_up_old(&mut self, store: &mut Store, epoch: i64) {
+    fn give_up_old(store: &mut Store, epoch: i64) {
         let operations = store.operations().unwrap_or_default();
         let old = operations.iter().filter(|operation| {
             operation.state != OperationState::Failed
@@ -330,10 +363,7 @@ impl Outbox {
                 && epoch - operation.epoch >= REMEMBERED
         });
         for operation in old {
-            let failed = store.resolve(&operation.id, Reply::Conflict).is_some();
-            if let Some(id) = Id::new(operation.id.clone()).filter(|_| failed) {
-                self.reasons.insert(id, UNCERTAIN.into());
-            }
+            store.fail(&operation.id, reason::UNCERTAIN);
         }
     }
 
@@ -372,6 +402,13 @@ impl Outbox {
         };
         let changed = match reply {
             Reply::Acknowledged(sequence) => acknowledge(store, op, sequence),
+            Reply::Conflict => {
+                let reason = match answer {
+                    Answer::Failed(failure) => reason_of(failure.code),
+                    Answer::Done(_) | Answer::Absent => 0,
+                };
+                store.fail(op.as_str(), reason).is_some()
+            }
             reply => store.resolve(op.as_str(), reply).is_some(),
         };
         if let (true, Reply::Conflict, Answer::Failed(failure)) = (changed, reply, answer) {
@@ -597,6 +634,10 @@ mod tests {
             client.unsent(),
             [("a1".to_owned(), Some("Not here.".to_owned())), waits("a2")]
         );
+        // The next start has forgotten the server's words, and not what they were about.
+        let later = Outbox::default().unsent(&client.store).unwrap();
+        assert_eq!(later[0].failed.as_deref(), sentence(reason::DENIED));
+        assert_eq!((sentence(0), sentence(200)), (None, None));
         // It holds nobody up.
         assert_eq!(client.pump(1, 8), ["a2"]);
         retry(&mut client.store, &id("a1"), &id("a3")).unwrap();
@@ -656,6 +697,9 @@ mod tests {
             unsent.iter().all(|(_, failed)| *failed == why),
             "{unsent:?}"
         );
+        // The next start knows it too.
+        client.outbox = Outbox::default();
+        assert_eq!(client.unsent(), unsent);
         retry(&mut client.store, &id("a1"), &id("a4")).unwrap();
         assert_eq!(client.pump(almost + 1, 8), ["a4"]);
     }
