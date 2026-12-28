@@ -60,14 +60,15 @@ BROUGHT_BY = {
     "FreeType": "freetype-sys",
     "Wayland logging shim": "wayland-backend",
 }
-# These are ours, only build an app, or are in maven.json.
+# These are ours, only build an app, are in maven.json, or are only in the server's image.
 ELSEWHERE = {
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
-    # Only in the server's image, which draws the pages of a PDF for all apps.
     "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
 }
+# No app has client-emoji yet. The first one that does moves them to COMPONENTS.
+ELSEWHERE |= {"Unicode emoji data", "gemoji"}
 
 # Files with a licence, and folders whose code isn't compiled.
 LICENCE = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense|ofl|patents)([-_. ].*)?|ftl\.txt",
