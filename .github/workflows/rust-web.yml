@@ -275,9 +275,11 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-bindgen@0.2.131
+      - name: Install the tool that cuts the client into parts
+        run: cargo install --locked wasm_split_cli_support --version 0.2.5 --features build-binary
       - run: ./build.sh aulora-web-harness harness
       - run: ./build.sh aulora-web-demo demo
-      - run: ./build.sh aulora-web web
+      - run: ./build.sh aulora-web web parts
       - run: cargo build --locked -p aulora-web-fake
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -480,8 +482,8 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-bindgen@0.2.131
-      - name: Install wasm-opt
-        run: tests/binaryen.sh
+      - name: Install the tool that cuts the client into parts
+        run: cargo install --locked wasm_split_cli_support --version 0.2.5 --features build-binary
       - name: Measure
         shell: bash
         run: tests/weigh.sh | tee "$RUNNER_TEMP/weights.md" && cat "$RUNNER_TEMP/weights.md" >> "$GITHUB_STEP_SUMMARY"

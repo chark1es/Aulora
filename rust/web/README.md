@@ -153,12 +153,21 @@ the message that quotes it.
 
 | Part | Limit, Brotli |
 | --- | --- |
-| Signed-in client, Wasm | 400 kB |
+| First screen of the signed-in client, Wasm | 550 kB |
 | Guest page, Wasm | 60 kB |
 | Fonts | 120 kB (now 118 kB) |
+| Each part that is loaded later | A limit of its own |
 
-[`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, load a part when it is
-first opened instead of raising it.
+[`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
+first screen doesn't need into a part instead of raising it.
+
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
+administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+opened, or in the background three seconds after someone is connected, so that it also opens without a
+connection. If it can't be loaded, its page says so and offers another try.
+
+The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
+names, because the browser has written such a name in ASCII before the client sees it.
 
 ## An account in memory
 
@@ -199,7 +208,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
 | [`trial`](trial/leptos/src/lib.rs) | The trial's screens, which the [component checks](trial/tests/trial.spec.mjs) run on |
 
-`./build.sh <package> <name>` writes `dist/<name>`, and `trial/build.sh` writes the trial to `dist/`.
+`./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a

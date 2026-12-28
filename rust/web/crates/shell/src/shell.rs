@@ -201,6 +201,11 @@ impl Shell {
         request_animation_frame(entitle);
     }
 
+    /// The heading of the present view is another one now, or has just come.
+    pub(crate) fn arrive(&self) {
+        request_animation_frame(arrive);
+    }
+
     /// Has a screen reader say something that has no other element. Don't put
     /// private text here that isn't on screen.
     pub fn say(&self, text: impl Into<String>) {
@@ -610,6 +615,11 @@ fn heading() -> Option<HtmlElement> {
         .ok()??
         .dyn_into()
         .ok()
+}
+
+pub(crate) fn heading_focused() -> bool {
+    let focused = document().active_element();
+    focused.is_some() && focused == heading().map(Into::into)
 }
 
 /// Names the page after its heading.
