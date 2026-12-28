@@ -134,7 +134,7 @@ async fn the_server_does_not_start_as_the_owner_of_its_tables() {
         .await
         .unwrap();
     let member = format!("GRANT \"{owner}\" TO {}", database.name);
-    database.admin.execute(member.as_str()).await.unwrap();
+    database.admin.execute(AssertSqlSafe(member)).await.unwrap();
     let settings = database.settings(true);
     assert!(
         start(database.serving.clone(), settings, modules())

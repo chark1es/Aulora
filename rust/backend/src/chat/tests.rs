@@ -339,7 +339,7 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
     };
     let bits = |permission| Permissions::of(&[permission]).bits();
     let (sees, reads) = (bits(Permission::ViewChannel), bits(Permission::ReadHistory));
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "INSERT INTO categories (id, name, position) VALUES ('k', 'k', 0);
          INSERT INTO channels (id, kind, category_id, private, dm_key, created_at) VALUES
             ('hers', 'text', NULL, true, NULL, 1), ('hidden', 'text', 'k', false, NULL, 1),
@@ -348,7 +348,7 @@ async fn asking_for_all_channels_agrees_with_asking_for_each() {
          INSERT INTO overrides VALUES ('k', NULL, 'team', NULL, 0, {sees}),
             (NULL, 'unread', 'everyone', NULL, 0, {reads}),
             (NULL, 'hidden', NULL, 'theo', {sees}, 0);"
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();

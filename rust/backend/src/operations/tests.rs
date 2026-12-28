@@ -634,7 +634,7 @@ async fn a_server_without_the_owner_serves_only_its_own_version() {
     assert_eq!(refusal().await, None, "the setup prepared everything");
     let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
     let owner = owner.unwrap().pool().await.unwrap();
-    let change = async |sql: &str| {
+    let change = async |sql: &'static str| {
         sqlx::raw_sql(sql).execute(&owner).await.unwrap();
         refusal().await
     };

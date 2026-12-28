@@ -1113,14 +1113,14 @@ async fn several_people_at_once_get_the_same_answers_as_one_by_one() {
     save_bot(&mut ctx, &id("bot"), grants, None).await.unwrap();
     ctx.commit().await.unwrap();
     let now = server.now();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "INSERT INTO roles (id, name, position, permissions) VALUES ('admin', 'admin', 1, {});
          INSERT INTO member_roles VALUES ('mira', 'admin');
          UPDATE members SET timeout_until = {} WHERE user_id = 'theo';
          INSERT INTO bans (user_id, at) VALUES ('banned', 1);",
         1_i64 << 22,
         now + 1
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();

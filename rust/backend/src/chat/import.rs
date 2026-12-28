@@ -766,7 +766,10 @@ impl Check for Places {
                 "whom the message names isn't who is told about it",
             ),
         ] {
-            let wrong: Vec<String> = sqlx::query_scalar(sql).fetch_all(to.db()).await?;
+            // All of them are above.
+            let wrong: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+                .fetch_all(to.db())
+                .await?;
             for id in wrong {
                 to.differs(&id, what);
             }

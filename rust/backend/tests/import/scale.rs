@@ -168,7 +168,7 @@ async fn running(world: &World) -> Option<Running> {
 /// How Postgres would run this statement, for the channels that come next. It isn't run.
 /// The tables are those that the running one sees, because Postgres looks at their size
 /// and not at what is committed.
-async fn plan(world: &World, text: &str, settings: &[&str]) -> Result<String, sqlx::Error> {
+async fn plan(world: &World, text: &str, settings: &[&'static str]) -> Result<String, sqlx::Error> {
     // The first part as the import cuts it: one large channel, or several up to 20,000.
     let channels: Option<String> = sqlx::query_scalar(
         "SELECT quote_literal(array_agg(channel_id)::text) || '::text[]' FROM (
@@ -187,7 +187,7 @@ async fn plan(world: &World, text: &str, settings: &[&str]) -> Result<String, sq
     };
     let mut tx = world.pool.begin().await?;
     for setting in settings {
-        sqlx::query(setting).execute(&mut *tx).await?;
+        sqlx::query(*setting).execute(&mut *tx).await?;
     }
     let rows = sqlx::raw_sql(AssertSqlSafe(sql))
         .fetch_all(&mut *tx)

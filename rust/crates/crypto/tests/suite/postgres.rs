@@ -5,7 +5,7 @@ use aulora_crypto::{
     BackupCodes, FACTOR_GUARD_SQL, Keyring, NewVersion, ProviderKind, REGISTRY_SQL, Registry,
     RotationError, Secret, Status, StoreError, VersionRecord, attest, rotate,
 };
-use sqlx::{Executor, PgPool, Row, postgres::PgConnectOptions, query, query_scalar};
+use sqlx::{AssertSqlSafe, Executor, PgPool, Row, postgres::PgConnectOptions, query, query_scalar};
 
 struct Database {
     admin: PgPool,
@@ -26,7 +26,7 @@ impl Database {
             format!("CREATE ROLE {name} LOGIN PASSWORD 'fixture'"),
             format!("GRANT USAGE ON SCHEMA {name} TO {name}"),
         ] {
-            admin.execute(statement.as_str()).await.unwrap();
+            admin.execute(AssertSqlSafe(statement)).await.unwrap();
         }
         let options: PgConnectOptions = url.parse().unwrap();
         let options = options.options([("search_path", name.as_str())]);
@@ -49,7 +49,7 @@ impl Database {
             format!("DROP SCHEMA {} CASCADE", self.name),
             format!("DROP ROLE {}", self.name),
         ] {
-            self.admin.execute(statement.as_str()).await.unwrap();
+            self.admin.execute(AssertSqlSafe(statement)).await.unwrap();
         }
     }
 }
@@ -162,7 +162,7 @@ async fn the_registry_schema_supports_rotation() {
         "GRANT SELECT, INSERT, UPDATE ON encryption_keys, reseal_cursors TO {}",
         database.name
     );
-    database.owner.execute(grant.as_str()).await.unwrap();
+    database.owner.execute(AssertSqlSafe(grant)).await.unwrap();
     let registry = PgRegistry(database.server.clone());
     let old = ring().await.seal_string(&message("c"), "old").unwrap();
     query(
@@ -219,7 +219,7 @@ const DENIED: &str = "42501";
 async fn attempt(pool: &PgPool, statements: &[&str]) -> Result<(), String> {
     let mut transaction = pool.begin().await.unwrap();
     for statement in statements {
-        if let Err(error) = (&mut *transaction).execute(*statement).await {
+        if let Err(error) = (&mut *transaction).execute(AssertSqlSafe(*statement)).await {
             let code = error
                 .as_database_error()
                 .and_then(|error| error.code().map(|code| code.into_owned()));
@@ -254,7 +254,11 @@ async fn factors_are_removed_only_with_a_grant() {
         format!("GRANT SELECT, INSERT, UPDATE, DELETE ON factors TO {role}"),
         format!("GRANT SELECT, INSERT ON factor_removals TO {role}"),
     ] {
-        database.owner.execute(statement.as_str()).await.unwrap();
+        database
+            .owner
+            .execute(AssertSqlSafe(statement))
+            .await
+            .unwrap();
     }
     let ring = ring().await;
     let secret = ring

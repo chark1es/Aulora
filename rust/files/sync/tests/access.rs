@@ -50,7 +50,7 @@ async fn without_the_holder(shared: bool, change: &[&'static str]) {
     };
     world.base.files.save(&theo, save, &pdf(U)).await.unwrap();
     for sql in change {
-        sqlx::query(sql).execute(&world.base.pool).await.unwrap();
+        sqlx::query(*sql).execute(&world.base.pool).await.unwrap();
     }
     world.run().await;
     let reason: String = world
