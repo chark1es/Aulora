@@ -818,38 +818,59 @@ mod tests {
     #[test]
     fn a_copy_that_is_done_after_signing_out_goes_too() {
         /// Another app that takes its time.
-        struct Slow(Receiver<()>);
+        struct Slow {
+            began: Sender<()>,
+            goes_on: Receiver<()>,
+            /// Another file for the same account can have made the folder again meanwhile.
+            again: Option<PathBuf>,
+        }
         impl Stream for Slow {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                let _ = self.0.recv();
+                let _ = self.began.send(());
+                let _ = self.goes_on.recv();
+                if let Some(part) = &self.again {
+                    fs::create_dir_all(part.parent().unwrap())?;
+                    fs::write(part, "later")?;
+                }
                 Ok(0)
             }
         }
         let phone = Phone::new("late");
         let helper = phone.helper();
+        let source = "01".repeat(16);
         // The number of a file for a message, and that of one for Drive.
-        for file in [2, 1 << 62] {
-            let (go_on, waits) = channel();
-            let slow = Source::Stream(Box::new(Slow(waits)));
-            helper.take((1, file), MIRA.into(), slow, None, [1; 16]);
-            helper.carry_out(Chore::Clear { owner: MIRA.into() });
-            // Answered in order, so the account is gone by then.
-            helper.collect((1, 5), MIRA.into(), Goal::Memory);
-            helper.carry_out(part(0, b"", true));
-            assert!(matches!(wait(&helper), Done::Loaded { .. }));
-            go_on.send(()).unwrap();
-            let copy = Err(Lost::Unreadable);
-            assert_eq!(
-                wait(&helper),
-                Done::Taken {
-                    account: 1,
-                    file,
-                    copy
-                }
-            );
-            for copies in [&helper.copies, &helper.originals] {
-                let source = "01".repeat(16);
-                assert_eq!(copies.read(MIRA, &source, false, 0..0), None);
+        for (file, folder) in [(2, "copies"), (1 << 62, "copies-drive")] {
+            let path = phone.0.join(folder).join(MIRA).join(&source);
+            let half = path.with_extension("part");
+            for again in [None, Some(half.clone())] {
+                let (began, begins) = channel();
+                let (go_on, goes_on) = channel();
+                let slow = Slow {
+                    began,
+                    goes_on,
+                    again,
+                };
+                let slow = Source::Stream(Box::new(slow));
+                helper.take((1, file), MIRA.into(), slow, None, [1; 16]);
+                // Its folder is there now. If it went before that, the copy would fail at once.
+                begins.recv().unwrap();
+                helper.carry_out(Chore::Clear { owner: MIRA.into() });
+                // Answered in order, so the account is gone by then.
+                helper.collect((1, 5), MIRA.into(), Goal::Memory);
+                helper.carry_out(part(0, b"", true));
+                assert!(matches!(wait(&helper), Done::Loaded { .. }));
+                assert!(!half.exists());
+                go_on.send(()).unwrap();
+                let copy = Err(Lost::Unreadable);
+                assert_eq!(
+                    wait(&helper),
+                    Done::Taken {
+                        account: 1,
+                        file,
+                        copy
+                    }
+                );
+                assert!(!path.exists() && !half.exists());
             }
         }
     }
