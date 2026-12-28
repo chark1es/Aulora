@@ -60,7 +60,10 @@ pub fn arm(world: &World, rng: &mut ChaCha8Rng) {
             _ => *pick(rng, &KINDS),
         };
         let skip = match kind {
-            Kind::Final | Kind::Status => rng.random_range(0..2),
+            // Step 4 asks these seldom: one that lets many through is never met.
+            Kind::Final | Kind::Status | Kind::Revision | Kind::Pin | Kind::Media => {
+                rng.random_range(0..2)
+            }
             _ => rng.random_range(0..6),
         };
         let effect = effect(kind, rng);

@@ -48,7 +48,13 @@ The [sync engine](files/sync/README.md) has run only against its fake.
 
 - Slice 4 still owes what it records as `delivery`. Until then a divergence stops
   its link.
-- **Pins on busy files, for the owner.** PIN-BACKLOG
+- **Pins on busy files, for the owner.** A busy synthetic file costs
+  [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
+  p95, so its 180 slots last 16 to 30 such days. Only 2% of them went to a version
+  that Aulora had displaced. The rest were quick saves in Drive that the next one
+  there replaced. Choose between keeping every one of them, letting a
+  `modifiedTime` well outside each push excuse a pin (the council ruled times out as
+  proof on 21 December), and a lower cap for each day.
 - Two links to one Drive file count pins apart, so both can take the 180th.
 - A head that every read hides can be pinned and captured, then imported again.
   Its bytes are then in the log twice, on a branch nobody needs.

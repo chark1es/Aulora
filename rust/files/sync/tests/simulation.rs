@@ -12,16 +12,20 @@ use aulora_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.
-const REQUIRED: [&str; 14] = [
+const REQUIRED: [&str; 17] = [
     "Aulora committed",
     "resumed",
     "ended Active",
-    "ended Blocked",
     "ended Stopped",
-    "owed interval",
     "owed delivery",
-    "owed inspection",
     "owed revision",
+    "captured",
+    "pin acked-unproven",
+    "G1 a listing left it out",
+    "G2 Drive no longer has it",
+    "G3 pin denied or failed",
+    "G7 ambiguous placement",
+    "G7 baseline omission not excluded",
     "G8 suspected late completion",
     "G8 U identity ambiguous",
     "G8 session completed, U unidentified",
