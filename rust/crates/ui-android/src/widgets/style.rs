@@ -25,6 +25,14 @@ const STATE_PRESSED: jint = 0x0101_00a7;
 /// Android's minimum touch target.
 pub const TARGET: f32 = tokens::space(12);
 
+fn px(density: f32, dp: f32) -> jint {
+    (dp * density).round() as jint
+}
+
+fn bar(density: f32) -> jint {
+    px(density, TARGET) + 2 * px(density, tokens::space(1))
+}
+
 /// Android recreates the activity when this changes, so it is read once.
 fn scheme(ui_mode: jint) -> Scheme {
     if ui_mode & UI_MODE_NIGHT_MASK == UI_MODE_NIGHT_YES {
@@ -69,7 +77,13 @@ impl Style {
     }
 
     pub fn px(&self, dp: f32) -> jint {
-        (dp * self.density).round() as jint
+        px(self.density, dp)
+    }
+
+    /// The height of a control with the padding of its bar, in pixels. Each part is rounded
+    /// by itself, as it is on screen, or a pixel would be missing on some of them.
+    pub fn bar(&self) -> jint {
+        bar(self.density)
     }
 
     /// Padding in Ember Loam's 4-unit steps.
@@ -261,6 +275,14 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 420 dpi, a control that kept 56 dp for its bar got 125 pixels of its 126.
+    #[test]
+    fn a_bar_has_room_for_its_whole_control() {
+        assert_eq!((px(2.625, TARGET), px(2.625, 56.)), (126, 147));
+        assert_eq!(bar(2.625), 148);
+        assert_eq!(bar(2.), 112);
+    }
 
     #[test]
     fn only_night_mode_is_dark() {

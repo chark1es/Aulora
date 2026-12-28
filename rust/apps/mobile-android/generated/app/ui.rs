@@ -70,6 +70,7 @@ jni::bind_java_type! {
     },
     methods {
         fn set_stack_from_end { sig = (stack: jboolean), name = "setStackFromEnd" },
+        fn scroll_to_position { sig = (position: jint), name = "scrollToPosition" },
         fn scroll_to_position_with_offset { sig = (position: jint, offset: jint), name = "scrollToPositionWithOffset" },
         fn find_first_visible_item_position { sig = () -> jint, name = "findFirstVisibleItemPosition" },
         fn find_last_visible_item_position { sig = () -> jint, name = "findLastVisibleItemPosition" },

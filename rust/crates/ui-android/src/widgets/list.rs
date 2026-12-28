@@ -227,9 +227,11 @@ impl List {
         self.go_to_end(env, rows)
     }
 
+    /// The end of the last row, which can be taller than the list. With an offset, Android
+    /// would go to its beginning.
     fn go_to_end(&self, env: &mut Env, rows: usize) -> Result<()> {
         let last = rows.saturating_sub(1) as jint;
-        self.layout.scroll_to_position_with_offset(env, last, 0)
+        self.layout.scroll_to_position(env, last)
     }
 
     /// Keeps a row in view until the reader scrolls, without moving to it now.

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_ui_android::{Base, FIELD_ROOM, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
@@ -349,19 +349,18 @@ impl Screen for Conversation {
     }
 
     /// The bar above the field says what a reply or an edit is about.
-    fn room(&self) -> f32 {
-        const BAR: f32 = 48.;
+    fn room(&self, style: &Style) -> jint {
         const LINE: f32 = 28.;
         let has_bar = {
             let chat = &self.state.model.borrow().chat;
             chat.edit.is_some() || chat.chat.replying_to().is_some()
         };
-        let mut room = FIELD_ROOM;
+        let mut room = style.bar();
         if has_bar {
-            room += BAR;
+            room += style.px(TARGET);
         }
         if self.too_long.get() {
-            room += LINE;
+            room += style.px(LINE);
         }
         room
     }

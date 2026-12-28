@@ -64,21 +64,19 @@ pub fn fit(
     env: &mut Env,
     host: &Host,
     root: &View,
-    room: f32,
+    room: jint,
     insets: &WindowInsets,
 ) -> Result<()> {
-    /// What the title takes, in dp.
-    const TITLE: f32 = 56.;
     let (bars, keyboard) = older::edges(env, insets)?;
     host.set_keyboard(keyboard > bars.bottom);
     let height = older::window_height(env, &host.activity)?;
-    let edges = insets::padding(bars, keyboard, height, host.style.px(room));
+    let edges = insets::padding(bars, keyboard, height, room);
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
     let header = env
         .new_cast_local_ref::<ViewGroup>(root)?
         .get_child_at(env, 0)?;
-    let needed = host.style.px(room + TITLE);
-    let fits = insets::title_fits(edges, bars, height, needed);
+    // The title is a bar of the same height.
+    let fits = insets::title_fits(edges, bars, height, room + host.style.bar());
     show_if(env, &header, fits)
 }
 
