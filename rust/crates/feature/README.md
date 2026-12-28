@@ -30,6 +30,7 @@ let Some(access) = host.account(cx) else { /* nobody is signed in there any more
 | `upload(start, read, cx)` | Sends a file. Observe the `Sending` for its progress, and drop it to stop |
 | `put`, `fetch` | A single part of a file, in either direction |
 | `share(object, cx, make)` | One model for all tabs and windows that show the same object |
+| `hear_all`, `decide`, `numbered(number, cx)`, `access.server(cx)` | For what belongs to the app and not to one account, such as notices |
 | `run(cx, decide)`, `hear(cx, f)` | `Accounts` itself, for a crate that the phones use too |
 
 ## A model of its own

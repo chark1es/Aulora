@@ -19,7 +19,7 @@ use aulora_api::{
     chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
-use aulora_client_chat::text::Unsendable;
+use aulora_client_chat::{text::Unsendable, unread::Total};
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -309,6 +309,17 @@ impl Stage {
             self.press("tab", cx);
         }
         panic!("Tab never came to {name}, only to {passed:?}");
+    }
+
+    /// What of the conversation someone sees, if they see it.
+    fn within(&self, cx: &mut TestAppContext) -> Option<Vec<String>> {
+        let window = self.window;
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        let seen = window.update(cx, |shell, w, cx| shell.in_front(w, cx));
+        let seen = seen.unwrap().pop()?;
+        assert_eq!(seen.route.id(), Some("general"));
+        Some(seen.within)
     }
 
     /// The operations with this name that went out.
@@ -689,6 +700,29 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     assert!(page.contains("Where do we meet?"), "{page}");
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
+    assert_eq!(stage.within(cx), Some(vec!["m1".to_owned()]));
+}
+
+#[gpui::test]
+fn whoever_knows_more_says_what_waits(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let total = Total {
+        for_you: 3,
+        activity: true,
+    };
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let before = stage.people.read(cx).profile().servers[0].for_you;
+        assert_eq!(before, 0);
+        stage.people.update(cx, |people, cx| {
+            people.set_waiting(number, total, cx);
+            // Nobody has this one.
+            people.set_waiting(number + 1, total, cx);
+        });
+        let profile = stage.people.read(cx).profile();
+        assert_eq!(profile.servers[0].for_you, 3);
+        assert!(profile.servers[0].unread);
+    });
 }
 
 #[gpui::test]
@@ -858,6 +892,7 @@ fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppC
     stage.tab_to("Show lake.png", cx);
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Picture lake.png");
+    assert_eq!(stage.within(cx), None, "nobody sees the messages");
     let page = stage.page(cx);
     assert!(page.contains("1 of 2") && page.contains("Loading…"));
     assert!(
