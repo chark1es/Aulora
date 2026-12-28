@@ -11,13 +11,38 @@ bind! { Context => "android.content.Context",
         fn get_content_resolver() -> ContentResolver,
         fn get_main_executor() -> Executor,
         fn get_no_backup_files_dir() -> File,
+        fn get_package_manager() -> PackageManager,
         fn get_package_name() -> JString,
         fn get_resources() -> Resources,
         fn get_system_service(name: JString) -> JObject,
+        fn send_broadcast(intent: Intent),
+        #[jni(requires = since(34))]
+        fn send_broadcast_with {
+            sig = (intent: Intent, permission: JString, options: Bundle),
+            name = "sendBroadcast",
+        },
         fn start_activity(intent: Intent),
         fn start_foreground_service(intent: Intent) -> ComponentName,
         fn start_service(intent: Intent) -> ComponentName,
     },
+}
+
+// What other apps there are, as far as the manifest says that this one has to know.
+bind! { PackageManager => "android.content.pm.PackageManager",
+    methods {
+        fn get_application_info(package: JString, flags: jint) -> ApplicationInfo,
+        fn query_broadcast_receivers(intent: Intent, flags: jint) -> JList,
+    },
+}
+bind! { ApplicationInfo => "android.content.pm.ApplicationInfo",
+    fields { enabled: jboolean },
+}
+bind! { ResolveInfo => "android.content.pm.ResolveInfo",
+    methods { fn load_label(packages: PackageManager) -> JCharSequence },
+    fields { activity_info: ActivityInfo },
+}
+bind! { ActivityInfo => "android.content.pm.ActivityInfo",
+    fields { package_name: JString },
 }
 
 bind! { Executor => "java.util.concurrent.Executor", }
@@ -36,6 +61,7 @@ bind! { Intent => "android.content.Intent",
         fn get_action() -> JString,
         fn get_clip_data() -> ClipData,
         fn get_data() -> Uri,
+        fn get_byte_array_extra(name: JString) -> jbyte[],
         fn get_char_sequence_extra(name: JString) -> JCharSequence,
         fn get_data_string() -> JString,
         fn get_flags() -> jint,
@@ -61,6 +87,7 @@ bind! { Intent => "android.content.Intent",
         fn set_class_name(package: Context, class: JString) -> Intent,
         fn set_data(address: Uri) -> Intent,
         fn set_data_and_type(address: Uri, mime: JString) -> Intent,
+        fn set_package(package: JString) -> Intent,
         fn set_type(mime: JString) -> Intent,
     },
 }
@@ -122,7 +149,10 @@ bind! { ClipData => "android.content.ClipData",
 }
 
 bind! { ClipDataItem => "android.content.ClipData$Item",
-    methods { fn get_uri() -> Uri },
+    methods {
+        fn get_text() -> JCharSequence,
+        fn get_uri() -> Uri,
+    },
 }
 
 bind! { ClipDescription => "android.content.ClipDescription",

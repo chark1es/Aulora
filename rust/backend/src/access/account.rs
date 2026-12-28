@@ -1,10 +1,14 @@
 //! What identity and bots report about accounts, and how anyone becomes a member.
 use super::{
-    Permissions, audit, audit_as, member_changed, settings, someone_changed,
+    Permissions, audit, audit_as, marks, member_changed, settings, someone_changed,
     store::{self, bits, change},
     views,
 };
-use crate::{Cleanup, Ctx, Error, Result, identity::group_role_map, new_id};
+use crate::{
+    Cleanup, Ctx, Error, Result,
+    identity::{group_role_map, ways_in},
+    new_id,
+};
 use aulora_api::{
     Code, Id,
     access::{EVERYONE, Permission, Settings},
@@ -41,6 +45,9 @@ pub(super) fn normal_email(email: &str) -> String {
 
 /// Whether someone may create an account with this address. Until the first
 /// owner has claimed the server nobody may, and the claim itself doesn't ask.
+///
+/// It says nothing about bans, because it is also asked before the address is proven.
+/// [`marks::refuse_banned`] does, when the account is made.
 pub(crate) async fn may_register(db: &mut PgConnection, email: &str, _now: i64) -> Result<()> {
     let refuse = |message: &str| Err(Error::new(Code::Denied, message));
     if !settings::claimed(db).await? {
@@ -176,11 +183,10 @@ pub(crate) async fn email_changed(
 pub(super) async fn admit(ctx: &mut Ctx, user: &Id) -> Result<bool> {
     let now = ctx.now;
     if store::person(ctx.db(), user, now).await?.banned {
-        return Err(Error::new(
-            Code::Denied,
-            "You're banned from this workspace.",
-        ));
+        return Err(marks::banned());
     }
+    let ways = ways_in(ctx.db(), user).await?;
+    marks::refuse_banned(ctx, Some(user), &ways).await?;
     let added = sqlx::query(
         "INSERT INTO members (user_id, joined_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )

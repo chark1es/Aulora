@@ -1,6 +1,6 @@
 use crate::delivery::{Delivery, INSTANCE};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, SqlSafeStr as _, SqlStr};
 
 #[derive(Clone)]
 pub struct Session {
@@ -67,12 +67,10 @@ impl Session {
     }
 
     pub async fn allowed(&self, db: &mut PgConnection, lock: bool) -> Result<bool, sqlx::Error> {
-        let locked;
         let query = if lock {
-            locked = format!("{ACCESS} FOR SHARE OF s,m,g FOR KEY SHARE OF c");
-            &locked
+            AssertSqlSafe(format!("{ACCESS} FOR SHARE OF s,m,g FOR KEY SHARE OF c")).into_sql_str()
         } else {
-            ACCESS
+            SqlStr::from_static(ACCESS)
         };
         Ok(sqlx::query(query)
             .bind(&self.token_hash)

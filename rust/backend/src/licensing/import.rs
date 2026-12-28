@@ -8,6 +8,7 @@ use crate::{
 use aulora_api::licensing::LicenseState;
 use serde::Deserialize;
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 
 const FEATURE: &str = "admin";
 const MONTHS: &str = "licenseUsageMonths";
@@ -443,7 +444,7 @@ impl Check for NothingElse {
                 "SELECT (SELECT count(*) FROM {table}), count(*) FROM import_rows
                  WHERE feature = $1 AND source = $2 AND outcome = 'stored'"
             );
-            let (found, stored) = sqlx::query_as::<_, (i64, i64)>(&sql)
+            let (found, stored) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(sql))
                 .bind(FEATURE)
                 .bind(source)
                 .fetch_one(to.db())

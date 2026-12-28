@@ -174,8 +174,9 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `VAPID_PRIVATE_KEY` 🔒 | generated | Its private half. |
 | `VAPID_SUBJECT` | the public address | Whom push services can ask about this server, as `https://` or `mailto:`. |
 | `DEVICE_RETENTION_DAYS` | 180 | After how many days without use a device gets no more notifications. 0 keeps every device. |
-| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give a push relay that runs elsewhere the same value. The bundled one doesn't serve UnifiedPush yet. |
-| `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. Without one, phones get no notifications while they sleep. `auloractl push-relay on` starts the bundled one and sets this. |
+| `UNIFIEDPUSH_ENABLED` | true | Whether this server wakes phones without Apple and Google through UnifiedPush. It asks the push server that each phone names, and needs no push relay for that. `false` turns it off. |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Every other one has to be at a public https address. |
+| `PUSH_RELAY_URL` |  | The relay that wakes phones through Apple and Google. It never sees content. Without one, these phones get no notifications while they sleep. `auloractl push-relay on` starts the bundled one and sets this. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
 | `AULORA_SERVER_ID` | the public address | The name of this server in a wake. Phones learn it from the server. |

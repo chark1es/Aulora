@@ -235,3 +235,21 @@ async fn catches_a_cursor_saved_before_the_jobs() {
     world.run().await;
     assert_eq!(world.head_bytes().await, pdf("synthetic-B"));
 }
+
+both!(
+    a_list_of_changes_without_an_end_ends_with_its_job,
+    |shared| {
+        let world = World::new(shared).await;
+        world.endless(Kind::Changes);
+        world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
+        let before = world.fake.calls(Kind::Changes);
+        world.sync().await;
+        let asked = world.fake.calls(Kind::Changes) - before;
+        assert!((2..400).contains(&asked), "{asked}");
+        // Once Drive answers like itself again, all goes on.
+        world.ends_again();
+        world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
+        world.sync().await;
+        assert_eq!(world.head_bytes().await, pdf("synthetic-C"));
+    }
+);

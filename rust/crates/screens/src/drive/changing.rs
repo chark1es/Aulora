@@ -50,6 +50,8 @@ pub(crate) enum Doing {
     Name,
     Delete,
     Restore,
+    /// Fetching a copy of a Google document again.
+    Refresh,
     /// Bringing it back, or another place, or other people.
     Other,
 }
@@ -68,6 +70,7 @@ impl Doing {
         match self {
             Self::Delete => Some("The file is deleted. You can bring it back for 30 days."),
             Self::Restore => Some("That version is the current one now."),
+            Self::Refresh => Some("The copy is as new as the document now."),
             Self::Name | Self::Other => None,
         }
     }
@@ -117,9 +120,8 @@ pub(super) fn takes_files(channel: &Channel) -> bool {
     channel.permissions.has(Permission::AttachFiles) && !channel.archived
 }
 
-/// Where the file can go. Nothing if there is no other place.
-fn places(account: &Account, file: &File) -> Option<Action> {
-    let (number, me) = (account.number, &account.kept.user);
+/// Every place that a file can be in, with its name: one's own, and then the channels.
+pub(super) fn everywhere(account: &Account) -> Vec<(String, FilePlace)> {
     let channels = account.lists.channels();
     let channels = channels.filter(|own| !own.kind.is_direct() && takes_files(own));
     let mut channels: Vec<(String, FilePlace)> = channels
@@ -127,7 +129,13 @@ fn places(account: &Account, file: &File) -> Option<Action> {
         .collect();
     channels.sort_by_key(|(title, _)| title.to_lowercase());
     let own = ("My files".to_owned(), FilePlace::Private);
-    let all = std::iter::once(own).chain(channels);
+    std::iter::once(own).chain(channels).collect()
+}
+
+/// Where the file can go. Nothing if there is no other place.
+fn places(account: &Account, file: &File) -> Option<Action> {
+    let (number, me) = (account.number, &account.kept.user);
+    let all = everywhere(account).into_iter();
     let all = all.filter(|(_, place)| may(file, me, &Change::Move(place.clone())));
     let options = all.map(|(title, place)| {
         let is_here = place == file.place;
@@ -343,7 +351,7 @@ pub(super) fn version(
             .old(id, revision)
             .filter(|_| history::read(own, rights).is_ok());
         if let Some(reading) = reading {
-            held(number, id, reading, false, &mut list);
+            held(number, id, reading, None, &mut list);
         }
         let is_read = matches!(
             sheet.shown().map(|shown| shown.viewer),

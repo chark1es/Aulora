@@ -26,6 +26,7 @@ aulora-operator = { path = "../crates/operator" }
 aulora-pdf = { path = "../files/pdf" }
 aulora-pdf-pages = { path = "../pdf-pages" }
 aulora-plain = { path = "../files/plain" }
+aulora-web-push = { path = "../crates/web-push" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
@@ -44,7 +45,7 @@ serde = { version = "1", features = ["derive"] }
 # As in `aulora-api`.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "json"] }
 subtle = "2"
 tokio = { workspace = true, features = ["fs", "io-util", "process", "signal"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

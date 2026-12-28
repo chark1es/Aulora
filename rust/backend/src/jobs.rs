@@ -341,6 +341,7 @@ mod tests {
             ("calls.deadline", Lane::Calls),
             ("mail.send", Lane::Letters),
             ("identity.forgotten", Lane::Letters),
+            ("notifications.ring", Lane::Rings),
             ("notifications.deliver", Lane::Push),
             ("calendar.sync", Lane::Outside),
             ("files.drive", Lane::Outside),

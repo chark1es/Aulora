@@ -178,6 +178,8 @@ fn pairs(old: &EnvFile) -> Vec<(&'static str, &'static str)> {
             "TRANSCRIBER_URL" | "TRANSCRIBER_TOKEN" => transcriber,
             push_relay::URL => pushed_from_afar,
             push_relay::TOKEN => pushed_from_afar || apple || google,
+            // On is what this server does anyway. 1.x had it on only with `1`.
+            "UNIFIEDPUSH_ENABLED" => old.get(name) != Some("1"),
             _ if name.starts_with("APNS_") => apple,
             _ if name.starts_with("FCM_") => google,
             // They say something only about a server that wrote transcripts.
@@ -306,19 +308,16 @@ fn silent_phones(old: &EnvFile) -> Vec<String> {
             ));
         }
     }
-    if has(push_relay::URL) && !has("APNS_KEY_ID") && !has("FCM_PROJECT_ID") {
+    // This server needs no relay for UnifiedPush.
+    let only_unified = old.get("UNIFIEDPUSH_ENABLED") == Some("1");
+    let keyless = !has("APNS_KEY_ID") && !has("FCM_PROJECT_ID");
+    if has(push_relay::URL) && keyless && !only_unified {
         remarks.push(format!(
             "the old server's {} leads to the old machine. Without a push relay no phone is \
-             woken. Name one that goes on running, or see auloractl push-relay on",
+             woken through Apple or Google. Name one that goes on running, or see auloractl \
+             push-relay on",
             push_relay::URL
         ));
-    }
-    if old.get("UNIFIEDPUSH_ENABLED") == Some("1") {
-        remarks.push(
-            "the old server's push relay served UnifiedPush. The bundled one doesn't yet, so \
-             phones without Apple or Google aren't woken"
-                .into(),
-        );
     }
     remarks
 }
@@ -846,9 +845,12 @@ LIVEKIT_API_SECRET=synthetic-livekit
         let (env, said) = moved(&old);
         assert_eq!(env.get(push_relay::URL), None);
         assert!(!check::has_profile(&env, push_relay::PROFILE));
-        for part in ["for iPhones", "APNS_KEY_P8", "served UnifiedPush"] {
+        for part in ["for iPhones", "APNS_KEY_P8"] {
             assert!(said.contains(part), "{part}: {said}");
         }
+        // The server does that itself, as long as nobody has turned it off.
+        assert!(!said.contains("UnifiedPush"), "{said}");
+        assert_eq!(env.get("UNIFIEDPUSH_ENABLED"), None);
 
         // And with everything that it needs.
         old.set("APNS_KEY_P8", push_relay::tests::KEY);
@@ -858,6 +860,21 @@ LIVEKIT_API_SECRET=synthetic-livekit
         assert_eq!(env.get("APNS_KEY_P8"), Some(push_relay::tests::KEY));
         assert!(check::has_profile(&env, push_relay::PROFILE));
         assert!(said.contains("The push relay moves along") && !said.contains("for iPhones"));
+
+        // A relay that had only UnifiedPush leaves nobody asleep.
+        let mut old = EnvFile::parse(&format!(
+            "SITE_URL=https://team.example.com\nVAPID_PUBLIC_KEY={public}\n\
+             VAPID_PRIVATE_KEY={private}\nPUSH_RELAY_URL=http://push-relay:8790\n\
+             UNIFIEDPUSH_ENABLED=1\nUNIFIEDPUSH_ALLOWED_HOSTS=ntfy.home:8080\n"
+        ));
+        let (env, said) = moved(&old);
+        assert!(!said.contains("woken"), "{said}");
+        assert_eq!(env.get("UNIFIEDPUSH_ALLOWED_HOSTS"), Some("ntfy.home:8080"));
+        // Turned off stays turned off.
+        old.set("UNIFIEDPUSH_ENABLED", "0");
+        let (env, said) = moved(&old);
+        assert_eq!(env.get("UNIFIEDPUSH_ENABLED"), Some("0"));
+        assert!(said.contains("no phone is"), "{said}");
     }
 
     #[test]

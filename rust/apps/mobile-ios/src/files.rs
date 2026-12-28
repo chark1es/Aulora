@@ -106,8 +106,9 @@ struct Pick {
     about: Option<Known>,
 }
 
-/// A film keeps its form. Where it was taken goes when `Helper` makes the copy that stays.
-fn take_film(from: &Path, into: &Path) -> Result<About, Lost> {
+/// A film or a document keeps its form. Where it was taken goes when `Helper` makes the copy
+/// that stays.
+fn take_as_it_is(from: &Path, into: &Path) -> Result<About, Lost> {
     // Both share their place on the disk, so even a long one takes no time.
     fs::copy(from, into).map_err(|why| match why.kind() {
         ErrorKind::StorageFull => Lost::Full,
@@ -236,36 +237,35 @@ impl Files {
 
     // Files on their way into a message.
 
-    /// Gets a photo or a film out of the library, or out of iCloud first.
+    /// Gets a photo or a film out of the library, or out of iCloud first. What someone pastes or
+    /// drops comes the same way, and can be any other file too.
     pub fn take_photo(&self, number: Number, name: String, photo: &NSItemProvider) {
         // What moves in a Live Photo isn't sent, so that one is a picture.
-        let has = |kind: &str| photo.hasItemConformingToTypeIdentifier(&NSString::from_str(kind));
-        let is_film = !has(pick::PICTURE);
-        let kind = if is_film { pick::FILM } else { pick::PICTURE };
+        let kind = pick::kind(photo);
         let into = self.fresh();
         let mut pick = Pick::new(name);
-        if !has(kind) {
+        let Some(kind) = kind else {
             self.picks.borrow_mut().insert(number, pick);
             let taken = Found::Taken(number, into, Err(Lost::Unreadable));
             let _ = self.sender.send(taken);
             turn::wake(self.wake);
             return;
-        }
+        };
+        let is_picture = kind.to_string() == pick::PICTURE;
         let (sender, wake) = (self.sender.clone(), self.wake);
         let ready = RcBlock::new(move |url: *mut NSURL, _: *mut NSError| {
             // SAFETY: a valid URL or null, for the whole call. Its file is gone after that.
             let from = unsafe { url.as_ref() }.and_then(|url| url.to_file_path());
             let about = match from {
-                Some(from) if is_film => take_film(&from, &into),
-                Some(from) => image::take_photo(&from, &into)
+                Some(from) if is_picture => image::take_photo(&from, &into)
                     .map(About::from)
                     .ok_or(Lost::Unreadable),
+                Some(from) => take_as_it_is(&from, &into),
                 None => Err(Lost::Unreachable),
             };
             let _ = sender.send(Found::Taken(number, into.clone(), about));
             turn::wake(wake);
         });
-        let kind = NSString::from_str(kind);
         // SAFETY: the block has only what can go to another thread, and it is copied.
         let progress = unsafe {
             photo.loadFileRepresentationForTypeIdentifier_completionHandler(&kind, &ready)

@@ -26,18 +26,25 @@ macro_rules! bind {
                 AudioFocusRequestBuilder => "android.media.AudioFocusRequest$Builder",
                 Bitmap => "android.graphics.Bitmap",
                 Bundle => "android.os.Bundle",
+                ComponentName => "android.content.ComponentName",
                 CollectionInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionInfo",
                 CollectionItemInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionItemInfo",
+                ClipDescription => "android.content.ClipDescription",
                 Context => "android.content.Context",
                 DisplayMetrics => "android.util.DisplayMetrics",
                 EditorInfo => "android.view.inputmethod.EditorInfo",
                 InputConnection => "android.view.inputmethod.InputConnection",
+                InputContentInfo => "android.view.inputmethod.InputContentInfo",
+                Intent => "android.content.Intent",
                 LayoutParams => "android.view.ViewGroup$LayoutParams",
+                PackageManager => "android.content.pm.PackageManager",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
+                Parcelable => "android.os.Parcelable",
                 Rect => "android.graphics.Rect",
                 Region => "android.graphics.Region",
                 Resources => "android.content.res.Resources",
                 UiAutomation => "android.app.UiAutomation",
+                Uri => "android.net.Uri",
                 View => "android.view.View",
                 ViewGroup => "android.view.ViewGroup",
             },
@@ -51,8 +58,48 @@ bind! { BuildVersion => "android.os.Build$VERSION",
 }
 bind! { Context => "android.content.Context",
     methods {
+        fn get_package_manager() -> PackageManager,
         fn get_resources() -> Resources,
         fn get_system_service(name: JString) -> JObject,
+        fn send_broadcast(intent: Intent),
+    },
+}
+bind! { PackageManager => "android.content.pm.PackageManager",
+    methods {
+        fn set_component_enabled_setting(part: ComponentName, state: jint, flags: jint),
+    },
+}
+bind! { ComponentName => "android.content.ComponentName",
+    constructors { fn new(package: JString, class: JString) },
+}
+bind! { Parcelable => "android.os.Parcelable", }
+bind! { PendingIntent => "android.app.PendingIntent",
+    is_instance_of = { Parcelable },
+    methods { fn get_creator_package() -> JString },
+}
+bind! { Intent => "android.content.Intent",
+    is_instance_of = { Parcelable },
+    constructors { fn new() },
+    methods {
+        fn get_action() -> JString,
+        fn get_parcelable_extra(name: JString) -> Parcelable,
+        fn get_string_extra(name: JString) -> JString,
+        fn put_bytes {
+            sig = (name: JString, value: jbyte[]) -> Intent,
+            name = "putExtra",
+        },
+        fn put_text {
+            sig = (name: JString, value: JString) -> Intent,
+            name = "putExtra",
+        },
+        fn set_action(action: JString) -> Intent,
+        fn set_package(package: JString) -> Intent,
+    },
+}
+bind! { BroadcastReceiver => "android.content.BroadcastReceiver",
+    methods {
+        #[jni(requires = since(34))]
+        fn get_sent_from_package() -> JString,
     },
 }
 bind! { Activity => "android.app.Activity",
@@ -199,7 +246,17 @@ bind! { KeyboardInsets => "android.inputmethodservice.InputMethodService$Insets"
     },
 }
 bind! { EditorInfo => "android.view.inputmethod.EditorInfo",
-    fields { input_type: jint, package_name: JString },
+    fields { content_mime_types: JString[], input_type: jint, package_name: JString },
+}
+bind! { ContentProvider => "android.content.ContentProvider", }
+bind! { Uri => "android.net.Uri",
+    methods { static fn parse(text: JString) -> Uri },
+}
+bind! { ClipDescription => "android.content.ClipDescription",
+    constructors { fn new(label: JCharSequence, kinds: JString[]) },
+}
+bind! { InputContentInfo => "android.view.inputmethod.InputContentInfo",
+    constructors { fn new(address: Uri, about: ClipDescription) },
 }
 bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
     is_instance_of = { Context },
@@ -210,6 +267,7 @@ bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
 }
 bind! { InputConnection => "android.view.inputmethod.InputConnection",
     methods {
+        fn commit_content(what: InputContentInfo, flags: jint, more: Bundle) -> jboolean,
         fn commit_text(text: JCharSequence, cursor: jint) -> jboolean,
         fn finish_composing_text() -> jboolean,
         fn get_text_before_cursor(units: jint, flags: jint) -> JCharSequence,

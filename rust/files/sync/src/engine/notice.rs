@@ -91,6 +91,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let at = self.now();
         let mut db = self.begin().await?;
         store::lock_ledger(&mut db, link).await?;
+        let ended = store::load_link(&mut db, link).await?.ended;
         let recovered = items.iter().any(|i| i.id.starts_with("capture:"));
         let notice = store::notice(&mut db, link, "push", subject, at).await?;
         let mut lines = Vec::new();
@@ -99,7 +100,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             if !store::told(&mut db, notice, &item.id).await? {
                 continue;
             }
-            lines.push(readable(&item.line));
+            lines.push(readable(&item.line, ended));
             if let Some(operation) = &item.operation
                 && let Some(editor) = store::editor_of(&mut db, operation).await?
             {
@@ -182,6 +183,39 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::say(db, notice, &[line.into()]).await?;
         self.route_all(db, &link.id, notice, vec![("holder", link.holder.clone())])
             .await
+    }
+
+    /// Whoever linked the file and whoever's account it uses hear that somebody else
+    /// has ended the link. If a conflicted copy stays behind, nobody but them can still do
+    /// something about who sees it: Aulora doesn't look after it any more.
+    pub(crate) async fn tell_of_end(
+        &self,
+        db: &mut PgConnection,
+        link: &Link,
+        by: &str,
+        copy: bool,
+    ) -> Result<(), Error> {
+        let mut intended = store::fallbacks(db, &link.id).await?.to_vec();
+        intended.retain(|(_, member)| member != by);
+        if intended.is_empty() {
+            return Ok(());
+        }
+        let notice = store::notice(db, &link.id, "access", "ended", self.now()).await?;
+        let mut lines = vec![
+            "Somebody ended the link between this file and Google Drive. Both files stay as \
+             they are, and nothing goes between them any more"
+                .to_owned(),
+        ];
+        if copy {
+            lines.push(
+                "There is also a copy in your Google Drive, with “Aulora conflict” in its name. \
+                 It stays shared with everybody who can see it now, also if they lose access to \
+                 the original. You can delete it there, or change who sees it"
+                    .to_owned(),
+            );
+        }
+        store::say(db, notice, &lines).await?;
+        self.route_all(db, &link.id, notice, intended).await
     }
 
     async fn route_all(
@@ -382,7 +416,14 @@ async fn reroute(
 }
 
 /// A gap in words an editor can use. Its code stays, for whoever looks it up.
-fn readable(line: &str) -> String {
+fn readable(line: &str, ended: bool) -> String {
+    if ended && line.starts_with("G8 ") {
+        // Nobody can review it any more.
+        return format!(
+            "Aulora couldn’t confirm that its save reached Drive before the link ended. The save \
+             is in Aulora. Look in Drive whether it is there too ({line})"
+        );
+    }
     let known = [
         (
             "G1 ",
@@ -424,8 +465,14 @@ mod tests {
 
     #[test]
     fn a_gap_is_told_in_words_and_with_its_code() {
-        let line = readable("G5 pin-headroom");
+        let line = readable("G5 pin-headroom", false);
         assert!(line.starts_with("The file has no room") && line.ends_with("(G5 pin-headroom)"));
-        assert_eq!(readable("Recovered r1"), "Recovered r1");
+        assert_eq!(readable("Recovered r1", true), "Recovered r1");
+        assert!(readable("G8 a", false).contains("Review it"));
+        let over = readable("G8 a", true);
+        assert!(
+            !over.contains("Review") && over.ends_with("(G8 a)"),
+            "{over}"
+        );
     }
 }

@@ -24,11 +24,12 @@ use crate::{
     Client, Pane, board,
     calling::Act,
     chat::Room,
-    lasting,
+    drive, lasting,
     reach::{Known, Reach},
     rooms::Errand,
     sections::is_there,
     services,
+    unified::{self, Registration, Waking},
     view::{Action, Row},
 };
 
@@ -59,6 +60,11 @@ pub enum Alert {
     FindAddress,
     /// Tell them that nothing should come any more.
     DropAddress,
+    /// Only on Android: ask this distributor for an address, and tell what it says with
+    /// [`Client::distributor_said`].
+    Register(Registration),
+    /// Tell it that nothing should come any more.
+    Unregister(Registration),
     /// Write this into a plain file of the app, for [`Client::use_notices`] at the next start.
     /// On an iPhone the process for pushes reads it too. It has nothing that somebody wrote.
     Keep(String),
@@ -79,6 +85,8 @@ struct Memory {
     /// Someone doesn't want to be asked about notices in the list of channels.
     later: bool,
     known: Known,
+    /// Who wakes this phone if it isn't the system.
+    unified: unified::Kept,
     /// The sounds of 1.x were looked at. That happens once.
     has_sounds_of_1x: bool,
     /// The reminders that the system has, by the IDs of their notices.
@@ -161,7 +169,7 @@ impl Client {
         self.alerts = Some(Alerts {
             notices: Notices::new(kept.settings.clone(), zone),
             rings: vec![],
-            reach: Reach::new(kept.known.clone()),
+            reach: Reach::new(kept.known.clone(), kept.unified.clone()),
             later: kept.later,
             has_sounds_of_1x: kept.has_sounds_of_1x,
             had_sounds_of_1x: kept.has_sounds_of_1x,
@@ -194,11 +202,22 @@ impl Client {
     /// Whether the system lets the app show notices. Tell it at every start and whenever the
     /// app comes to the front, because someone may have changed it.
     pub fn allowed(&mut self, allowed: Allowed, now: Now) -> Vec<Do> {
+        self.reaches(now, |reach| reach.allowed = allowed)
+    }
+
+    /// Something is another way about how this phone is reached.
+    pub(crate) fn reaches(&mut self, now: Now, change: impl FnOnce(&mut Reach)) -> Vec<Do> {
         if let Some(alerts) = &mut self.alerts {
-            alerts.reach.allowed = allowed;
+            change(&mut alerts.reach);
             alerts.looks = true;
         }
         self.after(vec![], now)
+    }
+
+    /// What wakes this phone, for the settings of this account. Nothing where only the system
+    /// can.
+    pub(crate) fn waking(&self, account: u64) -> Option<Waking> {
+        self.alerts.as_ref()?.reach.waking(account)
     }
 
     /// Where Apple or Google find this phone. Also tell another one that comes by itself.
@@ -388,6 +407,7 @@ impl Client {
             }),
             Action::OpenNoticeSettings => alerts.out.push(Alert::OpenSettings),
             Action::NoNotices => alerts.later = true,
+            Action::WakeBy(app) => alerts.reach.unified.choose(app.clone()),
             Action::TryNotice(cue) => alerts.out.push(Alert::Show(Box::new(trial(*cue)))),
             Action::OpenForYou(number) => {
                 self.notice = None;
@@ -421,19 +441,27 @@ impl Client {
 
     /// Asks in the list of channels, and never by surprise: only if someone's server can wake
     /// this phone, and only until they have answered.
-    pub(crate) fn offer(&self) -> Option<[(&'static str, Row); 2]> {
+    /// The same if several apps could do that, and somebody has to choose one.
+    pub(crate) fn offer(&self, account: u64) -> Option<[(&'static str, Row); 2]> {
         let alerts = self.alerts.as_ref()?;
         let reach = &alerts.reach;
-        let asks = reach.allowed == Allowed::NotAsked
-            && reach.is_possible()
-            && !alerts.later
-            && alerts.notices.settings().on;
+        if alerts.later || !alerts.notices.settings().on {
+            return None;
+        }
+        let asks = reach.allowed == Allowed::NotAsked && reach.is_possible();
         let row = |title: &str, detail: &str, action| Row {
             title: title.into(),
             detail: detail.into(),
             tap: Some((action, "Choose")),
             ..Row::default()
         };
+        let not_now = ("notices no", row("Not now", "", Action::NoNotices));
+        if reach.allowed == Allowed::Yes && reach.is_open() {
+            let waking = reach.waking(account)?;
+            let choose = Action::Pick(account, Box::new(waking.pick()));
+            let choose = row("Choose what wakes Aulora", &waking.detail(), choose);
+            return Some([("notices by", choose), not_now]);
+        }
         let allow = "Hear of it when someone writes to you while Aulora is closed.";
         asks.then(|| {
             [
@@ -441,7 +469,7 @@ impl Client {
                     "notices yes",
                     row("Turn on notifications", allow, Action::AllowNotices),
                 ),
-                ("notices no", row("Not now", "", Action::NoNotices)),
+                not_now,
             ]
         })
     }
@@ -709,6 +737,7 @@ impl Client {
             settings: alerts.notices.settings().clone(),
             later: alerts.later,
             known: alerts.reach.known.clone(),
+            unified: alerts.reach.unified.kept.clone(),
             has_sounds_of_1x: alerts.has_sounds_of_1x,
             reminders: alerts.reminders.clone(),
         };
@@ -888,6 +917,10 @@ impl Client {
             Place::Connections => {
                 self.panes
                     .push(account, Pane::Services(services::Pane::Connections));
+            }
+            Place::File { file } => {
+                let pane = drive::Pane::File(file.clone());
+                self.panes.push(account, Pane::Drive(pane));
             }
             _ => {
                 self.panes.push(account, Pane::ForYou);

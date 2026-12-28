@@ -343,6 +343,19 @@ fn a_ban_is_lifted_after_a_question() {
 }
 
 #[test]
+fn a_ban_of_a_deleted_account_can_be_lifted_too() {
+    let mut phone = Phone::new();
+    phone.may(&[Permission::Ban], &[]);
+    phone.people(Of::Bans);
+    let ban = json!({"user": "sam", "actor": "mira", "reason": null, "at": 1, "expiresAt": null,
+        "deleted": true});
+    phone.answer(BANS, json!({"items": [ban], "next": null}));
+    phone.press("A deleted account");
+    phone.press("Lift the ban");
+    assert_eq!(phone.args("access.unban"), json!({"user": "sam"}));
+}
+
+#[test]
 fn ones_own_status_is_chosen_and_its_words_can_end() {
     let mut phone = Phone::new();
     phone.people(Of::Status);

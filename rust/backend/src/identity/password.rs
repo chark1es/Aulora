@@ -209,27 +209,11 @@ pub(super) async fn change(
     .fetch_optional(ctx.db())
     .await?;
     let email = email.ok_or_else(|| Error::conflict("The password was just changed."))?;
-    sessions::end(&mut ctx, user, Which::AllBut(&caller.session)).await?;
-    end_unfinished(&mut ctx, user).await?;
+    sessions::end_replaced(&mut ctx, user, Which::AllBut(&caller.session)).await?;
     mail::notify(&mut ctx, &changed_letter(&email)).await?;
     ctx.commit().await?;
     tokio::time::sleep(crate::SETTLE).await;
     Ok(Private(Json(())))
-}
-
-/// Forgets sign-ins that wait for a second factor and links that reset the
-/// password. They were started with what is now replaced.
-pub(super) async fn end_unfinished(ctx: &mut Ctx, user: &Id) -> Result<()> {
-    for sql in [
-        "DELETE FROM factor_challenges WHERE user_id = $1",
-        "DELETE FROM password_resets WHERE user_id = $1",
-    ] {
-        sqlx::query(sql)
-            .bind(user.as_str())
-            .execute(ctx.db())
-            .await?;
-    }
-    Ok(())
 }
 
 pub(super) fn changed_letter(email: &str) -> Letter {

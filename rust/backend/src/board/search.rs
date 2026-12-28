@@ -16,6 +16,7 @@ use aulora_api::{
     access::Cursor,
     board::{CardHit, CardPage, SearchCards},
 };
+use sqlx::AssertSqlSafe;
 
 /// How many cards one page opens.
 const SCAN: i64 = 100;
@@ -53,7 +54,7 @@ impl Answer for SearchCards {
              ORDER BY c.updated_at DESC, c.id DESC LIMIT $11",
             cards::SELECT
         );
-        let mut found: Vec<Card> = sqlx::query_as(&sql)
+        let mut found: Vec<Card> = sqlx::query_as(AssertSqlSafe(sql))
             .bind(self.board.as_ref().map(|id| id.as_str()))
             .bind(member.has(Permission::ManageKanban))
             .bind(user.as_str())

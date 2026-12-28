@@ -171,11 +171,12 @@ impl Fake {
             return Err(DriveError::Refused(403));
         }
         let size = self.state().page_size.max(1);
+        let endless = self.state().endless == Some(Kind::Permissions);
         let from: usize = page.map_or(0, |p| p.parse().unwrap());
         let to = found.permissions.len().min(from + size);
         let page = PermissionPage {
             permissions: found.permissions[from.min(to)..to].to_vec(),
-            next: (to < found.permissions.len()).then(|| to.to_string()),
+            next: (endless || to < found.permissions.len()).then(|| to.to_string()),
         };
         let page = self.leave(Kind::Permissions, effect, page)?;
         if page.next.is_none() {

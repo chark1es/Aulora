@@ -322,8 +322,9 @@ pub(super) async fn logs(
     if let Some(refused) = refused(&state, &headers) {
         return Ok(refused);
     }
-    let batch = read(body, MAX_BATCH).await;
-    let Some(batch) = batch.and_then(|body| serde_json::from_slice::<Batch>(&body).ok()) else {
+    let sent = read(&state, "bots.host", body, MAX_BATCH).await?;
+    let batch = sent.as_ref().map(|sent| &sent.bytes);
+    let Some(batch) = batch.and_then(|body| serde_json::from_slice::<Batch>(body).ok()) else {
         return Ok(malformed());
     };
     let known = |line: &Printed| output(&line.stream).is_some() && line.at.is_finite();

@@ -552,3 +552,129 @@ both!(a_picked_file_can_be_copied_without_a_link, |shared| {
     // Only reads: nothing was written to Drive, and nothing pinned.
     assert_eq!(world.fake.calls(Kind::StartUpload), 0);
 });
+
+both!(
+    what_is_no_document_stays_in_drive_until_it_is_put_right,
+    |shared| {
+        let world = World::new(shared).await;
+        let mut good = pdf("synthetic-P");
+        for (at, wrong) in ["", "synthetic, but no PDF"].into_iter().enumerate() {
+            world.fake.edit(&world.drive_file, wrong.as_bytes());
+            world.sync().await;
+            stopped(&world, "was refused").await;
+            assert_eq!(world.head_bytes().await, good);
+            // Asking to go on helps only once there is something else.
+            let engine = &world.engine;
+            engine.resume(&world.mira, &world.link).await.unwrap();
+            world.run().await;
+            stopped(&world, "was refused").await;
+            good = pdf(&format!("synthetic-{at}"));
+            world.fake.edit(&world.drive_file, &good);
+            engine.resume(&world.mira, &world.link).await.unwrap();
+            world.run().await;
+            let status = world.status().await;
+            assert_ne!(status.state, LinkState::Stopped, "{status:?}");
+            assert_eq!(world.head_bytes().await, good);
+        }
+    }
+);
+
+both!(
+    what_is_too_large_is_refused_before_its_bytes_come,
+    |shared| {
+        let mut world = World::new(shared).await;
+        let small = world.base.at_most(64).await;
+        let engine = small.engine(&world, world.shape).await;
+        let large = pdf(&"synthetic-".repeat(10));
+        world.fake.edit(&world.drive_file, &large);
+        let before = world.fake.calls(Kind::Download);
+        let pick = again(&world, &"0".repeat(32));
+        let linked = engine.pick(&world.mira, pick).await.map(drop);
+        let copied = engine.fetch(GRANT, &world.drive_file).await.map(drop);
+        for refused in [linked, copied] {
+            let refused = refused.unwrap_err();
+            assert!(
+                matches!(refused, Error::Invalid(why) if why.contains("too large")),
+                "{refused:?}"
+            );
+        }
+        world.engine = engine;
+        world.sync().await;
+        stopped(&world, "too large").await;
+        assert_eq!(world.fake.calls(Kind::Download), before);
+    }
+);
+
+/// Links a file of this name, and gives its name in Aulora.
+async fn linked_as(shared: bool, name: &str) -> String {
+    let shape = Shape {
+        shared,
+        ..Shape::default()
+    };
+    let world = World::prepared(Base::new().await, shape, |fake| {
+        for file in fake.state().files.values_mut() {
+            file.name = name.into();
+        }
+    })
+    .await;
+    world.push(U).await;
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+    let theirs = world.fake.state().files[&world.drive_file].name.clone();
+    assert_eq!(theirs, name, "Drive's stays as it is");
+    let ours = "SELECT f.name FROM files f JOIN drive_links l ON l.file_id=f.id WHERE l.id=$1";
+    world.texts(ours).await.remove(0)
+}
+
+both!(a_name_that_only_drive_takes_is_made_to_fit, |shared| {
+    let name = linked_as(shared, "Synthetic\n plan.pdf\n").await;
+    assert_eq!(name, "Synthetic plan.pdf");
+    let name = linked_as(shared, &format!("{}.pdf", "é".repeat(200))).await;
+    assert!(name.len() <= 255 && name.ends_with("é.pdf"), "{name}");
+});
+
+both!(
+    a_head_that_went_back_waits_until_there_is_a_new_one,
+    |shared| {
+        let world = World::new(shared).await;
+        let file = &world.drive_file;
+        world.fake.edit(file, &pdf("synthetic-B"));
+        world.sync().await;
+        {
+            let mut state = world.fake.state();
+            let revisions = &mut state.files.get_mut(file).unwrap().revisions;
+            revisions.last_mut().unwrap().gone = true;
+        }
+        world.fake.touch(file);
+        world.sync().await;
+        stopped(&world, "went back").await;
+        let engine = &world.engine;
+        engine.resume(&world.mira, &world.link).await.unwrap();
+        world.run().await;
+        stopped(&world, "went back").await;
+        assert_eq!(world.head_bytes().await, pdf("synthetic-B"));
+        world.fake.edit(file, &pdf("synthetic-C"));
+        engine.resume(&world.mira, &world.link).await.unwrap();
+        world.run().await;
+        assert_ne!(world.status().await.state, LinkState::Stopped);
+        assert_eq!(world.head_bytes().await, pdf("synthetic-C"));
+    }
+);
+
+both!(a_google_document_in_its_place_can_be_put_right, |shared| {
+    let world = World::new(shared).await;
+    let google = |is: bool| {
+        let mut state = world.fake.state();
+        state.files.get_mut(&world.drive_file).unwrap().google = is;
+    };
+    google(true);
+    world.push(U).await;
+    stopped(&world, "Google document").await;
+    let engine = &world.engine;
+    let early = engine.resume(&world.mira, &world.link).await;
+    assert!(early.is_err(), "it still is one");
+    google(false);
+    engine.resume(&world.mira, &world.link).await.unwrap();
+    world.run().await;
+    assert_eq!(world.status().await.state, LinkState::Active);
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+});

@@ -3,7 +3,7 @@
 
 use super::{
     Engine, Planted,
-    access::barred,
+    access::{OTHER_BYTES, REFUSED, WENT_BACK, barred},
     drain::download_context,
     observe::About,
     worker::{Claim, Outcome},
@@ -213,13 +213,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return self.left_behind(claim).await;
         }
         if self.regressed(link, &first.revision).await? {
-            let why = "the Drive head went back to an older revision";
-            self.stop(claim, why).await?;
+            self.stop(claim, WENT_BACK).await?;
             return Ok(Pulled::Finished);
         }
         if first.size > self.files.max_bytes() as u64 {
-            let why = "the Drive content was refused: file is too large";
-            self.stop(claim, why).await?;
+            let why = format!("{REFUSED}file is too large");
+            self.stop(claim, &why).await?;
             return Ok(Pulled::Finished);
         }
         let Some(remote) = self.stable_bytes(claim, first).await? else {
@@ -355,8 +354,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         match action {
             Action::Unchanged => return self.left_behind(claim).await,
             Action::Contradiction => {
-                let why = "G7: the pair's own revision returned other bytes";
-                self.stop(claim, why).await?;
+                self.stop(claim, OTHER_BYTES).await?;
                 return Ok(Pulled::Finished);
             }
             Action::SameAsPair => {
@@ -470,7 +468,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 Ok(Pulled::Again("the link changed during the pull"))
             }
             Err(aulora_files::Error::Invalid(why)) => {
-                let why = format!("the Drive content was refused: {why}");
+                let why = format!("{REFUSED}{why}");
                 self.stop(claim, &why).await?;
                 Ok(Pulled::Finished)
             }

@@ -63,3 +63,28 @@ jni::bind_java_type! {
         },
     },
 }
+
+jni::bind_java_type! {
+    pub Distributor => "dev.spwnd.aulora.device.Distributor",
+    type_map = {
+        Context => "android.content.Context",
+        Intent => "android.content.Intent",
+        BroadcastReceiver => "android.content.BroadcastReceiver",
+    },
+    is_instance_of = { BroadcastReceiver },
+    native_methods {
+        static extern fn on_receive {
+            sig = (session: jlong, owner: Distributor, context: Context, intent: Intent),
+            name = "nativeOnReceive",
+            fn = callbacks::distributor::on_receive,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub KeyboardPicture => "dev.spwnd.aulora.device.KeyboardPicture",
+    type_map = {
+        ContentProvider => "android.content.ContentProvider",
+    },
+    is_instance_of = { ContentProvider },
+}

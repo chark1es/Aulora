@@ -29,6 +29,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | Invite codes were stored as a plain SHA-256. Anyone with a copy of the database could check guesses of a typed code, such as `welcome-team`. | They are stored under a secret of the server, so a copy confirms nothing. Imported codes keep working. | Nobody. **Backups of 1.x still hold the plain hashes** of codes that work in 2.0. | After the move, revoke typed codes that are still open and make new ones, or let the old backups expire. Generated links and codes are too long to guess. |
+| Somebody who was banned could delete their account and register again with the same address. | The ban goes on. It keeps a keyed digest of the address and of each account at a provider, and refuses whoever proves one of them. It goes with the ban: at once when somebody lifts it, and within an hour of its end. Nothing is kept of anybody who isn't banned. | Moderators see "A deleted account" in the list of bans, without a name or an address, and can lift the ban. | Nothing. [What the server keeps, and why](../../rust/deploy/README.md#what-stays-of-somebody-who-was-banned). |
 | Any signed-in owner session could promote or demote owners. | The session must have been confirmed in the last ten minutes. | Owners, who are asked for their password or second factor. | Nothing. |
 | Moving a channel needed `ManageChannels` in the channel only. | It is also needed in the target category, or in the workspace when moving out of all categories. So deleting a category with channels in it needs it in the workspace too. | Managers of single categories. | Grant `ManageChannels` in both. |
 | A role that an identity provider's group created started at the top. | It starts at the bottom. Neither has permissions. | New roles only. Existing ones keep their place. | Move the role up. |
@@ -204,7 +205,7 @@ Google Calendar is new in 2.0, so nothing changes there.
 | Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
 | After a change of the root key, old data kept the old one for good. | It is sealed again in the background, uploaded files too. `auloractl key remove` takes the old key out of the settings once nothing needs it. **Backups from before still do.** | Operators who change the key. Uploaded files take more space for a while. | Read [Changing the root key](../../rust/deploy/README.md#changing-the-root-key). |
 | The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
-| The push relay had a profile of its own and a port on the machine. | `auloractl push-relay on` starts it, and only the server reaches it. `import --old-env` takes it along if its keys are in the old `.env`. It is still the program of 1.9.1, and serves Apple and Google, but not UnifiedPush. | Operators whose relay ran next to the server. People whose phones use UnifiedPush. | Put a key that was in a file into `APNS_KEY_P8` or `FCM_SERVICE_ACCOUNT_JSON`. |
+| The push relay had a profile of its own and a port on the machine. | `auloractl push-relay on` starts it, and only the server reaches it. `import --old-env` takes it along if its keys are in the old `.env`. It is still the program of 1.9.1, and serves only Apple and Google. | Operators whose relay ran next to the server. | Put a key that was in a file into `APNS_KEY_P8` or `FCM_SERVICE_ACCOUNT_JSON`. |
 | The bundled relay needed 49160–49200/udp open and `TURN_EXTERNAL_IP` behind NAT. | It needs only 3478, and 5349/tcp for TLS. | Operators with a relay. | Close the range in the firewall and remove the setting. |
 | Installing meant cloning the repository, and updates built images on the machine if none were published. | `auloractl` needs only Docker and signed releases. | Operators with local changes to the source. | Build the images and use `--local-images`. |
 
@@ -291,6 +292,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | An unfinished or unused upload could stay in the storage. | It is deleted after a day. | Nobody, unless a script uploads today and posts days later. | Attach the file on the same day. |
 | On phones, a film or a sound played in its message, and went on while someone read further. | It plays on the screen of the file, with the position and the speed. It pauses during a call, behind another app and below another screen, and ends with its screen. Only one plays at a time. | People who listened while they read on their phone. | Nothing. |
 | A download address worked for five minutes, whatever happened to the session. | It also ends when the person signs out or loses access, also in the middle of a file. | People who sign out during a download. | Nothing. |
+| Any number of downloads ran at once. | Six for each person, and 32 in all. The others wait up to 30 seconds, and then hear `unavailable` with a pause. A connection that takes nothing for 30 seconds ends. | Scripts that load many files at once. The apps come back by themselves. | Load a few at a time, and try again after the pause. |
+| Any number of uploads ran at once. | Six parts for each person, and 24 in all, with the same waiting as for downloads. | Scripts that upload many files at once. The apps come back by themselves. | Send a few at a time, and the same part again after the pause. |
 | The files of a deleted message could still be downloaded by whoever had their ID. | Only the uploader still can, for a day. Then they are deleted. | Scripts that kept IDs. | Send the file again. |
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
 | A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
@@ -330,7 +333,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| A UnifiedPush address could use HTTP or lead into the local network. The last 1.x release already asks for a list. | It must be a public https address, or its host is in `UNIFIEDPUSH_ALLOWED_HOSTS`. | People with a push server at home or without a certificate | Set the same list for the server and the relay |
+| A UnifiedPush address could use HTTP or lead into the local network. The last 1.x release already asks for a list. | It must be a public https address, or its host is in `UNIFIEDPUSH_ALLOWED_HOSTS`. | People with a push server at home or without a certificate | Set the list for the server |
+| The relay sent wakes for UnifiedPush, and only with `UNIFIEDPUSH_ENABLED=1`. | The server sends them itself and needs no relay. It is on unless `UNIFIEDPUSH_ENABLED` turns it off. | Operators whose firewall lets only the relay out | Let the server reach the push servers of its people |
 | Wakes for phones carried the IDs of the channel and the message. | They carry a random ID, and `-` instead of the channel. | Operators of a relay of their own, if it reads these fields | Nothing for the bundled relay |
 
 ### Who is woken
@@ -430,6 +434,12 @@ every script. The same goes for one that saves the files of a bot. All others ke
 | Open connections, one for each device and tab | 64 | The next one is refused until another closes |
 | Channels, boards and other things that all its devices follow together | 5,000 | The next one is followed later |
 | Wrong passwords for one account | 10 from one network and 2 more each minute. 200 from everywhere, and 20 more each minute | People wait. **A stranger can't lock somebody out**, unless they have many networks |
+
+A limit for one network means one IPv4 address. With IPv6 it means a /64, which is what one place gets. All of
+a /56 together may do twice as much, and all of a /48 four times as much. So somebody who has a whole /48 from their
+provider can use up at most 40 of the 200 tries for one account, and four times what one place may do of everything else.
+The same goes for large requests from people who haven't signed in: 4 at once from one place, 8 from a /56, and 12 from
+a /48, of 16 in all.
 
 ## Bots and webhooks
 

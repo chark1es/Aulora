@@ -64,6 +64,9 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Places.** `Helper` takes the place and the camera out of photos and films once they are copied, so that only the clean
   file is on the phone. If that isn't possible, the file waits above the field with a question, and nothing of it leaves
   before someone has answered.
+- **Pasting and dropping.** The field takes pictures of a keyboard, such as GIFs, and files from the clipboard or
+  dragged over from another app. They go the same way as picked ones. What has words too is pasted as words. Whoever
+  lends a file only for this moment does so until it is open.
 - **Camera.** `+` offers the phone's camera app beside the files. It writes the photo into a folder of this app and may
   open nothing else there. The photo isn't in the gallery, and its copy goes once it is in the message. If Android ends
   the app while someone takes a photo, that photo is lost.
@@ -403,8 +406,31 @@ the checks refuse a package that has it.
   the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
 - After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
 
-**Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
-checks with the real server switch those services off first.
+**Phones without Google's services** run the app like any other. The checks with the real server switch those services
+off first. While the app is closed, another app on the phone wakes it, such as ntfy, with
+[UnifiedPush](https://unifiedpush.org/developers/spec/android/) in version 3. It needs no library: a receiver and a few
+broadcasts in [`unified.rs`](src/unified.rs). `aulora-screens` decides everything else
+([unified.rs](../../crates/screens/src/unified.rs), [reach.rs](../../crates/screens/src/reach.rs)) and has the tests.
+
+- **Which app:** with Google's services nothing changes, but somebody can choose another app in the settings of
+  notifications. Without them the only one there is does it, and of several somebody chooses one. If there is none, the
+  settings say in one sentence what to install.
+- **At every start** the app registers again with the same token. It gives the server a new address if it has another
+  one, and takes the next app if that one is gone.
+- **Who can send it something:** every app on the phone, so the receiver only listens to whoever knows the token. That is
+  made by chance, and the app gives it to nobody else. Without it the app doesn't even start.
+- **A push** has only IDs, as from Google, and goes the same way from there: the app asks its own server what it is about.
+- **Nobody in between can read it.** The app makes a pair of keys for each registration and gives its server the open half,
+  which seals every push ([`aulora-web-push`](../../crates/web-push/README.md)). The other half is in the file `unified`,
+  sealed with a key from Android's key store and left out of backups. **A push comes while nobody looks, so that key asks
+  for no fingerprint and works on a locked phone.** So it protects against copies of the file, and not against somebody who
+  can run code as this app, for example with root. What they could read is IDs, and no words. After a restart of the phone
+  nothing comes before it was unlocked once, because Android keeps the app's files closed until then.
+- **If the keys are lost,** the app makes others at its next start and tells the server. Pushes until then wake nobody.
+- **A distributor that wants to know who sends** (`VAPID_REQUIRED`) gets the key of the first server that has one. Then
+  only that server can wake the phone through it, and the settings of the other workspaces say so.
+- **`WakeService`** does nothing. The other app holds on to it for a moment, so that Android gives this one the network
+  while the phone sleeps. Neither needs a permission, but the manifest names what the app looks for on the phone.
 
 **Firebase Cloud Messaging** brings notices while the app is closed, in [`notices.rs`](src/notices.rs) and
 [`push.rs`](src/callbacks/push.rs). A push has only IDs: the app asks its own server what it is about. Google hears of a phone
@@ -435,6 +461,7 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
 - A swipe across the messages leads to the members, and going back to the messages.
+- The keyboard hands over a photo, which the app may read only then. Others get it without its place.
 - A card is made on a board, moved from its menu, and found in the next column with a swipe.
 - A finger that holds a card and lets go gets its menu. One that takes the card to the edge gets the next column, and the
   card stays where it lets go.
@@ -449,6 +476,9 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
   owner makes a private channel, which nobody else sees.
+- [A push without Google](device/checks/push.rs): the test APK stands in for an app such as ntfy, and
+  [push.mjs](device/server/push.mjs) for its push server. Someone gets a message while the app is closed, and its words
+  are in a notice. The push doesn't have them, and one without the token wakes nobody.
 - [Drive](device/checks/drive.rs), with the files of [files.mjs](device/server/files.mjs): someone finds a table by its name,
   and reads a few columns at a time and a whole row. A photo for a channel stays on the phone until they answer, and
   what others get says nothing of its place. A file gets another name, opens without a connection after a restart, is
@@ -586,7 +616,7 @@ write the function that the build then asks for.
 - A text that is too long stays in the field, with a note, and can't be sent. The field itself
   takes 20,000 characters.
 - Autofill ignores the search and message fields, and is never shown what is around them.
-  A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
+  A field for a sign-in needs an ordinary `EditText` instead of `ProseField` or `MessageField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can
   preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
   gesture. Before Android 13 nothing can be registered, and the activity answers.

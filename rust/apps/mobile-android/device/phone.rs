@@ -4,7 +4,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
+    fs::{self, File},
     io::Read,
     os::fd::FromRawFd,
     sync::atomic::Ordering::Relaxed,
@@ -16,7 +16,7 @@ use jni::{
     Env, JavaVM,
     errors::Result,
     jni_sig, jni_str,
-    objects::{JCharSequence, JString},
+    objects::{JCharSequence, JObjectArray, JString},
     refs::{Global, Reference as _},
     sys::jint,
 };
@@ -645,6 +645,43 @@ impl Phone {
         Ok(out)
     }
 
+    /// Whether the app finds an app that can wake it. Android would end the checks if the shell
+    /// did this.
+    pub fn stands_in(&self, on: bool) -> Outcome {
+        const ENABLED: jint = 1;
+        const DISABLED: jint = 2;
+        const DONT_KILL_APP: jint = 1;
+        android(|env| {
+            let package = env.new_string("dev.spwnd.aulora.device")?;
+            let class = env.new_string("dev.spwnd.aulora.device.Distributor")?;
+            let part = ComponentName::new(env, &package, &class)?;
+            let state = if on { ENABLED } else { DISABLED };
+            self.context
+                .get_package_manager(env)?
+                .set_component_enabled_setting(env, &part, state, DONT_KILL_APP)
+        })
+    }
+
+    /// Sends this to the app, as any other app on the phone can.
+    pub fn send(&self, action: &str, texts: &[(&str, &str)], bytes: Option<&[u8]>) -> Outcome {
+        android(|env| {
+            let (action, app) = (env.new_string(action)?, env.new_string(APP)?);
+            let mut intent = Intent::new(env)?
+                .set_action(env, &action)?
+                .set_package(env, &app)?;
+            for (name, value) in texts {
+                let (name, value) = (env.new_string(name)?, env.new_string(value)?);
+                intent = intent.put_text(env, &name, &value)?;
+            }
+            if let Some(bytes) = bytes {
+                let name = env.new_string("bytesMessage")?;
+                let bytes = env.byte_array_from_slice(bytes)?;
+                intent = intent.put_bytes(env, &name, &bytes)?;
+            }
+            self.context.send_broadcast(env, &intent)
+        })
+    }
+
     /// Leaves a line in the device's log, which the run keeps as evidence.
     pub fn note(&self, line: &str) -> Outcome {
         // The log cuts a line off after about 4,000 bytes.
@@ -872,6 +909,22 @@ impl Phone {
         }
     }
 
+    /// Whether the field that the keyboard writes into says that it takes pictures.
+    pub fn wants_pictures(&self) -> Outcome<bool> {
+        android(|env| {
+            let keyboard = KEYBOARD.lock().unwrap();
+            let Some(service) = keyboard.as_ref().map(|keyboard| &keyboard.service) else {
+                return Ok(false);
+            };
+            let editor = service.get_current_input_editor_info(env)?;
+            if editor.is_null() {
+                return Ok(false);
+            }
+            let kinds = editor.content_mime_types(env)?;
+            Ok(!kinds.is_null() && kinds.len(env)? > 0)
+        })
+    }
+
     /// The keyboard's current connection to the text field that has the focus, once it answers.
     pub fn connect(&self) -> Outcome<Typist> {
         self.until("connection from the keyboard to a field", 15, || {
@@ -966,6 +1019,29 @@ impl Typist {
         android(|env| {
             let text = env.new_string(text)?;
             self.0.commit_text(env, &text, 1)
+        })
+    }
+
+    /// Hands over a picture of the keyboard under this name, and lets the app read it.
+    pub fn picture(&self, name: &str, bytes: &[u8]) -> Outcome<bool> {
+        /// `InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION`.
+        const LETS_READ: jint = 1;
+        /// Where `KeyboardPicture` looks.
+        const FOLDER: &str = "/data/data/dev.spwnd.aulora.device/cache";
+        fs::create_dir_all(FOLDER)
+            .and_then(|()| fs::write(format!("{FOLDER}/picture"), bytes))
+            .map_err(|error| format!("the keyboard has no picture: {error}"))?;
+        android(|env| {
+            let address = format!("content://dev.spwnd.aulora.device.picture/{name}");
+            let address = env.new_string(address)?;
+            let address = Uri::parse(env, &address)?;
+            let kind = env.new_string("image/jpeg")?;
+            let kinds = JObjectArray::<JString>::new(env, 1, &kind)?;
+            let label = env.new_string(name)?;
+            let about = ClipDescription::new(env, &label, &kinds)?;
+            let picture = InputContentInfo::new(env, &address, &about)?;
+            self.0
+                .commit_content(env, &picture, LETS_READ, Bundle::null())
         })
     }
 

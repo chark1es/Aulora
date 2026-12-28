@@ -44,5 +44,6 @@ pub mod tests {
     }
 }
 
+pub mod distributor;
 pub mod keyboard;
 pub mod leaky;

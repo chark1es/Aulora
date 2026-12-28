@@ -30,6 +30,8 @@ const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
 pub(super) const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
+/// Where `act.mjs` listens.
+const ACT: u16 = 38444;
 pub(super) const CHANNEL: &str = "north-ridge";
 /// Whether she is there stands after her name.
 pub(super) const HER_ROW: &str = "Mira Solen, ";
@@ -104,28 +106,41 @@ pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
         return Ok("null".into());
     }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
+    let (status, said) = http(ACT, "POST /act", &body)?;
+    ensure!(status == "200", "{who} can’t do {command}: {said}");
+    Ok(said)
+}
+
+/// The same for a question, which changes nothing.
+pub(super) fn asks(who: &str, query: &str, args: &str) -> Outcome<String> {
+    let body = format!(r#"{{"who": "{who}", "query": "{query}", "args": {args}}}"#);
+    let (status, said) = http(ACT, "POST /act", &body)?;
+    ensure!(status == "200", "{who} can’t ask for {query}: {said}");
+    Ok(said)
+}
+
+/// Asks something on the machine that has the emulator, where `start.sh` leads this port. Returns
+/// the status and what it said.
+pub(super) fn http(port: u16, what: &str, body: &str) -> Outcome<(String, String)> {
     let length = body.len();
     let ask = || {
-        // `start.sh` leads it to the machine that has the emulator.
-        let mut line = TcpStream::connect("127.0.0.1:38444")?;
+        let mut line = TcpStream::connect(("127.0.0.1", port))?;
         line.set_read_timeout(Some(Duration::from_secs(20)))?;
         write!(
             line,
-            "POST /act HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
+            "{what} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
         )?;
         let mut answer = String::new();
         // It ends the connection after its answer, so that is all there is to read.
         line.read_to_string(&mut answer).map(|_| answer)
     };
-    let answer = ask().map_err(|error| format!("act.mjs doesn’t answer: {error}"))?;
+    let answer =
+        ask().map_err(|error| format!("nothing answers to “{what}” at {port}: {error}"))?;
     let (head, said) = answer
         .split_once("\r\n\r\n")
         .unwrap_or((answer.as_str(), ""));
-    ensure!(
-        head.split(' ').nth(1) == Some("200"),
-        "{who} can’t do {command}: {said}"
-    );
-    Ok(said.to_owned())
+    let status = head.split(' ').nth(1).unwrap_or_default();
+    Ok((status.to_owned(), said.to_owned()))
 }
 
 /// Presses the row that begins like this. What comes after it can change any moment.
@@ -384,11 +399,49 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
-    saves_clean(phone)
+    saves_clean(phone, PHOTO)
+}
+
+/// The keyboard has a photo that says where it was taken, and lets the app read it only for this.
+pub fn sends_from_the_keyboard(phone: &Phone) -> Outcome {
+    const NAME: &str = "aulora-keyboard.jpg";
+    phone.use_scripted_keyboard()?;
+    signed_in(phone)?;
+    open_channel(phone)?;
+    // It is there once files can be added.
+    phone.find("Add files")?;
+    phone.touch(MESSAGE)?;
+    let keyboard = phone.connect()?;
+    phone.until("a field that takes pictures", 10, || {
+        Ok(phone.wants_pictures()?.then_some(()))
+    })?;
+    let photo = phone.shell_bytes(&format!("cat {KEPT}"))?;
+    ensure!(
+        keyboard.picture(NAME, &photo)?,
+        "the field refused the picture"
+    );
+    phone.find_start(&format!("{NAME} · "))?;
+    sending(phone, true)?;
+    press_button(phone, "Send")?;
+    let row = phone.until("the picture in a message", 60, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.contains("You, ") && label.contains(&format!("{NAME}, Picture, "))
+        }))
+    })?;
+    phone.press(row.label())?;
+    phone.press(&format!("Open {NAME}"))?;
+    phone.until("the picture in large", 30, || {
+        let nodes = phone.app()?;
+        Ok((!nodes.iter().any(|node| node.label() == "Loading…")).then_some(()))
+    })?;
+    saves_clean(phone, NAME)
 }
 
 /// Saves the photo that is open. What others get says nothing of its place.
-pub(super) fn saves_clean(phone: &Phone) -> Outcome {
+pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
+    let saved_as = format!("/sdcard/Download/{name}");
     // `device/server/photo.mjs` writes these into it.
     const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
     let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
@@ -399,10 +452,10 @@ pub(super) fn saves_clean(phone: &Phone) -> Outcome {
         original.len()
     );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
-    phone.shell(&format!("rm -f {SAVED}"))?;
+    phone.shell(&format!("rm -f {saved_as}"))?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
-    let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
+    let saved = phone.shell_bytes(&format!("cat {saved_as}"))?;
     ensure!(
         saved.starts_with(&[0xff, 0xd8]) && saved.ends_with(&[0xff, 0xd9]),
         "what was saved is no whole photo, in {} bytes",

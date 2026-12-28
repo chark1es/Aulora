@@ -73,5 +73,6 @@ now, see below, but it is why the first part matters more here than on a compute
 | Read a file while Android saves it | Holds: it is pending until it is whole, and half a file is deleted | By reading |
 | Read what was saved on Android | A picture in Downloads can be seen by apps that may see photos. That is how Android does it | |
 | Hand Aulora an address of its own files, so that it sends them away | Holds: only addresses of other apps are read | By reading, `is_foreign` |
+| Do the same through the clipboard, a keyboard or a drop | Holds: these files go the same way, and only after somebody pastes, taps or drops | By reading, `pasted` |
 | Open the app's `FileProvider` | Holds: it isn't exported, and knows only the folder for photos that are being taken | By reading, the manifest |
 | Get files through a backup | Holds: Android makes none of this app, and on the iPhone the folders are left out | By reading |

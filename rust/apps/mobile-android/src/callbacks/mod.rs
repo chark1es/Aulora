@@ -11,4 +11,5 @@ pub mod net;
 pub mod pictures;
 pub mod push;
 pub mod service;
+pub mod unified;
 pub mod windows;

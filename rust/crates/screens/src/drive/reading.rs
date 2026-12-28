@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_edit::look::{self, Look, Table, TableCell, letters};
 use aulora_client_files::viewer::Viewer;
-use aulora_drive::Sheet;
+use aulora_drive::{Doc, Sheet};
 
 use crate::{
     prose::{self, Kind, Line, Prose},
@@ -86,6 +86,23 @@ impl Reading {
             self.from = Some((revision, parts));
             let viewer = sheet.shown().map(|shown| shown.viewer);
             self.read(content, viewer);
+        }
+    }
+
+    /// The same for a Google document as a whole. The one before stays until a newer one is here.
+    pub fn follow_doc(&mut self, doc: Option<&Doc>) {
+        let whole = doc.and_then(Doc::overview);
+        let found = whole.and_then(|own| Some((own.modified_at()?, own.content()?)));
+        let Some((at, content)) = found else {
+            if self.from.is_some() {
+                *self = Self::default();
+            }
+            return;
+        };
+        let from = Some((at, 1));
+        if self.from != from {
+            self.from = from;
+            self.read(content, None);
         }
     }
 

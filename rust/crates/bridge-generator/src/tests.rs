@@ -72,6 +72,25 @@ fn a_screen_gets_all_of_a_touch_that_it_takes() {
     assert!(java.contains("onRequestDisallowInterceptTouchEvent(boolean disallow) {}"));
 }
 
+/// What only the class's own Java asks overrides nothing of Android's.
+#[test]
+fn a_field_for_a_message_asks_rust_before_android_pastes() {
+    let java = source(&UI, "MessageField");
+    assert!(java.contains(
+        "\n    private static native boolean nativeHanded(long session, int screen, \
+         android.content.ClipData clip, java.lang.Object leave);\n"
+    ));
+    assert!(!java.contains(" handed("));
+    assert!(java.contains(
+        "if (board != null && hand(board.getPrimaryClip(), null)) return true;\n        \
+         }\n        return super.onTextContextMenuItem(item);"
+    ));
+    assert!(java.contains("getAutofillType() { return AUTOFILL_TYPE_NONE; }"));
+    assert!(UI.rust().contains(
+        "sig = (session: jlong, screen: jint, clip: ClipData, leave: JObject) -> jboolean,"
+    ));
+}
+
 /// Rust finds an activity by its number alone.
 #[test]
 fn sessions_of_different_classes_never_share_a_number() {
@@ -98,6 +117,10 @@ fn sessions_of_different_classes_never_share_a_number() {
     assert_eq!(
         first("NoticeReceiver"),
         "private static long sessions = 4L << 32;"
+    );
+    assert_eq!(
+        first("UnifiedReceiver"),
+        "private static long sessions = 5L << 32;"
     );
 }
 

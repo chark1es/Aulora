@@ -6,6 +6,7 @@ mod about;
 mod adding;
 mod changing;
 mod desks;
+mod google;
 mod handing;
 mod loads;
 mod moving;
@@ -18,6 +19,7 @@ use aulora_api::{
     documents::TextKind,
     files::{File, FilePlace, Format, Shelf},
 };
+use aulora_client_connections::day::Offset;
 use aulora_client_files::{
     pages::MISSING,
     shelf::{Badge as Mark, Entry, badge},
@@ -37,6 +39,7 @@ pub use self::{
     adding::{Goes, Way},
     changing::Text,
     desks::{Back, Copied, Copying, Job},
+    google::Does,
 };
 use self::{
     desks::{UNKEPT, VIEW, Wanted},
@@ -81,6 +84,17 @@ pub enum Pane {
     /// Everything that is on its way to Drive, and one of it.
     Moving,
     Transfer(u64),
+    /// What someone has at Google Drive.
+    Google,
+    /// What they have to read before a file is linked, by its name at Google. That may not be in
+    /// a file which isn't sealed.
+    #[serde(skip)]
+    Linking(String),
+    /// A Google document, and everything in one row of a table of it.
+    Doc(Id),
+    DocRow(Id, usize, usize),
+    /// Whether this link of a file is to end.
+    Ending(Id, Id),
 }
 
 /// A list of files. The server has no folders.
@@ -131,6 +145,8 @@ pub enum Act {
     UploadAgain(u64),
     /// Nobody wants this file to go to Drive any more.
     Cancel(u64),
+    /// Something with Google Drive.
+    Google(Does),
 }
 
 impl Pane {
@@ -138,7 +154,12 @@ impl Pane {
     pub(crate) fn lasts(&self) -> bool {
         !matches!(
             self,
-            Self::Question(_) | Self::Telling(_) | Self::Handing(_) | Self::Transfer(_)
+            Self::Question(_)
+                | Self::Telling(_)
+                | Self::Handing(_)
+                | Self::Transfer(_)
+                | Self::Linking(_)
+                | Self::Ending(..)
         )
     }
 
@@ -165,14 +186,19 @@ impl Pane {
             | Self::Name(id)
             | Self::Sharing(id)
             | Self::Versions(id)
-            | Self::Version(id, _) => Some(id),
+            | Self::Version(id, _)
+            | Self::Ending(id, _) => Some(id),
             Self::Home
             | Self::List(_)
             | Self::Question(_)
             | Self::Telling(_)
             | Self::Handing(_)
             | Self::Moving
-            | Self::Transfer(_) => None,
+            | Self::Transfer(_)
+            | Self::Google
+            | Self::Linking(_)
+            | Self::Doc(_)
+            | Self::DocRow(..) => None,
         }
     }
 }
@@ -387,6 +413,7 @@ fn home(account: &Account, numbers: &mut Numbers, desk: &Desk) -> View {
         place(Place::Mine);
         place(Place::Shared);
         place(Place::Deleted);
+        google::offer(number, desk, &mut list);
         let channels: Vec<_> = account.lists.channels().cloned().collect();
         let entries = drive.entries(&channels).into_iter();
         let channels = entries.filter_map(|entry| match entry {
@@ -551,6 +578,7 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
         let words = format!("{}. Decide in the desktop app.", conflicts(file.conflicts));
         list.row("conflicts", "", words);
     }
+    google::warn(number, sheet, file, &mut list);
     if let Some(why) = shown.and_then(|shown| shown.why.as_ref()) {
         list.row("why", "", why.message());
     }
@@ -559,7 +587,7 @@ fn opened(account: &Account, numbers: &mut Numbers, desk: &Desk, id: &Id) -> Vie
     }
     pages(number, desk, file, &mut list);
     if let Some(reading) = desk.reading(id) {
-        held(number, id, reading, true, &mut list);
+        held(number, id, reading, Some(Pane::Row), &mut list);
         let is_whole = status.is_none() && sheet.content().is_some();
         if is_whole && reading.pieces.is_empty() {
             list.row("empty", "", "This file is empty.");
@@ -634,8 +662,15 @@ fn one_page(account: &Account, desk: &Desk, id: &Id, at: u32) -> View {
 }
 
 /// Lines and tables, as far as someone wanted to see them. Of an older version there is only the
-/// beginning, and nothing to choose.
-fn held(number: u64, id: &Id, reading: &Reading, is_current: bool, list: &mut List<'_>) {
+/// beginning, and nothing to choose. `whole` is the screen for a whole row of a table.
+fn held(
+    number: u64,
+    id: &Id,
+    reading: &Reading,
+    whole: Option<fn(Id, usize, usize) -> Pane>,
+    list: &mut List<'_>,
+) {
+    let is_current = whole.is_some();
     let pick = |title: &str, options: Vec<Choice>| {
         let pick = Pick {
             title: title.to_owned(),
@@ -684,8 +719,8 @@ fn held(number: u64, id: &Id, reading: &Reading, is_current: bool, list: &mut Li
                 own.cells = reading.cells(*table, *row);
                 let columns = reading.tables.get(*table).map_or(0, |own| own.columns);
                 let is_cut = own.cells.as_ref().is_some_and(|own| own.is_cut());
-                if is_current && (columns > COLUMNS || is_cut) {
-                    let to = open(number, Pane::Row(id.clone(), *table, *row));
+                if let Some(whole) = whole.filter(|_| columns > COLUMNS || is_cut) {
+                    let to = open(number, whole(id.clone(), *table, *row));
                     own.tap = Some((to, "Show the whole row"));
                 }
             }
@@ -708,11 +743,10 @@ fn held(number: u64, id: &Id, reading: &Reading, is_current: bool, list: &mut Li
 fn whole_row(
     account: &Account,
     numbers: &mut Numbers,
-    desk: &Desk,
     (id, table, row): (&Id, usize, usize),
+    (reading, state): (Option<&Reading>, Option<String>),
 ) -> View {
     let mut list = List::new(account, numbers, format!("row {id} {table} {row}"));
-    let reading = desk.reading(id);
     let own = reading.and_then(|reading| Some((reading, reading.tables.get(table)?)));
     let title = reading.map_or_else(|| "Row".to_owned(), |reading| reading.row_name(row));
     if let Some((reading, own)) = own {
@@ -734,8 +768,6 @@ fn whole_row(
     }
     let is_empty = list.rows.is_empty();
     let mut view = listing(title, None, list);
-    let sheet = desk.drive().file(id);
-    let state = sheet.and_then(|sheet| state(desk, sheet));
     // The next version can have fewer rows.
     let empty = is_empty.then(|| "This row isn’t there any more.".to_owned());
     view.status = state.or(empty);
@@ -757,8 +789,17 @@ impl Client {
             Pane::Home => home(own, numbers, desk),
             Pane::List(place) => shelf(own, numbers, desk, place),
             Pane::File(file) => opened(own, numbers, desk, file),
-            Pane::About(file) => about::view(own, numbers, desk, file),
-            Pane::Row(file, table, row) => whole_row(own, numbers, desk, (file, *table, *row)),
+            Pane::About(file) => {
+                let offset: Offset<'_> = &self.zone.offset;
+                let when = (crate::people::time(own, now), offset);
+                about::view(own, numbers, desk, file, when)
+            }
+            Pane::Row(file, table, row) => {
+                let sheet = desk.drive().file(file);
+                let state = sheet.and_then(|sheet| state(desk, sheet));
+                let what = (desk.reading(file), state);
+                whole_row(own, numbers, (file, *table, *row), what)
+            }
             Pane::Page(file, page) => one_page(own, desk, file, *page),
             Pane::Name(file) => changing::renaming(own, desk, file),
             Pane::Sharing(file) => {
@@ -773,6 +814,14 @@ impl Client {
             Pane::Handing(load) => handing::question(account, desk, *load, is_iphone),
             Pane::Moving => moving::view(own, numbers, desk),
             Pane::Transfer(file) => moving::one(own, numbers, desk, *file),
+            Pane::Google => google::view(own, numbers, desk),
+            Pane::Linking(file) => google::linking(own, numbers, desk, file),
+            Pane::Doc(doc) => google::doc(own, numbers, desk, doc),
+            Pane::Ending(file, link) => google::ending(account, desk, (file, link)),
+            Pane::DocRow(doc, table, row) => {
+                let what = (desk.doc_reading(doc), google::doc_state(desk, doc));
+                whole_row(own, numbers, (doc, *table, *row), what)
+            }
         };
         view.status = notice.or(view.status);
         Some(view)
@@ -825,7 +874,7 @@ impl Client {
                 match pane {
                     Pane::Home => self.spots.remove(&Spot::Drive(account)),
                     Pane::List(_) => self.spots.remove(&Spot::Files(account)),
-                    Pane::File(_) => self.spots.remove(&Spot::File(account)),
+                    Pane::File(_) | Pane::Doc(_) => self.spots.remove(&Spot::File(account)),
                     _ => None,
                 };
                 self.panes.push(account, crate::Pane::Drive(pane.clone()));
@@ -876,6 +925,7 @@ impl Client {
             | Act::Pause(..)
             | Act::UploadAgain(_)
             | Act::Cancel(_) => self.moving_act(account, act, now),
+            Act::Google(what) => self.google_act(account, what, now),
         }
     }
 
@@ -942,6 +992,17 @@ impl Client {
         out
     }
 
+    /// Closes the screens that have nothing to show any more.
+    fn close_gone(&mut self, account: u64) {
+        let desk = self.sections.drive.of_mut(account);
+        for gone in desk.map(Desk::closing).unwrap_or_default() {
+            self.panes.cut_in(
+                &account,
+                |pane| matches!(pane, crate::Pane::Drive(pane) if gone.fits(pane)),
+            );
+        }
+    }
+
     /// Opens what the screens of every account need, and closes the rest.
     pub(crate) fn follow_drive(&mut self, now: Now) -> Vec<Do> {
         let mut out = vec![];
@@ -958,20 +1019,16 @@ impl Client {
             out.extend(
                 self.with_desk(account, |desk, accounts| desk.belongs(accounts, is_in, now)),
             );
-            if let Some(desk) = self.sections.drive.of_mut(account) {
-                for gone in desk.closing() {
-                    self.panes.cut_in(
-                        &account,
-                        |pane| matches!(pane, crate::Pane::Drive(pane) if gone.fits(pane)),
-                    );
-                }
-            }
+            self.close_gone(account);
             let mut wanted = Wanted::default();
-            for pane in self.panes.open(&account) {
+            let open = self.panes.open(&account);
+            for pane in open {
                 if let crate::Pane::Drive(pane) = pane {
                     pane.wants(&mut wanted);
                 }
             }
+            // Someone comes back to it from the browser.
+            wanted.is_picking = matches!(open.last(), Some(crate::Pane::Drive(Pane::Google)));
             let Some(desk) = self.sections.drive.of_mut(account) else {
                 continue;
             };
@@ -982,6 +1039,8 @@ impl Client {
             let outcome = desk.follow(&mut self.accounts, wanted, now);
             let people = desk.people();
             out.extend(self.take(outcome));
+            // It can have found questions about something that isn't there any more.
+            self.close_gone(account);
             if !people.is_empty() {
                 out.extend(self.accounts.ask_names(account, people));
             }

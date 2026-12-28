@@ -295,4 +295,28 @@ const STUBS: &[Stub] = &[
         module: "push",
         ..LISTENER
     },
+    // What another app says that wakes this one in place of Google.
+    Stub {
+        class: "UnifiedReceiver",
+        parent: Type("android.content.BroadcastReceiver", "BroadcastReceiver"),
+        interface: false,
+        system: true,
+        methods: &[event(
+            "onReceive",
+            &[
+                pass(Type("android.content.Context", "Context"), "context"),
+                pass(INTENT, "intent"),
+            ],
+        )],
+        module: "unified",
+        ..LISTENER
+    },
+    // That app holds on to it for a moment, so that Android lets this one work.
+    Stub {
+        class: "WakeService",
+        parent: Type("android.app.Service", "Service"),
+        interface: false,
+        fixed: "    @Override public android.os.IBinder onBind(android.content.Intent intent) { return new android.os.Binder(); }\n",
+        ..LISTENER
+    },
 ];

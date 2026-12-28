@@ -52,7 +52,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         while self.now() <= push.deadline {
             let (mut db, link) = self.fenced(claim).await?;
             // Its credential is not used again: R2 is judged on what there is.
-            let n = match link.grant_revoked {
+            let n = match link.cut_off {
                 true => i32::MAX,
                 false => store::count_snapshot(&mut db, &push.operation).await?,
             };

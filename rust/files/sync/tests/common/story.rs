@@ -1,6 +1,6 @@
 //! What step 4 made of a story, as its cases ask for it.
 
-use super::{World, pdf};
+use super::{Kind, Side, World, pdf};
 use aulora_drive_sync::Capture;
 use aulora_files::{Choice, Resolve};
 
@@ -87,6 +87,22 @@ impl World {
     pub async fn copy(&self) -> World {
         let copy = self.status().await.copy.expect("a copy");
         self.beside(copy.link.expect("a linked copy"), copy.drive_file)
+    }
+
+    /// From now on this list has no last page, and each one takes ten seconds.
+    pub fn endless(&self, list: Kind) {
+        self.fake.state().endless = Some(list);
+        let clock = self.clock.clone();
+        self.fake.set_hook(move |_, kind, side| {
+            if (kind, side) == (list, Side::Before) {
+                clock.advance(10_000);
+            }
+        });
+    }
+
+    pub fn ends_again(&self) {
+        self.fake.state().endless = None;
+        self.fake.clear_hook();
     }
 
     /// The gap of this kind that a person has to decide about.

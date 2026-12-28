@@ -204,6 +204,8 @@ pub enum Action {
     NoNotices,
     /// The system's settings for the notices of this app.
     OpenNoticeSettings,
+    /// What is to wake this phone: the app with this name, or Google's services.
+    WakeBy(Option<String>),
     /// Shows a notice of this kind, so that someone sees and hears what it is like.
     TryNotice(Cue),
     /// Asks before something happens, in the workspace of this account.

@@ -11,6 +11,7 @@ mod lifecycle;
 mod meetings;
 mod people;
 mod playing;
+mod push;
 mod reopen;
 mod server;
 mod timeline;
@@ -61,6 +62,10 @@ const SERVER: &[(&str, Check)] = &[
     (
         "server: a photo is picked, sent without its place, and opened",
         server::sends_a_photo,
+    ),
+    (
+        "server: a picture of the keyboard is sent without its place",
+        server::sends_from_the_keyboard,
     ),
     (
         "server: a title keeps its place with the largest text",
@@ -117,6 +122,10 @@ const SERVER: &[(&str, Check)] = &[
     (
         "server: the list of open apps shows nothing, if they want that",
         server::hides_itself,
+    ),
+    (
+        "push: without Google another app wakes this one, and a notice comes",
+        push::wakes,
     ),
     ("server: signing out leaves nothing", server::signs_out),
     (
@@ -206,6 +215,7 @@ const FAULTS: &[(&str, Check, &str)] = &[
         server::hides_itself,
         "hide",
     ),
+    ("no notice comes without its push", push::wakes, "pass on"),
 ];
 
 /// The step that is left out now, and whether the check got there.

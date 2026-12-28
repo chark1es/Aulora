@@ -22,16 +22,17 @@ use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSInteger, NSItemProvider, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIFontTextStyleBody,
-    UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElement,
-    UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView,
-    UIStackViewAlignment, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection, UISwitch,
-    UITableView, UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource,
+    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIDragDropSession as _,
+    UIDropInteraction, UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu,
+    UIMenuElement, UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
+    UIStackView, UIStackViewAlignment, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection,
+    UISwitch, UITableView, UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource,
     UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
     UITextView, UITextViewDelegate, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
     UIViewController,
@@ -261,6 +262,36 @@ define_class!(
         }
     }
 
+    /// Files of another app can be dropped anywhere in the conversation. Words go to the field,
+    /// which takes them by itself.
+    unsafe impl UIDropInteractionDelegate for Talk {
+        #[unsafe(method(dropInteraction:canHandleSession:))]
+        fn may_drop(
+            &self,
+            _: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> bool {
+            let takes = |parts: &Parts| parts.field.takes_files();
+            self.parts().is_some_and(takes) && !dropped(session).is_empty()
+        }
+
+        /// UIKit drops nothing without an answer to this.
+        #[unsafe(method_id(dropInteraction:sessionDidUpdate:))]
+        fn hovers(
+            &self,
+            _: &UIDropInteraction,
+            _: &ProtocolObject<dyn UIDropSession>,
+        ) -> Retained<UIDropProposal> {
+            UIDropProposal::initWithDropOperation(self.mtm().alloc(), UIDropOperation::Copy)
+        }
+
+        #[unsafe(method(dropInteraction:performDrop:))]
+        fn drops(&self, _: &UIDropInteraction, session: &ProtocolObject<dyn UIDropSession>) {
+            let goal = Goal::Message(self.ivars().room.clone());
+            app::photos(&goal, dropped(session));
+        }
+    }
+
     unsafe impl UITableViewDataSource for Talk {
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn rows(&self, _: &UITableView, _: NSInteger) -> NSInteger {
@@ -299,6 +330,13 @@ define_class!(
         }
     }
 );
+
+/// The files in what someone drags.
+fn dropped(session: &ProtocolObject<dyn UIDropSession>) -> Vec<Retained<NSItemProvider>> {
+    let items = session.items().to_vec();
+    let all = items.iter().map(|item| item.itemProvider());
+    all.filter(|one| pick::kind(one).is_some()).collect()
+}
 
 pub fn path(row: usize) -> Retained<NSIndexPath> {
     NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0)
@@ -589,6 +627,10 @@ impl Talk {
         let mtm = self.mtm();
         let root = self.view().expect("viewDidLoad has a view");
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
+        // The view keeps it, and it holds its delegate weakly.
+        let new = mtm.alloc();
+        let drops = UIDropInteraction::initWithDelegate(new, ProtocolObject::from_ref(self));
+        root.addInteraction(ProtocolObject::from_ref(&*drops));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         let rows: [&UIView; 10] = [

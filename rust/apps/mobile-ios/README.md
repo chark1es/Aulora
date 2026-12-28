@@ -19,7 +19,7 @@ What is here draws that and carries it out, on the foundation of
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
 | [`emojis.rs`](src/emojis.rs) | All emojis, to react with one |
 | [`call.rs`](src/call.rs), [`sound.rs`](src/sound.rs) | The screen of a call, and the phone's sound for it: the microphone's question, interruptions, and where the sound goes |
-| [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
+| [`entry.rs`](src/entry.rs) | The field, which also takes files that someone pastes |
 | [`play.rs`](src/play.rs) | A film or a sound of a message, with iOS's own player |
 | [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
 | [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
@@ -64,7 +64,9 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
   and goes on when someone comes back.
 - **Saving** opens the system's sheet, which offers Photos, Files and other apps.
 
-- **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
+- **Pasting and dropping.** The field takes pictures, films and other files from the clipboard, and files of other
+  apps can be dropped anywhere in the conversation. They go the same way as picked photos. What has words too is
+  pasted as words. Nobody has tried yet whether the stickers of Apple's keyboard arrive.
 - **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
 
 - **Films** from the photo library go as they are, without the place. Newer iPhones film in HEVC, which not every

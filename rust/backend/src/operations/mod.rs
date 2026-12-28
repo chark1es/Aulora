@@ -33,7 +33,7 @@ use aulora_api::{
     },
 };
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 /// The updater reports every few seconds. After this it counts as gone.
 const HOST_TIMEOUT_MS: i64 = 30_000;
@@ -233,7 +233,7 @@ impl UpdateRow {
                 seen_at, deployment, started_at FROM host_updates{}",
             if lock { " FOR UPDATE" } else { "" }
         );
-        Ok(sqlx::query_as(&sql).fetch_one(db).await?)
+        Ok(sqlx::query_as(AssertSqlSafe(sql)).fetch_one(db).await?)
     }
 
     fn busy(&self) -> bool {

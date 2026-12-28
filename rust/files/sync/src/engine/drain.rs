@@ -45,7 +45,8 @@ impl Log {
 }
 
 const WATCHING: &str = "SELECT id FROM drive_links WHERE grant_id=$1
-    AND coalesce(drive_id,'user')=$2 AND ($3::text IS NULL OR drive_file_id=$3) ORDER BY id";
+    AND coalesce(drive_id,'user')=$2 AND ($3::text IS NULL OR drive_file_id=$3)
+    AND ended_at IS NULL ORDER BY id";
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn cursor(&self, log: &Log) -> Result<Option<String>, Error> {

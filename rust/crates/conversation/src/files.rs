@@ -1666,8 +1666,10 @@ impl Files {
                 }
                 self.fetch(accounts, number, now, step);
             }
-            Trouble::Later(said) if load.tries < TRIES => {
-                load.tries += 1;
+            // A server that says when to come back is only busy, such as with the other pictures
+            // of the same channel. That doesn't end it, however often it happens.
+            Trouble::Later(said) if load.tries < TRIES || said.is_some() => {
+                load.tries = TRIES.min(load.tries + 1);
                 load.wait = Some(again(load.tries, said, now.ticks));
             }
             Trouble::Gone => self.end(number, GONE.into(), step),

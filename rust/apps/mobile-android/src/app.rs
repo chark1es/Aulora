@@ -34,6 +34,7 @@ use aulora_screens::{
     playing::Track,
     reacting::{Picker, Support, Tone},
     stores::Stores,
+    unified::Wakers,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
 use aulora_ui_android::{
@@ -43,7 +44,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::{JCharSequence, JObjectArray},
+    objects::{JCharSequence, JObject, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -59,6 +60,7 @@ use crate::{
     reminders::Reminders,
     screen, small, sounds,
     ui::{self, Drawn},
+    unified,
 };
 
 /// What a server's minimum is compared with. Packages name the version of their release when
@@ -97,6 +99,7 @@ const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
 const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
+const NO_FILES: &str = "You can’t add files here.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
 const NOT_OPENED: &str = "No app on this phone opens this file. It is in Downloads.";
@@ -302,7 +305,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         name: Build::model(env)?.try_to_string(env)?,
         platform: "android".into(),
     };
-    let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let (mut client, mut first) = Client::new(device, CHANCE, AUTHORITY);
     client.version(VERSION);
     let tuning = folder.as_deref().map(|folder| folder.join("calls"));
     let kept = tuning.as_deref().and_then(kept_text);
@@ -329,6 +332,10 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     client.use_notices(own.kept().as_deref(), notices::zone(unix()));
     client.use_zone(notices::zone_name(env)?, notices::offset);
     let context = context.get_application_context(env)?;
+    // Before anything asks for an address.
+    if let Some(wakers) = wakers(env, &context) {
+        first.extend(client.can_be_woken_by(wakers, now(env)?));
+    }
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -364,6 +371,15 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
     Ok(app)
+}
+
+/// Nothing if Android can't say it. Then it is as it was before.
+fn wakers(env: &mut Env, context: &Context) -> Option<Wakers> {
+    let found = unified::wakers(env, context);
+    if found.is_err() {
+        env.exception_clear();
+    }
+    found.ok()
 }
 
 /// Left out of backups and device transfers. The app works without it, and then forgets
@@ -1041,6 +1057,27 @@ impl App {
         self.add(env, &goal, found)
     }
 
+    /// Somebody pasted or dropped these files into a message, or their keyboard has a picture for
+    /// it. They go the same way as picked ones, with the same question about their place. `may`
+    /// is false if the message can't have any.
+    pub fn hand(
+        self: &Rc<Self>,
+        env: &mut Env,
+        room: &Room,
+        found: Vec<Held>,
+        may: bool,
+    ) -> Result<()> {
+        if !may {
+            return self.run(env, |client, _| {
+                client.inform(NO_FILES);
+                Vec::new()
+            });
+        }
+        // The server says how large a file can be.
+        self.run(env, |client, now| client.choosing(room.account, now))?;
+        self.add(env, &Goal::Message(room.clone()), found)
+    }
+
     fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
         let Some(window) = self.newest() else {
             return Ok(());
@@ -1572,6 +1609,9 @@ impl App {
                         let address = token.map(|token| PushTarget::Android { token });
                         todo.extend(client.reachable_at(address, now));
                     }
+                    Heard::Distributor(said) => {
+                        todo.extend(client.distributor_said(said, now));
+                    }
                     Heard::Declined(id, place) => {
                         todo.extend(client.declined(&id, place, now));
                     }
@@ -1674,7 +1714,16 @@ impl App {
     /// Whether Android lets the app show notices.
     pub fn look_at_permission(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let allowed = notices::allowed(env, &self.context, &self.notices)?;
-        self.run(env, |client, now| client.allowed(allowed, now))
+        // Somebody may have installed something for it, or removed it.
+        let wakers = wakers(env, &self.context);
+        self.run(env, |client, now| {
+            let mut todo = Vec::new();
+            if let Some(wakers) = wakers {
+                todo.extend(client.can_be_woken_by(wakers, now));
+            }
+            todo.extend(client.allowed(allowed, now));
+            todo
+        })
     }
 
     /// Where Google finds this phone, or nothing if it couldn't say.
@@ -1887,6 +1936,37 @@ fn named(env: &mut Env, context: &Context, intent: &Intent) -> Result<Vec<Held>>
         }
     }
     Ok(found)
+}
+
+/// The files that somebody pasted or dropped. Nothing if there are words too, as when someone
+/// copies from a page, because then those are meant. The address of a page is words as well.
+pub fn pasted(env: &mut Env, clip: &ClipData, leave: &JObject) -> Result<Option<Vec<Held>>> {
+    let mut found = Vec::new();
+    for at in 0..clip.get_item_count(env)? {
+        let item = clip.get_item_at(env, at)?;
+        let words = item.get_text(env)?;
+        if !words.is_null() && !to_string(env, &words)?.trim().is_empty() {
+            return Ok(None);
+        }
+        let address = item.get_uri(env)?;
+        if address.is_null() {
+            return Ok(None);
+        }
+        let scheme = address.get_scheme(env)?;
+        if scheme.is_null() || scheme.try_to_string(env)? != "content" {
+            return Ok(None);
+        }
+        let address = env.new_global_ref(&address)?;
+        found.push(if leave.is_null() {
+            Held::App(address)
+        } else {
+            Held::Lent {
+                address,
+                _leave: env.new_global_ref(leave)?,
+            }
+        });
+    }
+    Ok(Some(found).filter(|found| !found.is_empty()))
 }
 
 /// What the manifest calls the folder for photos.

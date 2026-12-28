@@ -3,7 +3,7 @@
 //! For the camera, iOS asks once.
 //!
 //! There are no bindings for PhotosUI and AVFoundation here, so the few calls are below.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aulora_api::Id;
 use aulora_screens::chat::Room;
@@ -19,7 +19,7 @@ use objc2_ui_kit::{
     UIImagePickerControllerOriginalImage, UIImagePickerControllerSourceType,
     UIModalPresentationStyle, UIViewController,
 };
-use objc2_uniform_type_identifiers::UTTypeData;
+use objc2_uniform_type_identifiers::{UTType, UTTypeData, UTTypeText, UTTypeURL};
 
 use crate::app;
 
@@ -227,9 +227,55 @@ fn documents(
 /// Whether the photo library has this as a picture, or as a film.
 pub const PICTURE: &str = "public.image";
 pub const FILM: &str = "public.movie";
+/// A copied file has its address on the phone too.
+pub const FILE_URL: &str = "public.file-url";
+
+fn has(given: &NSItemProvider, kind: &str) -> bool {
+    given.hasItemConformingToTypeIdentifier(&NSString::from_str(kind))
+}
+
+/// What to load of something that someone picked, pasted or dropped. Nothing if it is words or
+/// the address of a page, which belong into the field. Text counts only if it is a file. The
+/// address of a file is never what it stands for.
+pub fn kind(given: &NSItemProvider) -> Option<Retained<NSString>> {
+    for kind in [PICTURE, FILM] {
+        if has(given, kind) {
+            return Some(NSString::from_str(kind));
+        }
+    }
+    let is_file = has(given, FILE_URL);
+    let mut kinds = given.registeredTypeIdentifiers().to_vec().into_iter();
+    kinds.find(|kind| {
+        // SAFETY: constants on every iOS.
+        let (data, url, text) = unsafe { (UTTypeData, UTTypeURL, UTTypeText) };
+        UTType::typeWithIdentifier(kind).is_some_and(|kind| {
+            kind.conformsToType(data)
+                && !kind.conformsToType(url)
+                && (is_file || !kind.conformsToType(text))
+        })
+    })
+}
 
 /// The name that the library has for a photo, without its ending, because that can change.
+/// Another file needs its ending, and apps often leave that out.
 pub fn name(photo: &NSItemProvider) -> String {
+    if !has(photo, PICTURE) && !has(photo, FILM) {
+        let name = photo.suggestedName().map(|name| name.to_string());
+        let name = name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "File".into());
+        if Path::new(&name).extension().is_some() {
+            return name;
+        }
+        let ending = kind(photo).and_then(|kind| {
+            let kind = UTType::typeWithIdentifier(&kind)?;
+            kind.preferredFilenameExtension()
+        });
+        return match ending {
+            Some(ending) => format!("{name}.{ending}"),
+            None => name,
+        };
+    }
     let name = photo.suggestedName().map(|name| name.to_string());
     match stem(&name.unwrap_or_default()) {
         "" => "Photo".into(),

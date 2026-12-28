@@ -1,6 +1,7 @@
 mod support;
 
-use aulora_legacy::{Invalid, Limits, PublicConfig, REFUSED, router};
+use aulora_legacy::{Door, Invalid, Limits, PublicConfig, REFUSED, router};
+use axum::http::request::Parts;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use support::{config, settings};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::watch,
+    sync::{Semaphore, watch},
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{
@@ -25,10 +26,14 @@ struct Server {
 
 impl Server {
     async fn start(name: &str, limits: Limits) -> Self {
+        Self::behind(Arc::new(Semaphore::new(16)), name, limits).await
+    }
+
+    async fn behind(door: impl Door, name: &str, limits: Limits) -> Self {
         let (sender, receiver) = watch::channel(config(name));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let app = router(&receiver, limits);
+        let app = router(&receiver, door, limits);
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
             address,
@@ -475,20 +480,73 @@ async fn a_client_that_lost_track_is_told_to_reconnect() {
     }
 }
 
+/// Never has a place.
+#[derive(Clone)]
+struct Full;
+
+impl Door for Full {
+    type Place = ();
+
+    async fn enter(&self, _: Parts) -> Option<()> {
+        None
+    }
+}
+
 #[tokio::test]
-async fn connections_queries_and_message_sizes_are_bounded() {
-    let limits = Limits {
-        connections: 1,
-        queries: 2,
-        message: 2048,
-        ..Limits::default()
-    };
-    let server = Server::start("Harbor", limits).await;
-    let mut socket = server.socket().await;
+async fn whoever_gets_no_place_is_told_to_come_back() {
+    let server = Server::behind(Full, "Harbor", Limits::default()).await;
     match server.try_socket().await.unwrap_err() {
         Error::Http(response) => assert_eq!(response.status(), 503),
         error => panic!("{error}"),
     }
+    // It is only about sockets.
+    let call = json!({"path": "server:publicConfig", "args": [{}]});
+    assert_eq!(server.post("/api/query", &call).await.0, 200);
+}
+
+#[tokio::test]
+async fn the_first_message_is_small_and_a_whole_query_set_still_fits() {
+    let server = Server::start("Harbor", Limits::default()).await;
+    let mut socket = server.socket().await;
+    let padded = json!({"type": "Connect", "sessionId": "x".repeat(5 * 1024)});
+    socket.send(padded).await;
+    assert_eq!(socket.next().await.unwrap_err(), "Connect is too large");
+
+    // An app that was open in a large workspace: 60 queries, and three lists of 300 people.
+    let mut queries: Vec<Value> = (0..60).map(|id| add(id, "messages:list")).collect();
+    let people: Vec<String> = (0..300).map(|n| format!("{n:032}")).collect();
+    for id in 60..63 {
+        let mut query = add(id, "members:brief");
+        query["args"] = json!([{"userIds": people}]);
+        queries.push(query);
+    }
+    queries.push(add(63, "server:publicConfig"));
+    let all = modify(0, json!(queries));
+    let size = all.to_string().len();
+    assert!((32 * 1024..64 * 1024).contains(&size), "{size}");
+    let mut socket = server.socket().await;
+    socket.connect().await;
+    let answer = socket.ask(all).await;
+    let results = answer["modifications"].as_array().unwrap();
+    assert_eq!(results.last().unwrap()["type"], "QueryUpdated");
+    // The server can hang up before all of it is sent.
+    let large = json!({"type": "Event", "event": "x".repeat(65 * 1024)});
+    let _ = socket.0.send(Message::text(large.to_string())).await;
+    socket.next().await.unwrap_err();
+}
+
+#[tokio::test]
+async fn connections_queries_and_message_sizes_are_bounded() {
+    let limits = Limits {
+        queries: 2,
+        message: 2048,
+        ..Limits::default()
+    };
+    let server = Server::behind(Arc::new(Semaphore::new(1)), "Harbor", limits).await;
+    let mut socket = server.socket().await;
+    let mut second = Box::pin(server.socket());
+    let soon = timeout(Duration::from_millis(200), &mut second).await;
+    assert!(soon.is_err(), "it waits, and isn't refused");
     socket.connect().await;
     let public = "server:publicConfig";
     let reply = socket
@@ -505,13 +563,8 @@ async fn connections_queries_and_message_sizes_are_bounded() {
     assert_eq!(server.post("/api/query", &large).await.0, 413);
     socket.send(large).await;
     socket.next().await.unwrap_err();
-    // The slot is free again.
-    let reconnected = async {
-        while server.try_socket().await.is_err() {
-            sleep(Duration::from_millis(20)).await;
-        }
-    };
-    timeout(WAIT, reconnected).await.unwrap();
+    // Its place goes to the one that waits.
+    timeout(WAIT, second).await.unwrap().connect().await;
 }
 
 #[tokio::test]

@@ -59,6 +59,7 @@ pub mod text;
 mod threads;
 mod ticks;
 mod tuning;
+pub mod unified;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1089,6 +1090,7 @@ impl Client {
             | Action::AllowNotices
             | Action::NoNotices
             | Action::OpenNoticeSettings
+            | Action::WakeBy(_)
             | Action::TryNotice(_) => return self.about_notices(action, now),
             _ => {}
         }

@@ -27,6 +27,7 @@ aulora-screens = { path = "../../crates/screens" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-android = { path = "../../crates/ui-android" }
+aulora-web-push = { path = "../../crates/web-push" }
 getrandom = "0.3"
 jni = "=0.22.5"
 libc = "0.2"

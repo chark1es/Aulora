@@ -115,7 +115,7 @@ impl Client {
         let Some(inbox) = self.inbox(number) else {
             return vec![];
         };
-        let offer = self.offer();
+        let offer = self.offer(number);
         let Some(account) = self.accounts.account(number) else {
             return vec![];
         };
