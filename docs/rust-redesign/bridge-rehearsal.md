@@ -158,6 +158,7 @@ other, and the cron may go on beside it.
 
 | If not | Do this |
 | --- | --- |
+| "the server is frozen, so this can't be finished now" | Run `bridge unfreeze`, then `bridge prepare` again |
 | "nothing has moved" with `memberRoles` or `attachmentScopes` | Read the engine's log, then run it again. It goes on where it was |
 | `setupMigrations` or `encryptionKey` is unfinished | Run `docker compose run --rm setup` and repeat |
 

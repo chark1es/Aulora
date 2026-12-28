@@ -37,7 +37,8 @@ if (command === "export") {
 } else if (name === "bridge:driveBackfill") {
   const { key } = JSON.parse(json);
   const step = state.steps[key].shift();
-  if (step === "refused") {
+  if (step === "frozen") state.readiness.freeze.phase = "frozen";
+  if (typeof step === "string") {
     fs.writeFileSync(path, JSON.stringify(state));
     process.exit(1);
   }
@@ -57,8 +58,9 @@ if (command === "export") {
 } else if (name === "bridge:pauseJobs") {
   state.paused = true;
 } else if (name === "bridge:drain") {
-  state.readiness.freeze.phase = "draining";
-  result = { phase: "draining" };
+  const { freeze } = state.readiness;
+  if (freeze.phase === "open") freeze.phase = "draining";
+  result = { phase: freeze.phase };
 } else if (name === "bridge:endCalls") {
   result = { ended: 0, remaining: false };
 } else if (name === "bridge:freeze") {
@@ -215,6 +217,46 @@ test("prepare gives up when nothing moves, and names what it waits for", { skip 
       assert.equal(drives(state().calls), 0);
     },
     { readiness: setup, timeout: "0" },
+  );
+});
+
+test("prepare says in words that the server is frozen", { skip }, async () => {
+  const works = (calls) => calls.filter((name) => name !== "bridge:readiness");
+  await stack(
+    async ({ bridge, state }) => {
+      const again = await bridge("prepare");
+      assert.equal(again.status, 0, again.output);
+      assert.match(again.output, /the server is frozen.*Nothing is left to do/);
+      assert.deepEqual(works(state().calls), []);
+      const drained = await bridge("drain");
+      assert.equal(drained.status, 0, drained.output);
+      assert.match(drained.output, /frozen already/);
+      assert.doesNotMatch(drained.output, /still accepted/);
+    },
+    { readiness: phase("frozen") },
+  );
+  const open = phase("frozen");
+  open.backfills.attachmentScopes = false;
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("prepare");
+      assert.equal(result.status, 1);
+      assert.match(result.output, /can't be finished now: attachmentScopes.*bridge unfreeze/);
+      assert.deepEqual(works(state().calls), []);
+    },
+    { readiness: open },
+  );
+  // Somebody else freezes it while the pages run.
+  const meanwhile = phase("open");
+  meanwhile.backfills.attachmentScopes = false;
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("prepare");
+      assert.equal(result.status, 1);
+      assert.match(result.output, /can't be finished now/);
+      assert.equal(drives(state().calls), 2);
+    },
+    { readiness: meanwhile, steps: { attachmentScopes: [{ processed: 500 }, "frozen"] } },
   );
 });
 

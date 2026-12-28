@@ -106,14 +106,27 @@ function drive(key, begun) {
   return moved;
 }
 
+/** Whether the server is frozen with all backfills finished. It refuses the rest of an open one. */
+function isFrozen(readiness) {
+  if (readiness.freeze.phase !== "frozen") return false;
+  const open = unfinished(readiness);
+  if (open.length === 0) return true;
+  throw new Error(
+    `the server is frozen, so this can't be finished now: ${open.map(described).join(", ")}. ` +
+      'Run "bridge unfreeze", and then "bridge prepare" again',
+  );
+}
+
 /** Waits for every backfill, and gives up only if nothing has moved for a long time. */
 async function finishBackfills() {
   const begun = new Map([...PAGED].map((key) => [key, { at: Date.now(), share: null }]));
   let movedAt = Date.now();
   let refusals = 0;
   for (;;) {
-    const waiting = unfinished(call("bridge:readiness"));
-    if (waiting.length === 0) return;
+    const readiness = call("bridge:readiness");
+    const waiting = unfinished(readiness);
+    // Somebody can freeze it meanwhile.
+    if (waiting.length === 0 || isFrozen(readiness)) return;
     let moved = false;
     for (const key of waiting.filter((name) => PAGED.has(name))) {
       try {
@@ -228,6 +241,10 @@ function status() {
 }
 
 async function prepare() {
+  if (isFrozen(call("bridge:readiness"))) {
+    log("the server is frozen, and every backfill had finished before. Nothing is left to do");
+    return;
+  }
   call("maintenance:backfillMemberCount");
   call("maintenance:backfillInstanceCounters");
   await finishBackfills();
@@ -239,7 +256,9 @@ function drain() {
   if (open.length > 0) {
     throw new Error(`run "bridge prepare" first; unfinished: ${open.join(", ")}`);
   }
-  log(`phase ${call("bridge:drain").phase}; queued messages are still accepted, calls are not`);
+  const { phase } = call("bridge:drain");
+  if (phase === "frozen") log("the server is frozen already. Nothing was changed");
+  else log(`phase ${phase}; queued messages are still accepted, calls are not`);
 }
 
 async function freeze() {
