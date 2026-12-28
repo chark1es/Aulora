@@ -23,6 +23,7 @@ async fn a_revision_comes_in_parts_and_only_one_is_fetched_at_once() {
     let revision = made.unwrap().revision;
     let mut stream = env.files.parts(&vera, F, revision).await.unwrap();
     assert_eq!(stream.len(), content.len());
+    assert!(stream.start() == &content[..PART]);
     let (mut all, mut sizes) = (Vec::new(), Vec::new());
     while let Some(part) = stream.next().await.unwrap() {
         sizes.push(part.len());

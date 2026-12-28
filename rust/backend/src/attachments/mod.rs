@@ -46,6 +46,8 @@ use upload::load;
 /// without waiting for itself.
 const DOWNLOADS: usize = 32;
 const DOWNLOADS_EACH: usize = 6;
+/// Those of visitors, beside the others. They only load a logo from 1.x that is too large to keep.
+const VISITORS: usize = 8;
 /// The same for parts of up to 4 MiB that come in, and twice that while one is sealed. They have
 /// places of their own, so that neither waits for the other. A client sends three parts of a
 /// file at once.
@@ -64,7 +66,7 @@ pub(crate) struct Cache {
 impl Default for Cache {
     fn default() -> Self {
         Self {
-            downloads: Seats::new(DOWNLOADS, DOWNLOADS_EACH),
+            downloads: Seats::new(DOWNLOADS, DOWNLOADS_EACH).with_visitors(VISITORS),
             uploads: Seats::new(UPLOADS, UPLOADS_EACH),
             logo: Mutex::default(),
         }

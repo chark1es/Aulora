@@ -256,6 +256,9 @@ pub(super) fn view(format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<V
         Format::Png | Format::Jpeg | Format::Webp => picture(bytes)?,
         Format::Text => text(kind, bytes)?,
         Format::Gif => return Err(Refusal::No("its frames would be lost".into())),
+        Format::Film | Format::Sound | Format::Other => {
+            return Err(Refusal::No("nothing here reads such a file".into()));
+        }
     };
     let (mut made, mut total) = (Vec::with_capacity(parts.len()), 0);
     for part in parts {

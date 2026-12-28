@@ -1,9 +1,10 @@
 //! The workspace: rights, roles, channels and members.
 
 use aulora_api::{
+    Id,
     access::{
         Addon, Audit, BanUser, GetOverrides, GetSettings, Invites, Kick, Me, MemberView, Role,
-        Scope, UpdateSettings,
+        Scope, Staying, UpdateSettings,
     },
     connections::{Service, Setup, SetupLevel},
 };
@@ -646,6 +647,29 @@ fn kept_out_of(people: &[&str]) -> Value {
             "deny": rights(&[Permission::ViewChannel])})
     };
     people.iter().map(one).collect()
+}
+
+#[test]
+fn it_is_known_before_who_stays_in_a_channel_that_becomes_private() {
+    let (mut app, _) = at_channel(&[]);
+    let question = Staying { channel: id("c") };
+    assert!(app.settings.answer(&question).value.is_none());
+    app.server
+        .insert("access.staying", json!(["mira", "sam", "theo"]));
+    let people = ["Sam", "Theo"].map(|name| fixtures::person(&name.to_lowercase(), name, None));
+    app.server.insert("people.by_id", json!(people));
+    app.call(|_, _, _| Step::default());
+    let people = app.settings.answer(&question).value.unwrap();
+    assert_eq!(
+        crate::words::staying(people, app.account()),
+        "These people stay in it: You, Sam and Theo. Nobody else can see this channel then, \
+         until somebody lets them in."
+    );
+    let alone = crate::words::staying(&[id("mira")], app.account());
+    assert!(alone.starts_with("Only you stay in it. "), "{alone}");
+    let many: Vec<Id> = (0..25).map(|n| id(&format!("p{n}"))).collect();
+    let many = crate::words::staying(&many, app.account());
+    assert!(many.contains(" and 5 more. "), "{many}");
 }
 
 #[test]

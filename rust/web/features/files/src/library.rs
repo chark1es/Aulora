@@ -2,7 +2,6 @@
 use crate::{
     Inside,
     actions::file_dialog,
-    format,
     google::{Shelf as Google, is_connected},
     lists::Lists,
     name,
@@ -17,6 +16,7 @@ use aulora_api::{
     files::{Create, File, FilePlace, Shelf},
 };
 use aulora_client_files::{
+    making,
     save::Work,
     shelf::{Badge, Entry, badge, entries},
 };
@@ -75,7 +75,7 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
         let create = Create {
             file: new,
             once: once(),
-            format: format(&file.name),
+            format: making::format(&file.name, ""),
             name: file.name,
             place,
             people: vec![],

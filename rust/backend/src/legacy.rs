@@ -16,8 +16,9 @@ use tokio::sync::{broadcast, watch};
 /// Not every setting announces its change.
 const EVERY: Duration = Duration::from_secs(30);
 
-/// Old apps that are connected at once. Each stays for as long as it is open, to hear at once if
-/// anything changes. An open socket costs some kilobytes, and at most 64 more for a message.
+/// Old apps that are connected at once. Each stays for five minutes and then connects again, so
+/// that whoever waits gets a place. An open socket costs some kilobytes, and at most 64 more for
+/// a message.
 const SOCKETS: usize = 1_024;
 /// How many of them one address has. A whole office can be behind it, whose apps all come back at
 /// once, and for a minute their sockets from before can still count.

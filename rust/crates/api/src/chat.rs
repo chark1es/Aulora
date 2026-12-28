@@ -347,7 +347,8 @@ requests! { Command:
         thread: Id,
         seq: i64,
     }
-    /// Replying and being named follow a thread by themselves.
+    /// Replying and being named follow a thread by themselves. Whoever follows one hears of its
+    /// replies, also without having joined the channel.
     FollowThread("chat.follow_thread") -> () {
         thread: Id,
         following: bool,

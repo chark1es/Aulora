@@ -5,7 +5,7 @@ use aulora_api::{
     Id,
     access::{
         AllowedAddress, Allowlist, Audit, Bans, ChannelMembers, Explain, GetOverrides, GetSettings,
-        Invites, Permission, Scope, Target,
+        Invites, Permission, Scope, Staying, Target,
     },
     administration::{GetDeadJobs, GetEnvironment, GetOverview, STREAM as ADMINISTRATION},
     bots::{Bots, GetRunner, GetSource, Logs, McpTokens, Revisions},
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Field, May, Rights, Why,
     asks::{Need, config, many, one, one_about, ways},
+    words::NAMED,
 };
 
 /// The stream about bots, for those who manage them.
@@ -288,10 +289,18 @@ impl Page {
                 let scope = Scope::Channel(id.clone());
                 let channel = account.lists.channel(id);
                 let mut needs = vec![overrides(scope)];
-                // A public one has no list.
+                // Who is in a private one, and who would be in it if a public one became that.
                 if channel.is_some_and(|channel| channel.private) {
                     let (channel, before) = (id.clone(), None);
                     needs.push(many(ChannelMembers { channel, before }));
+                } else if channel
+                    .is_some_and(|channel| channel.permissions.has(Permission::ManageChannels))
+                {
+                    let channel = id.clone();
+                    // One more, because this person is among them.
+                    needs.push(one_about(Staying { channel }, |people| {
+                        people.iter().take(NAMED + 1).cloned().collect()
+                    }));
                 }
                 needs
             }

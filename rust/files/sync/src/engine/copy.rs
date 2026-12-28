@@ -4,7 +4,7 @@
 
 use super::{
     Engine, Planted,
-    access::unusable,
+    access::{AUDIENCE, barred},
     call::{context, point, request},
     link::{NewLink, Original},
     worker::{Claim, Outcome},
@@ -15,6 +15,7 @@ use crate::{
     store::{self, COPY_ACCESS, COPY_DONE, Copy, Link, LinkState},
 };
 use aulora_files::{Holder, ObjectStore};
+use sqlx::{Postgres, Transaction};
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Whatever the original's drive, the copy is in the holder's own.
@@ -44,17 +45,22 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn run_copy(&self, claim: &Claim) -> Result<Outcome, Error> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
-        let refused = unusable(self.files.host(), &mut db, &link).await?;
+        let refused = barred(self.files.host(), &mut db, &link).await?;
         let copy = store::find_copy(self.files.host(), &mut db, &link.id).await?;
         drop(db);
         // Once somebody has decided, a copy is no more use.
         let open = link.divergence.as_ref();
         let open = open.is_some_and(|d| d.delivered.is_none() && d.resolved_by.is_none());
         if !open || link.copy_of.is_some() {
+            if copy.is_some_and(|copy| copy.link.is_none()) {
+                let (mut db, link) = self.fenced(claim).await?;
+                self.tell_of_left_copy(&mut db, &link).await?;
+                self.commit(db, "leave the copy").await?;
+            }
             return Ok(Outcome::Done);
         }
-        if let Some(why) = refused {
-            self.stop(claim, why).await?;
+        if refused.is_some() {
+            self.refuse_copy(claim).await?;
             return Ok(Outcome::Done);
         }
         if self.now() > claim.job.deadline {
@@ -62,18 +68,68 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 "the conflicted copy could not be made".into(),
             ));
         }
-        let copy = match copy {
-            Some(copy) => copy,
-            None => self.journal_new_copy(claim, &link).await?,
-        };
-        match &copy.link {
-            Some(made) => self.take_copy_up(claim, &copy, made).await?,
-            None => {
-                let bytes = self.make_copy(claim, &link, &copy).await?;
-                self.link_copy(claim, &link, &copy, bytes).await?;
-            }
+        match self.go_on_with_copy(claim, &link, copy).await {
+            // Refused on the way, or another worker has the link: then this is stale too.
+            Err(Error::Stale) => self.refuse_copy(claim).await?,
+            done => done?,
         }
         Ok(Outcome::Done)
+    }
+
+    /// `Stale` once the link may send nothing more, with nothing of that step written.
+    async fn go_on_with_copy(
+        &self,
+        claim: &Claim,
+        link: &Link,
+        copy: Option<Copy>,
+    ) -> Result<(), Error> {
+        let copy = match copy {
+            Some(copy) => copy,
+            None => self.journal_new_copy(claim, link).await?,
+        };
+        if let Some(made) = &copy.link {
+            return self.take_copy_up(claim, &copy, made).await;
+        }
+        let bytes = self.make_copy(claim, link, &copy).await?;
+        self.link_copy(claim, link, &copy, bytes).await
+    }
+
+    /// The original may send nothing now, so nor may a copy of it. If one was begun, Drive can
+    /// have it already. Nothing here ever deletes a file there: it stays its holder's alone, and
+    /// they are told.
+    async fn refuse_copy(&self, claim: &Claim) -> Result<(), Error> {
+        let host = self.files.host();
+        let (mut db, link) = self.fenced(claim).await?;
+        let Some(why) = barred(host, &mut db, &link).await? else {
+            // Somebody has agreed meanwhile. The copy is queued again.
+            return db.rollback().await.map_err(Error::from);
+        };
+        store::halt(&mut db, &link.id, LinkState::Stopped, why, self.now()).await?;
+        if why == AUDIENCE {
+            self.tell_of_audience(&mut db, &link).await?;
+        }
+        let begun = store::find_copy(host, &mut db, &link.id).await?;
+        if begun.is_some_and(|copy| copy.link.is_none()) {
+            self.tell_of_left_copy(&mut db, &link).await?;
+        }
+        self.commit(db, "refuse the copy").await
+    }
+
+    /// The link's lock for one step of the copy. `Stale`, with everything in `db` undone, if
+    /// another worker has the link by now, somebody has ended it, or others can read the file
+    /// and nobody has agreed to them.
+    async fn lock_for_copy(
+        &self,
+        claim: &Claim,
+        mut db: Transaction<'static, Postgres>,
+    ) -> Result<(Transaction<'static, Postgres>, Link), Error> {
+        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let refused = barred(self.files.host(), &mut db, &link).await?;
+        if refused.is_some() {
+            db.rollback().await?;
+            return Err(Error::Stale);
+        }
+        Ok((db, link))
     }
 
     /// An ID from Drive, on record before anything is made with it: however often
@@ -105,7 +161,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let hold = aulora_files::Hold::PendingDelivery;
         let held = format!("copy:{}", link.id);
         aulora_files::hold_in(&mut db, &link.file, copy.revision, hold, &held).await?;
-        store::lock_link(&mut db, &link.id, claim.generation).await?;
+        let (mut db, _) = self.lock_for_copy(claim, db).await?;
         store::journal_copy(self.files.host(), &mut db, &link.id, &copy).await?;
         self.commit(db, "journal the copy").await?;
         Ok(copy)
@@ -172,12 +228,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         let mut offset = 0;
         loop {
-            // Another worker may have the link by now, or somebody has ended it.
-            let (mut db, now) = self.fenced(claim).await?;
-            if now.ended {
-                db.rollback().await?;
-                return Err(Error::Stale);
-            }
+            let db = self.begin().await?;
+            let (mut db, _) = self.lock_for_copy(claim, db).await?;
             self.renew(&mut db, &link.id).await?;
             self.commit(db, "go on with the copy").await?;
             match self.create_chunk(link, copy, &uri, bytes, offset).await {
@@ -227,42 +279,49 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             file: link.file.clone(),
             access: Vec::new(),
         };
-        let (original, _): (Original, _) = self.original(&pick, &link.reference).await?;
-        if original.bytes != bytes {
-            // Only the holder could have done that: nobody else can see it yet.
-            let why = "the conflicted copy was changed before it was shared";
-            let (mut db, _) = self.fenced(claim).await?;
-            store::withhold(&mut db, &link.id, why).await?;
-            return self.commit(db, "withhold the copy").await;
-        }
+        // Only the holder could have changed or deleted it: nobody else can see it yet. That says
+        // nothing about the original, whose link goes on.
+        let found = match self.original(&pick, &link.reference).await {
+            Ok((original, _)) if original.bytes == bytes => Ok(original),
+            Ok(_) => Err("the conflicted copy was changed before it was shared"),
+            Err(Error::Drive(DriveError::NotFound)) => {
+                Err("the conflicted copy was deleted before it was shared")
+            }
+            Err(Error::Invalid(why)) => Err(why),
+            Err(error) => return Err(error),
+        };
+        let original: Original = match found {
+            Ok(original) => original,
+            Err(why) => {
+                let (mut db, _) = self.fenced(claim).await?;
+                store::withhold(&mut db, &link.id, why).await?;
+                return self.commit(db, "withhold the copy").await;
+            }
+        };
         let id = self.id();
         let content = Content {
             sha: self.files.digests().content(&bytes),
             md5: self.drive.of(&bytes),
             size: bytes.len() as u64,
         };
+        let mut db = self.begin().await?;
+        let hold = aulora_files::Hold::PendingDelivery;
+        let held = format!("copy:{}", link.id);
+        aulora_files::release_in(&mut db, &link.file, hold, &held).await?;
+        // The bytes took a while. If the file is in a channel by now, only somebody who manages
+        // the workspace can agree to that, and what is dropped here gets the hold back.
+        let (mut db, now) = self.lock_for_copy(claim, db).await?;
         let new = NewLink {
             host: self.files.host(),
             id: &id,
             pick: &pick,
             drive_id: None,
-            copy_of: Some(&link.id),
+            copy_of: Some((link.id.as_str(), now.audience.as_str())),
             owner: &link.holder,
             original: &original,
             content,
             at: self.now(),
         };
-        let mut db = self.begin().await?;
-        let hold = aulora_files::Hold::PendingDelivery;
-        let held = format!("copy:{}", link.id);
-        aulora_files::release_in(&mut db, &link.file, hold, &held).await?;
-        if store::lock_link(&mut db, &link.id, claim.generation)
-            .await?
-            .ended
-        {
-            // It stays its holder's alone.
-            return db.rollback().await.map_err(Error::from);
-        }
         new.insert(&mut db, copy.revision).await?;
         store::set_copy_link(&mut db, &link.id, &id).await?;
         let blocked = LinkState::Blocked;
@@ -276,10 +335,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.call_copy(claim, &copy.drive_file, &copy.name).await?;
         let mut db = self.begin().await?;
         store::lock_links(&mut db, &claim.link.id, Some(made)).await?;
-        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
-        if link.ended {
-            return db.rollback().await.map_err(Error::from);
-        }
+        let (mut db, _) = self.lock_for_copy(claim, db).await?;
         let now = self.now();
         if store::lift(&mut db, made, COPY_DONE, now).await? {
             store::halt(&mut db, made, LinkState::Blocked, COPY_ACCESS, now).await?;

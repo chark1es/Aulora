@@ -314,6 +314,11 @@ impl<S: ObjectStore> PartStream<S> {
         self.left.is_empty()
     }
 
+    /// How the whole revision begins, before any part was taken.
+    pub fn start(&self) -> &[u8] {
+        self.first.as_deref().unwrap_or_default()
+    }
+
     /// Only the bytes from `start` up to `end`, before any was taken.
     pub fn range(mut self, start: usize, end: usize) -> Self {
         let end = end.min(self.left.end);

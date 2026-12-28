@@ -430,6 +430,11 @@ fn Content(
             let (file, revision) = (page.id.try_get_value()?, revision.get()?);
             Some(PageSource::File { file, revision })
         }))),
+        // The browser could play it, but nothing here asks it to yet.
+        Viewer::Film | Viewer::Sound => {
+            let words = "Save this file to play it in another app.";
+            Some(view! { <p class="hint">{words}</p> }.into_any())
+        }
         Viewer::Nothing => None,
     };
     view! { <div class="content">{hints} {drawn}</div> }

@@ -110,7 +110,9 @@ impl FileView {
                     cx.new(|cx| PdfView::new(host, access, of, own, name, cx))
                 }))
             }
-            Some(Viewer::Nothing | Viewer::Pages(_)) | None => Sides::Apart,
+            Some(Viewer::Nothing | Viewer::Pages(_) | Viewer::Film | Viewer::Sound) | None => {
+                Sides::Apart
+            }
             Some(_) => Sides::Loading,
         };
         let is_loading = matches!(sides, Sides::Loading);

@@ -35,7 +35,6 @@ const TRIES: u32 = 3;
 
 const UNREADABLE: &str = "This file can’t be read any more, or it has changed. Choose it again.";
 const GIVEN_UP: &str = "The server doesn’t keep this file. Try again later.";
-const NO_KIND: &str = "Files of this kind can’t be added here.";
 const NO_CHANGE: &str = "This isn’t the same kind of file. Upload it as a new one.";
 
 /// A file that someone chose.
@@ -333,7 +332,7 @@ impl Uploads {
                 number: hub.number(),
                 batch,
                 folder: folder.clone(),
-                format: format.unwrap_or(Format::Text),
+                format,
                 goal: Goal::New {
                     place: place.clone(),
                     people: people.to_vec(),
@@ -341,7 +340,7 @@ impl Uploads {
                 record: None,
                 sums: BTreeMap::new(),
                 paused: false,
-                failed: format.is_none().then(|| NO_KIND.to_owned()),
+                failed: None,
                 save: None,
                 source,
             };
@@ -362,7 +361,7 @@ impl Uploads {
         source: Source,
     ) -> Result<u64, String> {
         let format = making::format(&source.name, &source.mime);
-        if format != Some(file.format) {
+        if !making::can_replace(file.format, format) {
             return Err(NO_CHANGE.into());
         }
         let number = hub.number();
@@ -434,12 +433,9 @@ impl Uploads {
                     ..source.clone()
                 };
             }
-            let kind = making::format(&item.kept.source.name, &item.kept.source.mime);
-            if kind.is_some() {
-                item.kept.failed = None;
-                item.live = item.kept.record.clone().map(Upload::resume);
-                (item.tries, item.not_before) = (0, 0);
-            }
+            item.kept.failed = None;
+            item.live = item.kept.record.clone().map(Upload::resume);
+            (item.tries, item.not_before) = (0, 0);
         }
         self.touch_each(hub, number);
     }

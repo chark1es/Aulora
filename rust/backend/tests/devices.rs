@@ -117,16 +117,22 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
                 socket.subscribe(&format!("activity:c{n}"), None).await;
             }
             socket.subscribe("chat:c1", None).await;
-            let (mut ready, mut shown) = (0, Duration::ZERO);
+            let (mut ready, mut contents, mut shown) = (0, 0, Duration::ZERO);
             while ready <= STREAMS {
                 match socket.next().await.expect("the server closed the socket") {
                     Server::Ready { stream, .. } => {
                         ready += 1;
+                        assert_eq!(contents, ready, "{stream} came without its content");
                         if stream == "chat:c1" {
                             shown = started.elapsed();
                         }
                     }
-                    Server::Snapshot { .. } => {}
+                    Server::Snapshot { stream, data, .. } => {
+                        contents += 1;
+                        if let Some(channel) = stream.strip_prefix("activity:") {
+                            assert_eq!(data["channel"], channel);
+                        }
+                    }
                     other => panic!("{other:?}"),
                 }
             }

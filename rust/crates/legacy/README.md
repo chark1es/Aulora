@@ -13,7 +13,8 @@ public.send_replace(Arc::new(PublicConfig::new(settings)?));
 ```
 
 `door` decides who may open a sync socket, because nobody signs in here. The server gives places
-by network, in [`backend/src/legacy.rs`](../../backend/src/legacy.rs), and lets people wait for one.
+by network, in [`backend/src/legacy.rs`](../../backend/src/legacy.rs), and lets people wait for one. Each socket ends after
+five minutes, so nobody keeps a place for good. 1.x then connects again by itself.
 
 | Route | Answer |
 | --- | --- |

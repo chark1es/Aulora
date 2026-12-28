@@ -6,6 +6,10 @@ use aulora_api::{
 };
 use aulora_backend::query;
 
+/// Synthetic photos and films.
+#[path = "../../../crates/client-clean/tests/files/mod.rs"]
+mod made;
+
 const PLACE: Finding = Finding {
     place: true,
     camera: false,
@@ -227,6 +231,36 @@ async fn what_cannot_be_looked_at_is_not_passed_off_as_clean() {
     let copy = world.copy(3, text.head, 4, FilePlace::Private);
     let refused = world.act("mira", &copy).await.unwrap_err();
     assert_eq!(refused.code, Code::Invalid);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_and_a_photo_that_nobody_can_show_say_where_they_were_taken() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let film = made::film(b"meta", made::SECRET, true, false).file;
+    let photo = made::heic(b"heic", b"hvc1");
+    for (n, name, format, original) in [
+        (1, "Lake.mp4", Format::Film, &film),
+        (3, "Lake.heic", Format::Other, &photo),
+    ] {
+        let saved = world.private(n, name, format, original).await;
+        let told = world.tells("mira", n).await.unwrap();
+        assert!(told.current.place && !told.current.unsure, "{told:?}");
+        assert!(made::holds(original, made::SECRET));
+        let copy = world.copy(n, saved.head, n + 1, FilePlace::Private);
+        let copied = world.act("mira", &copy).await.unwrap();
+        let bytes = world.bytes("mira", n + 1, copied.head).await;
+        assert!(!made::holds(&bytes, made::SECRET), "{name}");
+        let told = world.tells("mira", n + 1).await.unwrap();
+        assert!(told.current.is_empty(), "{told:?}");
+    }
+    // An archive says nothing of the kind, and nobody is asked about it.
+    let archive = b"PK\x05\x06 52.0907N".as_slice();
+    world.private(5, "Lake.zip", Format::Other, archive).await;
+    let told = world.tells("mira", 5).await.unwrap();
+    assert!(told.current.is_empty() && told.older.is_empty());
     world.server.close().await;
 }
 

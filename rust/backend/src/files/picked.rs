@@ -15,14 +15,14 @@ use aulora_api::{
     files::{self as api, DriveHistory, Format, Picked, PickedFile, PickedUse, Saved},
 };
 use aulora_drive_sync::{DriveError, Metadata};
-use aulora_files::fitting_name;
+use aulora_files::{fitting_name, settled};
 use futures_util::future::join_all;
 use std::collections::HashMap;
 
 /// How many files Drive is asked about at the same time.
 const AT_ONCE: usize = 8;
 
-/// What the end of a name says. `None` can still be text, such as a script.
+/// What the end of a name says. The bytes decide once it is copied.
 fn by_name(name: &str) -> Option<Format> {
     let (_, end) = name.rsplit_once('.')?;
     Some(match end.to_ascii_lowercase().as_str() {
@@ -35,9 +35,14 @@ fn by_name(name: &str) -> Option<Format> {
         "gif" => Format::Gif,
         "webp" => Format::Webp,
         "txt" | "md" | "markdown" | "csv" | "tsv" | "json" => Format::Text,
+        "mp4" | "m4v" | "mov" | "webm" => Format::Film,
+        "mp3" | "m4a" | "wav" | "ogg" | "opus" | "flac" => Format::Sound,
         _ => return None,
     })
 }
+
+const ONLY_COPIED: &str = "Only Office files and PDFs can stay the same here and in Google Drive. \
+                          You can bring a copy of this one here.";
 
 /// What can be done with a file, and why not more.
 fn judge(meta: &Metadata) -> (PickedUse, Option<&'static str>) {
@@ -50,14 +55,7 @@ fn judge(meta: &Metadata) -> (PickedUse, Option<&'static str>) {
     }
     match by_name(&fitting_name(&meta.name)) {
         Some(Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf) => (PickedUse::Link, None),
-        Some(_) => {
-            let why = "Only Office files and PDFs can stay the same here and in Google Drive.";
-            (PickedUse::Copy, Some(why))
-        }
-        None => {
-            let why = "Its name doesn't say what it is. It can be copied if it is text.";
-            (PickedUse::Copy, Some(why))
-        }
+        _ => (PickedUse::Copy, Some(ONLY_COPIED)),
     }
 }
 
@@ -239,11 +237,14 @@ impl Act for api::Import {
         let fetched = engine.fetch(self.connection.as_str(), &self.drive_file);
         let (meta, bytes) = fetched.await.map_err(from_sync)?;
         let name = fitting_name(&meta.name);
+        // One whose name says nothing can still be a text, such as a script.
+        let format = to_format(by_name(&name).unwrap_or(Format::Text));
+        let format = settled(format, &bytes).await.map_err(from_log)?;
         let command = aulora_files::Create {
             file: self.file.to_string(),
             save,
             epoch: self.once.epoch,
-            format: to_format(by_name(&name).unwrap_or(Format::Text)),
+            format,
             name,
             access: access(&caller.user, &self.place, &self.people),
         };
@@ -309,6 +310,8 @@ mod tests {
             ("a.jpg", PickedUse::Copy),
             ("a.csv", PickedUse::Copy),
             ("Makefile", PickedUse::Copy),
+            ("a.mp4", PickedUse::Copy),
+            ("a.zip", PickedUse::Copy),
         ] {
             assert_eq!(judge(&meta(name)).0, can, "{name}");
         }
