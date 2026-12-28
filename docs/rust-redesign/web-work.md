@@ -16,7 +16,7 @@ another try. **The first screen gets only the tile in the rail,** and stays unde
 | `notes` | Library, reading, search | 50 kB |
 | `notes_edit` | Editor, history, comparing two versions | 40 kB |
 | `files` | Browser, uploads, history, conflicts, pictures | 60 kB |
-| `files_text` | Text, code and the grid for CSV, to read and to edit | 40 kB |
+| `files_text` | Text, code and the grid for CSV, to read | 30 kB |
 | `files_office` | Word, Excel and PowerPoint, to read | 60 kB |
 
 The limits are guesses. For comparison: administration adds 39 kB to one file, and people, settings, invites and
@@ -34,9 +34,6 @@ Rules without views, network or clock, for every client, in the way that `client
 | `crates/client-notes` | The tree of folders, the views of the library, saving with a revision, comparing two texts by lines |
 | `crates/client-files` | An upload in parts with its pauses, a save that is sent again under the same ID, what each format offers, joining a view's parts |
 | `crates/client-chat` | Its `markup` gets blocks: headings, lists, checklists, quotes, code, tables. Notes and cards use them. It still returns data and never HTML |
-
-The desktop plan begins with "model and transfers, without views". That is `client-files`, so one of us writes it and
-the other uses it.
 
 The old crates `aulora-board` and `aulora-notes` hold sample data for the desktop shell. They aren't used here.
 
@@ -100,23 +97,30 @@ itself. Leaving the page during an upload asks first.
 
 **3. One file.** Saving the original to disk always works. Beside that:
 
-| Format | Shown | Changed |
-| --- | --- | --- |
-| Picture | Zoom, fit, 100 % | Turn and crop |
-| Text, Markdown, code | Lines, only those in view | Typing, find |
-| CSV | A grid that draws only what is in view | Cells, rows, columns |
-| Word, Excel, PowerPoint | From `files.view`, with the notice that it can look different elsewhere | Not in the first version: see below |
-| PDF | See below | Not in the first version |
+| Format | Shown |
+| --- | --- |
+| Picture | Zoom, fit, 100 % |
+| Text, Markdown, code | Lines, only those in view, and find |
+| CSV | A grid that draws only what is in view |
+| Word, Excel, PowerPoint | From `files.view`, with the notice that it can look different elsewhere |
+| PDF | Name, history and saving to disk at first. Pages follow: see below |
 
-A new version of any format can be uploaded over the old one.
+A new version of any format can be uploaded over the old one. Changing a file in the browser comes after 2.0, as the
+[release matrix](feature-audit.md#platform-release-matrix) has it.
 
-**4. History and conflicts** as in the desktop plan, with the same choices.
+**Pages.** The viewer for PDFs asks for a page by number and size, and gets a picture with the places of its text. It
+doesn't know who draws it. It is being checked whether the server can, for every client that isn't the desktop.
+
+**4. History and conflicts.** Versions, latest first. Any that is kept can be opened, saved to disk, or made the
+current one again. A conflict shows both versions with author and time, and points to the desktop app, which
+resolves it.
 
 **5. Chat and cards** use the same uploads and the same viewer for pictures. With that, the client's oldest known gap
 closes: attachments in messages show only as a number today.
 
-**6. Drive.** Status of a link, the steps that it needs, and disconnecting. Linking a new file waits for Google's
-picker, whose script our policy doesn't allow. It needs a page of its own, as the GitHub App's form has.
+**6. Drive.** Status of a link, its reasons and notices, and disconnecting. What needs a decision points to the
+desktop app. Picking a file is required too, but Google's picker is a script that our policy doesn't allow. It needs
+a page of its own, as the GitHub App's form has.
 
 ## Rules for all of them
 
@@ -137,8 +141,8 @@ picker, whose script our policy doesn't allow. It needs a page of its own, as th
 2. **Board:** rules, then boards and one board to read, moving, the card with its two editors, search and settings.
 3. **Notes:** rules and library, reading, editing with drafts, conflict and history, search.
 4. **Uploads,** and with them attachments in messages, on cards and in profiles.
-5. **Files:** browser, pictures, text and CSV, history and conflicts.
-6. **Office files to read,** then Drive.
+5. **Files:** `client-files`, browser, pictures, text and CSV, history, state of conflicts.
+6. **Office files to read,** then Drive, then PDF pages.
 
 Each step is one PR with tests with the real server in all three browsers: refusal, retry, two tabs, two people at
 the same time, a reload in the middle, access lost in the middle, only the keyboard, and phone size. The board is
@@ -150,19 +154,17 @@ dialogs of phones, and screen readers in the board.
 ## Missing outside the client
 
 - **Large notes.** A note has up to 100,000 characters, which can be more than the 256 KiB that a command may have.
-  The server allows it for marked commands. `api-client` has to know the mark, or long notes can't be saved.
+  The server allows it for commands with the mark `Command::LARGE` (#226). `api-client` has to follow the mark, or long
+  notes can't be saved.
 - **Routes** for a channel's files, history and conflicts, in `api-client`, together with the desktop.
-- **Drafts of a whole note.** `rust/desktop-account` lets a draft hold a whole document (`5db7bec3`). Notes need that.
 - Nothing for the content of files: the server sends it with a policy of its own (`default-src 'none'; sandbox`),
   `nosniff` and, unless it is a picture or the like, as a download. The page's policy allows pictures from the server
   and from `blob:`.
 
-## To decide
+## Decided on 28 December 2026
 
-1. **PDF.** Drawing pages needs PDFium or `pdf.js`, both far larger than any part here. The browser's own viewer can't
-   be used from the server's address, because a file is sent with `sandbox`. I'd begin with name, history and saving to
-   disk, and try in step 5 whether the viewer takes a `blob:` address in all three browsers. Marks stay with the
-   desktop at first.
-2. **Editing Word, Excel and PowerPoint on the web.** The server can do it, and the desktop gets it. I'd leave it out
-   of the first version, because every format is an editor of its own. A new version can be uploaded.
-3. **Who writes `client-files`:** the desktop worker or I?
+1. **PDF:** no PDFium and no `pdf.js` in the browser. History and saving to disk come first, pages after that.
+2. **Word, Excel and PowerPoint:** to read, with history and new versions by upload. Editing them, cropping pictures
+   and editing text files come after 2.0.
+3. **`client-files`** is written here first, without anything of a browser in it. The rules come from the plan of the
+   desktop's files screens. The desktop and Android build on it later.
