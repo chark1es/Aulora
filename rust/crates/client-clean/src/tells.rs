@@ -134,8 +134,10 @@ impl Tells {
 pub enum Doing {
     /// Putting new files where others can read them.
     Add,
-    /// Letting others read what is already there.
+    /// Letting others read what is already there. Count what any version of a file tells.
     Share,
+    /// The same, if none of the files tells it any more, but older versions do.
+    ShareOlder,
 }
 
 impl Doing {
@@ -143,25 +145,35 @@ impl Doing {
     pub fn as_it_is(self) -> &'static str {
         match self {
             Self::Add => "Add as it is",
-            Self::Share => "Share as it is",
+            Self::Share | Self::ShareOlder => "Share as it is",
         }
     }
 
     /// What to say about one file that can't be cleaned: [`WARNING`], and what else would
     /// be shared.
     pub fn warning(self) -> String {
-        format!("{WARNING}{}", self.older(1))
-    }
-
-    /// A clean copy has no past. The file itself has.
-    fn older(self, files: usize) -> &'static str {
-        match (self, files) {
-            (Self::Add, _) => "",
-            (Self::Share, 1) => " If you share it as it is, they can read its older versions too.",
-            (Self::Share, _) => {
-                " If you share them as they are, their older versions can be read too."
-            }
+        match self {
+            Self::Add => WARNING.to_owned(),
+            Self::Share | Self::ShareOlder => format!("{WARNING} {}", older("they", 1)),
         }
+    }
+}
+
+/// A clean copy has no past. The file itself has.
+fn older(who: &str, files: usize) -> String {
+    if files == 1 {
+        format!("If you share it as it is, {who} can read its older versions too.")
+    } else {
+        "If you share them as they are, their older versions can be read too.".to_owned()
+    }
+}
+
+/// Nobody expects two files where there was one.
+fn second(files: usize) -> &'static str {
+    if files == 1 {
+        "A copy becomes a second file, and yours stays as it is."
+    } else {
+        "Copies become files of their own, and yours stay as they are."
     }
 }
 
@@ -184,38 +196,47 @@ pub fn question(files: &[(Kind, Tells)], doing: Doing) -> Option<Question> {
     if count == 0 {
         return None;
     }
-    let says = match files {
-        [(kind, _)] => {
-            let (what, made) = match kind {
-                Kind::Film => ("film", "taken"),
-                Kind::Sound => ("recording", "made"),
-                _ => ("picture", "taken"),
-            };
-            let told = if place { "where" } else { "when and with what" };
-            format!("This {what} says {told} it was {made}.")
-        }
-        _ => {
-            let told = if place { "where" } else { "when and with what" };
-            let who = if count == files.len() {
-                format!("These {count} files say {told} they were")
-            } else if count == 1 {
-                format!("One of these files says {told} it was")
-            } else {
-                format!("{count} of these files say {told} they were")
-            };
-            format!("{who} taken or made.")
-        }
+    let told = if place { "where" } else { "when and with what" };
+    let (total, before) = (files.len(), doing == Doing::ShareOlder);
+    let says = if let [(kind, _)] = files {
+        let (what, made) = match kind {
+            Kind::Film => ("film", "taken"),
+            Kind::Sound => ("recording", "made"),
+            _ => ("picture", "taken"),
+        };
+        let who = if before {
+            format!("An older version of this {what}")
+        } else {
+            format!("This {what}")
+        };
+        format!("{who} says {told} it was {made}.")
+    } else {
+        let (who, say) = match (before, count) {
+            (false, 1) => ("One of these files".to_owned(), "says"),
+            (true, 1) => ("An older version of one of these files".to_owned(), "says"),
+            (false, _) if count == total => (format!("These {count} files"), "say"),
+            (true, _) if count == total => {
+                (format!("Older versions of these {count} files"), "say")
+            }
+            (false, _) => (format!("{count} of these files"), "say"),
+            (true, _) => (format!("Older versions of {count} of these files"), "say"),
+        };
+        let were = if count == 1 { "it was" } else { "they were" };
+        format!("{who} {say} {told} {were} taken or made.")
+    };
+    const SEEN: &str = "Others will be able to see that.";
+    let text = match doing {
+        Doing::Add => format!("{says} {SEEN}"),
+        Doing::Share => format!("{says} {SEEN} {} {}", older("they", total), second(total)),
+        Doing::ShareOlder => format!("{says} {} {}", older("others", total), second(total)),
     };
     Some(Question {
-        text: format!(
-            "{says} Others will be able to see that.{}",
-            doing.older(files.len())
-        ),
+        text,
         clean: match (doing, place) {
             (Doing::Add, true) => "Add without the place",
             (Doing::Add, false) => "Add without this data",
-            (Doing::Share, true) => "Share a copy without the place",
-            (Doing::Share, false) => "Share a copy without this data",
+            (_, true) => "Share a copy without the place",
+            (_, false) => "Share a copy without this data",
         },
         as_it_is: doing.as_it_is(),
     })
@@ -287,14 +308,28 @@ mod tests {
 
     #[test]
     fn who_shares_a_file_hears_of_its_older_versions() {
-        let one = question(&[(Kind::Jpeg, PLACE)], Doing::Share).unwrap().text;
+        let text = |files: &[(Kind, Tells)], doing| question(files, doing).unwrap().text;
+        let (photo, plain) = ((Kind::Jpeg, PLACE), (Kind::Png, NOTHING));
         assert_eq!(
-            one,
+            text(&[photo], Doing::Share),
             "This picture says where it was taken. Others will be able to see that. \
-             If you share it as it is, they can read its older versions too."
+             If you share it as it is, they can read its older versions too. \
+             A copy becomes a second file, and yours stays as it is."
         );
-        let two = question(&[(Kind::Jpeg, PLACE); 2], Doing::Share).unwrap();
-        assert!(two.text.ends_with("their older versions can be read too."));
+        assert_eq!(
+            text(&[photo], Doing::ShareOlder),
+            "An older version of this picture says where it was taken. \
+             If you share it as it is, others can read its older versions too. \
+             A copy becomes a second file, and yours stays as it is."
+        );
+        assert_eq!(
+            text(&[photo, photo, plain], Doing::ShareOlder),
+            "Older versions of 2 of these files say where they were taken or made. \
+             If you share them as they are, their older versions can be read too. \
+             Copies become files of their own, and yours stay as they are."
+        );
+        let one = text(&[photo, plain], Doing::ShareOlder);
+        assert!(one.starts_with("An older version of one of these files says where it was"));
         assert_eq!(Doing::Add.warning(), WARNING);
         assert!(Doing::Share.warning().ends_with("older versions too."));
     }

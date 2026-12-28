@@ -45,8 +45,8 @@ the same number. Raise `RULES` with every change after which any file could have
 A message always takes the cleaned file. Drive keeps originals, so there the app asks before others can read one, but
 only if it says something. `Plan::tells` says whether that is a place, or the time, the device and names. What can't be
 read for sure counts as both. `question` makes one question for all files that somebody picked, with its two answers for
-adding or for sharing. Whoever shares an original also shares its older versions, so the question says that. Files that
-can't be cleaned aren't in it. Ask about each with `Doing::warning`.
+adding or for sharing. Whoever shares an original also shares its older versions, so the question says that, and that a
+copy is a second file. Files that can't be cleaned aren't in it. Ask about each with `Doing::warning`.
 
 ## When a file can't be cleaned
 

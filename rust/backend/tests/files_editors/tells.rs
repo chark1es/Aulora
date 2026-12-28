@@ -159,6 +159,52 @@ async fn an_older_version_still_says_where_it_was() {
     world.server.close().await;
 }
 
+/// The history is listed from the oldest on, and not to its end if it is very long.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_current_version_is_looked_at_behind_any_number_of_others() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let first = world
+        .private(1, "Walk.png", Format::Png, &taken_somewhere())
+        .await;
+    let turned = Edits::Picture(vec![PictureEdit::RotateRight]);
+    let second = world.edit("mira", 1, "turn", first.head, turned).await;
+    // 1,200 more that say nothing, and then the first picture again as the current one.
+    for (like, count) in [(second.head, 1_200_i32), (first.head, 1)] {
+        sqlx::query(
+            "WITH made AS (
+                INSERT INTO file_revisions
+                    (file_id, author, save_id, object_key, digest, length, created_at)
+                SELECT file_id, author, save_id, object_key, digest, length, created_at
+                FROM file_revisions, generate_series(1, $2) WHERE id = $1
+                RETURNING id, file_id, object_key
+            )
+            INSERT INTO file_object_refs (revision_id, file_id, object_key)
+            SELECT id, file_id, object_key FROM made",
+        )
+        .bind(like)
+        .bind(count)
+        .execute(world.server.state.pool())
+        .await
+        .unwrap();
+    }
+    let head: i64 = sqlx::query_scalar(
+        "UPDATE file_heads SET revision_id = (
+            SELECT max(id) FROM file_revisions WHERE file_id = $1
+        ) WHERE file_id = $1 RETURNING revision_id",
+    )
+    .bind(file(1).as_str())
+    .fetch_one(world.server.state.pool())
+    .await
+    .unwrap();
+    let told = world.tells("mira", 1).await.unwrap();
+    assert_eq!((told.revision, told.current), (head, PLACE));
+    // Not all of the others were seen, so nobody is told that they say nothing.
+    assert!(told.older.unsure, "{told:?}");
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_cannot_be_looked_at_is_not_passed_off_as_clean() {
     let Some(world) = world(&[]).await else {
