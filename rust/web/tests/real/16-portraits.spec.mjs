@@ -30,6 +30,8 @@ test("a picture goes up without its place, and others see it at once", async ({
   const page = await theo.open("/settings");
   await choose(page, "Your picture", noted());
   await expect.poll(async () => (await person(theo, theo.user)).avatar).toBeTruthy();
+  // On a phone it stands below the screen, and a picture is loaded once somebody comes near it.
+  await part(page, "Your picture").scrollIntoViewIfNeeded();
   for (const image of [face(theirs).locator("img"), face(page).locator("img")]) {
     await expect.poll(() => image.evaluate((one) => one.naturalWidth)).toBeGreaterThan(0);
   }
