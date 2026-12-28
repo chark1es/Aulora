@@ -689,7 +689,7 @@ test("the transcript of a call is a click away, during the call and after it", a
   await calls.change(calls.call(seated()));
   await expect(bar(page)).not.toContainText("Being transcribed");
   await expect(link).toBeVisible();
-  await calls.change(calls.call([], { status: "ended", endedBecause: "ended" }));
+  await calls.change(calls.call([], { status: "ended", endedBecause: "finished" }));
   const last = page.getByRole("region", { name: "Last call" });
   await expect(last).toContainText("Your last call was transcribed.");
   await expect(bar(page)).toHaveCount(0);
