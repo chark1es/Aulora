@@ -121,7 +121,11 @@ fn photos(chooser: &Chooser, most: usize) -> Option<Retained<UIViewController>> 
     let sheet: Retained<AnyObject> = unsafe {
         let setup: Retained<AnyObject> = msg_send![class!(PHPickerConfiguration), new];
         let pictures: Retained<AnyObject> = msg_send![class!(PHPickerFilter), imagesFilter];
-        let () = msg_send![&*setup, setFilter: &*pictures];
+        let films: Retained<AnyObject> = msg_send![class!(PHPickerFilter), videosFilter];
+        let both = NSArray::from_retained_slice(&[pictures, films]);
+        let both: Retained<AnyObject> =
+            msg_send![class!(PHPickerFilter), anyFilterMatchingSubfilters: &*both];
+        let () = msg_send![&*setup, setFilter: &*both];
         let () = msg_send![&*setup, setSelectionLimit: most];
         let () = msg_send![&*setup, setPreferredAssetRepresentationMode: as_it_is];
         let new: Allocated<AnyObject> = msg_send![class!(PHPickerViewController), alloc];
@@ -174,8 +178,9 @@ fn documents(chooser: &Chooser, mtm: MainThreadMarker) -> Retained<UIViewControl
     Retained::into_super(sheet)
 }
 
-/// Whether the photo library has this as a picture.
+/// Whether the photo library has this as a picture, or as a film.
 pub const PICTURE: &str = "public.image";
+pub const FILM: &str = "public.movie";
 
 /// The name that the library has for a photo, without its ending, because that can change.
 pub fn name(photo: &NSItemProvider) -> String {
@@ -185,7 +190,18 @@ pub fn name(photo: &NSItemProvider) -> String {
     let ending = ending.to_ascii_lowercase();
     let is_known = matches!(
         ending.as_str(),
-        "heic" | "heif" | "jpg" | "jpeg" | "png" | "gif" | "webp" | "dng" | "tiff"
+        "heic"
+            | "heif"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "webp"
+            | "dng"
+            | "tiff"
+            | "mov"
+            | "mp4"
+            | "m4v"
     );
     let stem = if is_known { stem } else { name.as_str() };
     if stem.is_empty() {

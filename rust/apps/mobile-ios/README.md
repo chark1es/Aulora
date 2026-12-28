@@ -58,7 +58,10 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 - **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
 - **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
 
-Not there yet: videos, PDFs in the app, and a stand-in for a picture
+- **Films** from the photo library go as they are, without the place. Newer iPhones film in HEVC, which not every
+  browser can play.
+
+Not there yet: PDFs in the app, and a stand-in for a picture
 that is still loading.
 
 # The demo
