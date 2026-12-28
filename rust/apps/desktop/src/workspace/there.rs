@@ -76,8 +76,14 @@ impl WorkspaceView {
         users.sort();
         users.dedup();
         let (view, known) = (there.view, there.known.clone());
+        let tab = cx.weak_entity();
         // The people can be what is speaking right now.
-        cx.defer(move |cx| known.update(cx, |known, cx| known.look(view, users, cx)));
+        cx.defer(move |cx| {
+            // Otherwise a closed tab would count for ever.
+            if tab.upgrade().is_some() {
+                known.update(cx, |known, cx| known.look(view, users, cx));
+            }
+        });
     }
 
     pub(super) fn look_away(&mut self, cx: &mut App) {
