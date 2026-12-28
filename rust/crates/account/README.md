@@ -11,6 +11,8 @@ first. Add only what both need. What one app alone uses stays in that app.
 | --- | --- | --- |
 | `account`, `lists`, `enter`, `client` | Decide what to do, from what happened. No thread, clock, file or network, so all of it runs in tests | Moved from `apps/mobile-android/src/client` |
 | `net` | Requests and the live connection. Whom to trust is a parameter | Moved from `apps/mobile-android/src/net/server.rs` |
+| `desk` | `Desk`: all of it together for an app on a computer. It uses the three below | Desktop |
+| `hands` | One thread for the network, and one for the key store | Desktop |
 | `vault` | The sign-ins in a computer's key store | Desktop |
 | `shelf` | One account's `aulora-storage` in a thread of its own | Desktop |
 
@@ -37,6 +39,21 @@ For everything beyond the lists, an app uses an account's connection through the
 While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into
 an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do::Check`, `Do::Send` and
 `Do::Open`. An app gives it a `Trust`, which has to be as strict as the system.
+
+## On a computer
+
+`Desk` is told where files go, which key store there is and whom to trust. It answers each call with a
+`Step`: what was told, and a page to open. What other threads bring comes through its callback as `Happened`,
+from any thread. Hand it to the thread that has the `Desk`, and an `Event` in it to `Desk::handle`.
+
+- **Sign-ins** have an entry each in the key store, because Windows takes 2,560 bytes for one. One more entry
+  lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is
+  something in the key store. So a computer without one never waits for it, and someone there stays signed in
+  until the app ends.
+- **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
+  the server ends a session, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
+  blocks the store, tells the server, and deletes the key and the data, in that order.
+- **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
 
 The feature `fixtures` has made-up answers of a server for the tests of apps.
 

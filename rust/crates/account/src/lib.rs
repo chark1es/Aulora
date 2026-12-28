@@ -3,16 +3,21 @@
 //!
 //! [`Accounts`] decides. It is told what happened and answers with what to do about it, so
 //! it has no thread, clock, network or file, and all of it runs in host tests. [`net`]
-//! carries out requests and live connections.
+//! carries out requests and live connections. [`Desk`] does everything else that an app on a
+//! computer needs, except for drawing.
 
 mod account;
 mod client;
+mod desk;
 mod enter;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
+mod hands;
 mod lists;
 pub mod net;
 mod refusal;
+mod shelf;
+mod vault;
 
 use std::collections::BTreeMap;
 
@@ -26,6 +31,7 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     account::{Account, Kept, Status},
     client::Accounts,
+    desk::{Desk, Happened, Setup, Step, now},
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Standing},
     refusal::Refusal,
