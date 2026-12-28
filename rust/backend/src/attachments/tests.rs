@@ -809,3 +809,19 @@ async fn without_storage_an_upload_is_refused_at_once() {
     assert_eq!(code(refused), Code::Unavailable);
     server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_shown_type_comes_back_as_what_it_was_sent_as() {
+    let Some(world) = world().await else { return };
+    for (mime, head) in content::tests::HEADS {
+        let file = world.upload("mira", Place::Own, mime, head).await;
+        let seen = world.see("mira", &file).await.unwrap();
+        assert_eq!(seen.mime.as_deref(), Some(*mime));
+        let got = world.get(&seen.url, None).await;
+        assert_eq!(got.headers["content-type"], *mime);
+        let shown = got.headers["content-disposition"].to_str().unwrap();
+        assert!(shown.starts_with("inline"), "{mime}: {shown}");
+        assert_eq!(got.body, *head);
+    }
+    world.server.close().await;
+}

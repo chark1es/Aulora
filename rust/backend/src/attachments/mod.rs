@@ -79,7 +79,7 @@ impl Handle for SetLogo {
         };
         let row = store::lock(ctx.db(), id).await?;
         let mime = store::open(&ctx.state, store::MIME, row.mime.as_deref());
-        let picture = mime.is_some_and(|mime| mime.starts_with("image/") && content::inline(&mime));
+        let picture = mime.is_some_and(|mime| content::picture(&mime));
         if !picture || row.size > MAX_LOGO {
             return Err(Error::invalid(
                 "A logo has to be a PNG, JPEG, GIF, WebP or AVIF picture of at most 4 MB.",
