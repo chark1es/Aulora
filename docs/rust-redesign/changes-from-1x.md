@@ -401,7 +401,9 @@ every script. The same goes for one that saves the files of a bot. All others ke
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | After a token was changed or revoked, the bot could go on for up to an hour. | Its sessions end at once. | Nobody with a working program. The SDKs get a new session by themselves. | Nothing. |
+| Whoever managed bots could give any of them a new token or new code, and read through it. | If the bot is in a private channel or a conversation, only someone who is in there too can do that, read its log or let it read more. Owners are no exception. Revoking, switching off and deleting always work. | Managers of bots that people write to. | Give the bot its token, code and rights before people write to it. Otherwise make another bot, or let someone in the private channel do it. |
 | Any channel ID could be put into a bot's list. | Only channels that one sees. Those already in the list can stay. | Managers of bots outside a private channel. | Someone in the channel adds it. |
+| Every member could ask for the names of all webhooks. | They get those of channels that they see. | Nobody who only reads messages. A webhook that moved to a hidden channel has no name in its old one. | Nothing. |
 | A bot's list of channels had their overrides and people. | It hasn't. | Bots that read them. | Nothing. |
 | Logs showed what a program printed. | Values of its variables and Aulora's tokens are blacked out. | People who print secrets to look at them. | Nothing. |
 
@@ -449,4 +451,5 @@ The key, the requests, the signed answers, who counts and what an expired licens
 | The panel said nothing about a failed validation until the old one had expired. | It says at once what went wrong. | Owners | Nothing |
 | An answer that a license had expired could show as a connection problem. | It shows as expired. | Owners of an expired license | Renew it |
 | The last report of a month could be sent before the month's last message was stored. | It waits five minutes. | Nobody | Nothing |
+| Months that were refused every time could keep newer ones from being reported. | Each month has its turn. | Nobody so far | Nothing |
 | With more than 24 licenses over time, the newest ones weren't reported. | Finished licenses no longer take a place. | Nobody so far | Nothing |

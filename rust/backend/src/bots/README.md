@@ -10,6 +10,11 @@ Accounts that a program acts through. The wire types and addresses are in
   nothing from the everyone role. `BLOCKED` lists what no bot ever gets, whoever grants it.
 - **Nobody gives a bot more than they hold,** and nobody changes the code, environment or token of a bot
   that holds more than they do. Otherwise the bot would be a way around the first rule.
+- **Nobody reads a private channel or a conversation through a bot.** Whoever isn't in every one that the bot
+  is in can't give it a token, code or variables, deploy it, or read its log. That holds for owners too, and
+  for an AI client with their token. Nor can they give it `ReadHistory` or lift the limit to some channels,
+  because somebody may have its token already. Revoking, taking off the server, switching off and deleting
+  work for everyone who manages bots. So a bot that people write to needs its token, code and rights first.
 - **Whoever adds a channel to a bot's list has to see it.** A private channel also needs the bot as one of
   its people.
 - **Switching off, revoking or deleting ends the bot's sessions at once,** by the same rule as for people.
@@ -27,6 +32,8 @@ Accounts that a program acts through. The wire types and addresses are in
 **Events** are messages and reactions of the last hour in channels that the bot may read at that moment.
 Messages are read when the bot asks, so one that was deleted meanwhile has no text. Without a cursor only
 later events come. `missed` says that some are gone, after more than an hour or after a restored backup.
+
+`missed` is about those that are gone. What is still there comes all the same.
 
 Senders write events without a place, so they never wait for each other. The next question gives out the
 places. That way no event slips in behind a cursor, which a plain counter wouldn't guarantee.
@@ -91,7 +98,7 @@ because every 1.x installation has one. The runner needs `CONVEX_HTTP_URL=http:/
 | **Yes, in a Rust supervisor** (T05) | The same protocol works for it. T06 adds locked dependencies that are resolved when a revision is deployed, so the build result has to be stored with the revision. That is a new table and one more state |
 | **Only some languages** | Refuse the others in `Deploy`. Revisions keep their language, so nothing is lost |
 
-Known values and tokens are blacked out in logs. A program can still print them in another form, so
+Known values and tokens are blacked out in logs. What a program said when it crashed is hidden like its log. A program can still print them in another form, so
 whoever reads logs is trusted with the bot.
 
 ## For other features
