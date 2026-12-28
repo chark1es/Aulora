@@ -16,6 +16,8 @@ set -euo pipefail
 
 SCENARIO="${1:?apply or restart}"
 [ "$(id -u)" = 0 ] || { printf 'run this as root\n' >&2; exit 1; }
+# The job's own output, for whatever fails while a block below writes to a log.
+exec 3>&1 4>&2
 
 FROM=1.9.1
 TO=1.99.0
@@ -42,16 +44,43 @@ bad() { printf 'NOT OK: %s\n' "$*" >&2; exit 1; }
 server() { ( cd "$SERVER/infra/docker" && "$@" ); }
 compose() { server docker compose --profile backups "$@" 2> /dev/null; }
 
+# Hides values on lines that may hold a secret, but keeps the line: a registry's
+# "failed to fetch anonymous token" is a reason to know.
+mask() { sed -E '/token|secret|password/I s#[A-Za-z0-9_+/=-]{20,}#***#g'; }
+
+# A download from the internet, tried three times. Nothing that this tests is
+# tried again.
+download() {
+  local attempt
+  for attempt in 1 2 3; do
+    if "$@"; then return 0; fi
+    printf 'download failed (attempt %s of 3): %s\n' "$attempt" "$*" >&3
+    [ "$attempt" = 3 ] || sleep "$((attempt * 10))"
+  done
+  return 1
+}
+
+# A command on the server that notes in the log when it began.
+run() {
+  printf '\n+ %s (%ss)\n' "$*" "$SECONDS"
+  server "$@"
+}
+
 cleanup() {
   local status=$?
+  # A block's redirection is still in place if a command in it failed.
+  exec >&3 2>&4
   if [ "$status" != 0 ]; then
+    printf '\nfailed with status %s after %ss\n' "$status" "$SECONDS"
     # The newest last, each under its name.
     for file in $(ls -tr "$WORK"/*.log 2> /dev/null); do
-      printf '\n--- %s\n' "$(basename "$file")" >&2
-      grep -vi 'token\|secret\|password' "$file" | tail -n 40 >&2 || true
+      printf '\n--- %s\n' "$(basename "$file")"
+      tail -n 40 "$file" | mask || true
     done
-    compose ps -a >&2 || true
-    compose logs --no-color --tail=30 backup web convex-backend >&2 || true
+    printf '\n--- containers\n'
+    compose ps -a || true
+    compose logs --no-color --tail=30 \
+      postgres postgres-init minio minio-init setup backup web convex-backend | mask || true
   fi
   compose down --volumes --timeout 5 > /dev/null || true
   docker rm --force aulora-ci-registry > /dev/null 2>&1 || true
@@ -75,15 +104,17 @@ git clone --quiet --branch main "$WORK/origin.git" "$WORK/release"
 
 mkdir "$WORK/feed"
 printf '{"version":"%s","notes":"synthetic"}\n' "$TO" > "$WORK/feed/latest.json"
-python3 -m http.server "$FEED" --bind 127.0.0.1 --directory "$WORK/feed" > /dev/null 2>&1 &
+python3 -m http.server "$FEED" --bind 127.0.0.1 --directory "$WORK/feed" \
+  > /dev/null 2>&1 3>&- 4>&- &
 printf '%s' "$!" > "$WORK/feed.pid"
 
 # registry:2.8.3
-docker run --detach --name aulora-ci-registry --publish 127.0.0.1:5000:5000 \
-  registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 > /dev/null
+REGISTRY=registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+download docker pull --quiet "$REGISTRY"
+docker run --detach --name aulora-ci-registry --publish 127.0.0.1:5000:5000 "$REGISTRY" > /dev/null
 for service in "${SERVICES[@]}"; do
   image="aulora-$service"
-  docker pull --quiet "ghcr.io/chark1es/$image:$FROM"
+  download docker pull --quiet "ghcr.io/chark1es/$image:$FROM"
   docker tag "ghcr.io/chark1es/$image:$FROM" "$MIRROR/$image:$FROM"
   docker push --quiet "$MIRROR/$image:$FROM"
 done > "$WORK/mirror.log" 2>&1
@@ -143,11 +174,12 @@ OWNER_PASSWORD=synthetic-$(openssl rand -hex 16)
 EOF
 # The commands of its install.sh, including the backup runner.
 {
-  server docker compose pull --quiet
-  server docker compose up -d --no-build
-  server docker compose up -d --no-deps --force-recreate bot-runner transcriber
-  server docker compose --profile backups pull --quiet backup
-  server docker compose --profile backups up -d --no-build
+  # Also gets the engine, Postgres and MinIO, from ghcr.io and Docker Hub.
+  download run docker compose pull --quiet
+  run docker compose up -d --no-build
+  run docker compose up -d --no-deps --force-recreate bot-runner transcriber
+  run docker compose --profile backups pull --quiet backup
+  run docker compose --profile backups up -d --no-build
 } > "$WORK/install.log" 2>&1
 healthy
 [ "$(version)" = "$FROM" ] || bad "the server reports $(version)"
