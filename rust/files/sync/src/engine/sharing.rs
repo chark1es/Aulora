@@ -133,7 +133,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let budget = claim.budget(Phase::Job);
         let found = self
             .call(budget, point!("metadata"), || {
-                self.drive.metadata(&call, file, shared)
+                self.drive.metadata(&call, file, true)
             })
             .await;
         let listed = match found {

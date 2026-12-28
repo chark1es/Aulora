@@ -3,7 +3,7 @@
 //! link of its own, with its own pair, ledger and pushes.
 
 use super::{
-    Engine,
+    Engine, Planted,
     access::unusable,
     call::{context, point, request},
     link::{NewLink, Original, md5_hex},
@@ -20,9 +20,16 @@ use sha2::{Digest, Sha256};
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Whatever the original's drive, the copy is in the holder's own.
     fn copy_call(&self, link: &Link, timeout_ms: i64) -> Call {
-        Call {
+        let call = Call {
             shared_drive: None,
             ..context(link, timeout_ms)
+        };
+        match self.planted(Planted::BorrowedGrant) {
+            true => Call {
+                grant: format!("{}-borrowed", call.grant),
+                ..call
+            },
+            false => call,
         }
     }
 
@@ -77,7 +84,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let call = request(link);
         let found = self
             .call(budget, point!("metadata"), || {
-                self.drive.metadata(&call, &link.drive_file, link.shared())
+                self.drive.metadata(&call, &link.drive_file, true)
             })
             .await?;
         let call = self.copy_call(link, crate::rules::REQUEST_MS);
@@ -111,6 +118,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let holder = Holder::new(&link.holder);
         let bytes = self.bytes_of(&holder, &link.file, copy.revision).await?;
         let budget = claim.budget(Phase::Job);
+        if self.planted(Planted::ReadUnmadeCopy) && !copy.created {
+            let call = self.copy_call(link, crate::rules::REQUEST_MS);
+            let _ = self.drive.head(&call, &copy.drive_file, false).await;
+        }
         // Known to be there: nothing to ask.
         let mut there = copy.created;
         while !there {

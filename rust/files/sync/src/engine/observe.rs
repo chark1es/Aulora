@@ -309,10 +309,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     watch::matches(&new, &s.watched())
                 })
             };
-            let found: Vec<(&Session, Match)> = sessions
+            let mut found: Vec<(&Session, Match)> = sessions
                 .iter()
                 .filter_map(|s| matched(s).map(|m| (s, m)))
                 .collect();
+            for (session, matched) in &mut found {
+                if *matched == Match::Late && store::awaited(db, &link.id, session).await? {
+                    *matched = Match::Reviewed;
+                }
+            }
             let own = found
                 .iter()
                 .any(|(s, _)| Some(s.operation.as_str()) == current);
@@ -348,7 +353,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 note = Some("suspected late completion");
                 self.late(db, link, session, &detail).await?;
             } else {
-                note = note.or(Some("possible late completion (retired session)"));
+                note = note.or(Some(match matched {
+                    Match::Reviewed => "a reviewed upload",
+                    _ => "possible late completion (retired session)",
+                }));
                 let kind = "retired_inspection";
                 // The log holds these very bytes, as the save that session carried,
                 // so no pin is spent on them.

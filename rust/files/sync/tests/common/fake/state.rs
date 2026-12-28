@@ -263,8 +263,8 @@ pub struct State {
     pub wrong: BTreeSet<(String, String)>,
     /// What the synthetic cleanup took away.
     pub deleted: Vec<String>,
-    /// Generated and not used yet.
-    pub free_ids: BTreeSet<String>,
+    /// Generated and not used yet, and for which grant.
+    pub free_ids: BTreeMap<String, String>,
     /// Addresses that Drive will share nothing with.
     pub unshareable: BTreeSet<String>,
     /// Every moment somebody could see a copy who could not see its original:
@@ -350,7 +350,7 @@ impl Default for State {
             pin_limit: 200,
             wrong: BTreeSet::new(),
             deleted: Vec::new(),
-            free_ids: BTreeSet::new(),
+            free_ids: BTreeMap::new(),
             unshareable: BTreeSet::new(),
             exposed: BTreeSet::new(),
             originals: BTreeMap::new(),

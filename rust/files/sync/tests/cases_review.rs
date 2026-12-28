@@ -152,3 +152,22 @@ both!(an_accepted_loss_stays_on_record, |shared| {
               JOIN drive_gaps g ON g.id=r.gap_id WHERE g.link_id=$1";
     assert_eq!(world.texts(by).await, ["mira acknowledged"]);
 });
+
+// The review was of one write. Its bytes a second time are a doubt of their own.
+both!(a_review_covers_the_upload_once, |shared| {
+    let world = World::single(shared).await;
+    world.fake.fault(Kind::Final, 0, Effect::NoBody);
+    world.push(U).await;
+    review(&world).await;
+    let noted = "SELECT annotation FROM drive_revisions
+                 WHERE link_id=$1 AND annotation IS NOT NULL";
+    assert_eq!(world.texts(noted).await, ["a reviewed upload"]);
+    world.fake.edit(&world.drive_file, &pdf(U));
+    world.sync().await;
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Stopped, "{status:?}");
+    assert_eq!(status.gaps.len(), 2, "{status:?}");
+    review(&world).await;
+    assert_eq!(world.status().await.state, LinkState::Active);
+    world.check().await;
+});

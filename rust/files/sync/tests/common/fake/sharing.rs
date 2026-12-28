@@ -39,9 +39,18 @@ impl Fake {
         let mut state = self.state();
         let id = format!("made-{:05}", state.next_id);
         state.next_id += 1;
-        state.free_ids.insert(id.clone());
+        state.free_ids.insert(id.clone(), call.grant.clone());
         drop(state);
         self.leave(Kind::GenerateId, effect, id)
+    }
+
+    /// Whether this grant had the ID generated and nothing has been made with it.
+    /// It may be asked for then, and is not found: that is how a retry learns that
+    /// an earlier attempt made nothing. No other call on it makes sense yet.
+    pub(super) fn is_free(&self, call: &Call, file: &str) -> bool {
+        let state = self.state();
+        let live = state.grants.get(&call.grant).is_some_and(|g| !g.revoked);
+        live && state.free_ids.get(file) == Some(&call.grant)
     }
 
     pub(super) fn create_now(
@@ -57,8 +66,11 @@ impl Fake {
         if self.state().files.contains_key(file.id) {
             return Err(DriveError::Exists);
         }
-        if !self.state().free_ids.contains(file.id) {
-            self.violate(format!("an ID that Drive never gave: {}", file.id));
+        if !self.is_free(call, file.id) {
+            self.violate(format!(
+                "an ID that Drive never gave this grant: {}",
+                file.id
+            ));
             return Err(DriveError::Refused(400));
         }
         let now = self.clock.now();

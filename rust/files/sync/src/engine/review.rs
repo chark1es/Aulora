@@ -171,7 +171,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let command = Capture {
             file: found.file.clone(),
-            save: format!("capture:supplied:{id}"),
+            save: format!("capture:supplied{id}"),
             link: found.id.clone(),
             drive_file: found.drive_file.clone(),
             remote_revision: revision.clone(),

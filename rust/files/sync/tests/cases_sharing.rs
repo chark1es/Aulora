@@ -4,7 +4,7 @@
 mod common;
 
 use aulora_files::Choice;
-use aulora_sync::{Grantee, LinkState, Role};
+use aulora_sync::{Call, Chunk, Drive, DriveError, Grantee, LinkState, NewFile, Planted, Role};
 use common::*;
 
 fn user(name: &str) -> Grantee {
@@ -275,10 +275,11 @@ both!(an_unshared_original_waits_for_a_person, |shared| {
 both!(a_moved_file_is_followed_only_when_asked, |shared| {
     let world = World::new(shared).await;
     let elsewhere = (!shared).then(|| SHARED.to_owned());
-    let mut state = world.fake.state();
-    let file = state.files.get_mut(&world.drive_file).unwrap();
-    file.drive = elsewhere.clone();
-    drop(state);
+    {
+        let mut state = world.fake.state();
+        let file = state.files.get_mut(&world.drive_file).unwrap();
+        file.drive = elsewhere;
+    }
     world.push("synthetic-U").await;
     let status = world.status().await;
     assert_eq!(status.reasons, ["the Drive file moved"]);
@@ -315,3 +316,79 @@ both!(a_copy_that_is_deleted_is_not_made_again, |shared| {
     );
     world.check().await;
 });
+
+/// The rule that the fake itself keeps about files the app makes, asked directly.
+#[tokio::test]
+async fn an_app_made_file_is_the_grants_that_made_it_once_it_is_made() {
+    let world = World::new(false).await;
+    let fake = &world.fake;
+    fake.share("grant-theo", "syn-theirs");
+    let call = |grant: &str| Call {
+        grant: grant.into(),
+        timeout_ms: 1_000,
+        shared_drive: None,
+    };
+    let (mine, theirs) = (call(GRANT), call("grant-theo"));
+    let id = fake.generate_id(&mine).await.unwrap();
+    let outside = |what: &str, before: usize| {
+        let violations = fake.violations();
+        assert_eq!(violations.len(), before + 1, "{what}: {violations:?}");
+    };
+    // Before it is made: this grant may ask whether it is there, and nothing else.
+    let missing = fake.metadata(&mine, &id, false).await;
+    assert_eq!(missing.unwrap_err(), DriveError::NotFound);
+    assert!(fake.violations().is_empty());
+    fake.metadata(&theirs, &id, false).await.unwrap_err();
+    outside("another grant asks whether it is there", 0);
+    fake.head(&mine, &id, false).await.unwrap_err();
+    outside("a read of what nobody has made", 1);
+    fake.metadata(&mine, "made-99999", false).await.unwrap_err();
+    outside("an ID that Drive never gave", 2);
+    let file = NewFile {
+        id: &id,
+        name: "a copy.pdf",
+    };
+    fake.start_create(&theirs, &file, 11).await.unwrap_err();
+    outside("another grant uses the ID", 3);
+    // Made, though the answer is lost: from here on it is this grant's.
+    let uri = fake.start_create(&mine, &file, 11).await.unwrap();
+    fake.fault(Kind::Create, 0, Effect::Lose(Failure::Transport));
+    let chunk = Chunk {
+        offset: 0,
+        total: 11,
+        bytes: b"synthetic-U",
+    };
+    let lost = fake.send_chunk(&mine, &id, &uri, chunk).await;
+    assert_eq!(lost, Err(DriveError::Transport));
+    fake.head(&mine, &id, false).await.unwrap();
+    assert_eq!(fake.violations().len(), 4);
+    fake.head(&theirs, &id, false).await.unwrap_err();
+    outside("another grant reads it", 4);
+}
+
+/// A conflict with a planted bug in how the copy is made. The judge has to see it.
+async fn caught(bug: Planted) {
+    let shape = Shape {
+        bug: Some(bug),
+        ..Shape::default()
+    };
+    let world = World::shaped(Base::new().await, shape).await;
+    let borrowed = format!("{GRANT}-borrowed");
+    world.fake.share(&borrowed, "syn-something-else");
+    world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
+    world.save(&pdf("synthetic-A")).await;
+    world.sync().await;
+    let judged = check::invariants(&world).await;
+    let why = judged.expect_err("the bug went unseen");
+    assert!(why.contains("never picked: made-"), "{why}");
+}
+
+#[tokio::test]
+async fn catches_a_copy_read_before_it_is_made() {
+    caught(Planted::ReadUnmadeCopy).await;
+}
+
+#[tokio::test]
+async fn catches_a_copy_made_with_another_grant() {
+    caught(Planted::BorrowedGrant).await;
+}

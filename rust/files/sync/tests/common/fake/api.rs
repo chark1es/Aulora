@@ -31,8 +31,10 @@ impl Fake {
         }
     }
 
-    /// The file, if the grant reaches it. Asking for one it never held is a
-    /// call outside the plan.
+    /// The file, if the grant reaches it: one picked with it, or one that the app
+    /// made with it, from the moment its last byte arrived, whether or not the
+    /// answer did. Asking for one it never held is a call outside the plan, and so
+    /// is asking for a file that another grant made or that nobody has made.
     pub(super) fn reach(&self, call: &Call, file: &str) -> Result<File, DriveError> {
         let state = self.state();
         let Some(grant) = state.grants.get(&call.grant) else {
@@ -44,8 +46,10 @@ impl Fake {
             return Err(DriveError::Denied);
         }
         if !grant.files.contains(file) {
-            if !state.files.contains_key(file) {
-                drop(state);
+            let theirs = |f: &File| f.made_by.as_ref().is_some_and(|by| *by != call.grant);
+            let outside = state.files.get(file).is_none_or(theirs);
+            drop(state);
+            if outside {
                 self.violate(format!("a call for a file never picked: {file}"));
             }
             return Err(DriveError::NotFound);
@@ -86,6 +90,9 @@ impl Fake {
 
     fn metadata_now(&self, call: &Call, file: &str, all_drives: bool) -> Reply<Metadata> {
         let effect = self.enter(Kind::Metadata)?;
+        if self.is_free(call, file) {
+            return Err(DriveError::NotFound);
+        }
         // Linking asks with the parameter before it knows where the file is.
         let found = self.reach(call, file)?;
         if found.drive.is_some() && !all_drives {

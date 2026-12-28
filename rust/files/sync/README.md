@@ -218,7 +218,8 @@ ID replaces it, which makes a replay after a crash harmless.
 
 - `review` ends the halt of a G8. It claims nothing about the write: the pair stays,
   and the next pull compares both sides as always. It is refused while what the write
-  replaced is still being recovered.
+  replaced is still being recovered. When the reviewed upload then shows up in Drive
+  that is a record, not a second G8. Its bytes in one more revision are a new doubt.
 - `supply` puts bytes that a person has where the capture would have hung, if their
   MD5 and size are the lost revision's.
 - `acknowledge` accepts a loss. The gap itself never changes.
