@@ -2,8 +2,8 @@ import { Permission } from "@aulora/core";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, query } from "./_generated/server";
 import { accountNames } from "./lib/accountNames";
+import { internalMutation, query } from "./lib/functions";
 import { clampPageSize } from "./lib/pagination";
 import { requireWorkspacePermission } from "./lib/permissions";
 

@@ -1,6 +1,5 @@
 import { ConvexError, v } from "convex/values";
 import type { QueryCtx } from "./_generated/server";
-import { internalQuery, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { backupHistory } from "./lib/backupHistory";
 import { parseEmailConfig } from "./lib/email";
@@ -15,6 +14,7 @@ import {
 } from "./lib/env";
 import { OIDC_REQUIRED_ENV_KEYS } from "./lib/envCatalog";
 import { envLookup, isEnvValueSet, loadEffectiveEnv } from "./lib/envOverrides";
+import { internalQuery, mutation, query } from "./lib/functions";
 import {
   loadInstanceCounters,
   loadInstanceSettings,

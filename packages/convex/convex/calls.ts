@@ -2,13 +2,6 @@ import { hasPermission, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import {
-  internalMutation,
-  type MutationCtx,
-  mutation,
-  type QueryCtx,
-  query,
-} from "./_generated/server";
 import { requireAuth } from "./lib/auth";
 import { assertMayParticipate } from "./lib/bans";
 import {
@@ -44,6 +37,13 @@ import {
   toCallSummary,
 } from "./lib/calls";
 import { isDmKind, requireChannelAccess, requireChannelAccessForUser } from "./lib/channels";
+import {
+  internalMutation,
+  type MutationCtx,
+  mutation,
+  type QueryCtx,
+  query,
+} from "./lib/functions";
 import {
   categoryOverridesFor,
   channelPermissions,
