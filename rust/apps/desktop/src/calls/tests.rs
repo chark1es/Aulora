@@ -584,6 +584,8 @@ fn theirs() -> Value {
 /// The app and the notices each have a ringtone.
 #[gpui::test]
 fn only_one_of_the_two_rings(cx: &mut TestAppContext) {
+    // Another test can have rung in this thread.
+    crate::notices::PLAYED.take();
     let mut stage = Stage::new(cx);
     let give = |stage: &Stage, speakers: Option<Speakers>, cx: &mut TestAppContext| {
         cx.update(|cx| {
