@@ -28,6 +28,7 @@ you allow.
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
 | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
 | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
+| `SEND_RATE_LIMIT`, `SEND_RATE_WINDOW_MS`, `UPLOAD_*`, `BACKUP_HOUR_UTC`, `BACKUP_RETENTION` | Limits and habits that people notice. Without them this server has its own, such as 30 messages in 10 seconds |
 | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 ### If something goes wrong
@@ -77,6 +78,7 @@ import can't run or be verified again.
 
 | Part | Meaning |
 | --- | --- |
+| The table | Every row of 1.x is in one column, so each line adds up. "Nothing to do" means that this part needs nothing from the row. Most of those are stored by another part, on a line of its own |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
 | Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |

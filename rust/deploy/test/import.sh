@@ -35,6 +35,7 @@ new=$(setting AULORA_ENCRYPTION_KEY)
   cat "$old/answers"
   "$ctl" push-keys
   echo 'POSTGRES_PASSWORD=synthetic-of-the-old-server'
+  echo 'SEND_RATE_LIMIT=98765'
 } > "$work/old.env"
 of_old() { sed -n "s/^$1=//p" "$work/old.env" | tr -d "'\""; }
 cp "$site/.env" "$work/before"
@@ -43,13 +44,14 @@ cmp "$site/.env" "$work/before" || fail 'it changed something without an answer'
 grep -q 'missing here: .*BETTER_AUTH_SECRET' "$work/compared"
 grep -q 'different here: .*AULORA_ENCRYPTION_KEY' "$work/compared"
 grep -q 'API had a port of its own' "$work/compared"
-for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY; do
+grep -q 'SEND_RATE_LIMIT is 30 here' "$work/compared"
+for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY SEND_RATE_LIMIT; do
   if grep -qF -- "$(of_old $name)" "$work/compared"; then fail "it showed $name"; fi
 done
 if grep -q POSTGRES_PASSWORD "$work/compared"; then fail 'the new database has its own password'; fi
 printf 'yes\n%.0s' {1..9} | ctl import --old-env "$work/old.env"
 for name in AULORA_ENCRYPTION_KEY AULORA_ENCRYPTION_KEY_VERSION BETTER_AUTH_SECRET \
-  VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+  VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY SEND_RATE_LIMIT; do
   [ "$(setting $name)" = "$(of_old $name)" ] || fail "it didn't take over $name"
 done
 [ "$(setting AULORA_ENCRYPTION_KEY)" != "$new" ]

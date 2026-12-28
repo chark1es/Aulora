@@ -6,8 +6,8 @@ use crate::{
     env_file::EnvFile,
     host::{Folder, Machine},
     settings::{
-        self, CALLS, CONNECTED, ENCRYPTION, LICENSE, MAIL, MOVE, OBJECTS, PUSH, SETTINGS, SIGN_IN,
-        Setting,
+        self, CALLS, CHAT, CONNECTED, ENCRYPTION, LICENSE, MAIL, MOVE, OBJECTS, PUSH, SETTINGS,
+        SIGN_IN, Setting,
     },
 };
 use anyhow::{Context, ensure};
@@ -23,9 +23,12 @@ const LEGACY_HOSTS: &str = "AULORA_LEGACY_HOSTS";
 const KEY: &str = "AULORA_ENCRYPTION_KEY";
 const OLDEST_KEY: &str = "INSTANCE_SECRET";
 
-/// What matters after a move. The database, the backups and the updates of this
-/// installation are its own.
-const GROUPS: [&str; 7] = [MAIL, SIGN_IN, MOVE, ENCRYPTION, PUSH, CONNECTED, LICENSE];
+/// What matters after a move. The database, the storage and the versions of this
+/// installation are its own. `settings-1.9.1.txt` says for each name of 1.x whether it is
+/// compared, and why not.
+const GROUPS: [&str; 8] = [
+    MAIL, SIGN_IN, CHAT, MOVE, ENCRYPTION, PUSH, CONNECTED, LICENSE,
+];
 
 /// Names in 2.0 and in 1.x, where they aren't the same.
 const RENAMED: [(&str, &str); 3] = [
@@ -46,25 +49,41 @@ const STORAGE: [(&str, &str); 4] = [
 const PLACEHOLDER: &str = "mailto:owner@example.com";
 
 /// Set by an operator who wanted something that 2.0 does otherwise.
-const GONE: [(&str, &str); 6] = [
+const GONE: &[(&[&str], &str)] = &[
     (
-        "AULORA_ICE_SERVERS",
+        &["AULORA_ICE_SERVERS"],
         "TURN_URLS and TURN_SECRET name the relay, and LIVEKIT_STUN_SERVERS other servers",
     ),
     (
-        "TRUSTED_ORIGINS",
+        &["TRUSTED_ORIGINS"],
         "a server has one address, AULORA_SITE_URL",
     ),
-    ("TURN_EXTERNAL_IP", "NODE_IP is this machine's own address"),
     (
-        "APNS_KEY_ID",
-        "it belongs to the push relay, which runs elsewhere",
+        &["TURN_EXTERNAL_IP"],
+        "NODE_IP is this machine's own address",
     ),
     (
-        "FCM_PROJECT_ID",
-        "it belongs to the push relay, which runs elsewhere",
+        &["TURN_PORT", "TURN_TLS_PORT"],
+        "the relay always listens on 3478, and on 5349 with TLS",
     ),
-    ("INVITE_RATE_LIMIT", "the limits of invites are fixed"),
+    (
+        &["TURN_TLS_CERT", "TURN_TLS_KEY"],
+        "the relay takes the certificate in AULORA_TLS_DIR",
+    ),
+    (
+        &["APNS_KEY_ID", "FCM_PROJECT_ID"],
+        "this belongs to the push relay, which runs elsewhere",
+    ),
+    (
+        &[
+            "INVITE_RATE_LIMIT",
+            "INVITE_RATE_WINDOW_MS",
+            "INVITE_PENDING_LIMIT",
+            "INVITE_REDEEM_RATE_LIMIT",
+            "INVITE_REDEEM_RATE_WINDOW_MS",
+        ],
+        "the limits of invites are fixed, and as 1.x had them without a setting",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +110,13 @@ fn host(address: &str) -> Option<String> {
     Some(Url::parse(&address).ok()?.host_str()?.to_owned())
 }
 
+/// A transcriber that isn't the one next to the old server.
+fn own_transcriber(old: &EnvFile) -> bool {
+    let site = old.get("SITE_URL").and_then(host);
+    let host = old.get("TRANSCRIBER_URL").and_then(host);
+    host.is_some_and(|host| host != "transcriber" && Some(host) != site)
+}
+
 /// Two ways to write the same thing are no difference.
 fn plain(name: &str, value: &str) -> String {
     let value = value.trim();
@@ -114,7 +140,13 @@ fn pairs(old: &EnvFile) -> Vec<(&'static str, &'static str)> {
             .is_some_and(|h| Some(h) != site)
     };
     let (livekit, relay) = (elsewhere("LIVEKIT_URL"), elsewhere("TURN_URLS"));
+    let transcriber = own_transcriber(old);
     let amazon = old.get("AULORA_EKM_PROVIDER") == Some("aws-kms");
+    // No backup would be made here with a number that 1.x alone put up with.
+    let within = |name: &str, range: std::ops::RangeInclusive<u32>| {
+        let number = old.get(name).and_then(|value| value.parse::<u32>().ok());
+        number.is_some_and(|number| range.contains(&number))
+    };
     let mut pairs = RENAMED.to_vec();
     for setting in SETTINGS {
         let name = setting.name;
@@ -123,6 +155,12 @@ fn pairs(old: &EnvFile) -> Vec<(&'static str, &'static str)> {
             "AWS_REGION" => amazon,
             // Only a server without a key of its own used it for the content.
             OLDEST_KEY => check::root_key(old) == Some(OLDEST_KEY),
+            "BACKUP_HOUR_UTC" => within(name, 0..=23),
+            "BACKUP_RETENTION" => within(name, 1..=3650),
+            "AULORA_AUTO_UPDATE" => true,
+            "TRANSCRIBER_URL" | "TRANSCRIBER_TOKEN" => transcriber,
+            // They say something only about a server that wrote transcripts.
+            _ if name.starts_with("TRANSCRIBER_") => old.get("TRANSCRIBER_TOKEN").is_some(),
             _ if name.starts_with("LIVEKIT_") => livekit,
             _ if name.starts_with("TURN_") => relay,
             _ => {
@@ -206,6 +244,21 @@ fn keep_own_name(env: &mut EnvFile) {
     }
 }
 
+/// What people get here instead of what the old server allowed. Nobody can tell from a name
+/// that they soon send 30 messages in a burst and no more.
+fn instead(found: &Found) -> Option<String> {
+    let Setting {
+        name,
+        default,
+        help,
+        ..
+    } = *found.setting;
+    let number = default.starts_with(|c: char| c.is_ascii_digit()) && !default.contains(' ');
+    let known = number || ["true", "false"].contains(&default);
+    (found.state == State::Missing && known)
+        .then(|| format!("{name} is {default} here if you don't take it over. {help}"))
+}
+
 /// What the old server had and nothing here takes over.
 fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
     let mut remarks = Vec::new();
@@ -226,7 +279,7 @@ fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
                 .into(),
         );
     }
-    if has("TRANSCRIBER_TOKEN") && new.get("TRANSCRIBER_TOKEN").is_none() {
+    if has("TRANSCRIBER_TOKEN") && !own_transcriber(old) && new.get("TRANSCRIBER_TOKEN").is_none() {
         remarks.push(
             "the old server could write transcripts. If people used that, run auloractl \
              transcriber on after the move"
@@ -248,9 +301,27 @@ fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
              decides. For the same as before, set {LOG}=180"
         ));
     }
-    for (name, why) in GONE {
-        if has(name) {
-            remarks.push(format!("2.0 has no {name}: {why}"));
+    const NIGHTLY: &str = "BACKUP_ENABLED";
+    if old.get(NIGHTLY).is_some_and(|value| value != "true") && new.get(NIGHTLY) != Some("false") {
+        remarks.push(format!(
+            "the old server made no backup at night, and this one does. {NIGHTLY}=false turns \
+             that off"
+        ));
+    }
+    if old.get("AULORA_ENCRYPTION_ENABLED") == Some("false") {
+        remarks.push("the old server stored content unencrypted. This one always encrypts".into());
+    }
+    if old.get("AULORA_UPDATE_CHANNEL") == Some("beta") {
+        remarks.push(
+            "the old server was offered unfinished versions too. This one is offered only \
+             finished ones"
+                .into(),
+        );
+    }
+    for (names, why) in GONE {
+        let set: Vec<_> = names.iter().copied().filter(|name| has(name)).collect();
+        if !set.is_empty() {
+            remarks.push(format!("2.0 has no {}: {why}", set.join(", ")));
         }
     }
     remarks
@@ -288,15 +359,22 @@ pub fn run(
             lines.push(format!("- {words}: {}", names(of(state))));
         }
     }
-    lines.extend(remarks(&old, &env).iter().map(|text| format!("- {text}")));
-    if lines.is_empty() {
-        machine.say("The old server's settings are all here");
+    let compared = match lines.is_empty() {
+        true => "The old server's settings are all here".to_owned(),
+        false => format!(
+            "Compared with the old server's settings, by name only:\n{}",
+            lines.join("\n")
+        ),
+    };
+    machine.say(&compared);
+    let mut notes: Vec<_> = found.iter().filter_map(instead).collect();
+    notes.extend(remarks(&old, &env));
+    if !notes.is_empty() {
+        machine.say(&format!("Good to know:\n- {}", notes.join("\n- ")));
+    }
+    if found.is_empty() {
         return Ok(());
     }
-    machine.say(&format!(
-        "Compared with the old server's settings, by name only:\n{}",
-        lines.join("\n")
-    ));
 
     // Data that is already here was sealed with the keys of now.
     let ran = machine.docker(&["compose", "ps", "--all", "--quiet"], None);
@@ -446,6 +524,81 @@ LIVEKIT_API_SECRET=synthetic-livekit
             listed(old, &place, State::Missing),
             "LIVEKIT_URL, TURN_URLS, TURN_SECRET, S3_ENDPOINT_URL, S3_ACCESS_KEY, S3_SECRET_KEY"
         );
+    }
+
+    /// Every setting of 1.x, with a reason after the names that aren't compared.
+    const OLD_NAMES: &str = include_str!("settings-1.9.1.txt");
+
+    #[test]
+    fn every_setting_of_the_old_server_is_compared_or_has_a_reason() {
+        let mut old = EnvFile::default();
+        let names = OLD_NAMES.lines().filter(|line| !line.starts_with('#'));
+        let names: Vec<_> = names
+            .map(|line| match line.split_once(": ") {
+                Some((name, why)) => (name, Some(why)),
+                None => (line, None),
+            })
+            .collect();
+        for (name, _) in &names {
+            old.set(name, "9");
+        }
+        // Whatever depends on another setting counts here.
+        for (name, value) in [
+            ("SITE_URL", "https://team.example.com"),
+            ("LIVEKIT_URL", "wss://calls.example.com"),
+            ("TURN_URLS", "turn:relay.example.com:3478"),
+            ("TRANSCRIBER_URL", "https://words.example.com"),
+            ("S3_ENDPOINT_URL", "https://s3.example.com"),
+            ("AULORA_EKM_PROVIDER", "aws-kms"),
+        ] {
+            old.set(name, value);
+        }
+        let mut compared: BTreeSet<_> = pairs(&old).into_iter().map(|(_, old)| old).collect();
+        old.set(KEY, "");
+        old.set("AULORA_EKM_PROVIDER", "local");
+        compared.extend(pairs(&old).into_iter().map(|(_, old)| old));
+        for (name, why) in &names {
+            assert_eq!(compared.contains(name), why.is_none(), "{name}");
+        }
+        for name in GONE.iter().flat_map(|(names, _)| *names) {
+            assert!(names.iter().any(|(known, _)| known == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_limit_that_people_would_notice_is_named_and_comes_over() {
+        let place = installed(&[]);
+        let old = format!(
+            "{OLD}SEND_RATE_LIMIT=98765\nSEND_RATE_WINDOW_MS=10000\nBACKUP_HOUR_UTC=22\n\
+             BACKUP_RETENTION=0\nBACKUP_ENABLED=false\nINVITE_PENDING_LIMIT=98765\n\
+             TRANSCRIBER_THREADS=3\n"
+        );
+        // Equal to what this server has anyway, unusable here, and without a transcriber.
+        assert_eq!(
+            listed(&old, &place, State::Missing),
+            "AULORA_LEGACY_ORIGIN, SEND_RATE_LIMIT, BACKUP_HOUR_UTC, BETTER_AUTH_SECRET"
+        );
+        let (public, private) = push::new_keys().unwrap();
+        let old = format!("{old}VAPID_PUBLIC_KEY={public}\nVAPID_PRIVATE_KEY={private}\n");
+        let path = file(&place, &old);
+        let fake = Fake::new(|_| Ok(String::new()));
+        run(&fake, &place.0, &path, &|question| {
+            question.starts_with("Take")
+        })
+        .unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("SEND_RATE_LIMIT"), Some("98765"));
+        assert_eq!(env.get("BACKUP_HOUR_UTC"), Some("22"));
+        let said = fake.said.borrow().join("\n");
+        for part in [
+            "Good to know:\n- SEND_RATE_LIMIT is 30 here if you don't take it over. How many",
+            "BACKUP_HOUR_UTC is 3 here",
+            "BACKUP_ENABLED=false turns that off",
+            "2.0 has no INVITE_PENDING_LIMIT: ",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("98765"), "{said}");
     }
 
     #[test]

@@ -142,11 +142,12 @@ own.
 
 [Moving your server](../../docs/moving-to-2.md) leads through it, step by step. What the commands do:
 
-- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, a storage or
-  LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what is missing here or
-  different, never shows a value, and copies nothing without a question. Encryption keys can only change
-  before anything has run here. Settings that an owner saved in the old app aren't in that file, and the
-  import brings those by itself. A value with a `$` it leaves to you, because Compose may have replaced it.
+- `import --old-env` compares the push keys, addresses, mail, sign-in, encryption keys, limits, the nightly
+  backup, a storage or LiveKit somewhere else, and the clients for GitHub and Google. It lists by name what
+  is missing here or different, never shows a value, and copies nothing without a question. Encryption keys
+  can only change before anything has run here. Settings that an owner saved in the old app aren't in that
+  file, and the import brings those by itself. A value with a `$` it leaves to you, because Compose may
+  have replaced it.
 - `import` keeps the server and the backups stopped and shows the export to the importer read-only. If it
   is interrupted, run the same command again.
 - No server starts on an import that isn't finished and verified. `install`, `check` and `update` say so
