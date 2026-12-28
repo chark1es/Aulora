@@ -3,8 +3,8 @@
 use super::{backup, database, host, jobs, restore::sealed_versions};
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
-    Clock, Ctx, Env, Request, Result, Settings, access, execute, installation, modules, start,
-    view::query,
+    Clock, Ctx, Env, Request, Result, Settings, State, access, execute, installation, modules,
+    start, view::query,
 };
 use aulora_api::{
     Code, Command, Id, Query,
@@ -93,6 +93,20 @@ impl Installation {
         }
     }
 
+    /// One server, as a process of its own would be: it has its own pool, and
+    /// its listener keeps a connection until that pool is closed.
+    async fn begin(&self, origin: &str) -> anyhow::Result<State> {
+        let server = database::Connection::from_env(&self.env, "DATABASE_URL")?;
+        let pool = server.pool().await?;
+        match start(pool.clone(), self.settings(origin), modules()).await {
+            Ok((_, state)) => Ok(state),
+            Err(e) => {
+                pool.close().await;
+                Err(e)
+            }
+        }
+    }
+
     fn settings(&self, origin: &str) -> Settings {
         Settings {
             env: self.env.clone(),
@@ -177,13 +191,19 @@ async fn a_server_without_the_owner_serves_only_its_own_version() {
         return;
     };
     let origin = "https://team.example";
-    let begin = || start(place.server.clone(), place.settings(origin), modules());
-    drop(begin().await.expect("the setup prepared everything"));
+    let refusal = async || match place.begin(origin).await {
+        Ok(state) => {
+            state.pool().close().await;
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    assert_eq!(refusal().await, None, "the setup prepared everything");
     let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
     let owner = owner.unwrap().pool().await.unwrap();
     let change = async |sql: &str| {
         sqlx::raw_sql(sql).execute(&owner).await.unwrap();
-        begin().await.err().map(|e| e.to_string())
+        refusal().await
     };
     let newer = "INSERT INTO _sqlx_migrations VALUES (99999, 'later', now(), true, '\\x00', 0)";
     assert!(change(newer).await.unwrap().contains("newer server"));
@@ -200,22 +220,26 @@ async fn a_copy_at_another_address_sends_nothing_until_it_goes_live() {
     let Some(place) = installation().await else {
         return;
     };
-    let begin = async |origin: &str| {
-        let started = start(place.server.clone(), place.settings(origin), modules()).await;
-        started.unwrap().1
+    // Why a server at this address is held. It stops again at once.
+    let held = async |origin: &str| {
+        let state = place.begin(origin).await.unwrap();
+        let reason = state.held().map(str::to_owned);
+        let request = Request::get("https://hooks.example/");
+        if reason.is_some() {
+            assert!(state.outbound().send(request).await.is_err());
+        }
+        state.pool().close().await;
+        reason
     };
-    let original = begin("https://team.example").await;
-    assert_eq!(original.held(), None);
-    let copy = begin("https://copy.example").await;
-    let reason = copy.held().expect("another address");
+    assert_eq!(held("https://team.example").await, None);
+    let reason = held("https://copy.example").await;
+    let reason = reason.expect("another address");
     assert!(reason.contains("https://team.example"), "{reason}");
-    let request = Request::get("https://hooks.example/");
-    assert!(copy.outbound().send(request).await.is_err());
     // It stays held, also back at the old address.
-    assert!(begin("https://team.example").await.held().is_some());
+    assert!(held("https://team.example").await.is_some());
     let live = installation::go_live(&place.server, "https://copy.example").await;
     assert!(live.unwrap());
-    assert_eq!(begin("https://copy.example").await.held(), None);
+    assert_eq!(held("https://copy.example").await, None);
     place.remove().await;
 }
 
