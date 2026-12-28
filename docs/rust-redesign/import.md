@@ -48,23 +48,30 @@ of work, and during a large one it prints every ten seconds how many of its mess
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
 
 **A long history** is first read and stored, and then connected: each message gets its place, its thread and
-its quote. Verification reads all of it again and compares it. For 1,000,000 sealed messages, half of them in
-one channel, two machines of GitHub's needed:
+its quote. Verification reads all of it again and compares it. One machine of GitHub's with 4 processors and
+16 GB of memory needed this for sealed messages, half of them in one channel:
 
-| Step | Time |
-| --- | --- |
-| Checking the export | 3 to 4 seconds |
-| Reading and storing | 40 to 48 seconds |
-| Connecting | 64 seconds |
-| Verification | 52 to 76 seconds |
+| | 1,000,000 messages | 5,000,000 messages |
+| --- | --- | --- |
+| Checking the export | 4 seconds | 13 seconds |
+| Reading and storing | 45 seconds | 4.3 minutes |
+| Connecting | 63 seconds | 7 minutes |
+| Verification | 72 seconds | 6.5 minutes |
+| **Together** | **3 minutes** | **18 minutes** |
+| Most disk at one moment | 3.1 GB | 10.8 GB |
+| Memory of the import | 30 MiB | 45 MiB |
 
-The import itself took 33 MiB of memory, and Postgres 196 MiB. Connecting 5,000,000 messages took 6.5 minutes,
-which is a little more for each. The other steps aren't measured for so many yet. The workflow
-[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures all of it.
+Postgres took 244 MiB of memory of its own at most.
 
-**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. A million needed
-1.9 GB and 1.1 GB at most. While messages are connected, the disk holds them twice, and up to 0.5 GB of
-temporary files for a million of them. A full disk stops the import. Make room, and run the same command again.
+**Don't reckon with a straight line beyond that.** With 5,000,000 messages, connecting took a third longer for
+each one than with 1,000,000, reading 15% and verification 9%. Nobody has measured more yet. A slower disk takes
+longer too, and reactions, files and everything else come on top. Your own rehearsal tells it best. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures the messages.
+
+**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. That is half as
+much again as 5,000,000 messages needed. While they are connected, the disk holds them twice, and up to 3 GB of
+temporary files. A full disk stops the import. Make room, and run the same command again. **If you archive the
+log of Postgres,** the archive grows far more: by 42 GB for these 5,000,000 messages.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
