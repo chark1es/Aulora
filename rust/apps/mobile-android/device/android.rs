@@ -26,6 +26,7 @@ macro_rules! bind {
                 Rect => "android.graphics.Rect",
                 Region => "android.graphics.Region",
                 Resources => "android.content.res.Resources",
+                TextView => "android.widget.TextView",
                 UiAutomation => "android.app.UiAutomation",
                 View => "android.view.View",
                 ViewGroup => "android.view.ViewGroup",
