@@ -148,6 +148,33 @@ test("tree: rows by keyboard, across the whole history", async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
+test("quick keys all count, and focus is never nowhere", async ({ page }) => {
+  await open(page, "#chat");
+  const row = (n) => page.locator(`[aria-posinset="${n}"]`);
+  // Without a frame in between, as when a key is held on a slow machine.
+  // Returns whether a row had the focus after every key.
+  const press = (keys) =>
+    page.evaluate(async (keys) => {
+      let held = true;
+      for (const key of keys) {
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        held &&= document.activeElement.matches("[data-row]");
+      }
+      return held;
+    }, keys);
+  await row(MESSAGES).focus();
+  expect(await press(Array(10).fill("ArrowUp"))).toBe(true);
+  await expect(row(MESSAGES - 10)).toBeFocused();
+  expect(await press(["Home", "ArrowDown", "ArrowDown"])).toBe(true);
+  await expect(row(3)).toBeFocused();
+  await expect(row(3)).toBeInViewport({ ratio: 0.99 });
+  expect(await press(["End", "ArrowUp"])).toBe(true);
+  await expect(row(MESSAGES - 1)).toBeFocused();
+});
+
 test("scrolling back leaves focus and a selection alone", async ({ page }) => {
   await open(page, "#chat");
   const row = page.locator(`[aria-posinset="${MESSAGES - 3}"]`);
