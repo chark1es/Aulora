@@ -67,6 +67,7 @@ openssl x509 -in "$work/ca.pem" -outform DER -out "$work/$name"
 adb shell 'rm -rf /data/local/tmp/authority && mkdir /data/local/tmp/authority'
 adb push "$work/$name" /data/local/tmp/authority/
 adb push "$here/authority.sh" /data/local/tmp/authority.sh
+adb push "$here/reach.sh" /data/local/tmp/reach.sh
 
 # A photo that says where it was taken. Android's own app for files lists it once the system
 # has looked at it, and the ways to ask for that differ between versions.
