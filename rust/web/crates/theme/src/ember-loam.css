@@ -47,6 +47,8 @@ a { color: var(--accent-text); }
 }
 .problem { color: var(--danger); font-size: 0.875rem; }
 
+.starting { min-height: 100%; display: grid; place-content: center; gap: 0.5rem; padding: 1rem; text-align: center; }
+
 .sign-in { min-height: 100%; display: grid; place-items: center; padding: 1rem; }
 .sign-in form {
   width: min(24rem, 100%); display: grid; gap: 1rem; padding: 1.5rem;

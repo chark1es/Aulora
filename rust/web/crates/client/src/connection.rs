@@ -294,8 +294,10 @@ impl Connection {
         }
     }
 
+    /// Asks for a new snapshot too when the stream is already open, for a
+    /// view that joins later.
     pub fn subscribe(&mut self, stream: &str) -> Effects {
-        if self.streams.contains_key(stream) || self.link == Link::SignedOut {
+        if self.link == Link::SignedOut {
             return vec![];
         }
         self.streams.insert(stream.into(), None);
@@ -437,6 +439,8 @@ impl Connection {
                                 data,
                             }));
                         }
+                        // Its snapshot is on the way and includes this.
+                        None => {}
                         // Something is missing. Ask again from what is held.
                         at => out.push(subscribe(&stream, at)),
                     }
@@ -585,7 +589,6 @@ mod tests {
     fn resumes_each_stream_from_its_last_event() {
         let mut c = online();
         assert_eq!(sent(&c.subscribe("chat:a")).len(), 1);
-        assert!(c.subscribe("chat:a").is_empty());
         c.received(snapshot(4), 1);
         c.received(event(5), 2);
         c.closed(3);
@@ -611,6 +614,22 @@ mod tests {
             cursor: Some(5),
         };
         assert_eq!(sent(&out), [again]);
+        assert_eq!(told(&c.received(event(6), 4)).len(), 1);
+    }
+
+    #[test]
+    fn a_second_view_gets_a_snapshot_of_its_own() {
+        let mut c = online();
+        c.subscribe("chat:a");
+        c.received(snapshot(4), 1);
+        let fresh = Client::Subscribe {
+            stream: "chat:a".into(),
+            cursor: None,
+        };
+        assert_eq!(sent(&c.subscribe("chat:a")), [fresh]);
+        // Sent before the server read the new request.
+        assert!(told(&c.received(event(5), 2)).is_empty());
+        assert_eq!(told(&c.received(snapshot(5), 3)).len(), 1);
         assert_eq!(told(&c.received(event(6), 4)).len(), 1);
     }
 

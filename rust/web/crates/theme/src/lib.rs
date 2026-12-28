@@ -3,6 +3,15 @@
 use aulora_tokens::{Color, Palette, Scheme, Translucent};
 use std::fmt::Write;
 
+/// The files that the rules load from `fonts/`, without `.ttf`.
+pub const FONTS: [&str; 5] = [
+    "dmsans-400",
+    "dmsans-500",
+    "dmsans-600",
+    "dmsans-700",
+    "spacegrotesk-600",
+];
+
 const RULES: &str = include_str!("ember-loam.css");
 
 fn solid(color: Color) -> String {
@@ -96,6 +105,17 @@ mod tests {
         for used in RULES.split("var(--").skip(1) {
             let name = used.split([')', ',']).next().unwrap();
             assert!(defined.contains(name), "--{name} isn't defined");
+        }
+    }
+
+    #[test]
+    fn the_rules_load_the_listed_fonts() {
+        assert_eq!(RULES.matches("url(").count(), FONTS.len());
+        for font in FONTS {
+            assert!(
+                RULES.contains(&format!("url(\"fonts/{font}.ttf\")")),
+                "{font}"
+            );
         }
     }
 

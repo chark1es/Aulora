@@ -1,0 +1,18 @@
+[package]
+name = "aulora-web-harness"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-storage.workspace = true
+aulora-web-client.workspace = true
+aulora-web-storage.workspace = true
+js-sys.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen.workspace = true

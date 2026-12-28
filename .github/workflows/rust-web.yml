@@ -7,6 +7,7 @@ on:
       - "rust/web/**"
       - "rust/crates/api/**"
       - "rust/crates/chat/**"
+      - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-gpui/assets/fonts/**"
       - "rust/rust-toolchain.toml"
@@ -16,6 +17,7 @@ on:
       - "rust/web/**"
       - "rust/crates/api/**"
       - "rust/crates/chat/**"
+      - "rust/crates/storage/**"
       - "rust/crates/tokens/**"
       - "rust/crates/ui-gpui/assets/fonts/**"
       - "rust/rust-toolchain.toml"
@@ -29,6 +31,11 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # ring compiles C for the browser.
+  CC_wasm32_unknown_unknown: clang
+  AR_wasm32_unknown_unknown: llvm-ar
 
 jobs:
   changes:
@@ -49,7 +56,7 @@ jobs:
           relevant=true
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
             files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
-              rust/web/ rust/crates/api/ rust/crates/chat/ rust/crates/tokens/ \
+              rust/web/ rust/crates/api/ rust/crates/chat/ rust/crates/storage/ rust/crates/tokens/ \
               rust/crates/ui-gpui/assets/fonts/ rust/rust-toolchain.toml \
               .github/workflows/rust-web.yml)
             if [[ -z "$files" ]]; then relevant=false; fi
@@ -68,6 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm
       - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -189,3 +197,88 @@ jobs:
           path: dist
           merge-multiple: true
       - run: node rust/web/trial/tests/report.mjs results dist | tee -a "$GITHUB_STEP_SUMMARY"
+
+  client:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/web
+          key: client
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: wasm-bindgen@0.2.131
+      - run: ./build.sh aulora-web-harness
+      - run: cargo build --locked -p aulora-web-fake
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client
+          path: |
+            rust/web/dist/
+            rust/web/target/debug/aulora-web-fake
+          retention-days: 7
+          if-no-files-found: error
+
+  platform:
+    needs: client
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@v8
+        with:
+          name: client
+          path: rust/web
+      - name: Install the pinned Playwright and one browser
+        run: |
+          bun install --frozen-lockfile --filter @aulora/web
+          # The specs use the version that bun.lock already pins.
+          ln -s ../../apps/web/node_modules rust/web/node_modules
+          rust/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
+      - name: Test the client's parts
+        working-directory: rust/web/tests
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          mkdir -p ../results
+          chmod +x ../target/debug/aulora-web-fake
+          # For this job only.
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+            -keyout ../results/key.pem -out ../results/cert.pem
+          projects=(--project "$BROWSER-desktop")
+          if [[ $BROWSER != firefox ]]; then projects+=(--project "$BROWSER-phone"); fi
+          RESULTS=../results/results.json ../node_modules/.bin/playwright test "${projects[@]}"
+      - name: Print the measurements
+        if: always()
+        run: node rust/web/tests/report.mjs rust/web/results/results.json rust/web/dist | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: platform-${{ matrix.browser }}
+          path: rust/web/results/files/
+          retention-days: 7
