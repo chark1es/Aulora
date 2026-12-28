@@ -13,9 +13,6 @@ use aulora_api::{
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 
-/// A browser that asks what its empty push was about gets nothing older.
-const RECENT_MS: i64 = 10 * 60 * 1000;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reason {
     Message,
@@ -224,41 +221,47 @@ fn hears(reason: Reason, standing: Standing) -> bool {
     }
 }
 
-type Row = (String, String, Option<String>, i64);
+type Row = (String, String, String, Option<String>, i64);
+
+/// It can be for another device of the same person, also one that is signed out.
+const NAMED: &str = "SELECT n.id, n.kind, n.subject, n.channel_id, n.created_at
+    FROM wakes w JOIN notices n ON n.id = w.notice_id
+    WHERE w.user_id = $1 AND w.notice_id = $2 AND w.state = 'sent'
+    AND NOT $1 = ANY(n.withdrawn) LIMIT 1";
+/// An empty push was for the device that asks.
+const NEWEST: &str = "SELECT n.id, n.kind, n.subject, n.channel_id, n.created_at
+    FROM wakes w JOIN notices n ON n.id = w.notice_id JOIN devices d ON d.id = w.device_id
+    WHERE w.user_id = $1 AND d.session_id = $2 AND w.state = 'sent'
+    AND NOT $1 = ANY(n.withdrawn) ORDER BY n.created_at DESC, n.id DESC LIMIT 20";
 
 impl Answer for GetWake {
     async fn run(self, view: &mut View) -> Result<Option<Woken>> {
         let (caller, now) = (view.caller.clone(), view.now);
-        // A named wake can come from another device of the same person, but an
-        // empty push was for the device that asks.
-        let row = sqlx::query_as::<_, Row>(
-            "SELECT n.kind, n.subject, n.channel_id, n.created_at
-             FROM wakes w JOIN notices n ON n.id = w.notice_id JOIN devices d ON d.id = w.device_id
-             WHERE d.user_id = $1 AND w.state = 'sent' AND NOT $1 = ANY(n.withdrawn)
-             AND CASE WHEN $2::text IS NULL THEN d.session_id = $3 AND n.created_at > $4
-                ELSE n.id = $2 END
-             ORDER BY n.created_at DESC, n.id DESC LIMIT 1",
-        )
-        .bind(caller.user.as_str())
-        .bind(self.wake.as_ref().map(Id::as_str))
-        .bind(caller.session.as_str())
-        .bind(now - RECENT_MS)
-        .fetch_optional(view.db())
-        .await?;
-        let Some((kind, subject, channel, at)) = row else {
-            return Ok(None);
+        let (sql, key) = match &self.wake {
+            Some(wake) => (NAMED, wake),
+            None => (NEWEST, &caller.session),
         };
-        let kind = parse_kind(&kind)?;
-        let channel = channel.map(stored_id).transpose()?;
-        if !sees(view.db(), &caller.user, kind, channel.as_ref(), now).await? {
-            return Ok(None);
+        let rows = sqlx::query_as::<_, Row>(sql)
+            .bind(caller.user.as_str())
+            .bind(key.as_str())
+            .fetch_all(view.db())
+            .await?;
+        // One that is over gives way to the one before it, which its
+        // notification may have replaced.
+        for (id, kind, subject, channel, at) in rows {
+            let kind = parse_kind(&kind)?;
+            let channel = channel.map(stored_id).transpose()?;
+            if sees(view.db(), &caller.user, kind, channel.as_ref(), now).await? {
+                return Ok(Some(Woken {
+                    wake: stored_id(id)?,
+                    kind,
+                    subject: stored_id(subject)?,
+                    channel,
+                    at,
+                }));
+            }
         }
-        Ok(Some(Woken {
-            kind,
-            subject: stored_id(subject)?,
-            channel,
-            at,
-        }))
+        Ok(None)
     }
 }
 

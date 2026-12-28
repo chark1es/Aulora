@@ -85,7 +85,8 @@ pub(super) fn parse_kind(name: &str) -> Result<NoticeKind> {
 /// cheap. Without any push settings it does nothing.
 #[allow(dead_code)] // For the features that send notices.
 pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
-    if Push::load(&ctx.state).is_off() {
+    let state = ctx.state.clone();
+    if Push::load(&state, ctx.db()).await?.is_off() {
         return Ok(());
     }
     let (now, id) = (ctx.now, ctx.new_id());
@@ -198,7 +199,10 @@ impl Job for Deliver {
 
     async fn run(self, run: &Run) -> Result<()> {
         write_page(run, &self.notice).await?;
-        let push = Arc::new(Push::load(&run.state));
+        let push = {
+            let mut db = run.state.pool().acquire().await?;
+            Arc::new(Push::load(&run.state, &mut db).await?)
+        };
         for _ in 0..ROUNDS {
             let batch = claim(run, &self.notice, &push).await?;
             if batch.found == 0 {
@@ -238,8 +242,8 @@ async fn write_page(run: &Run, id: &Id) -> Result<()> {
         places.push(place.map(String::from));
     }
     sqlx::query(
-        "INSERT INTO wakes (notice_id, device_id, reason, place, next_at)
-         SELECT $1, d.id, w.reason, w.place, $5
+        "INSERT INTO wakes (notice_id, device_id, user_id, reason, place, next_at)
+         SELECT $1, d.id, d.user_id, w.reason, w.place, $5
          FROM unnest($2::text[], $3::text[], $4::text[]) AS w(user_id, reason, place)
          JOIN devices d ON d.user_id = w.user_id AND d.kind IS NOT NULL
             AND d.session_id IS NOT NULL
@@ -290,7 +294,7 @@ async fn claim(run: &Run, id: &Id, push: &Push) -> Result<Batch> {
     };
     let due = sqlx::query_as::<_, Due>(
         "SELECT w.device_id, d.user_id, d.kind, d.address, w.reason, w.place, w.attempts
-         FROM wakes w JOIN devices d ON d.id = w.device_id
+         FROM wakes w JOIN devices d ON d.id = w.device_id AND d.user_id = w.user_id
          WHERE w.notice_id = $1 AND w.state = 'waiting' AND w.next_at <= $2
          ORDER BY w.next_at, w.device_id LIMIT $3 FOR UPDATE OF w",
     )
@@ -449,6 +453,14 @@ impl Deliver {
     async fn go_on(self, run: &Run) -> Result<()> {
         let mut ctx = run.begin().await?;
         let now = ctx.now;
+        // Nothing is left to wake for a device that signed out meanwhile.
+        sqlx::query(
+            "DELETE FROM wakes w WHERE w.notice_id = $1 AND w.state = 'waiting'
+             AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = w.device_id)",
+        )
+        .bind(self.notice.as_str())
+        .execute(ctx.db())
+        .await?;
         let next = match open(ctx.db(), &self.notice, now).await? {
             None => None,
             Some(notice) if !notice.spread => Some(now),
@@ -467,10 +479,16 @@ impl Deliver {
                     .await?;
             }
             None => {
-                sqlx::query("UPDATE notices SET done = true WHERE id = $1")
-                    .bind(self.notice.as_str())
-                    .execute(ctx.db())
-                    .await?;
+                // What was sent stays, for the client that asks about it.
+                for sql in [
+                    "UPDATE notices SET done = true WHERE id = $1",
+                    "DELETE FROM wakes WHERE notice_id = $1 AND state <> 'sent'",
+                ] {
+                    sqlx::query(sql)
+                        .bind(self.notice.as_str())
+                        .execute(ctx.db())
+                        .await?;
+                }
             }
         }
         ctx.commit().await
@@ -493,8 +511,9 @@ impl Job for Sweep {
     }
 
     async fn run(self, run: &Run) -> Result<()> {
-        push::complain(run.state.env());
         let mut ctx = run.begin().await?;
+        let env = push::environment(&run.state, ctx.db()).await?;
+        push::complain(&env);
         let now = ctx.now;
         let stuck: Vec<String> = sqlx::query_scalar(
             "SELECT n.id FROM notices n WHERE NOT n.done AND n.expires_at > $1
@@ -515,17 +534,17 @@ impl Job for Sweep {
             ctx.enqueue(&job, Some(notice.as_str()), now).await?;
         }
         ctx.commit().await?;
-        // A day after it happened nothing asks for it any more, see `GetWake`.
-        let day = now - DAY_MS;
+        // A device can get the wake as late as this, and then asks about it.
+        let over = now - DAY_MS - push::KEEP_MS;
         while forget(
             &run.state,
             "DELETE FROM notices WHERE ctid = ANY(ARRAY(
                 SELECT ctid FROM notices WHERE created_at <= $1 LIMIT $2))",
-            day,
+            over,
         )
         .await?
         {}
-        let days = match run.state.env().get("DEVICE_RETENTION_DAYS") {
+        let days = match env.get("DEVICE_RETENTION_DAYS") {
             Some(days) => days.parse().unwrap_or(OLD_DEVICE_DAYS),
             None => OLD_DEVICE_DAYS,
         };

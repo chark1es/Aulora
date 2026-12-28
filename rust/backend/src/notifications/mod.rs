@@ -56,6 +56,7 @@ impl Cleanup for Personal {
     async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
         for sql in [
             "DELETE FROM devices WHERE user_id = $1",
+            "DELETE FROM wakes WHERE user_id = $1",
             "DELETE FROM notification_preferences WHERE user_id = $1",
         ] {
             sqlx::query(sql)

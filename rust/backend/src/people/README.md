@@ -48,4 +48,4 @@ for pictures without a profile.
 | --- | --- |
 | `members.bioCiphertext`, `avatarStorageId` | `profiles`. The envelope moves as it is. |
 | `userNotes` | `member_notes`, with its ID, time and envelope |
-| `presence` | Isn't imported. It starts again when people connect. |
+| `presence` | `presence`, for whoever chose a status (`manual`) or has a status text. `offline` becomes `invisible`. The envelope moves as it is. Automatic statuses and heartbeats start again when people connect. |

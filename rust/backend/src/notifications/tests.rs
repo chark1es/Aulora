@@ -831,7 +831,12 @@ async fn a_ring_ends_with_its_call() {
         ("mira", "60")
     );
     let asked = world.ask(&mira, GetWake { wake: None }).await.unwrap();
+    let notice: String = sqlx::query_scalar("SELECT id FROM notices")
+        .fetch_one(world.server.state.pool())
+        .await
+        .unwrap();
     let expected = Woken {
+        wake: id(&notice),
         kind: NoticeKind::Ring,
         subject: id("call-1"),
         channel: Some(id("general")),
@@ -896,6 +901,63 @@ async fn a_wake_tells_only_its_own_person_and_only_while_they_may_know() {
     world.server.close().await;
 }
 
+async fn sign_out(world: &World, token: &str) {
+    let reply = reqwest::Client::new()
+        .post(format!(
+            "http://{}{}",
+            world.server.address,
+            aulora_api::identity::path::SIGN_OUT
+        ))
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(reply.status().is_success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_notification_still_opens_the_right_place() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let ios = || PushTarget::Ios {
+        token: "apns-1".into(),
+    };
+    let phone = world.device("mira", ios()).await;
+    let browser = world.device("mira", web("mira")).await;
+    for subject in ["m1", "m2", "m3"] {
+        world.wakes(message(subject, members())).await;
+        world.server.advance(1_000);
+    }
+    let subject = async |token: &str, wake: Option<Id>| {
+        let woken = world.ask(token, GetWake { wake }).await.unwrap();
+        woken.map(|woken| (woken.wake, woken.subject.to_string()))
+    };
+    // The third push replaced the notification of the others in the browser.
+    let (newest, third) = subject(&browser, None).await.unwrap();
+    assert_eq!(third, "m3");
+    // Its message is deleted, and the one before is still worth a look.
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    withdraw(&mut ctx, &[id("m3")], None).await.unwrap();
+    ctx.commit().await.unwrap();
+    assert_eq!(subject(&browser, Some(newest)).await, None);
+    let (wake, second) = subject(&browser, None).await.unwrap();
+    assert_eq!(second, "m2");
+
+    // The phone was signed out, and someone taps the notification weeks later.
+    sign_out(&world, &phone).await;
+    world.server.advance(27 * DAY);
+    drain(&world.server.state).await;
+    let again = world.device("mira", ios()).await;
+    let found = subject(&again, Some(wake.clone())).await;
+    assert_eq!(found, Some((wake.clone(), "m2".into())));
+    // Nothing woke the new session yet, and nobody else learns of it.
+    assert_eq!(subject(&again, None).await, None);
+    let (_, theo) = world.server.sign_in("theo").await;
+    assert_eq!(subject(&theo, Some(wake)).await, None);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_belongs_to_one_session_and_ends_with_it() {
     let Some(world) = world().await else {
@@ -943,19 +1005,11 @@ async fn a_device_belongs_to_one_session_and_ends_with_it() {
     // Signing out ends it, also in the middle of a delivery.
     assert_eq!(world.register(&theo, web("shared")).await.0, 200);
     world.send(message("m3", members())).await;
-    let reply = reqwest::Client::new()
-        .post(format!(
-            "http://{}{}",
-            world.server.address,
-            aulora_api::identity::path::SIGN_OUT
-        ))
-        .header("authorization", format!("Bearer {theo}"))
-        .send()
-        .await
-        .unwrap();
-    assert!(reply.status().is_success());
+    sign_out(&world, &theo).await;
     drain(&world.server.state).await;
     assert!(world.services.take().is_empty());
+    let open = "SELECT count(*) FROM notices WHERE NOT done";
+    assert_eq!(world.count(open).await, 0);
     assert_eq!(world.register(&theo, web("shared")).await.0, 401);
     world.server.close().await;
 }
@@ -1002,9 +1056,14 @@ async fn the_sweep_revives_and_forgets() {
     world.server.advance(5 * MINUTE);
     drain(&world.server.state).await;
     assert_eq!(world.services.take(), ["mira"]);
+    // A phone that was off can still get the wake, so it can still be asked about.
+    world.server.advance(28 * DAY);
+    drain(&world.server.state).await;
+    assert_eq!(world.count("SELECT count(*) FROM notices").await, 1);
     world.server.advance(DAY);
     drain(&world.server.state).await;
     assert_eq!(world.count("SELECT count(*) FROM notices").await, 0);
+    assert_eq!(world.count("SELECT count(*) FROM wakes").await, 0);
     assert_eq!(world.count("SELECT count(*) FROM devices").await, 1);
     world.server.advance(180 * DAY);
     drain(&world.server.state).await;

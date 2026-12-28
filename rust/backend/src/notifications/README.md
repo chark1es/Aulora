@@ -66,14 +66,21 @@ back of the queue. The row in `wakes` keeps a device from being woken twice.
   pause doubles from two seconds up to an hour, for at most 12 tries.
 - **Gone** (404 or 410) removes the device. Other refusals drop the wake and are logged as a number.
 - **The end:** a ring lasts 60 seconds and everything else a day.
-- **The sweep** revives a job that gave up, and removes notices after a day and devices that weren't used
+- **The sweep** revives a job that gave up, and removes notices after 29 days and devices that weren't used
   for `DEVICE_RETENTION_DAYS` (180, and 0 keeps them).
 
 ## What leaves the server
 
 A browser gets an empty push with a VAPID signature. The [relay](../../../../infra/push-relay/README.md)
-gets its usual fields, with a random ID for this wake as `messageId` and `-` as `channelId`. A client asks
-its own server with `GetWake` what the wake was about.
+gets its usual fields, with a random ID for this wake as `messageId` and `-` as `channelId`.
+
+**From a notification to the right place.** A client asks its own server with `GetWake`:
+
+- A phone names the wake. Any session of the same person may ask, so it also works after signing in again.
+  The server knows it for 29 days, which is longer than push services keep a wake.
+- A browser asks for the newest wake of its device. If that one is over, it gets the one before, because
+  one notification may have replaced several. It keeps `Woken::wake` in the notification.
+- `None` means that there is nothing to show any more. Then open the app where it was.
 
 Push addresses come from people. They must be public https addresses, and a name that leads into the
 server's network is never connected. They are sealed.
@@ -82,6 +89,9 @@ server's network is never connected. They are sealed.
 | --- | --- |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x |
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
+
+`push::environment` is the only place that reads them. It gives way to `administration::environment`, which
+adds the values that an owner changed in the app.
 
 ## For clients
 

@@ -222,6 +222,8 @@ pub enum NoticeKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Woken {
+    /// To ask for the same one again, for example after signing in.
+    pub wake: Id,
     pub kind: NoticeKind,
     /// The message, call, meeting or card. Its own feature has the content.
     pub subject: Id,
@@ -280,9 +282,12 @@ requests! { Query:
     /// The caller's own, last used first.
     Devices("notifications.devices") -> Vec<PushDevice> {}
     GetPushSettings("notifications.push") -> PushSettings {}
-    /// What woke the device. A phone sends the `messageId` of the wake. A
-    /// browser gets an empty push and asks for its newest one of the last
-    /// minutes with `None`. `None` comes back if the caller can't see it any more.
+    /// What a wake was about, for as long as a push service may keep it. A
+    /// phone sends the `messageId` of the wake, from any session of the same
+    /// person. A browser gets an empty push and asks with `None` for the newest
+    /// one of its device that isn't over. It keeps [`Woken::wake`] in the
+    /// notification, to open the right place later. `None` comes back if there
+    /// is nothing that the caller can still see.
     GetWake("notifications.wake") -> Option<Woken> {
         wake: Option<Id>,
     }

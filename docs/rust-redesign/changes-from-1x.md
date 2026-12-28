@@ -112,7 +112,7 @@ These were checked because they may look like changes.
 | --- | --- | --- | --- |
 | Clients reported every 30 seconds, and a silent one was idle after one minute and offline after two and a half. | The connection counts. Offline comes 20 seconds after the last one closed, and up to two minutes after a crash. | Bots and scripts that sent heartbeats. They connect to the socket now. | Nothing |
 | The last tab to report decided between online and idle. | Someone is online while anyone uses one of their devices. | People with several devices | Nothing |
-| A custom status stayed until it was removed, without a limit. | It can have an end, and at most 140 characters. | People with a longer text. After an import everyone starts without one, and with the automatic status. | Nothing |
+| A custom status stayed until it was removed, without a limit. | It can have an end, and at most 140 characters. | People who write a longer one. Imported ones stay, and so do chosen statuses. | Nothing |
 | The search looked only at the first 500 members. | It looks at all of them. | Larger workspaces | Nothing |
 | Someone in a timeout could change their bio, avatar and status text. | They can't. The choice between online, idle, Do Not Disturb and invisible still works. | People in a timeout | Nothing |
 | The apps couldn't change the account's name. | They can. It needs `ChangeOwnNickname`, like the nickname. | People who want another name | Nothing |

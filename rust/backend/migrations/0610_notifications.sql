@@ -63,7 +63,10 @@ CREATE INDEX notices_open ON notices (created_at) WHERE NOT done;
 -- request left, and then it isn't repeated.
 CREATE TABLE wakes (
     notice_id text NOT NULL REFERENCES notices ON DELETE CASCADE,
-    device_id text NOT NULL REFERENCES devices ON DELETE CASCADE,
+    -- No foreign key: someone who signs out and in again has a new device, and
+    -- can still open the notification that is waiting on the old one.
+    device_id text NOT NULL,
+    user_id text NOT NULL REFERENCES users,
     reason text NOT NULL CHECK (reason IN ('message', 'mention', 'everyone', 'here', 'call')),
     -- Whose preferences apply. Not always the channel of the notice.
     place text,
@@ -74,3 +77,4 @@ CREATE TABLE wakes (
 );
 CREATE INDEX wakes_waiting ON wakes (notice_id, next_at) WHERE state = 'waiting';
 CREATE INDEX wakes_device ON wakes (device_id);
+CREATE INDEX wakes_user ON wakes (user_id);

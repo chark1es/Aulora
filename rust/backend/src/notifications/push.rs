@@ -12,13 +12,15 @@ use ring::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use sqlx::PgConnection;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPLY: usize = 64 * 1024;
 const TOKEN_SECONDS: i64 = 12 * 60 * 60;
 /// How long a push service keeps a wake for a device that is off, as in 1.x.
-const KEEP_SECONDS: i64 = 28 * 24 * 60 * 60;
+/// The server knows what the wake was about for longer than that.
+pub(super) const KEEP_MS: i64 = 28 * 24 * 60 * 60 * 1000;
 /// 1.x put the channel's ID here. The relay wants a value, and gets this one.
 const NO_CHANNEL: &str = "-";
 
@@ -117,6 +119,12 @@ fn relay(env: &Env) -> Result<Option<Relay>, &'static str> {
     }))
 }
 
+/// Every setting of this feature is read from here, and nowhere else.
+/// Async, because an owner's own values will come from the database.
+pub(super) async fn environment(state: &State, _: &mut PgConnection) -> Result<Env> {
+    Ok(state.env().clone())
+}
+
 /// What an operator should know about the settings. Said from time to time and
 /// not for each message.
 pub(super) fn complain(env: &Env) {
@@ -126,16 +134,16 @@ pub(super) fn complain(env: &Env) {
 }
 
 impl Push {
-    pub fn load(state: &State) -> Self {
-        let env = state.env();
-        Self {
-            vapid: vapid(env).unwrap_or_default(),
-            relay: relay(env).unwrap_or_default(),
+    pub async fn load(state: &State, db: &mut PgConnection) -> Result<Self> {
+        let env = environment(state, db).await?;
+        Ok(Self {
+            vapid: vapid(&env).unwrap_or_default(),
+            relay: relay(&env).unwrap_or_default(),
             server: env
                 .get("AULORA_SERVER_ID")
                 .unwrap_or(&state.settings().origin)
                 .into(),
-        }
+        })
     }
 
     pub fn is_off(&self) -> bool {
@@ -202,7 +210,7 @@ impl Vapid {
         // A ring is worth nothing once the call has stopped ringing.
         let keep = match wake.about {
             NoticeKind::Ring => ((wake.expires_at - now) / 1000).max(0),
-            _ => KEEP_SECONDS,
+            _ => KEEP_MS / 1000,
         };
         Some(
             Request::new(axum::http::Method::POST, wake.address.clone())
@@ -306,7 +314,8 @@ fn relay_outcome(result: Result<Reply, Undelivered>) -> Outcome {
 
 impl Answer for GetPushSettings {
     async fn run(self, view: &mut View) -> Result<PushSettings> {
-        let push = Push::load(&view.state);
+        let state = view.state.clone();
+        let push = Push::load(&state, view.db()).await?;
         Ok(PushSettings {
             web_key: push.vapid.map(|vapid| vapid.public),
             relay: push.relay.is_some(),
