@@ -58,6 +58,7 @@ impl Party {
             }),
             effects: Arc::new(NoEffects),
             processor: Arc::new(|| Box::new(Unprocessed)),
+            transcriber: None,
         };
         Self {
             engine: Engine::start(hosts, name.into(), client.into(), settings(), |_| {}),

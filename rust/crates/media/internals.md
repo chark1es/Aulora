@@ -53,6 +53,9 @@ the directory that it prints.
   silence until the notice has stood, and so does the system's sound. The time counts
   on the engine's own clock from `NoticeShown`. A repaired connection is still the same
   call, and doesn't ask again.
+- The connection to the transcriber is direct, without the system's proxy, as the
+  calls are. It asks for a sign of life every 10 seconds, and is given up after 30
+  seconds without one.
 - Muting stops the track. Push-to-talk sends silence between words, which costs
   almost nothing and starts without a delay.
 - Three poor samples in a row (about nine seconds) halve the camera, and three
@@ -150,7 +153,7 @@ itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
 | --- | --- |
 | Voice isolation (V12) | Needs an inference runtime, which the owner hasn't approved. The setting is kept and the enhanced level runs |
 | Finding the person for V13 | The same. The compositing is complete and takes any `Segmenter`; the tests use a synthetic one |
-| Sending the microphone to the transcriber | It needs a ticket (`transcripts.ticket`), the stream of 1.x at 16 kHz, and the choice to stay out. It must wait for `TranscriptNotice::Stood` |
+| Transcribing people on phones | libwebrtc has the microphone there and doesn't hand its sound out, so they are missing from transcripts. `StoppedBecause::Unsupported` lets the window say so |
 | Previews on macOS 13, and any list on Wayland | The system offers neither. Wayland shows its own picker |
 | Leaving the call out of shared sound on Linux | PulseAudio can't. `SystemAudio::WithCall` lets the window say so |
 | Input gain, gate and own level on phones | The system captures the microphone there |

@@ -68,6 +68,7 @@ pub struct VoiceOptions {
 enum Command {
     Settings(Box<Settings>),
     Sink(Option<Arc<dyn AudioSink>>),
+    Tap(Option<Arc<dyn AudioSink>>),
     Transmit(bool),
     Devices(DeviceList),
     Stop,
@@ -135,6 +136,11 @@ impl Voice {
         self.send(Command::Sink(sink));
     }
 
+    /// Who else gets exactly what the call gets, or nobody.
+    pub fn tap(&self, sink: Option<Arc<dyn AudioSink>>) {
+        self.send(Command::Tap(sink));
+    }
+
     /// Off while muted, or while the push-to-talk key is up.
     pub fn transmit(&self, on: bool) {
         self.send(Command::Transmit(on));
@@ -186,6 +192,7 @@ struct Core {
     retry_input: Option<Instant>,
     retry_output: Option<Instant>,
     sink: Option<Arc<dyn AudioSink>>,
+    tap: Option<Arc<dyn AudioSink>>,
     transmit: bool,
     speaking: bool,
     suppression: Option<Suppression>,
@@ -207,6 +214,7 @@ impl Core {
             retry_input: None,
             retry_output: None,
             sink: None,
+            tap: None,
             transmit: false,
             speaking: false,
             suppression: None,
@@ -226,6 +234,7 @@ impl Core {
                 self.retry_now();
             }
             Command::Sink(sink) => self.sink = sink,
+            Command::Tap(sink) => self.tap = sink,
             Command::Transmit(on) => self.transmit = on,
             Command::Devices(list) => {
                 self.devices = Some(list.clone());
@@ -332,7 +341,7 @@ impl Core {
             if !self.transmit {
                 frame.fill(0);
             }
-            if let Some(sink) = &self.sink {
+            for sink in self.sink.iter().chain(&self.tap) {
                 sink.push(&frame);
             }
         }
@@ -532,6 +541,8 @@ mod tests {
     #[test]
     fn a_muted_microphone_sends_silence_but_still_shows_its_level() {
         let mut rig = rig();
+        let tapped = Arc::new(Sent::default());
+        rig.core.command(Command::Tap(Some(tapped.clone())));
         rig.core.command(list(&["mic"]));
         rig.core.step();
         for transmit in [false, true] {
@@ -540,6 +551,7 @@ mod tests {
             rig.core.step();
         }
         let sent = rig.sent.0.lock().unwrap().clone();
+        assert_eq!(*tapped.0.lock().unwrap(), sent, "the tap gets the same");
         assert_eq!(sent[0], 0);
         assert!((i32::from(sent[1]) - 16_383).abs() < 4, "{sent:?}");
         assert!(f32::from_bits(rig.core.level.load(Ordering::Relaxed)) > 0.9);

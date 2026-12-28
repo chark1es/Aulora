@@ -20,14 +20,18 @@ livekit = ["dep:livekit", "dep:livekit-signaling", "dep:libwebrtc"]
 devices = ["livekit", "dep:cpal", "dep:nokhwa", "dep:zune-jpeg", "dep:libloading", "dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:wasapi", "dep:windows-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio-types", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2"]
 
 [dependencies]
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 log = "0.4"
 nnnoiseless = { version = "0.5", default-features = false }
 rtrb = "0.3"
+# Only chooses the cryptography behind the transcriber's connection. LiveKit's SDK
+# has the same.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
 
 livekit = { version = "=0.15.0", default-features = false, features = ["native", "rustls-tls-native-roots", "glib-main-loop"], optional = true }
 libwebrtc = { version = "=0.5.2", optional = true }
@@ -64,7 +68,7 @@ objc2-foundation = { version = "0.3", optional = true }
 objc2-screen-capture-kit = { version = "0.3", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
+tokio = { version = "1", features = ["io-util", "test-util", "rt-multi-thread"] }
 toml = "1"
 
 [profile.dev]

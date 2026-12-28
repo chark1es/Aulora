@@ -6,7 +6,7 @@
 //! [`Command`]s. It never touches media.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -33,9 +33,12 @@ use crate::{
         ServerEvent, TranscriptId, UserId, VideoCodec,
     },
     quality::{Governor, LinkMeter, LinkSample, Quality, SAMPLE_MS, Stage},
-    session::{Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session, Transcription},
+    session::{
+        Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session, TranscriptNotice, Transcription,
+    },
     settings::{Settings, Suppression},
     share::{Capture, ShareError, ShareEvent, ShareHost, SourceId, SystemAudio, SystemSound},
+    transcriber::{Dial, Dictation, StoppedBecause, TranscriberState},
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
         BgraFrame, DecodedPicture, I420Frame, Picture, ShareProfile, Tiles, TilesStats, VideoSink,
@@ -66,6 +69,9 @@ pub struct Hosts {
     pub effects: Arc<dyn EffectProvider>,
     /// Makes the echo canceller. A new one is made for each call.
     pub processor: Arc<dyn Fn() -> Box<dyn VoiceProcessor> + Send + Sync>,
+    /// How to reach the transcriber, or `None` where we don't have the
+    /// microphone's sound.
+    pub transcriber: Option<Arc<dyn Dial>>,
 }
 
 /// A picture on screen: someone's camera or share, or our own.
@@ -90,6 +96,11 @@ pub enum Command {
     /// The notice about this transcript is on screen (`true`), or was taken away.
     /// Send it when the notice is really drawn, because the time counts from here.
     NoticeShown(TranscriptId, bool),
+    /// Keeps the person's voice out of this transcript from now on (`true`), or
+    /// lets it in again.
+    OptOut(TranscriptId, bool),
+    /// Tries again after [`TranscriberState::Stopped`].
+    TranscribeAgain,
     Mute(bool),
     Deafen(bool),
     /// The push-to-talk key went down or up.
@@ -203,6 +214,8 @@ pub struct CallView {
     /// [`TranscriptNotice::Missing`](crate::session::TranscriptNotice::Missing)
     /// with [`Command::NoticeShown`]. It also says whether our sound waits.
     pub transcription: Option<Transcription>,
+    /// What becomes of our own voice meanwhile.
+    pub transcriber: TranscriberState,
     pub media: MediaFlags,
     /// The microphone is really being sent now.
     pub transmitting: bool,
@@ -331,6 +344,9 @@ enum Done {
     ShareMoved(u64, u64, Result<Arc<dyn VideoSink>, TransportError>),
     ShareOpen(u64, Result<Sharing, ShareError>),
     ShareEnded(u64, ShareError),
+    Transcriber(u64, TranscriberState),
+    /// The server has heard whether we are out, and whether it agrees.
+    OptedOut(TranscriptId, bool, bool),
     Stats(u64, LinkSample),
 }
 
@@ -403,6 +419,36 @@ async fn report_media(control: Arc<dyn CallControl>, mut newest: watch::Receiver
     }
 }
 
+/// Whether the person's voice stays out of a transcript.
+type Choice = Option<(TranscriptId, bool)>;
+
+/// Tells the server the newest choice, until it has heard it.
+async fn report_choice(
+    control: Arc<dyn CallControl>,
+    mut newest: watch::Receiver<Choice>,
+    done: mpsc::UnboundedSender<Done>,
+) {
+    while newest.changed().await.is_ok() {
+        loop {
+            let Some((transcript, out)) = newest.borrow_and_update().clone() else {
+                break;
+            };
+            let asking = control.opt_out(transcript.clone(), out);
+            let answer = tokio::time::timeout(ATTEMPT, asking).await;
+            if let Ok(answer) = answer
+                && answer != Err(Refusal::Unreachable)
+            {
+                let _ = done.send(Done::OptedOut(transcript, out, answer.is_ok()));
+                break;
+            }
+            tokio::time::sleep(REPORT_AGAIN).await;
+            if newest.has_changed().is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// Nobody waits for this any more, because the engine is gone.
 async fn abandon(done: Done, control: Arc<dyn CallControl>) {
     match done {
@@ -443,6 +489,16 @@ struct Driver {
     /// None of our sound may leave yet. Each call has its own, so that a capture
     /// of the last one that is still closing stays silent.
     hold: Arc<AtomicBool>,
+    /// The stream of our voice to the transcriber, for this transcript.
+    dictation: Option<(TranscriptId, Dictation)>,
+    /// Counts them, so that what an old one says is ignored.
+    dictations: u64,
+    dictated: TranscriberState,
+    /// Transcripts that our voice stays out of, also after joining again.
+    kept_out: BTreeSet<TranscriptId>,
+    /// One that the person wants back into. It stays out until the server agrees.
+    let_in: Option<TranscriptId>,
+    choices: watch::Sender<Choice>,
     media: MediaFlags,
     reported: Option<MediaFlags>,
     reports: watch::Sender<Report>,
@@ -505,6 +561,12 @@ impl Driver {
             testing_microphone: false,
             talking: false,
             hold: Arc::default(),
+            dictation: None,
+            dictations: 0,
+            dictated: TranscriberState::Off,
+            kept_out: BTreeSet::new(),
+            let_in: None,
+            choices: watch::Sender::new(None),
             media: MediaFlags::default(),
             reported: None,
             reports: watch::Sender::new(None),
@@ -534,7 +596,12 @@ impl Driver {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
         let mut server = self.hosts.control.events();
         let control = Arc::clone(&self.hosts.control);
-        tokio::spawn(report_media(control, self.reports.subscribe()));
+        tokio::spawn(report_media(Arc::clone(&control), self.reports.subscribe()));
+        tokio::spawn(report_choice(
+            control,
+            self.choices.subscribe(),
+            self.done.clone(),
+        ));
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut listening = true;
@@ -553,6 +620,7 @@ impl Driver {
                 _ = tick.tick() => self.tick(),
             }
             self.follow_notice();
+            self.follow_dictation();
             self.refresh();
         }
         // Every pane is gone. Free the seat before the account signs out.
@@ -628,6 +696,22 @@ impl Driver {
             Command::NoticeShown(transcript, shown) => {
                 let now = self.now();
                 self.session.notice_shown(&transcript, shown, now);
+                vec![]
+            }
+            Command::OptOut(transcript, out) => {
+                if out {
+                    self.kept_out.insert(transcript.clone());
+                    self.let_in = None;
+                } else {
+                    self.let_in = Some(transcript.clone());
+                }
+                self.choices.send_replace(Some((transcript, out)));
+                vec![]
+            }
+            Command::TranscribeAgain => {
+                if let Some((_, dictation)) = &self.dictation {
+                    dictation.again();
+                }
                 vec![]
             }
             Command::Mute(false) if !self.rights.speak => {
@@ -871,6 +955,30 @@ impl Driver {
             Done::ShareEnded(request, error) => {
                 if request == self.share_request && self.media.sharing {
                     self.share_failed(error);
+                }
+                vec![]
+            }
+            Done::Transcriber(number, state) => {
+                if number == self.dictations
+                    && let Some((transcript, _)) = &self.dictation
+                {
+                    if state == TranscriberState::KeptOut {
+                        // Chosen on another device, or before a restart.
+                        self.kept_out.insert(transcript.clone());
+                    }
+                    self.dictated = state;
+                }
+                vec![]
+            }
+            Done::OptedOut(transcript, out, agreed) => {
+                if !out
+                    && self
+                        .let_in
+                        .take_if(|wanted| *wanted == transcript)
+                        .is_some()
+                    && agreed
+                {
+                    self.kept_out.remove(&transcript);
                 }
                 vec![]
             }
@@ -1277,6 +1385,56 @@ impl Driver {
         }
     }
 
+    /// Sends our voice to the transcriber once the notice has stood, unless the
+    /// person keeps it out, and only while the call could hear it too.
+    fn follow_dictation(&mut self) {
+        let wanted = self
+            .session
+            .transcription()
+            .filter(|about| {
+                about.notice == TranscriptNotice::Stood && self.hosts.transcriber.is_some()
+            })
+            .map(|about| &about.transcript)
+            .filter(|transcript| !self.kept_out.contains(transcript))
+            .cloned();
+        if self.dictation.as_ref().map(|(transcript, _)| transcript) != wanted.as_ref() {
+            self.dictation = None;
+            self.dictated = TranscriberState::Off;
+            self.dictations += 1;
+            if let Some(transcript) = wanted
+                && let Some(dial) = &self.hosts.transcriber
+            {
+                let (control, about) = (Arc::clone(&self.hosts.control), transcript.clone());
+                let (done, number) = (self.done.clone(), self.dictations);
+                let dictation = Dictation::start(
+                    Arc::clone(dial),
+                    move || control.audio_ticket(about.clone()),
+                    move |state| {
+                        let _ = done.send(Done::Transcriber(number, state));
+                    },
+                );
+                self.dictation = Some((transcript, dictation));
+            }
+            if let Some(voice) = &self.voice {
+                voice.tap(self.dictation.as_ref().map(|(_, new)| new.sink()));
+            }
+        }
+        if let Some((_, dictation)) = &self.dictation {
+            dictation.set_open(self.transmitting());
+        }
+    }
+
+    fn transcriber(&self) -> TranscriberState {
+        match self.session.transcription() {
+            None => TranscriberState::Off,
+            Some(about) if self.kept_out.contains(&about.transcript) => TranscriberState::KeptOut,
+            Some(_) if self.hosts.transcriber.is_none() => {
+                TranscriberState::Stopped(StoppedBecause::Unsupported)
+            }
+            Some(_) => self.dictated,
+        }
+    }
+
     fn apply_microphone(&mut self) {
         if let Some(voice) = &self.voice {
             voice.transmit(self.transmitting());
@@ -1618,6 +1776,7 @@ impl Driver {
             refusal: self.session.refusal().cloned(),
             put_out: self.session.put_out().cloned(),
             transcription: self.session.transcription().cloned(),
+            transcriber: self.transcriber(),
             media: self.media,
             transmitting,
             sharing_sound: self

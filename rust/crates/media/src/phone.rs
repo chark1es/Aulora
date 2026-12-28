@@ -39,6 +39,8 @@ pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
         share: Arc::new(Deferred),
         effects: Arc::new(NoEffects),
         processor: Arc::new(|| Box::new(Unprocessed)),
+        // libwebrtc has the microphone here and doesn't hand its sound out.
+        transcriber: None,
     }
 }
 

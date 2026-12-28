@@ -11,8 +11,8 @@ count need the owner's devices.
 ## What CI checks
 
 `aulora-m0e smoke` starts two participants against LiveKit 1.14.1, once directly
-and once through a relay, coturn, with nothing direct allowed. Each hears the other's tone and sees the other's
-colour, after which:
+and once through a relay, coturn, with nothing direct allowed. Each hears the other's
+tone and sees the other's colour, after which:
 
 - a screen is shared with its sound, and moves to VP8 for a viewer who needs it
 - the room is deleted, and both come back with new grants
@@ -173,5 +173,5 @@ the encoder's part of a client's CPU.
 
 The worksheet counts the bytes that participants measured on the wire, once each.
 The second hop of a relay stays on the machine if LiveKit runs there too. Otherwise
-add the relay's traffic. `--sfu-pid` measures LiveKit alone, without the relay. The server's hourly rate is printed, not divided,
-because how many rooms share a server is the operator's decision.
+add the relay's traffic. `--sfu-pid` measures LiveKit alone, without the relay. The
+server's hourly rate is printed, not divided, because how many rooms share a server is the operator's decision.

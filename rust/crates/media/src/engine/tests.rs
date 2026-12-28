@@ -1,16 +1,19 @@
 use std::{collections::HashSet, sync::Mutex};
 
-use tokio::sync::mpsc::UnboundedSender;
+use futures_util::StreamExt;
+use tokio::{io::DuplexStream, sync::mpsc::UnboundedSender};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::*;
 use crate::{
     audio::{Unprocessed, device::Broken},
     camera::NoEffects,
-    control::{CallStatus, PutOutBecause},
+    control::{AudioTicket, CallStatus, PutOutBecause},
     quality::StreamStats,
     session::TranscriptNotice,
     settings::BackgroundEffect,
     synthetic::{ColourCamera, ColourScreen, ToneAudio},
+    transcriber::stand_in,
     video::{CameraEncoding, VideoSink},
 };
 
@@ -31,6 +34,10 @@ struct Server {
     /// A join is answered after a second.
     slow: Mutex<bool>,
     transcript: Mutex<Option<TranscriptId>>,
+    /// The server knows that our voice stays out.
+    out: Mutex<bool>,
+    /// How many choices about that still fail.
+    lost: Mutex<u32>,
     /// How many reports about our media still fail.
     deaf: Mutex<u32>,
     log: Mutex<Vec<String>>,
@@ -179,6 +186,30 @@ impl CallControl for Control {
             return Box::pin(async { Err(Refusal::Unreachable) });
         }
         self.0.note(format!("muted {}", flags.muted));
+        Box::pin(async { Ok(()) })
+    }
+    fn audio_ticket(
+        &self,
+        transcript: TranscriptId,
+    ) -> BoxFuture<'static, Result<AudioTicket, Refusal>> {
+        self.0.note(format!("ticket {transcript}"));
+        let answer = match *self.0.out.lock().unwrap() {
+            true => Err(Refusal::Forbidden),
+            false => Ok(AudioTicket {
+                url: stand_in::URL.into(),
+                token: "ticket".into(),
+            }),
+        };
+        Box::pin(async { answer })
+    }
+    fn opt_out(&self, _: TranscriptId, out: bool) -> BoxFuture<'static, Result<(), Refusal>> {
+        let mut lost = self.0.lost.lock().unwrap();
+        if *lost > 0 {
+            *lost -= 1;
+            return Box::pin(async { Err(Refusal::Unreachable) });
+        }
+        *self.0.out.lock().unwrap() = out;
+        self.0.note(format!("out {out}"));
         Box::pin(async { Ok(()) })
     }
     fn events(&self) -> mpsc::UnboundedReceiver<ServerEvent> {
@@ -354,6 +385,8 @@ struct Rig {
     /// Set to pull the camera's plug, and to take the sound output away.
     unplugged: Broken,
     muted_system: Broken,
+    /// Calls that reach the transcriber.
+    dictations: mpsc::UnboundedReceiver<DuplexStream>,
     view: watch::Receiver<CallView>,
 }
 
@@ -364,6 +397,7 @@ impl Rig {
         let camera = ColourCamera::new([255, 0, 0]);
         let unplugged = camera.unplugged.clone();
         let muted_system = Broken::default();
+        let (dial, dictations) = stand_in::wire();
         let hosts = Hosts {
             control: Arc::new(Control(Arc::clone(&server))),
             transport: Arc::new(FakeTransport(Arc::clone(&room))),
@@ -376,6 +410,7 @@ impl Rig {
             }),
             effects: Arc::new(NoEffects),
             processor: Arc::new(|| Box::new(Unprocessed)),
+            transcriber: Some(dial),
         };
         let engine = Engine::start(hosts, "me".into(), "here".into(), settings, |_| {});
         let view = engine.view();
@@ -385,6 +420,7 @@ impl Rig {
             room,
             unplugged,
             muted_system,
+            dictations,
             view,
         }
     }
@@ -1105,5 +1141,147 @@ fn whoever_is_put_out_learns_why_and_who_to_ask() {
         assert_eq!(view.notice, Some(Notice::Removed));
         rig.engine.send(Command::Dismiss);
         rig.until("closing it", |view| view.put_out.is_none()).await;
+    });
+}
+
+/// The next connection to the transcriber, ready for sound.
+async fn dictation(rig: &mut Rig) -> WebSocketStream<DuplexStream> {
+    let call = tokio::time::timeout(Duration::from_secs(20), rig.dictations.recv()).await;
+    let pipe = call.expect("no call").unwrap();
+    let (mut line, token) = stand_in::pick_up(pipe).await.unwrap();
+    assert_eq!(token, "ticket");
+    stand_in::welcome(&mut line).await;
+    line
+}
+
+/// Whether a voice arrives within `time`. Silence doesn't count.
+async fn voice(line: &mut WebSocketStream<DuplexStream>, time: Duration) -> bool {
+    let search = async {
+        while let Some(Ok(message)) = line.next().await {
+            if let Message::Binary(sound) = message
+                && sound.iter().any(|byte| *byte != 0)
+            {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(time, search).await.unwrap_or(false)
+}
+
+#[test]
+fn the_transcriber_hears_us_after_the_notice_and_only_while_we_want_it() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(server.count("ticket t1"), 0, "the notice is new");
+        assert_eq!(rig.view.borrow().transcriber, TranscriberState::Off);
+
+        let mut line = dictation(&mut rig).await;
+        let long = Duration::from_secs(10);
+        assert!(voice(&mut line, long).await);
+        rig.until("the state", |view| {
+            view.transcriber == TranscriberState::Ready
+        })
+        .await;
+
+        rig.engine.send(Command::Mute(true));
+        rig.until("muting", |view| view.media.muted).await;
+        // What was on its way when the button was pressed.
+        voice_ends(&mut line).await;
+        assert!(!voice(&mut line, Duration::from_secs(1)).await);
+        rig.engine.send(Command::Mute(false));
+        assert!(voice(&mut line, long).await);
+
+        rig.engine.send(Command::OptOut("t1".into(), true));
+        let view = rig
+            .until("staying out", |view| {
+                view.transcriber == TranscriberState::KeptOut
+            })
+            .await;
+        assert!(view.transmitting, "the call still hears us");
+        let ended = async { while let Some(Ok(_)) = line.next().await {} };
+        tokio::time::timeout(long, ended).await.expect("it goes on");
+        rig.engine.send(Command::Mute(true));
+        rig.engine.send(Command::Mute(false));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(server.count("ticket t1"), 1, "it called again");
+
+        rig.engine.send(Command::OptOut("t1".into(), false));
+        let mut line = dictation(&mut rig).await;
+        assert!(voice(&mut line, long).await);
+    });
+}
+
+/// Reads until no voice came for 300 ms.
+async fn voice_ends(line: &mut WebSocketStream<DuplexStream>) {
+    for _ in 0..30 {
+        if !voice(line, Duration::from_millis(300)).await {
+            return;
+        }
+    }
+    panic!("they are still heard");
+}
+
+#[test]
+fn staying_out_counts_at_once_and_after_joining_again() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        let server = Arc::clone(&rig.server);
+        *server.transcript.lock().unwrap() = Some("t1".into());
+        *server.lost.lock().unwrap() = 2;
+        rig.join().await;
+        rig.engine.send(Command::OptOut("t1".into(), true));
+        rig.until("staying out", |view| {
+            view.transcriber == TranscriberState::KeptOut
+        })
+        .await;
+        assert_eq!(server.count("out true"), 0, "before the server knows");
+        rig.seen("the server knowing", || server.count("out true") == 1)
+            .await;
+        for _ in 0..2 {
+            rig.engine.send(Command::NoticeShown("t1".into(), true));
+            let view = rig
+                .until("being heard in the call", |view| view.transmitting)
+                .await;
+            assert_eq!(view.transcriber, TranscriberState::KeptOut);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            rig.engine.send(Command::Leave);
+            rig.until("leaving", |view| view.phase == Phase::Idle).await;
+            rig.join().await;
+        }
+        assert_eq!(server.count("ticket t1"), 0);
+    });
+}
+
+#[test]
+fn a_choice_from_another_device_is_kept_until_it_is_taken_back() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        let server = Arc::clone(&rig.server);
+        *server.transcript.lock().unwrap() = Some("t1".into());
+        *server.out.lock().unwrap() = true;
+        rig.join().await;
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("the server's answer", |view| {
+            view.transcriber == TranscriberState::KeptOut
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(server.count("ticket t1"), 1);
+        assert!(rig.dictations.try_recv().is_err());
+
+        // The server has to agree first, and it can't be reached at once.
+        *server.lost.lock().unwrap() = 1;
+        rig.engine.send(Command::OptOut("t1".into(), false));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let state = rig.view.borrow().transcriber;
+        assert_eq!(state, TranscriberState::KeptOut);
+        let _line = dictation(&mut rig).await;
+        assert_eq!(server.count("out false"), 1);
     });
 }

@@ -131,6 +131,24 @@ impl fmt::Debug for Grant {
     }
 }
 
+/// Opens one stream of the person's own voice to the transcriber, once, within a
+/// minute.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AudioTicket {
+    /// Of the socket, `wss://` with the site's own address.
+    pub url: String,
+    pub token: String,
+}
+
+/// Leaves the token out.
+impl fmt::Debug for AudioTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioTicket")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Joined {
     pub call: CallSnapshot,
@@ -294,6 +312,20 @@ pub trait CallControl: Send + Sync + 'static {
         seat: Generation,
         flags: MediaFlags,
     ) -> BoxFuture<'static, Result<(), Refusal>>;
+    /// A ticket for the person's own voice. Every connection asks for a new one.
+    /// [`Refusal::Forbidden`] if they keep it out of this transcript, and
+    /// [`Refusal::Ended`] if it isn't running or they aren't in the call.
+    fn audio_ticket(
+        &self,
+        transcript: TranscriptId,
+    ) -> BoxFuture<'static, Result<AudioTicket, Refusal>>;
+    /// Keeps the person's voice out of this transcript, or lets it in again. One
+    /// at a time, and tried again after [`Refusal::Unreachable`].
+    fn opt_out(
+        &self,
+        transcript: TranscriptId,
+        out: bool,
+    ) -> BoxFuture<'static, Result<(), Refusal>>;
     /// Every call the member may see, now and as it changes.
     fn events(&self) -> mpsc::UnboundedReceiver<ServerEvent>;
 }
@@ -303,7 +335,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_printed_grant_has_no_token() {
+    fn a_printed_grant_or_ticket_has_no_token() {
         let grant = Grant {
             url: "wss://calls.example".into(),
             token: "secret-token".into(),
@@ -317,6 +349,11 @@ mod tests {
                 credential: "secret-password".into(),
             }],
         };
-        assert!(!format!("{grant:?} {:?}", grant.relays).contains("secret"));
+        let ticket = AudioTicket {
+            url: "wss://calls.example/transcribe/ws".into(),
+            token: "secret-ticket".into(),
+        };
+        let printed = format!("{grant:?} {:?} {ticket:?}", grant.relays);
+        assert!(!printed.contains("secret"));
     }
 }

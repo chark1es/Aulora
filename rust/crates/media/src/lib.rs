@@ -16,6 +16,7 @@ pub mod session;
 pub mod settings;
 pub mod share;
 pub mod synthetic;
+pub mod transcriber;
 pub mod transport;
 pub mod video;
 

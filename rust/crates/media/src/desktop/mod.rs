@@ -15,7 +15,7 @@ pub use screen::SystemScreens;
 
 use crate::{
     camera::NoEffects, control::CallControl, engine::Hosts, livekit::LiveKitTransport,
-    livekit::WebRtcProcessor, pip::Surface,
+    livekit::WebRtcProcessor, pip::Surface, transcriber::Direct,
 };
 
 /// Everything the engine needs on a desktop but the server's call control.
@@ -28,6 +28,7 @@ pub fn hosts(control: Arc<dyn CallControl>) -> Hosts {
         share: Arc::new(SystemScreens),
         effects: Arc::new(NoEffects),
         processor: Arc::new(|| Box::new(WebRtcProcessor::default())),
+        transcriber: Some(Arc::new(Direct)),
     }
 }
 

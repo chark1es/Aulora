@@ -11,9 +11,9 @@ use std::{
 };
 
 use aulora_media::control::{
-    CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation, Grant,
-    JoinTarget, Joined, MediaFlags, Participant, Refusal, Relay, Rights, SeatIdentity, ServerEvent,
-    UserId, VideoCodec,
+    AudioTicket, CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation,
+    Grant, JoinTarget, Joined, MediaFlags, Participant, Refusal, Relay, Rights, SeatIdentity,
+    ServerEvent, TranscriptId, UserId, VideoCodec,
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
@@ -431,6 +431,14 @@ impl CallControl for Control {
             self.server.publish(&mut state);
         }
         Box::pin(async { answer })
+    }
+
+    fn audio_ticket(&self, _: TranscriptId) -> Answer<Result<AudioTicket, Refusal>> {
+        Box::pin(async { Err(Refusal::Ended) })
+    }
+
+    fn opt_out(&self, _: TranscriptId, _: bool) -> Answer<Result<(), Refusal>> {
+        Box::pin(async { Err(Refusal::Ended) })
     }
 
     fn events(&self) -> UnboundedReceiver<ServerEvent> {
