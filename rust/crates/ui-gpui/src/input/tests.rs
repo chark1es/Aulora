@@ -106,6 +106,49 @@ fn words_follow_the_screen_in_right_to_left_text() {
     assert_eq!(state(&view, &input).1, 5..5);
 }
 
+/// Beside "אב" the caret's own offset is at one end of the word and what the
+/// key crosses first at the other.
+#[test]
+fn words_are_selected_from_where_the_caret_is_seen() {
+    let (mut view, input) = draft("a אב");
+    for (key, range) in [
+        ("ctrl-left", 0..0),
+        ("ctrl-right", 2..2),
+        ("shift-ctrl-left", 0..2),
+        ("shift-ctrl-right", 2..6),
+        // What single steps select, too.
+        ("shift-left shift-left", 0..2),
+        ("shift-right shift-right", 2..6),
+    ] {
+        keys(&mut view, "end");
+        keys(&mut view, key);
+        assert_eq!(state(&view, &input).1, range, "{key}");
+    }
+}
+
+#[test]
+fn a_paste_over_everything_is_taken_back_alone() {
+    let (mut view, input) = draft("");
+    let clipboard = |view: &mut VisualTestContext, text: &str| {
+        let item = ClipboardItem::new_string(text.to_owned());
+        view.update(|_, cx| cx.write_to_clipboard(item));
+    };
+    clipboard(&mut view, "abcd");
+    keys(&mut view, "a b c ctrl-a ctrl-v");
+    assert_eq!(state(&view, &input).0, "abcd");
+    keys(&mut view, "ctrl-z");
+    assert_eq!(state(&view, &input).0, "abc");
+    keys(&mut view, "ctrl-z");
+    assert_eq!(state(&view, &input).0, "");
+    // One pasted letter, one cut, and typing after the caret has moved.
+    clipboard(&mut view, "c");
+    keys(&mut view, "a b ctrl-v d left right e shift-left ctrl-x");
+    for text in ["abcd", "abcde", "abcd", "abc", "ab", ""] {
+        assert_eq!(state(&view, &input).0, text);
+        keys(&mut view, "ctrl-z");
+    }
+}
+
 #[test]
 fn a_line_break_costs_only_itself() {
     let (mut view, input) = draft("map ");

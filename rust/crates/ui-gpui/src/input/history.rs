@@ -2,11 +2,22 @@
 //! only as long as the field, so nothing typed outlasts it.
 use crate::drafts::change;
 use gpui::SharedString;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The oldest change goes first once either is passed.
+/// The oldest change goes first once either is passed. The latest one always
+/// stays, however large it is, since taking back a paste matters most then.
 const MAX_CHANGES: usize = 200;
 const MAX_BYTES: usize = 1 << 20;
+
+/// Whether a change can be part of a longer one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// From a key, and so perhaps one of many.
+    Key,
+    /// A paste, a cut or a deleted word, which comes back by itself.
+    Whole,
+}
 
 #[derive(Debug, PartialEq)]
 struct Change {
@@ -64,30 +75,26 @@ pub(super) struct History {
     redo: Vec<Change>,
     /// The last undo entry came from key presses, so the next can join it.
     typing: bool,
-    /// The text from before the composition that is going on.
-    composing: Option<SharedString>,
+    /// The text from before the composition that is going on, and what of it
+    /// that replaces.
+    composing: Option<(SharedString, Range<usize>)>,
 }
 
 impl History {
-    /// Call after every edit, with the text from before it. A composition
-    /// counts as one change once it is over.
-    pub(super) fn edited(&mut self, before: SharedString, after: &str, composing: bool) {
-        if composing {
-            self.composing.get_or_insert(before);
-            return;
-        }
-        let before = self.composing.take().unwrap_or(before);
-        let (range, inserted) = change(&before, after);
-        if range.is_empty() && inserted.is_empty() {
-            return;
-        }
+    /// Call after every edit that isn't part of a composition: `inserted` took
+    /// the place of `range` in the text from before. Two texts alone don't say
+    /// that. With all of "abc" replaced by "abcd", they differ in one letter.
+    pub(super) fn edited(&mut self, before: &str, range: Range<usize>, inserted: &str, kind: Kind) {
         let next = Change {
             at: range.start,
             removed: before[range].to_owned(),
             inserted: inserted.to_owned(),
         };
+        if next.removed == next.inserted {
+            return;
+        }
         self.redo.clear();
-        let typed = next.typed();
+        let typed = kind == Kind::Key && next.typed();
         let joined =
             typed && self.typing && self.undo.last_mut().is_some_and(|it| it.absorb(&next));
         if !joined {
@@ -98,6 +105,32 @@ impl History {
         while self.undo.len() > MAX_CHANGES || (size > MAX_BYTES && self.undo.len() > 1) {
             size -= self.undo.remove(0).size();
         }
+    }
+
+    /// The caret or the selection moved, so what is typed next is a new change.
+    pub(super) fn pause(&mut self) {
+        self.typing = false;
+    }
+
+    /// A composition goes on. Only its first call counts, with the text from
+    /// before it and what of that it replaces.
+    pub(super) fn compose(&mut self, before: &SharedString, range: Range<usize>) {
+        self.composing.get_or_insert((before.clone(), range));
+    }
+
+    /// A composition counts as one change, now that it is over. False if there
+    /// was none.
+    pub(super) fn composed(&mut self, after: &str) -> bool {
+        let Some((before, range)) = self.composing.take() else {
+            return false;
+        };
+        let rest = after.strip_prefix(&before[..range.start]);
+        let inserted = rest.and_then(|rest| rest.strip_suffix(&before[range.end..]));
+        // An input method can also change the text around it.
+        let (range, inserted) =
+            inserted.map_or_else(|| change(&before, after), |inserted| (range, inserted));
+        self.edited(&before, range, inserted, Kind::Whole);
+        true
     }
 
     /// The text and the caret after taking back the last change.
@@ -131,7 +164,8 @@ mod tests {
     fn typed(texts: &[&str]) -> History {
         let mut history = History::default();
         for pair in texts.windows(2) {
-            history.edited(pair[0].to_owned().into(), pair[1], false);
+            let (range, inserted) = change(pair[0], pair[1]);
+            history.edited(pair[0], range, inserted, Kind::Key);
         }
         history
     }
@@ -172,13 +206,37 @@ mod tests {
     #[test]
     fn a_composition_is_one_change_and_a_cancelled_one_is_none() {
         let mut history = History::default();
-        history.edited("map".into(), "mapち", true);
-        history.edited("mapち".into(), "mapちず", true);
-        history.edited("mapちず".into(), "map地図", false);
+        let map = SharedString::from("map");
+        history.compose(&map, 3..3);
+        history.compose(&"mapち".into(), 3..6);
+        assert!(history.composed("map地図"));
         assert_eq!(back(&mut history, "map地図"), ["map"]);
-        history.edited("map".into(), "mapち", true);
-        history.edited("mapち".into(), "map", false);
+        history.compose(&map, 3..3);
+        assert!(history.composed("map"));
         assert_eq!(history.undo("map"), None);
+        assert!(!history.composed("map"), "it is over");
+        // It began over a selection, and ends in the same letter.
+        history.compose(&map, 0..3);
+        history.composed("mp");
+        history.edited("mp", 2..2, "s", Kind::Key);
+        assert_eq!(back(&mut history, "mps"), ["mp", "map"]);
+    }
+
+    #[test]
+    fn a_replacement_never_joins_the_typing_before_it() {
+        let mut history = typed(&["", "a", "ab", "abc"]);
+        history.edited("abc", 0..3, "abcd", Kind::Whole);
+        assert_eq!(back(&mut history, "abcd"), ["abc", ""]);
+        // Neither does one letter from the clipboard, nor what follows it.
+        let mut history = typed(&["", "a"]);
+        history.edited("a", 1..1, "b", Kind::Whole);
+        history.edited("ab", 2..2, "c", Kind::Key);
+        assert_eq!(back(&mut history, "abc"), ["ab", "a", ""]);
+        // Nor what is typed after the caret has been elsewhere.
+        let mut history = typed(&["", "a"]);
+        history.pause();
+        history.edited("a", 1..1, "b", Kind::Key);
+        assert_eq!(back(&mut history, "ab"), ["a", ""]);
     }
 
     #[test]
@@ -186,15 +244,25 @@ mod tests {
         let mut history = History::default();
         let long = "x".repeat(MAX_BYTES / 2);
         for _ in 0..5 {
-            history.edited("".into(), &long, false);
-            history.edited(long.clone().into(), "", false);
+            history.edited("", 0..0, &long, Kind::Whole);
+            history.edited(&long, 0..long.len(), "", Kind::Whole);
         }
         let size: usize = history.undo.iter().map(Change::size).sum();
         assert!(size <= MAX_BYTES && !history.undo.is_empty());
         let mut history = History::default();
         for n in 0..500 {
-            history.edited(format!("{n} ab").into(), &format!("{n} cdef"), false);
+            let before = format!("{n} ab");
+            history.edited(&before, before.len() - 2..before.len(), "cdef", Kind::Whole);
         }
         assert_eq!(history.undo.len(), MAX_CHANGES);
+        // One larger than all of it can be taken back until the next one.
+        let huge = "x".repeat(2 * MAX_BYTES);
+        history.edited("map", 0..3, &huge, Kind::Whole);
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.undo(&huge), Some(("map".into(), 3)));
+        assert_eq!(history.redo("map").unwrap().0.len(), huge.len());
+        history.edited(&huge, 0..1, "", Kind::Whole);
+        assert_eq!(history.undo.len(), 1);
+        assert!(history.undo[0].size() < MAX_BYTES);
     }
 }
