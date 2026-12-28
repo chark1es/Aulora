@@ -39,7 +39,8 @@ import {
   upload,
   WEB,
 } from "./bridge-rehearsal-client.mjs";
-import { checkContent, RIGHTS, seedContent } from "./bridge-rehearsal-content.mjs";
+import { checkContent, RIGHTS, seedContent, WHO } from "./bridge-rehearsal-content.mjs";
+import { checkLarge, seedLarge } from "./bridge-rehearsal-large.mjs";
 import { moved, reported, switched } from "./bridge-rehearsal-next.mjs";
 
 const PEOPLE = 40;
@@ -88,7 +89,7 @@ async function seedHistory(state) {
   await mutation(people[2], "reactions:toggle", { messageId: root, emoji: "🎉" });
   await send(state, people[1], state.private, "Only for five people");
   await send(state, people[1], state.direct, "Only for one person");
-  for (const name of ["first.bin", "second.bin", "large.bin"]) {
+  for (const name of ["first.bin", "second.bin", "large.bin", "photo.jpg", "drawing.png"]) {
     const stored = await upload(owner, { channelId: general }, name);
     state.files.push(stored);
     await send(state, owner, general, `File ${name}`, { attachmentIds: [stored.id] });
@@ -114,6 +115,8 @@ async function seed() {
   const target = { channelId: state.general, name: "Hook" };
   const hook = await mutation(owner, "webhooks:create", target);
   state.webhook = `/api/webhooks/${hook.webhookId}/${hook.token}`;
+  // Before the bot, which would hear of each message.
+  await seedLarge(state, state.people[WHO.careful]);
   await seedContent(state);
   save("state.json", state);
   console.log(`${PEOPLE} people, ${state.messages.length} messages, ${state.files.length} files`);
@@ -134,6 +137,7 @@ async function readAll(person, path, args) {
 async function checkHistory(state) {
   const readers = [
     [state.owner, state.general],
+    [state.owner, state.large.channel],
     [state.people[1], state.private],
     [state.people[0], state.direct],
   ];
@@ -169,6 +173,7 @@ async function check() {
   await checkHistory(state);
   await checkFiles(state);
   await checkContent(state);
+  await checkLarge(state, state.people[WHO.careful]);
   const outsider = state.people[20];
   const opts = { channelId: state.private, paginationOpts: { numItems: 1, cursor: null } };
   await refusal(() => query(outsider, "messages:list", opts), "Reading a private channel");

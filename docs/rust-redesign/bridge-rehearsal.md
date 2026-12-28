@@ -33,9 +33,10 @@ through [the first real move](first-move.md).
 ## Run it
 
 **On GitHub.** Actions → Bridge rehearsal → Run workflow. Choose the branch with the bridge, and
-under "2.0" the branch, tag or commit to import into. The workflow has to be on `main` before GitHub
-shows it. The `bridge-rehearsal` artifact holds a log for each step, the manifest, the
-[report of the import](import.md#the-report) as `import-report.json`, and the container logs.
+under "2.0" the branch, tag or commit to import into. The large channel gets 50,000 messages unless you choose
+another number. The workflow has to be on `main` before GitHub shows it. The `bridge-rehearsal` artifact holds a
+log for each step, the manifest, the [report of the import](import.md#the-report) as `import-report.json`, and the
+container logs.
 
 A second job builds 2.0 beside steps 1 to 9, and step 10 waits for it. If that or a step into 2.0
 fails, steps 13 and 14 still run, because the way back must work then too.
@@ -49,7 +50,8 @@ sudo scripts/ci/bridge-rehearsal.sh all       # or every step, stopping at the f
 sudo scripts/ci/bridge-rehearsal.sh clean     # delete the rehearsal's containers and files
 ```
 
-`REHEARSAL_NEXT_REF` chooses another 2.0 than the one on `main`.
+`REHEARSAL_NEXT_REF` chooses another 2.0 than the one on `main`, and `REHEARSAL_LARGE` another number of messages
+for the large channel, at least 1000. Writing them takes most of the time.
 
 It uses its own directory (`/srv/aulora-bridge-rehearsal`), project names and ports, so it
 doesn't touch another Aulora server on the machine. Everyone in it is synthetic. Never point it
@@ -89,9 +91,13 @@ The `deploy.sh` of 1.9.1 stops with "Expected one engine image", so this install
 ## 2. `seed` — synthetic people
 
 Forty people sign up. They write 600 messages, a thread, quotes, an edit, a pin and a reaction.
-There are three files, one of them with 2.5 MB, a private channel, a direct message, a permanent and
+There are five files, one of them with 2.5 MB, a private channel, a direct message, a permanent and
 a temporary ban, a webhook and a call scheduled three days ahead. Also:
 
+- one channel with 50,000 messages. Every hundredth begins a thread with two replies, and is quoted once.
+  Somebody has read half of it
+- a JPEG and a PNG that say where they were taken, as files, and the JPEG also as a profile picture. The apps of
+  1.x take that out before they send a picture, but bots and old files still have it
 - a role with rights of its own, and overrides for it and for one person in a channel
 - a profile picture and a logo, both as SVG
 - a board with labels, a limit, a card with everything on it, a comment and a file, an archived card,
@@ -177,6 +183,7 @@ bridge gate 2.0.0
 | "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this |
 | "running jobs did not finish in time" | An action, such as a transcript summary, is still running. Repeat `bridge freeze`: it goes on waiting |
 | "WARNING: new jobs keep coming" | The freeze went on. The named cleanup is held, so the export may contain rows that were being deleted. Note the names and report them |
+| It takes much longer than a minute | It reads the list of finished jobs, which grows with each message of the last week. Note how many messages there were. See "A busy server" in the [export guide](bridge-export.md) |
 | "End every call before freezing" | Someone joined a call that was already running. Run the step again |
 | The freeze is on, but the step failed later | `bridge freeze` is safe to repeat. It continues with holding jobs |
 
@@ -259,22 +266,20 @@ auloractl import <export> --digest <sha256> --rehearsal
 auloractl import <export> --verify
 ```
 
-**True afterwards:** the encryption key, the secret for second factors and the keys for browser
-notifications came along. The import is verified: no row was rejected, nothing differs, and nobody's
-access or sign-in changed. The report names the bot and both SVG pictures.
+**True afterwards:** the encryption key, the secret for second factors, the keys for browser
+notifications and the limits of the old server came along. The import is verified: no row was rejected,
+nothing differs, and nobody's access or sign-in changed. The report names the bot and both SVG pictures.
 
 The log lists each table with what was stored, and everything that stayed behind with the reason.
 What to know when you read it:
 
 - **A small number under "stored" is no loss by itself.** Several parts can read one table, and each counts
-  all of its rows. Of 115 members, the part for profiles stored the one with a text about themselves. Our log
-  has a column for the rest, "not for this part". The report that `auloractl` prints leaves it out.
+  all of its rows. Of 115 members, the part for profiles stored the one with a text about themselves. The rest is
+  under "nothing to do", which our log calls "not for this part".
 - **After the first command it says "Imported, but not verified".** That is as it should be. Run the second.
 - **An SVG logo with words in it** is drawn with another font. Compare it with the old one.
 - **A bot that the old server ran stands still,** also if it was switched on.
 - **The audit log is kept for good** until an owner chooses a time. 1.x deleted entries after 180 days.
-- **`--old-env` doesn't compare `SEND_RATE_LIMIT` and `SEND_RATE_WINDOW_MS`.** If you had raised them, set
-  them again.
 
 | If not | Do this |
 | --- | --- |
@@ -290,8 +295,7 @@ echo AULORA_OPEN_REHEARSAL=1 >> .env
 auloractl install --yes --local-images 2.0.0-rehearsal.1
 ```
 
-It ends with exit code 3 and "Correct the mail settings". **In a rehearsal that is no fault:** the server
-runs, and sends no mail on purpose.
+It says that it leaves out the test mail because this is a rehearsal, and ends with success.
 
 People look for what they had, each through their own account.
 
@@ -300,12 +304,14 @@ People look for what they had, each through their own account.
 - They sign in with the password of 1.x, one of them with one that was changed, and one with the
   second factor. A wrong password and a wrong code are refused.
 - Every message is there, also those that were accepted just before the freeze. The thread, quote,
-  reaction, edit and pin are at their messages, and the files have the same bytes.
+  reaction, edit and pin are at their messages, and the files have the same bytes. So have
+  the pictures with a place in them: the move changes nothing in a file.
+- The large channel has every message in the same order, with its threads, quotes and the read mark.
 - Both bans hold. An outsider reaches neither the private channel nor the private board, and the
   conversation has its two people. Roles and overrides give and take the same rights.
 - The call has its time and people, and the guest link leads to it. The withdrawn one doesn't.
 - Boards, notes, read marks, notification settings and the bot are the same. The bot stands still.
-  The pictures are PNGs.
+  The SVG pictures are PNGs, and the one from a phone is the same.
 - The webhook works with its old path and secret, and a new message can be written.
 - The code of the released app says "waiting" for the old server and "ready" for the new one.
 
@@ -316,7 +322,7 @@ Afterwards the old server gets its ports back.
 | If not | Do this |
 | --- | --- |
 | The address answers 404 | The proxy takes the name of the site for an old address. See `AULORA_LEGACY_HOSTS` in its log |
-| `auloractl` ends with 1 | Read its last lines. The server didn't start |
+| `auloractl` doesn't end with 0 | Read its last lines. After 1 the server didn't start. After 3 it runs, but the installer didn't see that this is a rehearsal |
 | Something is missing or different | **This blocks the release.** The verification of step 11 missed it, so it needs a test there too |
 | Somebody sees what they mustn't | **This blocks the release** |
 | "waiting" at the new server | It reports a version below 2. Apps would never lead people on |
@@ -371,9 +377,9 @@ unchanged, and the scheduled call has its job again.
 - Real Google, GitHub or Apple sign-in, email, push, calls and streaming.
 - The published bridge images, which don't exist yet. Repeat it with them at M10, without
   `BRIDGE_ALLOW_UNRELEASED`.
-- **Large servers and very large channels.** Forty people and 600 messages say nothing about how long a big
-  export or import takes. A single channel is imported in one piece, and
-  [#240](https://github.com/chark1es/Aulora/pull/240) changes that for very large ones.
+- **Large servers.** No run has had more than 640 messages yet. The next one has a channel with 50,000. For
+  millions there is only [a measurement of the import alone](import.md#if-something-goes-wrong), and none of
+  the freeze and the export. Many or very large files are missing too.
 - Remote key managers, Coolify and storage outside MinIO.
 - **Signed 2.0 images, TLS and separate host names.** `rust/deploy/test` covers those, but not in a move.
 - Folder names and board columns, which only the import compares, and the live updates of an open app.

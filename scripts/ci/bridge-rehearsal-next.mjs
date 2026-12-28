@@ -10,13 +10,15 @@ import {
   contentOf,
   file,
   load,
+  mimeOf,
   must,
   Refused,
   refusal,
   save,
   WEB,
 } from "./bridge-rehearsal-client.mjs";
-import { BIT, RIGHTS, TEXTS, WHO } from "./bridge-rehearsal-content.mjs";
+import { BIT, PORTRAIT, RIGHTS, TEXTS, WHO } from "./bridge-rehearsal-content.mjs";
+import { checkMovedLarge } from "./bridge-rehearsal-large.mjs";
 
 const { REHEARSAL_NEXT: NEXT, REHEARSAL_API: API } = process.env;
 /** The app that leads people to 2.0. Older ones only say that they are too old. */
@@ -167,6 +169,7 @@ async function checkFiles(state, { outsider }, history) {
     const { view, bytes } = await download(outsider, id, `file ${name}`);
     must(view.name === name, `file ${name} is called ${view.name}`);
     must(bytes.equals(contentOf(name)), `file ${name} has other bytes`);
+    must(view.mime === mimeOf(name), `file ${name} is now ${view.mime}`);
   }
   for (const { id, name } of state.files) {
     const holder = [...history.values()].find(({ attachments }) => attachments.includes(id));
@@ -335,11 +338,15 @@ async function checkPictures(state, { owner }) {
   must(person.avatar !== null, "the profile picture is gone");
   const avatar = pngSize((await download(owner, person.avatar, "the profile picture")).bytes);
   must(avatar?.width === 512 && avatar.height === 512, "the profile picture isn't a full PNG");
+  const taken = await owner.query("people.profile", { user: state.people[WHO.photographed].id });
+  must(taken.person.avatar !== null, "the picture from a phone is gone");
+  const portrait = await download(owner, taken.person.avatar, "the picture from a phone");
+  must(portrait.bytes.equals(contentOf(PORTRAIT)), "the picture from a phone changed");
   const response = await fetch(`${NEXT}/v2/workspace/logo`);
   must(response.ok, `the logo answered ${response.status}`);
   const logo = pngSize(Buffer.from(await response.arrayBuffer()));
   must(logo?.width === 1024 && logo.height === 341, "the logo isn't a full PNG");
-  console.log("the SVG pictures are PNGs now");
+  console.log("the SVG pictures are PNGs now, and the one from a phone is the same");
 }
 
 async function checkOwnSettings(state, { careful }, history) {
@@ -419,6 +426,10 @@ export async function moved() {
   const visitors = await signInAll(state);
   console.log("people sign in with their old password, and with their second factor");
   const history = await checkHistory(state, visitors);
+  const startedAt = Date.now();
+  const large = await wholeHistory(visitors.outsider, state.large.channel);
+  console.log(`the large channel was read in ${Math.round((Date.now() - startedAt) / 1000)} seconds`);
+  await checkMovedLarge(state, visitors, large);
   await checkFiles(state, visitors, history);
   await checkBans(state, visitors);
   await checkRights(state, visitors);

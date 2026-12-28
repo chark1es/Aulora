@@ -25,6 +25,14 @@ REPORT="$ROOT/report"
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 
+# Says how long a command took, and passes its result on.
+timed() {
+  local from="$SECONDS" code=0
+  "$@" || code=$?
+  printf '    took %s seconds: %s\n' "$((SECONDS - from))" "${*:1:3}" >&2
+  return "$code"
+}
+
 [ "$(id -u)" = 0 ] || die "run this as root: setup takes ownership of the stack's .env file"
 
 # --- one stack ---------------------------------------------------------------
@@ -120,12 +128,11 @@ answers_with() {
   die "$address answered $status and not $expected"
 }
 
-# A rehearsal sends no test mail. The installer ends with 3 for that, although the
-# server runs. With 0 it would call that finished, which is right as well.
+# It knows that a rehearsal sends no test mail on purpose, and calls that a success.
 start_next() {
   local code=0
   ctl install --yes --local-images "$NEXT_VERSION" || code=$?
-  [ "$code" = 0 ] || [ "$code" = 3 ] || die "auloractl ended with $code, so the server does not run"
+  [ "$code" = 0 ] || die "auloractl ended with $code"
   answers_with 200 http://localhost:38080/health/ready
 }
 
@@ -206,7 +213,7 @@ step_freeze() {
   sleep 5
   bridge live drain
   driver live draining
-  bridge live freeze
+  timed bridge live freeze
   sleep 5
   touch "$ROOT/load.stop"
   wait "$traffic"
@@ -224,7 +231,10 @@ step_export() {
     die "an unreleased image was accepted"
   fi
   grep -q 'not a release build' <<< "$output" || { printf '%s\n' "$output"; die "refused for another reason"; }
+  local from="$SECONDS"
   take_export live "$ROOT/export" "$LIVE_PROJECT"
+  say "the export took $((SECONDS - from)) seconds"
+  ls -lh "$ROOT/export"
   cp "$ROOT/export/manifest.json" "$REPORT/manifest.json"
   driver live exported "$ROOT/export"
 }
@@ -297,16 +307,17 @@ ANSWERS
   ctl install --yes --no-start --local-images "$NEXT_VERSION" --answers "$ROOT/answers"
   say "the settings of the old server"
   (umask 077 && cp "$ROOT/live/infra/docker/.env" "$old")
-  printf 'yes\n%.0s' {1..9} | ctl import --old-env "$old"
-  for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+  printf 'yes\n%.0s' {1..20} | ctl import --old-env "$old"
+  for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY \
+    SEND_RATE_LIMIT UPLOAD_RATE_LIMIT; do
     [ -n "$(setting "$old" "$name")" ] || die "the old server has no $name"
     [ "$(setting "$SITE/.env" "$name")" = "$(setting "$old" "$name")" ] \
       || die "$name of the old server was not taken over"
   done
   say "the export"
-  ctl import "$ROOT/export" --digest "$(cat "$ROOT/export.sha256")" --rehearsal
+  timed ctl import "$ROOT/export" --digest "$(cat "$ROOT/export.sha256")" --rehearsal
   say "the comparison"
-  ctl import "$ROOT/export" --verify --json > "$ROOT/verify.out" || code=$?
+  timed ctl import "$ROOT/export" --verify --json > "$ROOT/verify.out" || code=$?
   driver live reported
   [ "$code" = 0 ] || die "the import could not be verified"
 }
@@ -427,5 +438,5 @@ if [ "$step" = all ]; then
 else
   say "$step"
   "step_$step"
-  say "$step passed"
+  say "$step passed after $SECONDS seconds"
 fi

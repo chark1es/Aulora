@@ -3,12 +3,15 @@
 // bridge-rehearsal-next.mjs looks for the same things on the 2.0 server.
 
 import {
+  contentOf,
   int64,
+  mimeOf,
   must,
   mutation,
   publicConfig,
   query,
   refusal,
+  sha256,
   store,
   upload,
 } from "./bridge-rehearsal-client.mjs";
@@ -45,8 +48,11 @@ export const PICTURES = {
     '<text x="12" y="26" font-size="18" fill="#fff">Rehearsal</text></svg>',
 };
 
+/** The profile picture of somebody who took it with a phone. */
+export const PORTRAIT = "photo.jpg";
+
 /** Who does what, by their place in `state.people`. */
-export const WHO = { assignee: 0, editor: 3, quiet: 4, careful: 5, pictured: 6, outsider: 20 };
+export const WHO = { assignee: 0, editor: 3, quiet: 4, careful: 5, pictured: 6, photographed: 7, outsider: 20 };
 
 export const TEXTS = {
   bio: "A synthetic person with a picture",
@@ -92,7 +98,11 @@ async function seedPictures(state) {
   await mutation(person, "members:setBio", { bio: TEXTS.bio });
   const logo = await store(state.owner, "files:generateUploadUrl", type, PICTURES.logo);
   await mutation(state.owner, "server:setLogo", { storageId: logo });
-  state.pictures = { avatar, logo };
+  const taken = state.people[WHO.photographed];
+  const path = "members:generateAvatarUploadUrl";
+  const portrait = await store(taken, path, mimeOf(PORTRAIT), contentOf(PORTRAIT));
+  await mutation(taken, "members:setAvatar", { storageId: portrait });
+  state.pictures = { avatar, logo, portrait };
 }
 
 async function seedBoard(state) {
@@ -235,11 +245,12 @@ export async function seedContent(state) {
   await seedGuests(state);
 }
 
-async function samePicture(url, svg, what) {
+async function samePicture(url, content, what) {
   must(typeof url === "string", `${what} is gone`);
   const response = await fetch(url);
   must(response.ok, `${what} answered ${response.status}`);
-  must((await response.text()) === svg, `${what} changed`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  must(sha256(bytes) === sha256(content), `${what} changed`);
 }
 
 async function checkRights(state) {
@@ -274,6 +285,9 @@ export async function checkContent(state) {
   const { avatarUrl, bio } = await query(owner, "members:profile", profile);
   must(bio === TEXTS.bio, "the text about a person changed");
   await samePicture(avatarUrl, PICTURES.avatar, "the profile picture");
+  const taken = { userId: people[WHO.photographed].id };
+  const portrait = (await query(owner, "members:profile", taken)).avatarUrl;
+  await samePicture(portrait, contentOf(PORTRAIT), "the picture from a phone");
   await samePicture((await publicConfig()).logoUrl, PICTURES.logo, "the logo");
   await checkBoard(state);
   const note = await query(owner, "workspaceNotes:get", { noteId: state.notes.id });

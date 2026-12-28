@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { totp } from "./bridge-rehearsal-checks.mjs";
+import { drawing, photo } from "./bridge-rehearsal-pictures.mjs";
 
 export const { REHEARSAL_WEB: WEB, REHEARSAL_SITE: SITE, REHEARSAL_DIR: DIRECTORY } = process.env;
 export const file = (name) => join(DIRECTORY, name);
@@ -135,13 +136,13 @@ export async function refusal(work, what) {
   throw new Error(`${what} was accepted`);
 }
 
-/** Runs `work` for each item, eight at a time. */
-export async function each(items, work) {
+/** Runs `work` for each item, eight at a time unless `workers` says otherwise. */
+export async function each(items, work, workers = 8) {
   const queue = items.entries();
   const worker = async () => {
     for (const [index, item] of queue) await work(item, index);
   };
-  await Promise.all(Array.from({ length: 8 }, worker));
+  await Promise.all(Array.from({ length: workers }, worker));
 }
 
 export const load = (name) => JSON.parse(readFileSync(file(name), "utf8"));
@@ -150,12 +151,23 @@ export const save = (name, value) =>
 
 export async function send(state, person, channelId, body, extra = {}) {
   const id = await mutation(person, "messages:send", { channelId, body, ...extra });
-  state.messages.push({ id, channelId, body, threadRootId: extra.threadRootId ?? null });
+  const { threadRootId = null, replyToId = null } = extra;
+  state.messages.push({ id, channelId, body, threadRootId, replyToId });
   return id;
 }
 
+/** Pictures with a place in them. */
+const PICTURES = new Map([
+  ["photo.jpg", { mime: "image/jpeg", make: photo }],
+  ["drawing.png", { mime: "image/png", make: drawing }],
+]);
+
+export const mimeOf = (name) => PICTURES.get(name)?.mime ?? "application/octet-stream";
+
 /** The content of a file, made from its name. "large" ones have two and a half megabytes. */
 export function contentOf(name) {
+  const picture = PICTURES.get(name);
+  if (picture !== undefined) return picture.make();
   const parts = name.startsWith("large") ? 40_000 : 1;
   const part = (_, index) => createHash("sha512").update(`${name} ${index}`).digest();
   return Buffer.concat(Array.from({ length: parts }, part));
@@ -172,7 +184,7 @@ export async function store(person, path, type, bytes) {
 
 /** `scope` is `{ channelId }` or `{ kanbanBoardId }`. */
 export async function upload(person, scope, name) {
-  const mime = "application/octet-stream";
+  const mime = mimeOf(name);
   const bytes = contentOf(name);
   const storageId = await store(person, "files:generateUploadUrl", mime, bytes);
   const details = { storageId, name, mime, ...scope };

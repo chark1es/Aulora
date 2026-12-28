@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { inflateSync } from "node:zlib";
 import {
   checkLoad,
   described,
@@ -8,6 +9,8 @@ import {
   reportProblems,
   totp,
 } from "./bridge-rehearsal-checks.mjs";
+import { BLOCK, planned, wantedMessages } from "./bridge-rehearsal-large.mjs";
+import { drawing, PLACE, photo } from "./bridge-rehearsal-pictures.mjs";
 
 const FROZEN_AT = 1000;
 const line = (row) => JSON.stringify(row);
@@ -139,4 +142,60 @@ test("only a PNG has a size", () => {
   expect(pngSize(start)).toEqual({ width: 512, height: 341 });
   expect(pngSize(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))).toBeNull();
   expect(pngSize(start.subarray(0, 20))).toBeNull();
+});
+
+/** The notes in a picture, as a program that looks for a place would read them. */
+function placeIn(notes) {
+  const field = (list, wanted) => {
+    for (let index = 0; index < notes.readUInt16BE(list); index++) {
+      const at = list + 2 + index * 12;
+      if (notes.readUInt16BE(at) === wanted) return at;
+    }
+    throw new Error(`no field ${wanted}`);
+  };
+  const first = notes.readUInt32BE(4);
+  const where = notes.readUInt32BE(field(first, 0x8825) + 8);
+  const degrees = (tag) => {
+    const values = notes.readUInt32BE(field(where, tag) + 8);
+    const part = (index) => notes.readUInt32BE(values + index * 8);
+    return part(0) + part(1) / 60 + part(2) / 3600;
+  };
+  return {
+    turned: notes.readUInt16BE(field(first, 0x0112) + 8),
+    latitude: degrees(2),
+    longitude: degrees(4),
+  };
+}
+
+test("the pictures have their place in them, and are the same each time", () => {
+  const jpeg = photo();
+  expect(jpeg.subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+  expect(jpeg.subarray(-2)).toEqual(Buffer.from([0xff, 0xd9]));
+  expect(placeIn(jpeg.subarray(jpeg.indexOf("Exif") + 6))).toEqual({
+    turned: 6,
+    latitude: 48 + 52 / 60 + 36 / 3600,
+    longitude: 123 + 23 / 60 + 36 / 3600,
+  });
+  const png = drawing();
+  expect(pngSize(png)).toEqual({ width: 64, height: 48 });
+  expect(placeIn(png.subarray(png.indexOf("eXIf") + 4)).turned).toBe(6);
+  const pixels = png.indexOf("IDAT");
+  const packed = png.subarray(pixels + 4, pixels + 4 + png.readUInt32BE(pixels - 4));
+  expect(inflateSync(packed)).toHaveLength(48 * (1 + 64 * 3));
+  for (const make of [photo, drawing]) {
+    expect(make().includes(PLACE)).toBe(true);
+    expect(make()).toEqual(make());
+  }
+});
+
+test("the large channel has whole blocks, each with a thread and a quote", () => {
+  expect(wantedMessages()).toBe(50_000);
+  expect(wantedMessages("1001")).toBe(1100);
+  for (const wrong of ["", "many", "10", "2000.5"]) expect(() => wantedMessages(wrong)).toThrow();
+  const block = Array.from({ length: BLOCK }, (_, index) => planned(3, index));
+  expect(block[0].extra).toBeNull();
+  expect(block.filter(({ extra }) => extra === "threadRootId")).toHaveLength(2);
+  expect(block.filter(({ extra }) => extra === "replyToId")).toHaveLength(1);
+  expect(new Set(block.map(({ body }) => body)).size).toBe(BLOCK);
+  expect(block.every(({ body }) => body.length < 4000 && body.includes("of block 3."))).toBe(true);
 });

@@ -11,6 +11,10 @@ on:
         description: Branch, tag or commit of 2.0 to import into
         default: main
         required: true
+      large:
+        description: How many messages the large channel gets
+        default: "50000"
+        required: true
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ env:
   REHEARSAL_DIR: /srv/aulora-bridge-rehearsal
   REHEARSAL_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}.git
   REHEARSAL_NEXT_REF: ${{ inputs.next }}
+  REHEARSAL_LARGE: ${{ inputs.large }}
 
 defaults:
   run:
@@ -58,7 +63,8 @@ jobs:
   rehearse:
     name: Rehearse on 1.9.1
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # Most of it is for writing the large channel, one message after the other.
+    timeout-minutes: 240
     permissions:
       contents: read
       # Step 10 waits for the other job.
@@ -83,7 +89,7 @@ jobs:
           set -euo pipefail
           sudo env "PATH=$PATH" "REHEARSAL_DIR=$REHEARSAL_DIR" \
             "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" "REHEARSAL_NEXT_REF=$REHEARSAL_NEXT_REF" \
-            "$GITHUB_WORKSPACE/scripts/ci/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log"
+            "REHEARSAL_LARGE=$REHEARSAL_LARGE" "$GITHUB_WORKSPACE/scripts/ci/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log"
           SCRIPT
           chmod +x "$RUNNER_TEMP/rehearse"
       - name: 1. Start the published 1.9.1

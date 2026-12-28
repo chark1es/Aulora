@@ -15,7 +15,7 @@ by itself. **Your own rehearsal in part B gives the real times.** Plan twice as 
 | 1.9.2 is published and the old server runs it | Instance settings say 1.9.2, and `bridge status` answers. Only the published images count |
 | The importer knows it | `RELEASE` in `rust/backend/src/import/mod.rs` names the version and commit of 1.9.2. **It is `None` today, so no real import is possible yet** |
 | 2.0 is published | The pages `server-stable` and `apps-stable` open, with an app for every system that your people use |
-| Large channels | The fix from #240 is in that release |
+| Large channels and busy servers | The fix from #240 is in 2.0. On the old server `bridge status` answers within a minute: it reads what every message of the last week has left behind, and the freeze does that eight times |
 | What people would miss | You have read [what changes](changes-from-1x.md). Nobody depends on a bot that ran inside the server |
 | Sign-in | You know which providers people use, and each has been tried once with a 2.0 server |
 | Room | On both machines, three times the size of the stored files is free. That is calculated, not measured |
@@ -33,7 +33,7 @@ has the real mail and push settings, and would write to people.
 | `export`, `verify` | 10 seconds | "the export is complete" and a digest. Write it down |
 | `unfreeze`, `docker compose up -d` | under 1 minute | You can write again. **Leave `gate` out this time,** or every app says that the server is moving |
 | Import with `--rehearsal`, then `--verify`, on the new machine | under 1 minute | "Verified", and you understand every line under "Good to know" |
-| Start with `AULORA_OPEN_REHEARSAL=1` | under 1 minute | Exit code 3 and a complaint about mail are normal here. Your password, an old message and an old file work |
+| Start with `AULORA_OPEN_REHEARSAL=1` | under 1 minute | Success, without a test mail. Your password, an old message and an old file work |
 | Remove the data of the rehearsal | | `.env` stays, without `AULORA_OPEN_REHEARSAL` |
 
 Write down each time. **Stop here if a row was rejected or something differs.** There is a week to find out why.
@@ -46,7 +46,8 @@ Write down each time. **Stop here if a row was rejected or something differs.** 
       for sign-in,** and everybody signs in on this evening.
 - [ ] The same limit counts for an office with one address: 30 sign-ins at once, then 20 a minute. Let a large
       office come in groups.
-- [ ] Set `SEND_RATE_LIMIT`, `SEND_RATE_WINDOW_MS` and `AUDIT_LOG_RETENTION_DAYS` if you had your own values.
+- [ ] Your own `SEND_RATE_LIMIT` and `SEND_RATE_WINDOW_MS` came along with `--old-env`. Set
+      `AUDIT_LOG_RETENTION_DAYS=180` if the log should be deleted as before.
 - [ ] Automatic updates are off, and `update.sh --watch` is stopped. Nothing may deploy onto a frozen server.
 - [ ] Pick an evening away from the nightly backup (03:00 UTC by default).
 - [ ] Tell people: update the app to 1.9.2, send what is unsent, know your password, and when it starts.
