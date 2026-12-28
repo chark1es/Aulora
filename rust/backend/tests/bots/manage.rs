@@ -6,6 +6,7 @@ use crate::{
 use aulora_api::{Client, Code, Id, Server, access::*, bots::*, chat::*};
 use aulora_backend::{execute, query};
 use serde_json::{Value, json};
+use sqlx::postgres::PgListener;
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -465,6 +466,44 @@ async fn a_bot_with_another_key_or_program_leaves_what_was_said_before() {
         .unwrap();
     grant(&server, "admin", &bot.id, TALKS, None).await.unwrap();
     assert_eq!(question(&server, &session, &history(&last)).await.0, 404);
+    server.close().await;
+}
+
+/// Every device of whoever is named here checks all of its streams, so nobody is named who
+/// has nothing to do with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_leaves_bothers_nobody_outside() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    for (users, group) in [(vec![], false), (vec![id("owner")], true)] {
+        let users = users.into_iter().chain([bot.user.clone()]).collect();
+        run(&server, "mira", OpenDirect { users, group })
+            .await
+            .unwrap();
+    }
+    give_token(&server, &bot.id).await;
+    let mut news = PgListener::connect_with(server.state.pool()).await.unwrap();
+    news.listen("aulora").await.unwrap();
+    drain(&server).await;
+    let (mut checks, mut streams) = (vec![], vec![]);
+    let pause = Duration::from_millis(500);
+    while let Ok(wake) = tokio::time::timeout(pause, news.recv()).await {
+        let wake: Value = serde_json::from_str(wake.unwrap().payload()).unwrap();
+        // Without a name it would be everybody.
+        checks.extend(wake.get("access").cloned());
+        streams.extend(wake["stream"].as_str().map(str::to_owned));
+    }
+    // It holds a connection, and the end of the test waits for all of them.
+    drop(news);
+    // One conversation is closed for `mira`. The group goes on as it was.
+    assert_eq!(checks, [json!("mira")]);
+    // And it did say something, to those who are in there.
+    assert!(streams.contains(&"user:owner".to_owned()), "{streams:?}");
+    for outside in ["workspace", "user:admin"] {
+        assert!(!streams.contains(&outside.to_owned()), "{streams:?}");
+    }
     server.close().await;
 }
 

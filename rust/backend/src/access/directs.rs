@@ -291,18 +291,27 @@ impl Farewell {
             .bind(self.bot.as_str())
             .execute(ctx.db())
             .await?;
-        sqlx::query("UPDATE channels SET archived = true WHERE id = $1 AND kind = 'dm'")
-            .bind(self.channel.as_str())
-            .execute(ctx.db())
-            .await?;
+        let closed =
+            sqlx::query("UPDATE channels SET archived = true WHERE id = $1 AND kind = 'dm'")
+                .bind(self.channel.as_str())
+                .execute(ctx.db())
+                .await?;
         let people: Vec<String> =
             sqlx::query_scalar("SELECT user_id FROM channel_members WHERE channel_id = $1")
                 .bind(self.channel.as_str())
                 .fetch_all(ctx.db())
                 .await?;
         announce(ctx, &self.channel, &people);
-        // Nobody may talk in there now, so its call ends.
-        ctx.access_changed(None);
+        if closed.rows_affected() == 0 {
+            // A group goes on, and nobody in it may do more or less than before.
+            return Ok(());
+        }
+        // Nobody may talk in there now, so its call ends. Only they have to check that: a
+        // bot can leave many conversations, and everybody would check everything for each.
+        for person in people {
+            let person = stored_id(person)?;
+            ctx.access_changed(Some(&person));
+        }
         Ok(())
     }
 }
