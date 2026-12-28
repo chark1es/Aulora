@@ -334,8 +334,9 @@ test("a whole folder is added at once", async ({ owner }) => {
     // Two are called the same, and the one that lies further down says where.
     await expect(link(page, `Plan ${mark}.txt`)).toBeVisible();
     await expect(line).toHaveCount(0);
+    // The list hears of the last one a moment after the server has it.
+    await expect(view(page).getByRole("link").filter({ hasText: mark })).toHaveCount(3);
     const names = await view(page).getByRole("link").allTextContents();
-    expect(names.filter((name) => name.includes(mark))).toHaveLength(3);
     expect(names.filter((name) => /^(film|config)/.test(name))).toEqual([]);
     await link(page, `Plan ${mark} (Days).txt`).click();
     await expect(content(page)).toHaveText("Day by day");
