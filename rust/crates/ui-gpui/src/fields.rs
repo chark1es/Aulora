@@ -41,6 +41,24 @@ impl Field {
         field
     }
 
+    /// A document, such as a note: like [`Self::text`], but Enter begins a new line. Say
+    /// with [`Self::set_rows`] how many of them fit.
+    pub fn editor(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        cx: &mut App,
+    ) -> Self {
+        let field = Self::text(id, label, 8, cx);
+        field.input.update(cx, |input, _| input.enters = true);
+        field
+    }
+
+    /// How many lines of [`Self::text`] or [`Self::editor`] show before it scrolls. It can be
+    /// called while the field is drawn.
+    pub fn set_rows(&self, rows: usize, cx: &mut App) {
+        self.input.update(cx, |input, _| input.rows = rows.max(2));
+    }
+
     /// One line that shows dots, with a button to look at it. Nobody can copy
     /// it, and screen readers don't say it, until it is shown.
     pub fn password(
@@ -85,6 +103,40 @@ impl Field {
     pub fn set_value(&self, value: impl Into<SharedString>, cx: &mut App) {
         let value = value.into();
         self.input.update(cx, |input, cx| input.restore(value, cx));
+    }
+
+    /// The same for a text that changed elsewhere while someone is in it: the caret goes to
+    /// this byte, and not to the end.
+    pub fn set_value_at(&self, value: impl Into<SharedString>, caret: usize, cx: &mut App) {
+        let value = value.into();
+        self.input.update(cx, |input, cx| {
+            if input.content != value && input.marked_range.is_none() {
+                let caret = value.floor_char_boundary(caret);
+                input.rejoin(value, caret, cx);
+            }
+        });
+    }
+
+    /// What is selected, in bytes. Empty where the caret is if nothing is.
+    pub fn selection(&self, cx: &App) -> Range<usize> {
+        self.input.read(cx).chosen()
+    }
+
+    /// Like [`Self::replace`], and then selects a part of the new value.
+    pub fn replace_and_select(
+        &self,
+        range: Range<usize>,
+        text: &str,
+        select: Range<usize>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        self.input.update(cx, |input, cx| {
+            if input.marked_range.is_none() {
+                input.put(range, text, w, cx);
+                input.choose(select, w, cx);
+            }
+        });
     }
 
     /// Where the next letter goes, in bytes. Nothing while text is selected or an input
@@ -308,5 +360,50 @@ mod tests {
         assert_eq!(value(&mut v), "hi @th");
         press(&mut v, "shift-left");
         assert_eq!(caret(&mut v), None);
+    }
+
+    #[test]
+    fn a_document_has_its_own_enter_and_keeps_its_caret() {
+        struct Page(Field, usize);
+        impl Render for Page {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.set_rows(5, cx);
+                let field = self.0.show(Scheme::Dark.palette(), w, cx);
+                let heard = cx.listener(|this: &mut Self, e: &KeyDownEvent, _, _| {
+                    this.1 += usize::from(e.keystroke.key == "enter");
+                });
+                div().size_full().on_key_down(heard).child(field)
+            }
+        }
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let field = Field::editor("page", "Page", cx);
+            w.focus(&field.focus_handle(cx), cx);
+            Page(field, 0)
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        let root = window.root(&mut v.cx).unwrap();
+        let field = v.update(|_, cx| root.read(cx).0.clone());
+        let state = |v: &mut VisualTestContext| {
+            v.run_until_parked();
+            v.update(|_, cx| (field.value(cx).to_string(), field.selection(cx)))
+        };
+        v.simulate_input("one");
+        press(&mut v, "enter");
+        v.simulate_input("two");
+        assert_eq!(state(&mut v), ("one\ntwo".into(), 7..7));
+        assert_eq!(v.update(|_, cx| root.read(cx).1), 0);
+        v.update(|w, cx| field.replace_and_select(4..7, "**two**", 6..9, w, cx));
+        assert_eq!(state(&mut v), ("one\n**two**".into(), 6..9));
+        let undo = if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        };
+        press(&mut v, undo);
+        assert_eq!(state(&mut v).0, "one\ntwo");
+        // Somebody else changes what is before the caret.
+        v.update(|_, cx| field.set_value_at("ones\ntwo", 5, cx));
+        assert_eq!(state(&mut v), ("ones\ntwo".into(), 5..5));
     }
 }
