@@ -1,7 +1,7 @@
 //! Rows that scroll, some of them headings, and perhaps with a search above them.
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aulora_screens::prose::{self, Prose};
 use aulora_screens::text::{Look, Mark};
@@ -47,6 +47,30 @@ const FACE: f64 = 36.;
 const STEP: f64 = 20.;
 /// Moves a line out of the screen.
 const FAR: f64 = 10_000.;
+/// UIKit chooses a row a moment after the finger is gone, so the rows stay for that long.
+const AFTER: Duration = Duration::from_millis(150);
+
+/// What a touch counts for if the rows moved right before it: that row, or nothing if it is gone.
+struct Instead(Option<Row>);
+
+thread_local! {
+    /// Nothing while a touch counts for what it hits. There is one finger at a time.
+    static INSTEAD: RefCell<Option<Instead>> = const { RefCell::new(None) };
+    /// Counts the touches.
+    static TOUCH: Cell<u64> = const { Cell::new(0) };
+    /// A list has other rows by now, and keeps the old ones for a finger.
+    static WAITS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// This touch is over, and whatever it chose is chosen.
+fn over(touch: u64) {
+    if TOUCH.get() == touch {
+        INSTEAD.take();
+    }
+    if WAITS.take() {
+        app::draw();
+    }
+}
 
 pub struct ListIvars {
     /// What each row shows and means. Rows and taps both read it, and it only changes just
@@ -57,11 +81,9 @@ pub struct ListIvars {
     was_seen: Cell<bool>,
     /// Sees every finger on the list, and changes nothing for anything else.
     finger: OnceCell<Retained<UILongPressGestureRecognizer>>,
-    /// When the last one came down, and how far below the top of the list.
-    touch: Cell<Option<(Instant, f64)>>,
+    /// When the last one went, until its row is chosen.
+    ended: Cell<Option<Instant>>,
     moves: RefCell<Moves>,
-    /// The rows have changed, and a finger was on them.
-    waits: Cell<bool>,
 }
 
 define_class!(
@@ -109,12 +131,15 @@ define_class!(
                 UIGestureRecognizerState::Began => {
                     let Some(table) = self.tableView() else { return };
                     let height = finger.locationInView(Some(&table)).y - table.contentOffset().y;
-                    self.ivars().touch.set(Some((Instant::now(), height)));
+                    TOUCH.set(TOUCH.get() + 1);
+                    INSTEAD.set(self.instead(height));
                 }
                 UIGestureRecognizerState::Changed => {}
-                // What has waited for it comes now, after the row that it was for.
-                _ if self.ivars().waits.take() => turn::wake(app::draw),
-                _ => {}
+                // What has waited for it comes after the row that it was for.
+                _ => {
+                    self.ivars().ended.set(Some(Instant::now()));
+                    turn::pause(AFTER.as_millis() as u64 + 10, TOUCH.get(), over);
+                }
             }
         }
 
@@ -207,7 +232,8 @@ define_class!(
             path: &NSIndexPath,
             _: NSPoint,
         ) -> Option<Retained<UIContextMenuConfiguration>> {
-            if let Some(more) = self.meant(path).and_then(|row| row.more) {
+            let row = meant(|| self.row(path));
+            if let Some(more) = row.and_then(|row| row.more) {
                 app::act(&more, &Typed::default());
             }
             None
@@ -216,12 +242,23 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, true);
-            if let Some((action, _)) = self.meant(path).and_then(|row| row.tap) {
+            let row = meant(|| self.row(path));
+            // What comes of it is shown at once.
+            self.ivars().ended.set(None);
+            if let Some((action, _)) = row.and_then(|row| row.tap) {
                 app::act(&action, &Typed::default());
             }
         }
     }
 );
+
+/// The row that somebody meant who touched this one.
+fn meant(now: impl FnOnce() -> Option<Row>) -> Option<Row> {
+    match INSTEAD.take() {
+        Some(Instead(row)) => row,
+        None => now(),
+    }
+}
 
 /// There is no binding for it.
 fn state(finger: &UIGestureRecognizer) -> UIGestureRecognizerState {
@@ -454,9 +491,13 @@ fn beside(row: &Row, mtm: MainThreadMarker) -> Option<Retained<UIView>> {
         }
         _ => {}
     }
-    if let Some(more) = &row.more {
-        let more = more.clone();
-        let run = move || app::act(&more, &Typed::default());
+    if row.more.is_some() {
+        let row = row.clone();
+        let run = move || {
+            if let Some(more) = meant(|| Some(row.clone())).and_then(|row| row.more) {
+                app::act(&more, &Typed::default());
+            }
+        };
         let tap = action("", Some("ellipsis"), run, mtm);
         let button = UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
         for side in [button.widthAnchor(), button.heightAnchor()] {
@@ -622,9 +663,8 @@ impl List {
             place,
             was_seen: Cell::new(false),
             finger: OnceCell::new(),
-            touch: Cell::new(None),
+            ended: Cell::new(None),
             moves: RefCell::default(),
-            waits: Cell::new(false),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -711,30 +751,29 @@ impl List {
         let _ = self.ivars().finger.set(finger);
     }
 
-    /// Whether a finger is on the list now. UIKit is asked, because a list that goes away under
-    /// one doesn't hear of its end.
+    /// Whether a finger is on the list now, or its row isn't chosen yet. UIKit is asked, because a
+    /// list that goes away under a finger doesn't hear of its end.
     fn is_touched(&self) -> bool {
-        self.ivars().finger.get().is_some_and(|finger| {
+        let finger = self.ivars().finger.get();
+        let is_down = finger.is_some_and(|finger| {
             matches!(
                 state(finger),
                 UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed
             )
-        })
+        });
+        let ended = self.ivars().ended.get();
+        is_down || ended.is_some_and(|ended| ended.elapsed() < AFTER)
     }
 
-    /// The row that somebody meant who touched the one at `path`. That is another one if the rows
-    /// moved right before. Nothing if it is gone.
-    fn meant(&self, path: &NSIndexPath) -> Option<Row> {
-        // VoiceOver chooses a row without any touch.
-        let touch = self.ivars().touch.take();
-        let meant = touch.map_or(Meant::Now, |(began, height)| {
-            self.ivars().moves.borrow().meant(height, began)
-        });
+    /// For a finger that comes down now, that far below the top of the list.
+    fn instead(&self, height: f64) -> Option<Instead> {
+        let meant = self.ivars().moves.borrow().meant(height, Instant::now());
         match meant {
-            Meant::Now => self.row(path),
+            Meant::Now => None,
             Meant::Row(id) => {
                 let view = self.ivars().view.borrow();
-                view.rows.iter().find(|row| row.id == id).cloned()
+                let row = view.rows.iter().find(|row| row.id == id);
+                Some(Instead(row.cloned()))
             }
         }
     }
@@ -775,9 +814,9 @@ impl List {
         };
         let is_other = old.status != view.status || kinds(&old) != kinds(view);
         // UIKit forgets a touch when it loads the rows again, and until then both the rows and
-        // what they do stay as they are. `touched` brings this back.
+        // what they do stay as they are. `over` brings this back.
         if is_other && self.is_touched() {
-            self.ivars().waits.set(true);
+            WAITS.set(true);
             return true;
         }
         // Before the rows are others: UIKit may ask for them to tell where they are.
