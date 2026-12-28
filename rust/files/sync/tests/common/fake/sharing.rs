@@ -311,6 +311,21 @@ impl Fake {
         seen
     }
 
+    /// Who but the holder may see a file at this time, and how: what a copy of it
+    /// is to have.
+    pub fn seen_until(&self, file: &str, now: &str) -> Vec<String> {
+        let state = self.state();
+        let mira = Grantee::User("mira@example.test".into());
+        let lasts = |p: &&Permission| p.expires.as_deref().is_none_or(|end| end > now);
+        let others = state.files[file].permissions.iter().filter(lasts);
+        let mut seen: Vec<String> = others
+            .filter(|p| p.who != mira)
+            .map(|p| format!("{} {:?} {:?}", name_of(&p.who), p.role, p.expires))
+            .collect();
+        seen.sort();
+        seen
+    }
+
     /// Hold every copy against its original as they are at this moment.
     fn note_exposure(&self) {
         let mut state = self.state();

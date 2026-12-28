@@ -5,7 +5,7 @@ use crate::common::*;
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
-const KINDS: [Kind; 13] = [
+const KINDS: [Kind; 20] = [
     Kind::Metadata,
     Kind::Head,
     Kind::Download,
@@ -19,6 +19,13 @@ const KINDS: [Kind; 13] = [
     Kind::Revision,
     Kind::Pin,
     Kind::Media,
+    Kind::GenerateId,
+    Kind::StartCreate,
+    Kind::Create,
+    Kind::Rename,
+    Kind::Permissions,
+    Kind::Give,
+    Kind::Take,
 ];
 
 const FAILURES: [Failure; 7] = [

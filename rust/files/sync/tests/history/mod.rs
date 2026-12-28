@@ -7,7 +7,7 @@ pub mod tally;
 
 use crate::common::*;
 use aulora_files::Choice;
-use aulora_sync::{LinkState, Planted};
+use aulora_sync::{Grantee, LinkState, Planted, Role};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -198,9 +198,47 @@ async fn decide(world: &World, rng: &mut ChaCha8Rng) {
     }
 }
 
+/// Somebody in Drive changes who may see the original.
+fn share(world: &World, rng: &mut ChaCha8Rng) {
+    let name = *pick(rng, &["theo", "vera", "nadia"]);
+    let who = Grantee::User(format!("{name}@example.test"));
+    let file = &world.drive_file;
+    match rng.random_range(0..4) {
+        0 | 1 => {
+            let role = *pick(rng, &[Role::Reader, Role::Commenter, Role::Writer]);
+            world.fake.allow(file, who, role);
+        }
+        2 => {
+            let end = rfc3339(world.clock.now() + rng.random_range(MINUTE..DAY));
+            let _ = world.fake.allow_until(file, who, Role::Reader, Some(&end));
+        }
+        _ => world.fake.disallow(file, &who),
+    }
+}
+
+/// A copy that is said to be delivered is seen by exactly those who may see the
+/// original, each as there.
+async fn copies_match(world: &World) -> Result<(), String> {
+    let Some(copy) = world.status().await.copy.filter(|c| c.delivered) else {
+        return Ok(());
+    };
+    let now = rfc3339(world.clock.now());
+    let wanted = world.fake.seen_until(&world.drive_file, &now);
+    let has = world.fake.seen_until(&copy.drive_file, &now);
+    if wanted == has {
+        return Ok(());
+    }
+    Err(format!(
+        "the copy is seen by {has:?}, the original by {wanted:?}"
+    ))
+}
+
 async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
     if rng.random_bool(0.12) {
         return decide(world, rng).await;
+    }
+    if rng.random_bool(0.06) {
+        return share(world, rng);
     }
     match rng.random_range(0..100) {
         0..18 => save(world, rng).await,
@@ -273,6 +311,7 @@ pub async fn after_the_watches(world: &World) -> Result<(), String> {
     // turn again within the hour.
     world.clock.advance(61 * MINUTE);
     world.sync().await;
+    copies_match(world).await?;
     check::recovered(world).await?;
     check::matched(world).await
 }
