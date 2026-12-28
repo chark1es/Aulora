@@ -97,6 +97,15 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
+    /// Whether the accounts know something that this doesn't yet, for an app that can't call
+    /// [`Notices::told`] after each use of them. It is quick. Then call it with nothing.
+    pub fn is_behind(&self, accounts: &Accounts) -> bool {
+        let all = accounts.all();
+        let mut all = all.iter().map(|own| (self.ones.get(&own.number), own));
+        let behind = all.any(|(one, own)| one.is_none_or(|one| one.is_behind(own)));
+        behind || self.ones.len() != accounts.all().len()
+    }
+
     /// What came of a [`Job`](crate::Job).
     pub fn back(&mut self, accounts: &mut Accounts, back: Back, now: Now) -> Step {
         let mut step = Step::default();

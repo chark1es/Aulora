@@ -7,6 +7,7 @@ mod woken;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     mem,
 };
 
@@ -234,6 +235,8 @@ pub(crate) struct One {
     pub(crate) listed: bool,
     /// The numbers that the app has drawn.
     drawn: Total,
+    /// What the account knew at the last look.
+    known: u64,
     /// When the server was last heard.
     pub(crate) heard: Option<i64>,
 }
@@ -320,6 +323,7 @@ impl One {
             marks: BTreeSet::new(),
             listed: false,
             drawn: Total::default(),
+            known: 0,
             heard: None,
         };
         this.open(step);
@@ -659,6 +663,12 @@ impl One {
         let waiting = waiting.unwrap_or_default();
         cx.step.changed |= self.listed || waiting != self.drawn;
         self.drawn = waiting;
+        self.known = account.map_or(0, known);
+    }
+
+    /// Whether the account knows something that it didn't at the last look.
+    pub fn is_behind(&self, account: &Account) -> bool {
+        self.known != known(account)
     }
 
     /// A new device begins now, by the server's clock: this device's can be wrong.
@@ -1201,6 +1211,22 @@ impl One {
         .flatten()
         .min()
     }
+}
+
+/// Stands for everything that a look depends on and that nobody tells: an answer to the
+/// account itself is told to nobody.
+fn known(account: &Account) -> u64 {
+    let mut mark = DefaultHasher::new();
+    let lists = &account.lists;
+    (account.is_online(), lists.renamed(), lists.me().is_some()).hash(&mut mark);
+    (lists.standing() == Standing::Member).hash(&mut mark);
+    for channel in lists.channels() {
+        channel.id.hash(&mut mark);
+        if let Some(one) = account.unread(&channel.id) {
+            (one.read, one.unread, one.mentions, one.threads, one.last_at).hash(&mut mark);
+        }
+    }
+    mark.finish()
 }
 
 pub(crate) fn is_nameless(account: &Account, who: &Id) -> bool {

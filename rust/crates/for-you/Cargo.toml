@@ -1,0 +1,22 @@
+[package]
+name = "aulora-for-you"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-account = { path = "../account" }
+aulora-api = { path = "../api" }
+aulora-client-notices = { path = "../notices" }
+aulora-feature = { path = "../feature" }
+aulora-tokens = { path = "../tokens" }
+aulora-ui-gpui = { path = "../ui-gpui" }
+aulora-workspace = { path = "../workspace" }
+gpui.workspace = true
+# Days and times where the reader is.
+jiff = "0.2.46"
+
+[dev-dependencies]
+aulora-feature = { path = "../feature", features = ["fixtures"] }
+gpui = { workspace = true, features = ["test-support"] }
+serde_json = "1"
