@@ -19,6 +19,12 @@ import {
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { accountNames } from "./lib/accountNames";
+import { writeAudit } from "./lib/audit";
+import { requireAuth } from "./lib/auth";
+import { assertMayParticipate, listActiveBans } from "./lib/bans";
+import { requireChannelAccessForUser } from "./lib/channels";
+import { randomToken } from "./lib/crypto";
 import {
   internalMutation,
   internalQuery,
@@ -26,13 +32,7 @@ import {
   mutation,
   type QueryCtx,
   query,
-} from "./_generated/server";
-import { accountNames } from "./lib/accountNames";
-import { writeAudit } from "./lib/audit";
-import { requireAuth } from "./lib/auth";
-import { assertMayParticipate, listActiveBans } from "./lib/bans";
-import { requireChannelAccessForUser } from "./lib/channels";
-import { randomToken } from "./lib/crypto";
+} from "./lib/functions";
 import { openGuestIdentity } from "./lib/guestCalls";
 import {
   loadPermissionContext,

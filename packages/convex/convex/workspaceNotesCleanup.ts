@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./lib/functions";
 
 /** Purges what a deleted note leaves behind, a batch at a time. */
 export const cleanupNote = internalMutation({

@@ -1,5 +1,5 @@
 import { internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./lib/functions";
 
 /** Counter rows deleted per prune run before rescheduling. */
 const PRUNE_BATCH = 500;

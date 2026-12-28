@@ -9,8 +9,8 @@
 import type { HttpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { type ActionCtx, httpAction } from "./_generated/server";
 import type { BotStatus } from "./lib/botTypes";
+import { type ActionCtx, httpAction } from "./lib/functions";
 
 const BEARER_PREFIX = "Bearer ";
 const MAX_ID_LENGTH = 64;

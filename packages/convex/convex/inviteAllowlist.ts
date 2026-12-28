@@ -1,8 +1,8 @@
 import { hasPermission, Permission, parseAllowlistEntry } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
 import { accountNames } from "./lib/accountNames";
 import { writeAudit } from "./lib/audit";
+import { mutation, query } from "./lib/functions";
 import { requireWorkspaceContext, requireWorkspacePermission } from "./lib/permissions";
 
 /** Most entries a workspace may hold, so the list stays reviewable. */
