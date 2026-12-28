@@ -290,7 +290,7 @@ impl Shell {
     }
 
     /// Each visited server's panes, their divider and whether they are empty.
-    fn trees(&self) -> Vec<(usize, &Workspace, f32, bool)> {
+    pub(super) fn trees(&self) -> Vec<(usize, &Workspace, f32, bool)> {
         let shown = (
             self.server,
             &self.workspace,

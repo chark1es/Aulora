@@ -175,6 +175,14 @@ impl Shell {
         self.leave_samples(cx);
     }
 
+    /// A new tab for a server that isn't necessarily the one on screen.
+    fn allocate_on(&mut self, server: usize, route: Tab, cx: &mut Context<Self>) -> Tab {
+        let shown = std::mem::replace(&mut self.server, server);
+        let tab = self.allocate(route, cx);
+        self.server = shown;
+        tab
+    }
+
     fn workspace_of(&mut self, server: usize) -> Option<&mut Workspace> {
         if server == self.server {
             Some(&mut self.workspace)
@@ -207,10 +215,10 @@ impl Shell {
                 continue;
             }
             if samples.len() == tabs.len() {
-                self.server = server;
-                let inbox = self.allocate(INBOX, cx);
-                *self.workspace_of(server).unwrap() = Workspace::new(CHAT, inbox);
-                self.server = shown;
+                let inbox = self.allocate_on(server, INBOX, cx);
+                if let Some(workspace) = self.workspace_of(server) {
+                    *workspace = Workspace::new(CHAT, inbox);
+                }
             } else if let Some(workspace) = self.workspace_of(server) {
                 for tab in &samples {
                     workspace.close(*tab);

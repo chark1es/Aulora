@@ -158,6 +158,63 @@ fn a_new_window_has_room_for_every_server_of_the_account() {
         .unwrap();
 }
 
+/// Every tab that is open somewhere has a view, and one of that server.
+fn check_trees(s: &Shell) {
+    let mut seen = std::collections::HashSet::new();
+    for (server, workspace, ..) in s.trees() {
+        for tab in workspace.root().leaves().iter().flat_map(|it| it.tabs()) {
+            assert!(seen.insert(*tab), "{tab:?} is on two servers");
+            assert!(s.views.tabs.contains_key(tab) && s.views.routes.contains_key(tab));
+            if let Some(editor) = s.views.editors.get(tab) {
+                assert_eq!(editor.draft.0, server, "{tab:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn another_server_going_live_leaves_the_one_on_screen_alone() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.switch_server(1, w, cx);
+            s.visit(GENERAL, false, true, false, w, cx);
+            s.switch_server(0, w, cx);
+            check_trees(s);
+        })
+    });
+    let shown = |v: &mut VisualTestContext| {
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            assert_eq!(s.server, 0);
+            check_trees(s);
+            s.workspace.snapshot(|tab| tab.0.to_string()).unwrap()
+        })
+    };
+    let before = shown(&mut v);
+    v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.servers[1].live = true;
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(shown(&mut v), before);
+    // There and back, both with tabs that can be drawn.
+    for server in [1, 0] {
+        v.update(|w, cx| s.update(cx, |s, cx| s.switch_server(server, w, cx)));
+        v.run_until_parked();
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            check_trees(s);
+            let tab = s.workspace.current().active();
+            assert_eq!(s.views.screens.contains_key(&tab), server == 1);
+        });
+    }
+    assert_eq!(shown(&mut v), before);
+}
+
 #[test]
 fn a_server_that_goes_live_loses_its_sample_tabs() {
     let (mut v, s) = shell();
