@@ -357,17 +357,27 @@ fn pick(phone: &Phone) -> Outcome {
     let is_files = |node: &Node| node.package.contains("documentsui");
     // Since when the page that is open now had time to show it.
     let mut open = None;
-    let photo = phone.until("the photo in Android’s own files", 90, || {
+    // Since when only our own app is there.
+    let mut alone = None;
+    phone.until("the photo in Android’s own files", 90, || {
         let nodes = phone.nodes(None)?;
         let find = |wanted: &dyn Fn(&Node) -> bool| nodes.iter().find(|node| wanted(node));
         if let Some(photo) = find(&|node| is_files(node) && node.label() == PHOTO) {
-            return Ok(Some(photo.clone()));
+            phone.picture("photo-picked")?;
+            return Ok(phone.tap(photo)?.then_some(()));
         }
         let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
         // The question whether to open the files or the camera. Without a camera there can be
         // only one answer, and then some versions don't ask.
         let answer =
             find(&|node| node.package != APP && !is_files(node) && node.label() == "Files");
+        if answer.is_some() || find(&is_files).is_some() {
+            alone = None;
+        } else if alone.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+            // Whatever was open closed without a photo. A person would try again.
+            alone = None;
+            phone.press("Add files")?;
+        }
         let step = if answer.is_some() {
             answer
         } else if find(&is_files).is_none() {
@@ -386,14 +396,13 @@ fn pick(phone: &Phone) -> Outcome {
         } else {
             entry("Show roots")
         };
-        if let Some(step) = step {
-            phone.tap(step)?;
+        if let Some(step) = step
+            && phone.tap(step)?
+        {
             sleep(Duration::from_secs(1));
         }
         Ok(None)
-    })?;
-    phone.picture("photo-picked")?;
-    phone.tap(&photo)
+    })
 }
 
 /// Everything that Theo sees, in the order of the list.
