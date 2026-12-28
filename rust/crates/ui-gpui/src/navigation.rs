@@ -275,18 +275,22 @@ impl Shell {
         }
         let can = w.window_controls();
         let room = !narrow(w.viewport_size().width);
+        // As tall as the bar inside its border, or they would stand out at the
+        // top.
         let mut buttons = vec![];
         if can.minimize && room {
             buttons.push(
                 button(colors, "Minimize", "minus")
-                    .size(s(12))
+                    .w(d(WINDOW_BUTTON))
+                    .h_full()
                     .on_click(|_, w, _| w.minimize_window()),
             );
         }
         if can.maximize && room {
             buttons.push(
                 button(colors, "Maximize or restore", "maximize")
-                    .size(s(12))
+                    .w(d(WINDOW_BUTTON))
+                    .h_full()
                     .on_click(|_, w, _| {
                         // Leave full screen first, or nothing would happen.
                         if w.is_fullscreen() {
@@ -299,7 +303,8 @@ impl Shell {
         }
         buttons.push(
             button(colors, "Close window", "x")
-                .size(s(12))
+                .w(d(WINDOW_BUTTON))
+                .h_full()
                 .debug_selector(|| "close-window".into())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseRequested))),
         );
