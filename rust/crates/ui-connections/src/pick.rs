@@ -5,6 +5,7 @@ use std::rc::Rc;
 use aulora_api::github::{Filter, Item, Kind as Sort};
 use aulora_client_connections::github::{matches, spoken};
 use aulora_connections::{Services, Shown};
+use aulora_feature::HostAccount;
 use aulora_ui_gpui::{
     Field,
     features::Host,

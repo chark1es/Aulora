@@ -509,7 +509,8 @@ fn whoever_may_read_transcripts_finds_the_one_of_their_call(cx: &mut TestAppCont
     stage.sees("Your last call was transcribed.", cx);
     stage.choose("Open the transcript", cx);
     stage.wait("the transcript", cx, |this, _| {
-        this.asked.iter().any(|(_, to)| to.contains("transcripts."))
+        let own = |frame: &Value| frame["stream"] == "transcript:t1";
+        this.frames.iter().any(own)
     });
 }
 

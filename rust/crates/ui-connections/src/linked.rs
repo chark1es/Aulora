@@ -107,6 +107,7 @@ impl Linked {
                     format!("Show others the title of {place}"),
                 )
             };
+            let id = format!("{}.own.{at}", message.id);
             let (deck, message) = (self.0.clone(), message.id.clone());
             let press = move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
                 let window = w.window_handle();
@@ -118,14 +119,9 @@ impl Linked {
                     }
                 });
             };
-            look.button(
-                &format!("{}.own.{at}", message.id),
-                text,
-                kit::Kind::Quiet,
-                press,
-            )
-            .aria_label(spoken)
-            .tab_stop(here)
+            look.button(&id, text, kit::Kind::Quiet, press)
+                .aria_label(spoken)
+                .tab_stop(here)
         });
         let choices: Vec<_> = choices.collect();
         Some(
