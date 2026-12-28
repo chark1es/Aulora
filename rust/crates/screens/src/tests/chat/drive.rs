@@ -547,6 +547,20 @@ fn a_private_channel_that_was_lost_while_offline_goes_with_all_that_was_in_it() 
 }
 
 #[test]
+fn the_last_channel_that_was_lost_while_offline_takes_its_files_along() {
+    let list = "files:channel:secret";
+    let phone = with_a_secret();
+    assert!(kept_streams(&phone).contains(list));
+    let mut phone = phone.again_without_network();
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    phone.hear(snapshot("workspace", workspace(&[], &[])));
+    phone.pass(5_000);
+    let kept = kept_streams(&phone);
+    assert!(!kept.contains(list), "{kept:?}");
+}
+
+#[test]
 fn a_file_that_was_read_opens_without_a_connection() {
     let mut phone = Phone::new();
     phone.drive(Act::Open(Of::List(Place::Mine)));

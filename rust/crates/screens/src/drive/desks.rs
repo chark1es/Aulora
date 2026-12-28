@@ -243,7 +243,8 @@ pub(crate) struct Desk {
     deeds: BTreeMap<u64, Deed>,
     /// What was picked at Google has been asked for since someone came to the page for it.
     has_picks: bool,
-    channels: Vec<Id>,
+    /// All that there were when the files heard of them last.
+    channels: Option<Vec<Id>>,
     /// What someone changes, until the server has answered.
     acts: BTreeMap<u64, (Id, Doing)>,
     /// Who has the file by name after such a change, and who had it before.
@@ -298,7 +299,7 @@ impl Desk {
             docs: BTreeMap::new(),
             deeds: BTreeMap::new(),
             has_picks: false,
-            channels: vec![],
+            channels: None,
             acts: BTreeMap::new(),
             sharing: BTreeMap::new(),
             shared: BTreeMap::new(),
@@ -1279,12 +1280,15 @@ impl Desk {
         if !account.lists.has_all_channels() {
             return Outcome::default();
         }
-        let there = account.lists.channels();
-        if there.map(|own| &own.id).eq(self.channels.iter()) {
+        let is_same = self.channels.as_ref().is_some_and(|before| {
+            let there = account.lists.channels().map(|own| &own.id);
+            there.eq(before)
+        });
+        if is_same {
             return Outcome::default();
         }
         let all: Vec<_> = account.lists.channels().cloned().collect();
-        self.channels = all.iter().map(|own| own.id.clone()).collect();
+        self.channels = Some(all.iter().map(|own| own.id.clone()).collect());
         self.call(accounts, now, |drive, now| drive.channels(&all, now))
     }
 }

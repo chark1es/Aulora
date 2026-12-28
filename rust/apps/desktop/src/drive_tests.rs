@@ -1513,6 +1513,39 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     says(&mut stage, "Nobody has marked anything on these pages.", cx);
 }
 
+/// An earlier start left it, and nobody has opened Drive since.
+#[gpui::test]
+fn files_of_whoever_was_removed_go_without_anybody_opening_drive(cx: &mut TestAppContext) {
+    const LIST: (&str, &str) = ("files:user:mira", "drive/list");
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let (tell, told) = std::sync::mpsc::channel();
+    let has = move |stage: &mut Stage, writes: bool, cx: &mut TestAppContext| {
+        let tell = tell.clone();
+        let look = move |store: &mut aulora_storage::Store| {
+            if writes {
+                store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+            }
+            let kept = store.draft(LIST.0, LIST.1);
+            tell.send(kept.is_ok_and(|kept| !kept.text.is_empty()))
+                .unwrap();
+        };
+        cx.update(|cx| access.store(look, cx)).detach();
+        let found = std::cell::Cell::new(None);
+        stage.wait("the store", cx, |_, _| {
+            found.set(told.try_recv().ok());
+            found.get().is_some()
+        });
+        found.get().unwrap()
+    };
+    assert!(has(&mut stage, true, cx));
+    let outside = aulora_account::fixtures::user(false, &[], false);
+    stage.snapshot("user:mira", 2, outside, cx);
+    let is_gone = (0..200).any(|_| !has(&mut stage, false, cx));
+    assert!(is_gone);
+}
+
 #[gpui::test]
 fn nothing_of_an_account_stays_once_somebody_signs_out(cx: &mut TestAppContext) {
     let mut stage = open_channel(cx);

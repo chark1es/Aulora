@@ -138,6 +138,10 @@ pub struct Drive {
     edited: (Vec<Id>, Vec<Id>),
     /// Files that are gone, and why, before the device has said what is kept of them.
     late: BTreeMap<Id, String>,
+    /// The channels that this person sees, as the app said last. Nothing before it has.
+    there: Option<BTreeSet<Id>>,
+    /// The account isn't in the workspace any more, and the device hasn't said yet what it has.
+    leaves: bool,
 }
 
 impl Drive {
@@ -168,6 +172,8 @@ impl Drive {
             write_at: None,
             edited: (vec![], vec![]),
             late: BTreeMap::new(),
+            there: None,
+            leaves: false,
         };
         (this, out)
     }
@@ -311,27 +317,27 @@ impl Drive {
         self.finish(now)
     }
 
-    /// The channels that this person sees now. What this device keeps of others is erased.
+    /// All channels that this person sees now, or none if the last one is gone. What this device
+    /// keeps of others is erased, also what it only finds later. So call it only once
+    /// `Lists::has_all_channels` says yes: one that is still on its way would count as gone.
     pub fn channels(&mut self, channels: &[Channel], now: Now) -> Out {
-        let there = |id: &Id| channels.iter().any(|channel| channel.id == *id);
-        let gone: Vec<Id> = self
-            .channels
-            .iter()
-            .filter(|id| !there(id))
-            .cloned()
-            .collect();
-        // Nobody knows yet which there are.
-        if channels.is_empty() || gone.is_empty() {
-            return self.finish(now);
-        }
-        self.channels.retain(|id| !gone.contains(id));
-        let streams = gone
-            .iter()
-            .map(|id| format!("files:channel:{id}"))
-            .collect();
-        self.hub.purge(streams);
-        self.soon(now);
+        let there: BTreeSet<Id> = channels.iter().map(|channel| channel.id.clone()).collect();
+        let had = std::mem::take(&mut self.channels);
+        let (still, gone) = had.into_iter().partition(|id| there.contains(id));
+        self.channels = still;
+        self.there = Some(there);
+        self.lose_channels(gone, now);
         self.finish(now)
+    }
+
+    fn lose_channels(&mut self, gone: BTreeSet<Id>, now: Now) {
+        for id in &gone {
+            let stream = format!("files:channel:{id}");
+            self.lists.closed(&mut self.hub, &stream);
+        }
+        if !gone.is_empty() {
+            self.soon(now);
+        }
     }
 
     /// Looks for files with all of these words in their name. Without any the search is over.
@@ -987,6 +993,9 @@ impl Drive {
                 }
             }
         }
+        if self.leaves {
+            self.all_gone();
+        }
         self.finish(now)
     }
 
@@ -1071,15 +1080,22 @@ impl Drive {
     }
 
     /// The account isn't in the workspace any more. The streams say so only to whoever follows them,
-    /// and not after it happened while the app was closed. Call it once this [is
-    /// ready](Self::is_ready).
+    /// and not after it happened while the app was closed. It can be called right after the start.
     pub fn leave(&mut self, now: Now) -> Out {
         self.all_gone();
         self.finish(now)
     }
 
-    /// This person isn't in the workspace any more. Nothing of it stays here.
+    /// This person isn't in the workspace any more. Nothing of it stays here. What they typed and
+    /// nobody has saved is offered to them, so files wait until the device has said what it has.
     fn all_gone(&mut self) {
+        self.leaves = !self.is_ready();
+        if self.leaves {
+            return;
+        }
+        for file in self.sheets.loading() {
+            self.late.insert(file, LEFT.to_owned());
+        }
         self.lists.all_gone(&mut self.hub);
         self.sheets.all_gone(&mut self.hub, LEFT);
         self.docs.all_gone(&mut self.hub, LEFT);
@@ -1116,7 +1132,11 @@ impl Drive {
         kept.retain(|entry| self.keeps.get(&entry.file).is_none());
         kept.append(&mut self.keeps.all);
         self.keeps.all = kept;
-        self.channels.extend(waiting.channels);
+        let there = &self.there;
+        let is_there = |id: &Id| there.as_ref().is_none_or(|there| there.contains(id));
+        let (still, gone): (BTreeSet<Id>, _) = waiting.channels.into_iter().partition(is_there);
+        self.channels.extend(still);
+        self.lose_channels(gone, now);
         if self.is_online() {
             self.keeps.online(&mut self.hub, now);
         }
