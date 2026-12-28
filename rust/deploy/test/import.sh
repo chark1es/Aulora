@@ -49,7 +49,8 @@ for name in AULORA_ENCRYPTION_KEY BETTER_AUTH_SECRET VAPID_PRIVATE_KEY SEND_RATE
   if grep -qF -- "$(of_old $name)" "$work/compared"; then fail "it showed $name"; fi
 done
 if grep -q POSTGRES_PASSWORD "$work/compared"; then fail 'the new database has its own password'; fi
-printf 'yes\n%.0s' {1..9} | ctl import --old-env "$work/old.env"
+# As people type it.
+printf 'Y\n%.0s' {1..9} | ctl import --old-env "$work/old.env"
 for name in AULORA_ENCRYPTION_KEY AULORA_ENCRYPTION_KEY_VERSION BETTER_AUTH_SECRET \
   VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY SEND_RATE_LIMIT; do
   [ "$(setting $name)" = "$(of_old $name)" ] || fail "it didn't take over $name"

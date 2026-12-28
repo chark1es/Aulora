@@ -11,8 +11,9 @@ nobody can write (steps 5 to 9).
 
 ## Before you begin
 
-- **A machine** with Docker, Compose 2.24 or newer, two processors, 4 GB of memory, and twice the space that
-  your files take. For transcripts of calls add 2 GB of memory. These numbers are calculated and not measured yet.
+- **A machine** with Docker, Compose 2.24 or newer, two processors, 4 GB of memory, and three times the space that
+  your files take: for the export, the storage and the first backup. For transcripts of calls add 2 GB of memory.
+  All services together took about 1.7 GB under load in [our measurement](../rust/deploy/README.md#memory-and-processor).
 - **Room for the messages:** 2 GB of space, and 3 GB more for each million of them. Stored files come on top.
 - **Time for the messages:** importing and comparing took 3 minutes for one million and 18 minutes for five million, on
   a machine with 4 processors and 16 GB of memory. More messages aren't measured, and with more of them each one takes
@@ -137,8 +138,20 @@ bridge export        # note the digest that it prints
 bridge verify /backup/bridge/<time>
 ```
 
-Copy `manifest.json` and `convex.zip` to the new machine. They hold private data and password hashes, so
-keep them off shared storage. [The details](rust-redesign/bridge-export.md#operator-procedure).
+The export is in a Docker volume, readable for the backup's own account alone. Take both files out like this, so that
+they belong to you:
+
+```sh
+umask 077
+mkdir ~/export
+for file in manifest.json convex.zip; do
+  docker compose --profile backups run --rm --no-deps -T --entrypoint cat backup \
+    "/backup/bridge/<time>/$file" > ~/export/$file
+done
+```
+
+Copy them to the new machine, for example with `scp -r ~/export new-machine:`. They hold private data and password
+hashes, so keep them off shared storage. The digest in step 6 shows whether they arrived whole. [The details](rust-redesign/bridge-export.md#operator-procedure).
 
 ## 6. Import and compare
 
@@ -163,7 +176,10 @@ while its address still leads to the old server. So look quickly, write nothing,
 the same evening.
 
 The public address still leads to the old server, so `check` complains about that and nothing else should
-be broken. Sign in through a local address or an entry in your own `hosts` file. Look for:
+be broken. To look at it, add a line to the `hosts` file of your own computer (`/etc/hosts`, on Windows
+`C:\Windows\System32\drivers\etc\hosts`): the new machine's IP address, a space, and the host name of the public
+address. **Any other address doesn't work,** because a browser may sign in only at the public one. Take the line out
+again afterwards. Look for:
 
 - old messages in a private channel, and an old file
 - sign-in with a second factor, and with each provider that you use
@@ -193,7 +209,7 @@ then, repair the new one.
 
 | Until | How | What is lost |
 | --- | --- | --- |
-| Traffic goes to the new server | Stop the new one. On the old one run `bridge gate off`, `bridge unfreeze` and `docker compose up -d` | Nothing |
+| Traffic goes to the new server | Stop the new one with `docker compose stop` in its folder `aulora`. On the old one run `bridge gate off`, `bridge unfreeze` and `docker compose up -d` | Nothing |
 | Somebody writes on the new server | Lead both addresses back to the old one first, then the same | Nothing. Whoever has the new app already needs 1.9.2 again |
 | Later | Don't. Repair the new server, or restore its backup | Everything that was written since the move |
 

@@ -15,6 +15,28 @@ if ctl install --yes --set WORKSPACE_NAME=x 2> "$work/errors"; then fail 'it acc
 grep -q 'AULORA_SITE_URL is missing' "$work/errors"
 grep -q 'SMTP_HOST is missing' "$work/errors"
 
+step 'what is wrong is said before anything is downloaded'
+refuses() {
+  local says=$1
+  shift
+  if ctl install --yes --answers "$work/answers" "$@" 2> "$work/errors"; then fail "it accepted: $*"; fi
+  grep -q -- "$says" "$work/errors" || { cat "$work/errors"; fail "it says something else about: $*"; }
+  [ ! -e "$site/.env" ] || fail "it wrote settings in spite of: $*"
+}
+refuses 'AULORA_EMAIL_FROM: the sender must look like' --set AULORA_EMAIL_FROM=Aulora
+refuses 'SMTP_HOST: that must be the name of a mail server' --set SMTP_HOST=https://smtp.example.com
+refuses 'OWNER_EMAIL is missing' --set OWNER_EMAIL=
+python3 -I -m http.server --bind 127.0.0.1 18099 > /dev/null 2>&1 &
+other=$!
+wait_for 20 'another program' get -o /dev/null http://127.0.0.1:18099/
+refuses 'another program listens at 127.0.0.1:18099' --set AULORA_HTTP_BIND=127.0.0.1:18099
+kill "$other"
+docker volume create --label com.docker.compose.project=aulora aulora_left > /dev/null
+refuses 'the data of an earlier installation called aulora' --set WORKSPACE_NAME=x
+docker volume rm aulora_left > /dev/null
+if (cd "$work" && "$ctl" check --dir nowhere) 2> "$work/errors"; then fail 'it checked nothing'; fi
+grep -q "there is no installation in $work/nowhere" "$work/errors"
+
 step 'a job that fails before the start is quoted'
 # Compose alone would say that `setup` "didn't complete successfully".
 if ctl install --yes --answers "$work/answers" --set AULORA_MIGRATION_DATABASE_URL=nonsense \
@@ -43,6 +65,15 @@ mail_join
 ctl install --yes --answers "$work/answers"
 [ "$(mail_count)" = 1 ] || fail 'the test mail did not arrive'
 proxy_ready
+
+step 'a server that nobody gets to says so at its end'
+printf '127.0.0.1 nowhere.example.com\n' | sudo tee -a /etc/hosts > /dev/null
+cp "$site/.env" "$work/env.local"
+ctl install --yes --no-start --set AULORA_SITE_URL=https://nowhere.example.com > /dev/null
+# Only what the installer says about the address, and nothing starts with it.
+if ctl check > "$work/output" 2>&1; then fail 'an address that leads nowhere is fine'; fi
+grep -q 'BROKEN .*nowhere.example.com.*can.t be reached' "$work/output" || { cat "$work/output"; fail 'it hides that'; }
+cp "$work/env.local" "$site/.env"
 
 step 'secrets are private, and the containers are locked down'
 [ "$(stat -c %a "$site/.env")" = 600 ] || fail 'others can read .env'
@@ -253,6 +284,19 @@ grep 'transcripts: .*auloractl transcriber on' "$work/doctor"
 python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription off
 aulora doctor | has '^off *transcripts: '
 kill "$model"
+
+step 'images that somebody brought here are used, and nobody looks for them elsewhere'
+cp "$site/.env" "$work/env.released"
+for image in server tools proxy; do
+  docker tag "$(setting "AULORA_${image^^}_IMAGE")" "aulora-$image:brought"
+done
+ctl install --yes --local-images brought
+[ "$(setting AULORA_SERVER_IMAGE)" = aulora-server:brought ]
+ctl install --yes
+proxy_ready
+[ "$(status http://localhost:8080/health/ready)" = 200 ]
+cp "$work/env.released" "$site/.env"
+settle
 
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'

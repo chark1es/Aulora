@@ -31,12 +31,13 @@ pub(super) const PROBES: &str = "aulora-doctor/";
 pub(super) struct Reference {
     pub sha256: Option<String>,
     pub bytes: Option<i64>,
+    /// Somebody went on without it. Nobody misses it, unless it comes back.
+    pub given_up: bool,
 }
 
 /// What the database says about stored objects. Each feature that stores some
 /// has a view `stored_objects_<feature>` with `key text`, `sha256 bytea` of the
-/// stored bytes and `bytes bigint`, so this list can't forget one. What was given up isn't
-/// in it, or every later backup would miss it again.
+/// stored bytes and `bytes bigint`, so this list can't forget one.
 pub(super) async fn references(
     db: &mut PgConnection,
 ) -> anyhow::Result<BTreeMap<String, Reference>> {
@@ -54,18 +55,35 @@ pub(super) async fn references(
         let rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(AssertSqlSafe(sql))
             .fetch_all(&mut *db)
             .await?;
-        found.extend(
-            rows.into_iter()
-                .map(|(key, sha256, bytes)| (key, Reference { sha256, bytes })),
-        );
+        found.extend(rows.into_iter().map(|(key, sha256, bytes)| {
+            let given_up = false;
+            let reference = Reference {
+                sha256,
+                bytes,
+                given_up,
+            };
+            (key, reference)
+        }));
     }
     let given_up: Vec<String> = sqlx::query_scalar("SELECT key FROM objects_given_up")
         .fetch_all(&mut *db)
         .await?;
     for key in given_up {
-        found.remove(&key);
+        if let Some(reference) = found.get_mut(&key) {
+            reference.given_up = true;
+        }
     }
     Ok(found)
+}
+
+/// Some of what was given up is there again, whole, like after a disk that wasn't mounted. From
+/// now on it counts like any other, so that somebody hears if it goes once more.
+pub(super) async fn take_back(pool: &PgPool, keys: &[String]) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM objects_given_up WHERE key = ANY($1)")
+        .bind(keys)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Notes that these are gone for good, and that somebody knows.
@@ -82,6 +100,11 @@ pub(super) async fn give_up(pool: &PgPool, keys: &[String], now: i64) -> anyhow:
 }
 
 impl Reference {
+    /// Whether somebody has to hear that this is what is there, or nothing.
+    pub fn wrong(&self, there: Option<(&str, u64)>) -> bool {
+        !self.given_up && !there.is_some_and(|(sha256, bytes)| self.matches(sha256, bytes))
+    }
+
     pub fn matches(&self, sha256: &str, bytes: u64) -> bool {
         self.sha256.as_deref().is_none_or(|want| want == sha256)
             && self
@@ -467,8 +490,13 @@ impl Runner {
         let (mut manifest, wanted) = self.dump(&name, at, &partial).await?;
         let mut saved = 0;
         if let Some(store) = &self.store {
-            self.copy(store, earlier.as_ref(), &mut manifest, &wanted)
+            let back = self
+                .copy(store, earlier.as_ref(), &mut manifest, &wanted)
                 .await?;
+            if !back.is_empty() {
+                take_back(&self.pool, &back).await?;
+                eprintln!("{} files that were given up are there again", back.len());
+            }
             // Each of these lists every file, and there are more to come.
             drop(earlier);
             saved = self.save(&mut manifest, &wanted).await?;
@@ -615,14 +643,14 @@ impl Runner {
     }
 
     /// Copies the whole bucket, also what the database doesn't name, so that a
-    /// feature without a view loses nothing.
+    /// feature without a view loses nothing. Returns what was given up and is whole again.
     async fn copy(
         &self,
         store: &Store,
         earlier: Option<&Manifest>,
         manifest: &mut Manifest,
         wanted: &BTreeMap<String, Reference>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<String>> {
         // A key is never written twice, so a file that an earlier run copied
         // needs no second download. If the copy went bad since, it does.
         let copy_of = |key: &str, size: u64| {
@@ -632,6 +660,7 @@ impl Runner {
         let mut there = store.list("").await?;
         there.retain(|(key, _)| !key.starts_with(PROBES));
         enough_memory(there.len(), memory_limit())?;
+        let mut back = Vec::new();
         let more = there
             .iter()
             .filter(|(key, size)| copy_of(key, *size).is_none());
@@ -653,8 +682,12 @@ impl Runner {
             // Removed since the listing. If it matters, it's missing below.
             let Some(copied) = copied else { continue };
             let reference = wanted.get(&key);
-            if reference.is_some_and(|r| !r.matches(&copied.sha256, copied.bytes)) {
+            let is = (copied.sha256.as_str(), copied.bytes);
+            if reference.is_some_and(|r| r.wrong(Some(is))) {
                 manifest.altered.push(key.clone());
+            }
+            if reference.is_some_and(|r| r.given_up && r.matches(is.0, is.1)) {
+                back.push(key.clone());
             }
             manifest.objects.insert(
                 key,
@@ -666,11 +699,13 @@ impl Runner {
             );
         }
         manifest.missing = wanted
-            .keys()
-            .filter(|key| !manifest.objects.contains_key(*key))
-            .cloned()
+            .iter()
+            .filter(|(key, reference)| {
+                !manifest.objects.contains_key(*key) && reference.wrong(None)
+            })
+            .map(|(key, _)| key.clone())
             .collect();
-        Ok(())
+        Ok(back)
     }
 
     /// Looks in earlier backups for what the storage lost, and takes it over from there. Without
@@ -988,6 +1023,7 @@ mod tests {
         let reference = |n: usize| Reference {
             sha256: Some(sha(n)),
             bytes: Some(1),
+            given_up: false,
         };
         let wanted: BTreeMap<String, Reference> =
             (0..FILES).map(|n| (key(n), reference(n))).collect();
