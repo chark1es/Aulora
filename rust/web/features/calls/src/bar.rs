@@ -64,7 +64,9 @@ fn present(desk: Desk) -> AnyView {
         request_animation_frame(move || {
             let page = document();
             let lost = page.active_element().is_none_or(|e| e.tag_name() == "BODY");
-            if let Some(button) = mute.get_untracked().filter(|_| lost) {
+            // The call can be over by now.
+            let button = mute.try_get_untracked().flatten();
+            if let Some(button) = button.filter(|_| lost) {
                 let _ = button.focus();
             }
         });

@@ -46,8 +46,9 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
     on_change(move || {
         // Also when it goes away while someone looks at it.
         if missing.get() {
+            let id = id.get_value();
             spawn_local(async move {
-                let found = desk.ask(id.get_value()).await;
+                let found = desk.ask(id).await;
                 unknown.try_set(!found);
             });
         }
