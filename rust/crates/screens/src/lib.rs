@@ -10,6 +10,7 @@ mod enter;
 pub mod panes;
 mod rooms;
 pub mod stores;
+pub mod text;
 pub mod view;
 
 use std::collections::BTreeMap;

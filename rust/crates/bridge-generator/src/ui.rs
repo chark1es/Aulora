@@ -173,6 +173,31 @@ const STUBS: &[Stub] = &[
         fixed: "    @Override public int getAutofillType() { return AUTOFILL_TYPE_NONE; }\n",
         ..LISTENER
     },
+    // Android's own way to follow a link has the text take every touch, and then nothing of
+    // the row around it can be tapped. This takes only those on a link, which opens in the
+    // browser. A screen reader finds the links in the list of what to do with a message.
+    Stub {
+        class: "MessageText",
+        parent: Type("android.widget.TextView", "TextView"),
+        interface: false,
+        takes: &[pass(CONTEXT, "context")],
+        fixed: "    @Override public boolean onTouchEvent(android.view.MotionEvent event) {\n        \
+                int action = event.getActionMasked();\n        \
+                android.text.Layout layout = getLayout();\n        \
+                if (!(getText() instanceof android.text.Spanned) || layout == null) return false;\n        \
+                if (action != android.view.MotionEvent.ACTION_DOWN && action != android.view.MotionEvent.ACTION_UP) return false;\n        \
+                float x = event.getX() - getTotalPaddingLeft() + getScrollX();\n        \
+                float y = event.getY() - getTotalPaddingTop() + getScrollY();\n        \
+                int line = layout.getLineForVertical((int) y);\n        \
+                if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return false;\n        \
+                int at = layout.getOffsetForHorizontal(line, x);\n        \
+                android.text.style.URLSpan[] links = ((android.text.Spanned) getText()).getSpans(at, at, android.text.style.URLSpan.class);\n        \
+                if (links.length == 0) return false;\n        \
+                if (action == android.view.MotionEvent.ACTION_UP) links[0].onClick(this);\n        \
+                return true;\n    \
+                }\n",
+        ..LISTENER
+    },
     // Tells accessibility services what a row is and what its actions do.
     Stub {
         class: "Labels",
