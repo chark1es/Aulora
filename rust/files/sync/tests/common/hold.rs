@@ -31,30 +31,47 @@ impl Hold {
     }
 }
 
+/// What stops whoever passes `point` the `nth` time.
+fn stop_at(point: &'static str, nth: u64) -> (aulora_files::Probe, Hold) {
+    let hold = Hold {
+        reached: Arc::new(Semaphore::new(0)),
+        go: Arc::new(Semaphore::new(0)),
+        still: Arc::default(),
+    };
+    let (seen, at) = (Arc::new(AtomicU64::new(0)), hold.clone());
+    let probe: aulora_files::Probe = Arc::new(move |here| {
+        let stop = here == point && seen.fetch_add(1, SeqCst) == nth;
+        let at = at.clone();
+        Box::pin(async move {
+            let _still = at.still.lock().await;
+            if stop {
+                at.reached.add_permits(1);
+                at.go.acquire().await.unwrap().forget();
+            }
+        })
+    });
+    (probe, hold)
+}
+
 impl World {
+    /// Another worker on this world, held at `point` of a commit in the log, with its locks.
+    pub async fn held_in_the_log(
+        &self,
+        point: &'static str,
+    ) -> (Engine<super::Fake, aulora_files::S3>, Hold) {
+        let (probe, hold) = stop_at(point, 0);
+        let mut base = self.base.clone();
+        base.files = base.files.with_probe(probe);
+        (base.engine(self, self.shape).await, hold)
+    }
+
     /// Another worker on this world, held the `nth` time it passes `point`.
     pub async fn held(
         &self,
         point: &'static str,
         nth: u64,
     ) -> (Engine<super::Fake, aulora_files::S3>, Hold) {
-        let hold = Hold {
-            reached: Arc::new(Semaphore::new(0)),
-            go: Arc::new(Semaphore::new(0)),
-            still: Arc::default(),
-        };
-        let (seen, at) = (Arc::new(AtomicU64::new(0)), hold.clone());
-        let probe: aulora_files::Probe = Arc::new(move |here| {
-            let stop = here == point && seen.fetch_add(1, SeqCst) == nth;
-            let at = at.clone();
-            Box::pin(async move {
-                let _still = at.still.lock().await;
-                if stop {
-                    at.reached.add_permits(1);
-                    at.go.acquire().await.unwrap().forget();
-                }
-            })
-        });
+        let (probe, hold) = stop_at(point, nth);
         let engine = self.base.engine(self, self.shape).await;
         (engine.with_probe(probe), hold)
     }
