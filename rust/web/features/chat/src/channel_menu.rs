@@ -9,7 +9,7 @@ use aulora_api::{
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, For, Icon, IconButton, Menu, MenuItem, Show, icons};
-use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
+use aulora_web_workspace::{LateDialog, copy, late, workspace};
 use leptos::{ev::MouseEvent, prelude::*, task::spawn_local};
 use web_sys::HtmlElement;
 
@@ -254,8 +254,14 @@ impl ChannelMenu {
                 view! {
                     <Search open=self.searching channel=Some(id.clone()) />
                     <PinList open=self.pins channel=id.clone() show />
-                    <ChannelPeople open=self.people channel=id.clone() />
-                    <ChannelSettings open=self.settings channel=id />
+                    {late(LateDialog::ChannelPeople {
+                        open: self.people,
+                        channel: id.clone(),
+                    })}
+                    {late(LateDialog::ChannelSettings {
+                        open: self.settings,
+                        channel: id,
+                    })}
                 }
             })
         })

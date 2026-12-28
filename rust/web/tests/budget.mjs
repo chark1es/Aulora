@@ -33,6 +33,8 @@ const limits = [
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
+  // Of the list of channels and a channel's header, which the first screen had before.
+  ["Later: dialogs of channels", /^part-dialogs\./, 40_000],
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],

@@ -233,7 +233,8 @@ else changes the same text meanwhile, both stand there, and the person chooses.
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
-`parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
+`parse::<f64>()`, which brings 13 kB of tables. Whoever needs one field of a large answer takes `ask_as` and
+reads only that: the titles of links on a card cost 11 kB when their code could read whole meetings and files. `tests/weigh.sh` shows what a part consists of.
 
 | Part | Limit, Brotli |
 | --- | --- |
@@ -253,6 +254,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
+| Later: dialogs of channels | 40 kB (not measured yet) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
@@ -272,7 +274,7 @@ what someone waits for who opens a page first: the first screen, its part, and w
 first screen doesn't need into a part instead of raising it.
 
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
-administration, and more. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+administration, and more. `on_first_use` draws a dialog that is in one when somebody opens it. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.

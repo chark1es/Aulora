@@ -14,7 +14,7 @@ use aulora_api::{
 use aulora_client_chat::order::Group;
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
-use aulora_web_shell::{Shared, Shell, pause};
+use aulora_web_shell::{Part, Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -74,6 +74,8 @@ pub struct Workspace {
     pub(crate) moves: Shared<Vec<Pending>>,
     pub(crate) next_move: StoredValue<u32>,
     pub(crate) sending_moves: StoredValue<bool>,
+    /// See `dialogs.rs`.
+    pub(crate) dialogs: Part,
 }
 
 thread_local! {
@@ -85,7 +87,7 @@ pub fn workspace() -> Workspace {
     WORKSPACE.get().expect("begin ran first")
 }
 
-pub(crate) fn begin(shell: Shell) {
+pub(crate) fn begin(shell: Shell, dialogs: Part) {
     let workspace = Workspace {
         shell,
         standing: Shared::new(Standing::Unknown),
@@ -108,6 +110,7 @@ pub(crate) fn begin(shell: Shell) {
         moves: Shared::new(vec![]),
         next_move: StoredValue::new(0),
         sending_moves: StoredValue::new(false),
+        dialogs,
     };
     WORKSPACE.set(Some(workspace));
     let user = shell.account();

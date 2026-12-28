@@ -58,6 +58,9 @@ part!(
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences =
     aulora_web_identity::Preferences { groups: &[] };
+part!(dialogs, draw_dialog, DIALOGS, |_, _| {
+    aulora_web_workspace::dialog()
+});
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell)
 });

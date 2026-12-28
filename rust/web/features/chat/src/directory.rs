@@ -13,9 +13,7 @@ use aulora_api::{
 use aulora_client_chat::unread::{describe, label};
 use aulora_web_shell::{Draft, Route};
 use aulora_web_ui::{For, Menu, MenuItem, Show, fresh_id, icon, icons};
-use aulora_web_workspace::{
-    CategorySettings, LOOSE, NewChannel, NewConversation, OwnStatus, workspace,
-};
+use aulora_web_workspace::{LOOSE, LateDialog, OwnStatus, late, workspace};
 use leptos::{ev::MouseEvent, html::Nav, prelude::*};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -439,14 +437,20 @@ pub fn Directory() -> impl IntoView {
                 </button>
             </Show>
             <Search open=searching channel=None />
-            <NewConversation open=talking />
-            <NewChannel open=making within />
+            {late(LateDialog::NewConversation { open: talking })}
+            {late(LateDialog::NewChannel { open: making, within })}
             {menu.draw()}
             {channel_menu.dialogs()}
             {move || {
                 category
                     .get()
-                    .map(|category| view! { <CategorySettings category open=changing deleting /> })
+                    .map(|category| {
+                        late(LateDialog::Category {
+                            open: changing,
+                            deleting,
+                            category,
+                        })
+                    })
             }}
         </nav>
     }

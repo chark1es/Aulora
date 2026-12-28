@@ -5,17 +5,12 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    board::{
-        Card, GetCard, GithubTarget, Link, LinkKind, Priority, StartTimer, StopTimer, github_link,
-    },
-    files,
-    meetings::GetMeeting,
-    notes::GetNote,
+    board::{Card, GithubTarget, Link, LinkKind, Priority, StartTimer, StopTimer, github_link},
 };
 use aulora_client_board::{
     Change,
     day::{day_of, due_on, start_of},
-    tracked_ms,
+    links, tracked_ms,
 };
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
@@ -487,28 +482,15 @@ fn target(link: &Link) -> (String, Option<Route>) {
 /// The title, and an address that the link itself doesn't give. The server
 /// answers only for what the reader may see.
 async fn look_up(shell: Shell, link: Link) -> Option<(String, Option<Route>)> {
-    let (http, id) = (shell.http(), link.id);
-    let (title, route) = match link.kind {
-        LinkKind::Note => {
-            let note = http.ask(&GetNote { note: id }).await.ok()?;
-            (note.summary.title, None)
-        }
-        LinkKind::Meeting => {
-            let meeting = http.ask(&GetMeeting { meeting: id }).await.ok()?;
-            (meeting.title, None)
-        }
-        LinkKind::Card => {
-            let card = http.ask(&GetCard { card: id.clone() }).await.ok()?;
-            let board = card.board;
-            (card.summary.title, Some(Route::Card { board, card: id }))
-        }
-        LinkKind::Drive => {
-            let opened = http.ask(&files::Open { file: id }).await.ok()?;
-            (opened.file.name?, None)
-        }
-        // The page knows a channel, and a message has no title.
-        LinkKind::Channel | LinkKind::Message => return None,
-    };
+    let (name, args) = links::question(&link)?;
+    let answer = shell.http().ask_as(name, args).await.ok()?;
+    let route = links::board(&answer)
+        .filter(|_| link.kind == LinkKind::Card)
+        .map(|board| Route::Card {
+            board,
+            card: link.id,
+        });
+    let title = links::title(link.kind, &answer).unwrap_or_default();
     Some((title, route))
 }
 

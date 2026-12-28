@@ -2,6 +2,7 @@
 use crate::{
     asked::Pick,
     bans::BanDialog,
+    dialogs::{LateDialog, late},
     for_members,
     picker::{Finder, talk_to},
     why::Why,
@@ -17,9 +18,9 @@ use aulora_api::{
     people::{GetNote, GetProfile, Status, WriteNote},
 };
 use aulora_client_settings::terms::TIMEOUTS;
-use aulora_web_identity::{StatusForm, moment, run};
+use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Confirm, For, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 pub struct People;
@@ -118,9 +119,8 @@ pub fn Presence(user: Id) -> impl IntoView {
 /// What others see of this account now. It opens what sets that.
 #[component]
 pub fn OwnStatus() -> impl IntoView {
-    let shell = workspace().shell();
     let open = RwSignal::new(false);
-    let me = shell.user();
+    let me = workspace().shell().user();
     view! {
         {move || {
             me.get()
@@ -141,9 +141,7 @@ pub fn OwnStatus() -> impl IntoView {
                     }
                 })
         }}
-        <Dialog open title="Your status">
-            <StatusForm shell />
-        </Dialog>
+        {late(LateDialog::Status { open })}
     }
 }
 
