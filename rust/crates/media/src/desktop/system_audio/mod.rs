@@ -38,7 +38,7 @@ impl Framer {
         self.pending
             .extend(samples.map(|sample| (sample.clamp(-1.0, 1.0) * 32_767.0) as i16));
         let whole = self.pending.len() / (FRAME * 2) * (FRAME * 2);
-        for frame in self.pending[..whole].chunks_exact(FRAME * 2) {
+        for frame in self.pending[..whole].as_chunks::<{ FRAME * 2 }>().0 {
             self.sink.push(frame);
         }
         self.pending.drain(..whole);

@@ -801,7 +801,7 @@ impl DecodedPicture for Decoded {
         let mut upright = vec![0; out.len()];
         write(&mut upright);
         let (width, height) = (width as usize, height as usize);
-        for (index, pixel) in upright.chunks_exact(4).enumerate() {
+        for (index, pixel) in upright.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (index % width, index / width);
             let to = match self.0.rotation {
                 VideoRotation::VideoRotation90 => x * height + (height - 1 - y),
@@ -854,7 +854,12 @@ mod tests {
         let stride = width as usize * 4 + 32;
         let mut data = vec![0; stride * height as usize];
         for row in data.chunks_exact_mut(stride) {
-            for (index, pixel) in row[..width as usize * 4].chunks_exact_mut(4).enumerate() {
+            for (index, pixel) in row[..width as usize * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 let left = index < width as usize / 2;
                 pixel.copy_from_slice(if left {
                     &[0, 0, 255, 0]
@@ -948,7 +953,7 @@ mod tests {
                 ((seed >> 16) as i16) / 8
             });
             let mut stereo = [0; FRAME * 2];
-            for (pair, sample) in stereo.chunks_exact_mut(2).zip(speech) {
+            for (pair, sample) in stereo.as_chunks_mut::<2>().0.iter_mut().zip(speech) {
                 pair.fill(sample);
             }
             processor.playback(&mut stereo);

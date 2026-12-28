@@ -273,13 +273,20 @@ mod tests {
         let stride = 1920 * 4 + 64;
         let mut data = vec![0; stride * 1080];
         for row in data.chunks_exact_mut(stride) {
-            for pixel in row[..1920 * 4].chunks_exact_mut(4) {
+            for pixel in row[..1920 * 4].as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[40, 120, 200, 0]);
             }
         }
         let small = preview(1920, 1080, stride, &data).unwrap();
         assert_eq!((small.width, small.height), (320, 180));
-        assert!(small.data.chunks_exact(4).all(|p| p == [40, 120, 200, 255]));
+        assert!(
+            small
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [40, 120, 200, 255])
+        );
         assert!(preview(1920, 1080, stride, &data[..100]).is_none());
         assert!(preview(0, 0, 0, &[]).is_none());
     }

@@ -316,7 +316,7 @@ impl Core {
         input.pending.drain(..late);
         let whole = input.pending.len() / FRAME * FRAME;
         let mut speaking = self.speaking;
-        for chunk in input.pending[..whole].chunks_exact(FRAME) {
+        for chunk in input.pending[..whole].as_chunks::<FRAME>().0 {
             let mut frame = [0_i16; FRAME];
             for (sample, raw) in frame.iter_mut().zip(chunk) {
                 *sample = super::to_i16(*raw);

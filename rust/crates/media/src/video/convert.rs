@@ -12,20 +12,20 @@ impl I420Frame {
     /// is shorter than the size says.
     pub fn read_yuyv(&mut self, width: u32, height: u32, data: &[u8]) -> bool {
         let stride = width as usize * 2;
-        if width % 2 != 0 || width == 0 || data.len() < stride * height as usize {
+        if !width.is_multiple_of(2) || width == 0 || data.len() < stride * height as usize {
             return false;
         }
         self.reset(width, height);
         let half = self.chroma_width();
         for (row, line) in data.chunks_exact(stride).take(height as usize).enumerate() {
             let y = &mut self.y[row * width as usize..][..width as usize];
-            for (y, pair) in y.iter_mut().zip(line.chunks_exact(2)) {
+            for (y, pair) in y.iter_mut().zip(line.as_chunks::<2>().0) {
                 *y = pair[0];
             }
-            if row % 2 == 0 {
+            if row.is_multiple_of(2) {
                 let u = &mut self.u[row / 2 * half..][..half];
                 let v = &mut self.v[row / 2 * half..][..half];
-                for ((u, v), four) in u.iter_mut().zip(v).zip(line.chunks_exact(4)) {
+                for ((u, v), four) in u.iter_mut().zip(v).zip(line.as_chunks::<4>().0) {
                     (*u, *v) = (four[1], four[3]);
                 }
             }
@@ -42,7 +42,7 @@ impl I420Frame {
         }
         self.reset(width, height);
         self.y.copy_from_slice(&data[..luma]);
-        let pairs = data[luma..].chunks_exact(2);
+        let pairs = data[luma..].as_chunks::<2>().0;
         for ((u, v), pair) in self.u.iter_mut().zip(&mut self.v).zip(pairs) {
             (*u, *v) = (pair[0], pair[1]);
         }
@@ -70,7 +70,7 @@ impl I420Frame {
                 let [r, g, b] = [red, green, blue].map(|offset| i32::from(at[offset]));
                 self.y[row * width as usize + column] =
                     clip(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
-                if row % 2 == 0 && column % 2 == 0 {
+                if row.is_multiple_of(2) && column.is_multiple_of(2) {
                     let index = row / 2 * half + column / 2;
                     self.u[index] = clip(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
                     self.v[index] = clip(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
@@ -90,7 +90,7 @@ impl I420Frame {
             let y = &self.y[row * width..][..width];
             let u = &self.u[row / 2 * half..][..half];
             let v = &self.v[row / 2 * half..][..half];
-            for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+            for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let from = if mirror { width - 1 - column } else { column };
                 let y = 298 * (i32::from(y[from]) - 16) + 128;
                 let u = i32::from(u[from / 2]) - 128;

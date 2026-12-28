@@ -88,7 +88,7 @@ impl BackgroundEffect {
     fn segment(&mut self, frame: &I420Frame) {
         let (width, height) = (frame.width as usize, frame.height as usize);
         let half = frame.chroma_width();
-        for (index, pixel) in self.rgb.chunks_exact_mut(3).enumerate() {
+        for (index, pixel) in self.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let x = (index % MASK_WIDTH * 2 + 1) * width / (MASK_WIDTH * 2);
             let y = (index / MASK_WIDTH * 2 + 1) * height / (MASK_HEIGHT * 2);
             let luma = 298 * (i32::from(frame.y[y * width + x]) - 16) + 128;
@@ -326,7 +326,7 @@ mod tests {
     fn stripes() -> I420Frame {
         let mut frame = I420Frame::new(640, 360);
         for (index, y) in frame.y.iter_mut().enumerate() {
-            *y = if index % 2 == 0 { 40 } else { 200 };
+            *y = if index.is_multiple_of(2) { 40 } else { 200 };
         }
         frame
     }

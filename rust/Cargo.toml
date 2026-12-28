@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/*", "crates/*", "licenses", "server", "import"]
+members = ["apps/*", "crates/*", "licenses", "server", "import", "backend"]
 # A workspace of its own: it downloads and links libwebrtc. See its README.
 exclude = ["crates/media"]
 

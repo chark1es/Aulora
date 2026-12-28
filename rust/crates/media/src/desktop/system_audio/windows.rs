@@ -125,13 +125,12 @@ fn read(
             let (frames, info) = capture.read_from_device(&mut bytes)?;
             let read = &bytes[..frames as usize * FRAME_BYTES];
             let silent = info.flags.silent;
-            framer.write(read.chunks_exact(4).map(|b| {
-                if silent {
-                    0.0
-                } else {
-                    f32::from_le_bytes([b[0], b[1], b[2], b[3]])
-                }
-            }));
+            framer.write(
+                read.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| if silent { 0.0 } else { f32::from_le_bytes(*b) }),
+            );
         }
     }
     Ok(())
