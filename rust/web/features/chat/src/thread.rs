@@ -10,8 +10,14 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    chat::{Anchor, FollowThread, Followed, GetThread, Message, SeeThreads, ThreadPage, Threads},
+    access::Permission,
+    attachments,
+    chat::{
+        Anchor, FollowThread, Followed, GetThread, MAX_ATTACHMENTS, Message, SeeThreads,
+        ThreadPage, Threads,
+    },
 };
+use aulora_web_attachments::Tray;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Show, Timeline};
@@ -84,6 +90,15 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     });
     let actions = Actions::new(room, true);
     let node = actions.writing;
+    let tray = Tray::new(
+        attachments::Place::Channel(room.id()),
+        MAX_ATTACHMENTS,
+        None,
+    );
+    let attaches = Memo::new(move |_| {
+        let channel = room.channel();
+        channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
+    });
     let close = move |_| {
         shell.go(&Route::Channel(room.id()));
     };
@@ -100,7 +115,15 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
         });
     };
     view! {
-        <section class="thread conversation" aria-labelledby="thread-title">
+        <section
+            class="thread conversation"
+            aria-labelledby="thread-title"
+            on:drop=move |event| {
+                if attaches.get_untracked() {
+                    tray.dropped(&event);
+                }
+            }
+        >
             <header>
                 <h2 id="thread-title">"Thread"</h2>
                 <button
@@ -139,7 +162,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                 />
             </div>
             <Show when=move || there.get()>
-                <Writer room thread=Some(id.get_value()) actions node />
+                <Writer room thread=Some(id.get_value()) actions node tray />
             </Show>
             <ActionDialogs actions />
         </section>

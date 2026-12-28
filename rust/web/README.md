@@ -205,6 +205,23 @@ the message that quotes it.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
 
+## Files
+
+[`aulora-client-files`](../crates/client-files/README.md) has the rules that every client shares.
+[`features/files`](features/files/src/lib.rs) adds what a browser needs:
+
+- **Lists.** One [list](features/files/src/lists.rs) is open at a time, and follows its own stream. "Recent" has
+  none, so it is read again when one's own files change, after a break, and once a minute while it is on screen.
+- **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
+  [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
+  an answer, and the browser asks before the page is left meanwhile.
+- **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
+  [asks once](features/attachments/src/care.rs) about everything that was picked together.
+- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
+  saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
+
+Not there yet: search, tables, Office files, the pages of a PDF, and Google Drive.
+
 ## Administration
 
 [`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
@@ -254,6 +271,10 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
+| Later: showing attachments | 30 kB (now 25 kB) |
+| Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
+| Later: lists of files | 30 kB (now 24 kB) |
+| Later: one file | 35 kB (now 29 kB) |
 | Later: dialogs of channels | 40 kB (not measured yet) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
