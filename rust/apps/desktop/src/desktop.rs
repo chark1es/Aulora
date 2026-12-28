@@ -1369,6 +1369,41 @@ mod tests {
         assert!(unsent(window, cx), "that was no part of the question");
     }
 
+    /// Until a new window has taken its tab, closing the other one is closing the
+    /// last one.
+    #[gpui::test]
+    fn a_window_that_refuses_its_tab_never_counts(cx: &mut TestAppContext) {
+        let shared: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::default();
+        let counted = Rc::new(RefCell::new(vec![]));
+        let (seen, group) = (counted.clone(), shared.clone());
+        // Before the app's own, which forgets the window.
+        let _watching = cx.update(|cx| {
+            cx.on_window_closed(move |_, _| {
+                let group = group.borrow();
+                if let Some(desktop) = &*group {
+                    seen.borrow_mut().push(desktop.windows.handles().len());
+                }
+            })
+        });
+        let (desktop, _events) = start(cx);
+        shared.replace(Some(desktop.clone()));
+        let window = write(&desktop, "", cx);
+        show_editor(window, cx);
+        MANNER.set(Manner {
+            takes: false,
+            ..Manner::default()
+        });
+        window
+            .update(cx, |shell, window, cx| {
+                shell.run_command("move-tab", window, cx);
+            })
+            .unwrap();
+        assert_eq!(windows(&desktop, cx), [window]);
+        assert_eq!(*counted.borrow(), [1], "it came and went");
+        assert!(work(window, cx), "the tab is still there");
+        shared.take();
+    }
+
     /// A window that is still opening can fail, and then it takes nothing over.
     #[gpui::test]
     fn the_last_real_window_asks_while_another_one_opens(cx: &mut TestAppContext) {

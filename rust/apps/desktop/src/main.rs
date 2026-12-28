@@ -133,6 +133,7 @@ fn open(
     // while the platform is still creating the destination window.
     let source = moving.as_ref().map(|m| m.source.clone());
     let request = moving.as_ref().map(|m| m.request.clone());
+    let moves = request.is_some();
     let group = desktop.clone();
     let accepted = Rc::new(Cell::new(false));
     let ready = accepted.clone();
@@ -149,6 +150,8 @@ fn open(
         // Now, since the last window can have closed while this one opened.
         if let Some(parked) = group.parked() {
             refused = shell.update(cx, |s, cx| s.take_over(&parked, window, cx));
+            // The tab's window has closed, and the tab came with all the others.
+            ready.set(true);
         } else if let Some(layout) = layout
             && !shell.update(cx, |s, cx| s.restore_layout(&layout, window, cx))
         {
@@ -163,6 +166,11 @@ fn open(
         } else if let Some(request) = request {
             let taken = shell.update(cx, |s, cx| s.receive_move(&request, cx));
             ready.set(taken);
+        }
+        if moves && !ready.get() {
+            // The tab stays where it was, and this window goes again. Nothing may
+            // rely on it until then, as closing the other one would.
+            return shell;
         }
         if system_buttons() {
             shell.update(cx, |s, cx| s.use_system_buttons(cx));
