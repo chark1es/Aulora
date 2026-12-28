@@ -296,6 +296,13 @@ impl Stage {
         asked.any(|one| self.fitting(one, query, answer).is_some())
     }
 
+    /// What the question of this kind says that waits for an answer.
+    pub(crate) fn question(&self, query: &str) -> Option<&Value> {
+        let end = format!("/{query}");
+        let (ticket, _) = self.asked.iter().find(|(_, to)| to.ends_with(&end))?;
+        self.questions.get(ticket)
+    }
+
     /// Waits for a question of this kind, and answers all of them.
     pub(crate) fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
         self.wait(query, cx, |this, _| this.is_asked(query, answer));

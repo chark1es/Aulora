@@ -46,7 +46,7 @@ use crate::{
 
 /// Everything that isn't finished is written down after this pause at the latest.
 const WRITE_MS: u64 = 500;
-const SLOT: &str = "drive/waiting";
+pub(crate) const SLOT: &str = "drive/waiting";
 /// Whoever isn't in the workspace any more sees none of it.
 const WORKSPACE: &str = "workspace";
 
@@ -72,7 +72,7 @@ enum Record<'a> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Found {
+pub(crate) enum Found {
     Up {
         upload: Box<uploads::Kept>,
         save: Option<Box<Save>>,
@@ -102,28 +102,28 @@ impl Found {
 /// that is on its way has a [`Record`] of its own.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Waiting {
+pub(crate) struct Waiting {
     kept: Vec<keeps::Entry>,
     /// Files and Google documents with something that isn't saved.
-    edited: Vec<Id>,
-    docs: Vec<Id>,
+    pub edited: Vec<Id>,
+    pub docs: Vec<Id>,
     /// Channels whose lists this device has.
     channels: BTreeSet<Id>,
 }
 
 /// One for each account. See the README.
 pub struct Drive {
-    hub: Hub,
+    pub(crate) hub: Hub,
     lists: Lists,
-    sheets: Sheets,
-    docs: Docs,
+    pub(crate) sheets: Sheets,
+    pub(crate) docs: Docs,
     searches: Searches,
     changes: Changes,
     /// Changes that wait for a look at the picture, or for an answer.
     passings: Passings,
     refers: Refers,
-    saves: Saves,
-    uploads: Uploads,
+    pub(crate) saves: Saves,
+    pub(crate) uploads: Uploads,
     loads: Loads,
     google: Google,
     keeps: Keeps,
@@ -136,6 +136,8 @@ pub struct Drive {
     write_at: Option<u64>,
     /// The files and Google documents in it with something that isn't saved.
     edited: (Vec<Id>, Vec<Id>),
+    /// Files that are gone, and why, before the device has said what is kept of them.
+    late: BTreeMap<Id, String>,
 }
 
 impl Drive {
@@ -165,6 +167,7 @@ impl Drive {
             missing: 2,
             write_at: None,
             edited: (vec![], vec![]),
+            late: BTreeMap::new(),
         };
         (this, out)
     }
@@ -734,13 +737,15 @@ impl Drive {
     }
 
     /// Asks for what has to be shown before a file is linked.
-    pub fn ask_terms(&mut self, now: Now) -> Out {
+    /// [`Google::terms`] and [`Google::history`] have it then.
+    pub fn ask_terms(&mut self, pick: &aulora_api::files::Picked, now: Now) -> Out {
         self.google.ask_terms(&mut self.hub);
+        self.google.ask_history(&mut self.hub, pick);
         self.finish(now)
     }
 
-    /// Keeps a picked file the same here and there. [`Google::terms`] were shown in full, and
-    /// the person has agreed.
+    /// Keeps a picked file the same here and there. [`Google::terms`] and [`Google::history`] were
+    /// shown in full, and the person has agreed.
     pub fn link_pick(
         &mut self,
         pick: &Picked,
@@ -828,6 +833,13 @@ impl Drive {
     /// and how many of both.
     pub fn show_cells(&mut self, google: &Id, at: (u32, u32), count: (u32, u32), now: Now) -> Out {
         self.docs.show_cells(&mut self.hub, google, at, count);
+        self.finish(now)
+    }
+
+    /// Reads the document as a whole, to look at. What came is in [`Doc::overview`], and stays there
+    /// until a newer one is here.
+    pub fn show_all(&mut self, google: &Id, now: Now) -> Out {
+        self.docs.show_all(&mut self.hub, google);
         self.finish(now)
     }
 
@@ -957,6 +969,11 @@ impl Drive {
                 if !self.lists.loaded(&mut self.hub, &slot, &text) {
                     self.sheets.loaded(&mut self.hub, &slot, &text, now);
                     self.docs.loaded(&mut self.hub, &slot, &text, now);
+                    let file = file_of(&slot.stream);
+                    let file = file.filter(|file| !self.sheets.is_loading(file));
+                    if let Some((file, why)) = file.and_then(|file| self.late.remove_entry(&file)) {
+                        self.ended(&file, &why, now);
+                    }
                 }
             }
         }
@@ -1036,9 +1053,10 @@ impl Drive {
                 self.channels.remove(&channel);
             }
             self.soon(now);
-        } else if let Some(file) = file_of(stream) {
-            let news = self.sheets.gone(&mut self.hub, &file, why);
-            self.learn(&file, news, now);
+        } else if let Some(file) = file_of(stream)
+            && self.sheets.get(&file).is_some()
+        {
+            self.ended(&file, why, now);
         }
     }
 
@@ -1256,6 +1274,17 @@ impl Drive {
         }
     }
 
+    /// The server says so. What this person typed into it and nobody has saved is offered to them.
+    /// So nothing is erased before the device has said whether there is any.
+    fn ended(&mut self, file: &Id, why: &str, now: Now) {
+        if self.sheets.is_loading(file) {
+            self.late.insert(file.clone(), why.to_owned());
+            return;
+        }
+        self.sheets.gone(&mut self.hub, file, why);
+        self.lose(file, now);
+    }
+
     /// One file as it is now, or not at all.
     fn seen(
         &mut self,
@@ -1265,10 +1294,7 @@ impl Drive {
     ) -> Result<File, Failure> {
         match &answer {
             Ok(opened) => self.know(&opened.file, now),
-            Err(why) if crate::hub::is_gone(why) => {
-                self.sheets.gone(&mut self.hub, id, GONE);
-                self.lose(id, now);
-            }
+            Err(why) if crate::hub::is_gone(why) => self.ended(id, GONE, now),
             Err(_) => {}
         }
         answer.map(|opened| opened.file)
@@ -1378,6 +1404,13 @@ impl Drive {
             // Those come by another way.
             Asked::Bytes { .. } => {}
             Asked::Sweep(batch) => self.loads.swept(hub, batch, parsed(answer)),
+            Asked::Readable(asked) => {
+                // If nobody answers, the next connection asks again.
+                let left = parsed::<Vec<Id>>(answer).unwrap_or_else(|_| asked.clone());
+                for file in asked.iter().filter(|file| !left.contains(file)) {
+                    self.ended(file, GONE, now);
+                }
+            }
             Asked::Check(file) => self.checked(&file, parsed(answer), now),
             Asked::KeepView(file) => match parsed::<aulora_api::files::Viewed>(answer) {
                 Ok(view) => {
@@ -1392,6 +1425,7 @@ impl Drive {
             Asked::GoogleFiles => self.google.listed(hub, parsed(answer)),
             Asked::Picked => self.google.picked(hub, parsed(answer)),
             Asked::Terms => self.google.said_terms(hub, parsed(answer)),
+            Asked::DriveHistory(file) => self.google.said_history(hub, file, parsed(answer)),
             Asked::Affected => self.google.previewed(hub, parsed(answer)),
             Asked::Notices => self.google.noticed(hub, parsed(answer)),
             Asked::AddGoogle(act) => {
@@ -1407,6 +1441,9 @@ impl Drive {
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);
+            }
+            Asked::Overview { doc, round } => {
+                self.docs.overview(hub, &doc, round, parsed(answer));
             }
             Asked::Referred(file) => {
                 let _ = self.seen(&file, parsed(answer), now);
