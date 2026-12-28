@@ -1,8 +1,6 @@
-//! Somebody calls. It is said once, and the focus stays where it is.
-use crate::{
-    desk::{Desk, on_change},
-    tone::Tone,
-};
+//! Somebody calls. It is said once, and the focus stays where it is. The notices play the sound,
+//! by what this person chose.
+use crate::desk::Desk;
 use aulora_api::{Id, calls::Call};
 use aulora_client_calls::Target;
 use aulora_web_ui::For;
@@ -27,12 +25,6 @@ pub fn incoming(desk: Desk) -> AnyView {
             .map(|call| (call.id.clone(), sentence(desk, call)))
             .collect::<Vec<(Id, String)>>()
     });
-    let rings = Memo::new(move |_| calls.with(|calls| !calls.is_empty()));
-    let tone = StoredValue::new_local(None::<Tone>);
-    on_change(move || {
-        // Dropping it is silence.
-        tone.set_value(rings.get().then(Tone::ring));
-    });
     view! {
         <div role="alert">
             <For each=move || calls.get() key=|call| call.clone() let((id, text))>
@@ -53,6 +45,7 @@ pub fn incoming(desk: Desk) -> AnyView {
                                 type="button"
                                 on:click=move |_| {
                                     let call = declined.clone();
+                                    (desk.facts.declined)(&call);
                                     desk.act(move |session, _| session.decline(&call));
                                 }
                             >

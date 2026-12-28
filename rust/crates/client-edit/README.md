@@ -9,12 +9,14 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | Module | What it decides |
 | --- | --- |
 | [`look`](src/look.rs) | What a file holds as lines and tables, and which step a change of a line, a cell or a text is |
+| [`dates`](src/dates.rs) | Which numbers of a workbook are a day or a time, by the format of their cell, and how they are shown |
 | [`find`](src/find.rs) | Where words are in a text, in lines and in cells, and how far somebody is among them |
 | [`grid`](src/grid.rs) | Where the rows and columns of a table are: sizes, hidden ones, those that stay in sight, cells shown as one, and where scrolling and the keyboard lead |
 | [`canvas`](src/canvas.rs) | The shapes of a slide: which one is under the pointer, how it moves, grows, turns and is painted, by the pointer or the keyboard, and what to say about it |
 | [`format`](src/format.rs) | How a whole line or cell looks: bold and the like, headings, lists, and which side it is on |
 | [`marks`](src/marks.rs) | Highlights, comments and drawings in a PDF: from a place on the shown page to that in the file and back, for all four turns, and the list of comments |
 | [`picture`](src/picture.rs) | Turning a picture and keeping a part of it, and what to say before that is saved |
+| [`read`](src/read.rs) | The server's answer as a document, for a client that only shows it and has to be small, such as the browser. What only an editor needs stays empty |
 | [`structure`](src/structure.rs) | Paragraphs, rows, columns, slides and sheets: what can be added, moved and deleted where somebody is |
 | [`told`](src/told.rs) | What somebody did, in words, and whether it can be done to a newer version |
 

@@ -218,11 +218,8 @@ impl Route {
     pub fn feature(&self) -> &'static str {
         match self {
             Self::Home => "home",
-            Self::ForYou
-            | Self::Chat
-            | Self::Channel(_)
-            | Self::Message { .. }
-            | Self::Thread { .. } => "chat",
+            Self::ForYou => "for-you",
+            Self::Chat | Self::Channel(_) | Self::Message { .. } | Self::Thread { .. } => "chat",
             Self::People | Self::Person(_) => "people",
             Self::Call(_) => "calls",
             Self::Meetings | Self::Meeting(_) | Self::Transcript(_) => "meetings",

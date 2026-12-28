@@ -700,6 +700,7 @@ mod tests {
             sheets,
             formats: vec![],
             cells: vec![cells(0, "A1"), cells(1, "A1"), cells(2, "B5")],
+            from_1904: false,
         };
         let mut reading = read(&Content::Workbook(book), Viewer::Workbook);
         let names: Vec<&str> = reading.tables.iter().map(|own| own.name.as_str()).collect();

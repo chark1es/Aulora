@@ -1419,6 +1419,38 @@ async fn uploading_and_deleting_again_and_again_ends_too() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn somebody_can_begin_many_uploads_at_once_and_some_each_second() {
+    let begun = async |world: &World| {
+        let mut begun = 0;
+        loop {
+            match world.start("mira", Place::Own, "image/png", PNG).await {
+                Ok(_) => begun += 1,
+                Err(refused) => {
+                    assert_eq!(refused.code(), Code::RateLimited);
+                    return begun;
+                }
+            }
+        }
+    };
+    // The clock stands still, so none come back meanwhile.
+    let Some(world) = world().await else { return };
+    assert_eq!(begun(&world).await, 300);
+    // It is only about her, and ten come back each second.
+    let other = world.start("theo", Place::Own, "image/png", PNG).await;
+    other.unwrap();
+    world.server.advance(1_000);
+    assert_eq!(begun(&world).await, 10);
+    world.server.close().await;
+    // What an owner has set stays.
+    let own = [("UPLOAD_RATE_LIMIT", "5")];
+    let Some(world) = world_with(&own).await else {
+        return;
+    };
+    assert_eq!(begun(&world).await, 5);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sending_a_part_again_and_again_ends_too() {
     let Some(world) = world().await else { return };
     let quota = 2048;

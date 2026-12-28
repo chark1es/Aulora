@@ -15,3 +15,5 @@ mod vault;
 pub use database::Turn;
 #[cfg(target_family = "wasm")]
 pub use local::{Local, Saving};
+#[cfg(target_family = "wasm")]
+pub use unicode::BrowserUnicode;

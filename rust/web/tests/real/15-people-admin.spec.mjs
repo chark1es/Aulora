@@ -2,6 +2,7 @@
 import {
   OWNER,
   PASSWORD,
+  Person,
   authenticator,
   expect,
   heading,
@@ -40,7 +41,86 @@ test("a code of one's own lets in as many people as someone says", async ({ owne
   const invite = items.find((one) => one.note === "For the trail crew" && one.status === "active");
   expect(invite.maxUses).toBe(3);
   await owner.run("access.revoke_invite", { invite: invite.id });
+  // It let nobody in any more, so it isn't among the active ones.
+  await expect(line(page, "“For the trail crew”")).toHaveCount(0);
+  await pick(page, "Which ones", "Ended");
   await expect(row).toContainText(/revoked/i);
+  await pick(page, "Which ones", "All");
+  await expect(row).toContainText(/revoked/i);
+});
+
+test("an address that needs no invite says why it is there", async ({ owner }) => {
+  const page = await owner.open("/admin/invites");
+  const pattern = `${unique("partner")}@example.org`;
+  await field(page, "Address or domain").fill(pattern);
+  await field(page, "Why it is here").fill("Builds the huts with us");
+  await press(page, "Add");
+  await expect(line(page, pattern)).toContainText("Builds the huts with us");
+  await expect(field(page, "Why it is here")).toHaveValue("");
+  const all = await owner.ask("access.allowlist");
+  expect(all.find((one) => one.pattern === pattern).note).toBe("Builds the huts with us");
+  await press(page, `Remove ${pattern}`);
+  await expect(line(page, pattern)).toHaveCount(0);
+});
+
+test("two browsers never overwrite each other's note without a word", async ({
+  owner,
+  member,
+  browser,
+  contextOptions,
+}) => {
+  const theo = await member(unique("Theo"));
+  const second = new Person(await browser.newContext(contextOptions));
+  await second.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
+  /** Opens their page, and waits until it knows that there is no note. */
+  const begin = async (person) => {
+    const answer = person.context.waitForEvent("response", (one) =>
+      one.url().endsWith("/v2/query/people.note"),
+    );
+    const opened = await person.open(`/people/${theo.user}`);
+    await (await answer).finished();
+    return opened;
+  };
+  const page = await begin(owner);
+  const other = await begin(second);
+  const kept = async () =>
+    (await owner.ask("people.note", { about: theo.user }))?.body ?? null;
+  const save = async (one, words) => {
+    await field(one, "Your private note").fill(words);
+    await press(one, "Save the note");
+  };
+  const theirs = (one) => view(one).getByText(/^Your saved note says this/);
+
+  // Both begin without a note. The second one hears of the first one's words.
+  await save(page, "Knows the huts");
+  await expect.poll(kept).toBe("Knows the huts");
+  await save(other, "Moves in May");
+  await expect(theirs(other)).toBeVisible();
+  await expect(view(other).getByText("Knows the huts", { exact: true })).toBeVisible();
+  await expect(field(other, "Your private note")).toHaveValue("Moves in May");
+  expect(await kept()).toBe("Knows the huts");
+  await press(other, "Use that instead");
+  await expect(field(other, "Your private note")).toHaveValue("Knows the huts");
+  await expect(theirs(other)).toHaveCount(0);
+
+  // Whoever has seen the other words can replace them.
+  await save(other, "Knows the huts, and moves in May");
+  await expect.poll(kept).toBe("Knows the huts, and moves in May");
+  await save(page, "Has the key");
+  await expect(theirs(page)).toBeVisible();
+  await press(page, "Save the note");
+  await expect.poll(kept).toBe("Has the key");
+  await expect(theirs(page)).toHaveCount(0);
+
+  // A note that was removed meanwhile doesn't come back unasked.
+  await save(page, "");
+  await expect.poll(kept).toBe(null);
+  await save(other, "Has a boat");
+  await expect(view(other).getByText(/^You removed this note on another device/)).toBeVisible();
+  expect(await kept()).toBe(null);
+  await press(other, "Save the note");
+  await expect.poll(kept).toBe("Has a boat");
+  await second.context.close();
 });
 
 test("someone is banned for a week with a reason, and the log says so", async ({

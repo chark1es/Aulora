@@ -1,9 +1,12 @@
 //! Parts of the client that come after the first screen. Each is loaded when
 //! someone opens it, or a little later in the background, so that it also
 //! opens without a connection.
-use crate::{Badge, Feature, Place, Route, Shell, View, shell::heading_focused};
+use crate::{Badge, Feature, Place, Route, Shell, View, session::pause, shell::heading_focused};
 use aulora_api::Config;
-use aulora_web_client::Link;
+use aulora_web_client::{
+    Link,
+    log::{self, Level},
+};
 use leptos::{prelude::*, task::spawn_local};
 use std::{pin::Pin, time::Duration};
 
@@ -18,6 +21,18 @@ pub type Draw = fn(Shell, Option<Place>) -> AnyView;
 /// `None` if the part couldn't be loaded. Asking again tries again.
 pub type Loading = Pin<Box<dyn Future<Output = Option<Draw>>>>;
 pub type Part = fn() -> Loading;
+
+async fn get(part: Part) -> Option<Draw> {
+    let found = part().await;
+    if found.is_none() {
+        log::record(
+            Level::Error,
+            "parts",
+            "a part of the client couldn't be loaded",
+        );
+    }
+    found
+}
 
 #[derive(Clone, Copy)]
 enum State {
@@ -94,7 +109,7 @@ pub fn later_in(
     let load = move |again: bool| {
         state.set(State::Loading);
         spawn_local(async move {
-            let found = part().await;
+            let found = get(part).await;
             // The heading or the button goes away, and the focus with it.
             let focused = again || heading_focused();
             // Its view can be gone by now.
@@ -147,7 +162,7 @@ pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
     let load = move || {
         state.set(State::Loading);
         spawn_local(async move {
-            let found = part().await;
+            let found = get(part).await;
             // Its view can be gone by now.
             state.try_set(found.map_or(State::Failed, State::Here));
         });
@@ -176,6 +191,42 @@ pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
     .into_any()
 }
 
+/// Draws a part above every view. It has nothing to say while it is on its way, and
+/// asks again with the next connection if that fails. It leaves the network to the
+/// first screen, unless `soon` says that the place needs it at once.
+pub fn overhead(shell: Shell, part: Part, soon: fn(&Route) -> bool) -> AnyView {
+    overhead_when(shell, part, Signal::stored(false), soon)
+}
+
+/// The same for a part that somebody can want before it comes by itself.
+pub fn overhead_when(
+    shell: Shell,
+    part: Part,
+    wanted: Signal<bool>,
+    soon: fn(&Route) -> bool,
+) -> AnyView {
+    let draw = RwSignal::new(None::<Draw>);
+    let link = shell.link();
+    Effect::new(move |_| {
+        let wanted = wanted.get();
+        if link.get() == Link::Online && draw.with_untracked(Option::is_none) {
+            let place = shell.route().get_untracked();
+            let soon = wanted || place.is_some_and(|route| soon(&route.view()));
+            spawn_local(async move {
+                if !soon {
+                    pause(BACKGROUND).await;
+                }
+                let found = part().await;
+                // It can have been here before, because somebody wanted it.
+                if found.is_some() && draw.try_with_untracked(Option::is_none) == Some(true) {
+                    draw.set(found);
+                }
+            });
+        }
+    });
+    (move || draw.get().map(|draw| untrack(|| draw(shell, None)))).into_any()
+}
+
 /// Draws a part once one of `opens` is true, such as a dialog that few people
 /// open. From then on it stays. `needs` puts into the context what it needs. If it
 /// can't be loaded, the page says so, and the next click tries again.
@@ -195,7 +246,7 @@ pub fn on_first_use(
         loading.set(true);
         let opens = opens.clone();
         spawn_local(async move {
-            let part = part().await;
+            let part = get(part).await;
             // Its view can be gone by now.
             if loading.try_set(false).is_some() {
                 return;
@@ -238,7 +289,7 @@ pub(crate) fn load_all(shell: Shell, parts: Vec<Part>) {
             move || {
                 spawn_local(async move {
                     while let Some(part) = left.with_value(|left| left.last().copied()) {
-                        if part().await.is_none() {
+                        if get(part).await.is_none() {
                             break;
                         }
                         left.update_value(|left| {

@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    dates::{EARLY, Moment, moment},
     format::{Marks, of_cell, of_paragraph, of_text},
     grid::Area,
 };
@@ -283,9 +284,15 @@ fn words(content: &CellContent) -> String {
     }
 }
 
-fn cell(holds: &CellContent, result: Option<&CellResult>) -> TableCell {
+/// `format` is that of its numbers, and `from_1904` how the workbook counts days.
+fn cell(
+    holds: &CellContent,
+    result: Option<&CellResult>,
+    format: Option<&str>,
+    from_1904: bool,
+) -> TableCell {
     let typed = words(holds);
-    let (shown, note) = match result {
+    let (mut shown, mut note) = match result {
         Some(CellResult::Known { value, differs }) => {
             let note = (!differs.is_empty()).then(|| differs.join(" "));
             (words(value), note)
@@ -293,6 +300,20 @@ fn cell(holds: &CellContent, result: Option<&CellResult>) -> TableCell {
         Some(CellResult::Unknown { why }) => (typed.clone(), Some(why.clone())),
         None => (typed.clone(), None),
     };
+    let value = match result {
+        Some(CellResult::Known { value, .. }) => Some(value),
+        Some(CellResult::Unknown { .. }) => None,
+        None => Some(holds),
+    };
+    if let (Some(CellContent::Number(number)), Some(format)) = (value, format) {
+        match moment(*number, format, from_1904) {
+            Some(Moment::Shown(day)) => shown = day,
+            Some(Moment::Early) => {
+                note = Some(note.map_or(EARLY.into(), |note: String| format!("{note} {EARLY}")));
+            }
+            None => {}
+        }
+    }
     TableCell {
         shown,
         typed,
@@ -319,7 +340,12 @@ pub fn tables(content: &Content) -> Vec<Table> {
                     let format = book.formats.get(own.format as usize);
                     let cell = TableCell {
                         marks: of_cell(format),
-                        ..cell(&own.holds, own.result.as_ref())
+                        ..cell(
+                            &own.holds,
+                            own.result.as_ref(),
+                            format.and_then(|format| format.number.as_deref()),
+                            book.from_1904,
+                        )
                     };
                     table.put(row, column, cell);
                 }
@@ -614,7 +640,7 @@ pub fn line_change(spot: Spot, old: &str, new: &str) -> Option<Edits> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::documents::{Cell, Cells, Grid, Locked, Sheet, Style, Workbook};
+    use aulora_api::documents::{Cell, CellFormat, Cells, Grid, Locked, Sheet, Style, Workbook};
 
     fn own(index: usize, text: &str, style: Option<&str>) -> Paragraph {
         Paragraph {
@@ -717,6 +743,7 @@ mod tests {
                 sheet: 0,
                 cells: vec![sum],
             }],
+            from_1904: false,
         });
         let table = tables(&book).remove(0);
         let cell = table.get(1, 1).unwrap();
@@ -769,11 +796,72 @@ mod tests {
             sheets: vec![sheet],
             formats: vec![],
             cells: vec![Cells { sheet: 0, cells }],
+            from_1904: false,
         });
         let table = tables(&book).remove(0);
         assert_eq!((table.rows, table.columns), (900_000, 16_380));
         assert_eq!(table.get(899_999, 16_379).unwrap().shown, "last");
         assert_eq!(table.get(5, 5), None);
+    }
+
+    #[test]
+    fn a_date_is_shown_as_one_and_typed_as_its_number() {
+        let day = CellFormat {
+            number: Some("yyyy-mm-dd".into()),
+            ..CellFormat::default()
+        };
+        let cell = |at: &str, holds, result| Cell {
+            at: at.into(),
+            holds,
+            result,
+            format: 1,
+        };
+        let known = |value| CellResult::Known {
+            value,
+            differs: vec![],
+        };
+        let next = CellContent::Formula("A1+1".into());
+        let number = CellContent::Number;
+        let cells = vec![
+            cell("A1", number(44_922.), None),
+            cell("B1", next, Some(known(number(44_923.)))),
+            cell("C1", CellContent::Text("soon".into()), None),
+        ];
+        let sheet = Sheet {
+            name: "Trips".into(),
+            hidden: false,
+            cells: true,
+            columns: vec![],
+            rows: vec![],
+            merged: vec![],
+            frozen: (0, 0),
+        };
+        let mut book = Workbook {
+            sheets: vec![sheet],
+            formats: vec![CellFormat::default(), day],
+            cells: vec![Cells { sheet: 0, cells }],
+            from_1904: true,
+        };
+        let shown = |book: &Workbook, column| {
+            let table = tables(&Content::Workbook(book.clone())).remove(0);
+            table.get(0, column).unwrap().into_owned()
+        };
+        let first = shown(&book, 0);
+        assert_eq!(first.shown, "2026-12-28");
+        assert_eq!((first.typed.as_str(), first.note), ("44922", None));
+        let next = shown(&book, 1);
+        assert_eq!(
+            (next.shown.as_str(), next.typed.as_str()),
+            ("2026-12-29", "=A1+1")
+        );
+        assert_eq!(shown(&book, 2).shown, "soon");
+        // The same numbers mean other days where the count begins in 1900.
+        book.from_1904 = false;
+        assert_eq!(shown(&book, 0).shown, "2022-12-27");
+        book.cells[0].cells[0].holds = CellContent::Number(12.);
+        let early = shown(&book, 0);
+        assert_eq!(early.shown, "12");
+        assert_eq!(early.note.as_deref(), Some(EARLY));
     }
 
     #[test]

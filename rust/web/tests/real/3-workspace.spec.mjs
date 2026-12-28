@@ -10,6 +10,7 @@ import {
   mailed,
   phone,
   test,
+  titled,
   view,
 } from "./people.mjs";
 import { watch } from "../support.mjs";
@@ -139,7 +140,7 @@ test("the settings are in groups, each with an address", async ({ owner }) => {
   await groups.getByRole("link", { name: "Appearance" }).click();
   await expect(page).toHaveURL(/\/settings\/appearance$/);
   await expect(heading(page)).toHaveText("Appearance");
-  await expect(page).toHaveTitle("Appearance · Aulora");
+  await expect(page).toHaveTitle(titled("Appearance"));
   await expect(view(page).getByRole("radio", { name: "Light" })).toBeVisible();
   await page.goBack();
   await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();

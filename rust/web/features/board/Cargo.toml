@@ -10,6 +10,7 @@ aulora-client-board.workspace = true
 aulora-client-chat.workspace = true
 aulora-web-attachments.workspace = true
 aulora-web-client.workspace = true
+aulora-web-connections.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-shell.workspace = true
 aulora-web-ui.workspace = true

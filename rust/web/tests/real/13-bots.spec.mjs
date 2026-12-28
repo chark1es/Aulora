@@ -128,6 +128,130 @@ test("a bot is made, written, looked at and deployed", async ({ owner }) => {
   await expect(view(page).getByRole("link", { name })).toHaveCount(0);
 });
 
+/** Keeps the server's answers to commands from the page until `release`. */
+async function slow(owner) {
+  const held = [];
+  let holds = false;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    page.connectToServer().onMessage((message) => {
+      if (holds && JSON.parse(message).type === "done") held.push(() => page.send(message));
+      else page.send(message);
+    });
+  });
+  return {
+    held,
+    hold: () => {
+      holds = true;
+    },
+    release: () => {
+      holds = false;
+      for (const send of held.splice(0)) send();
+    },
+  };
+}
+
+test("what is typed on the page of a bot stays when others change it", async ({ owner }) => {
+  const bot = await newBot(owner, "Shared");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  const [about, variables] = [part(page, "What it is"), part(page, "Variables")];
+  const value = variables.getByLabel("Its value", { exact: true });
+  const typed = [
+    [code(page), "// half a thought\n"],
+    [about.getByRole("textbox", { name: "Name", exact: true }), "Half a name"],
+    [about.getByRole("textbox", { name: "Description", exact: true }), "Half a description"],
+    [variables.getByRole("textbox", { name: "Name of the variable" }), "HALF"],
+    [value, "half a value"],
+    [field(page, "Path of a file, such as lib/words.ts"), "lib/half"],
+  ];
+  for (const [own, text] of typed) await own.fill(text);
+
+  // All that somebody else can change, and each time the page hears of it and asks again.
+  const files = view(page).getByRole("list", { name: "Files" });
+  await owner.run("bots.save_files", { bot, files: [{ path: "other.ts", content: "export {};\n" }] });
+  await expect(files).toContainText("other.ts");
+  await owner.run("bots.set_env", { bot, set: [{ name: "OTHER", value: "made-up" }] });
+  await expect(variables.getByText("OTHER", { exact: true })).toBeVisible();
+  await owner.run("bots.switch", { bot, enabled: true });
+  await expect(view(page).getByRole("checkbox", { name: "Switched on" })).toBeChecked();
+  await owner.run("bots.set_grants", { bot, grants: String(1 << 21), channels: null });
+  const reads = part(page, "What it may do").getByRole("checkbox", { name: "Read messages" });
+  await expect(reads).toBeChecked();
+  await owner.run("bots.update", { bot, name: unique("Renamed") });
+  await expect(about.getByText("Somebody else has changed this meanwhile.")).toBeVisible();
+
+  for (const [own, text] of typed) await expect(own).toHaveValue(text);
+  // One can go on typing where one was.
+  await expect(typed.at(-1)[0]).toBeFocused();
+  await owner.run("bots.delete", { bot });
+});
+
+test("a late answer closes nothing twice, and takes no new words away", async ({ owner }) => {
+  await runner(owner, "desired");
+  const bot = await newBot(owner, "Late answer");
+  const { held, hold, release } = await slow(owner);
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  const running = part(page, "Running it here");
+  const dialog = page.getByRole("dialog");
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  hold();
+  await dialog.getByRole("button", { name: "Deploy this revision" }).click();
+  // The page has heard of it, and the dialog doesn't stand in front of it any longer.
+  await expect(running.getByText("Revision 1 is deployed")).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => held.length).toBe(1);
+  // Whoever looks at it again meanwhile isn't interrupted by the answer.
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  await expect(dialog.getByText("The code is the same.")).toBeVisible();
+  // The page asks once more after each answer, so then it has dealt with it.
+  const after = page.waitForRequest((one) => one.url().endsWith("/v2/query/bots.list"));
+  release();
+  await after;
+  await expect(dialog.getByText("The code is the same.")).toBeVisible();
+  await close(page);
+
+  const name = field(page, "Name of the variable");
+  const value = view(page).getByLabel("Its value", { exact: true });
+  await name.fill("FIRST_KEY");
+  await value.fill("made-up");
+  hold();
+  await press(page, "Set the variable");
+  await expect(part(page, "Variables").getByText("FIRST_KEY", { exact: true })).toBeVisible();
+  await expect.poll(() => held.length).toBe(1);
+  // The next one is begun before the answer to the first one is here.
+  await name.fill("SECOND_KEY");
+  release();
+  await expect(value).toHaveValue("");
+  await expect(name).toHaveValue("SECOND_KEY");
+  await owner.run("bots.delete", { bot });
+});
+
+test("a bot that stands still since the move says so and what to do", async ({ owner }) => {
+  const bot = await newBot(owner, "Tide");
+  await owner.run("bots.switch", { bot, enabled: true });
+  // Only the import from 1.x makes such a bot, so this one answer is changed on its way.
+  const answers = /\/v2\/query\/bots\.list$/;
+  await owner.context.route(answers, async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    for (const one of all) one.standsStill = one.id === bot;
+    await route.fulfill({ response, json: all });
+  });
+  const words = /^This bot has stood still since the move from 1\.x\. Deploy it here,/;
+  const page = await owner.open("/admin/bots");
+  // The text of the whole item begins with the bot's name.
+  const row = view(page).getByRole("listitem").filter({ has: page.getByText(words) });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
+  await row.getByRole("link").click();
+  await expect(part(page, "Running it here").getByText(words)).toBeVisible();
+  // The page can still be asking. Without waiting, that request goes on past the function
+  // above, which then has an answer for nobody.
+  await owner.context.unrouteAll({ behavior: "wait" });
+  await owner.run("bots.delete", { bot });
+});
+
 test("two people write the same file", async ({ owner }) => {
   const bot = await newBot(owner, "Pair");
   const page = await owner.open(`/admin/bots/${bot}`);

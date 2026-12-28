@@ -1,5 +1,5 @@
 //! The boards that someone may open.
-use crate::search::Search;
+use crate::{card::board_stream, search::Search};
 use aulora_api::{
     Id,
     access::Permission,
@@ -9,7 +9,7 @@ use aulora_client_board::received;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, icons};
+use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, follow, icons};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -20,12 +20,11 @@ pub fn boards(shell: Shell) -> AnyView {
     let closed = RwSignal::new(false);
     let subscription = StoredValue::new_local(None);
     // Another role can show or hide boards, and then the list starts again.
-    let rights = Memo::new(move |_| {
+    let rights = move || {
         let me = workspace().me();
         me.with(|me| me.as_ref().map(|me| (me.permissions, me.roles.clone())))
-    });
-    Effect::new(move |_| {
-        rights.track();
+    };
+    follow(rights, move || {
         closed.set(false);
         subscription.set_value(Some(shell.live().subscribe("boards", move |update| {
             if list.is_disposed() {
@@ -34,6 +33,10 @@ pub fn boards(shell: Shell) -> AnyView {
             match update {
                 StreamUpdate::Snapshot { data, .. } => {
                     if let Ok(found) = Vec::<BoardSummary>::deserialize(data) {
+                        // Finds what was lost while this browser was closed.
+                        let all: Vec<String> =
+                            found.iter().map(|board| board_stream(&board.id)).collect();
+                        shell.retain("board:", &all.iter().map(String::as_str).collect());
                         list.set(Some(found));
                     }
                 }
@@ -41,6 +44,9 @@ pub fn boards(shell: Shell) -> AnyView {
                     data: Some(data), ..
                 } => {
                     if let Ok(change) = BoardChange::deserialize(data) {
+                        if change.board.is_none() {
+                            shell.purge(&[board_stream(&change.id).as_str()]);
+                        }
                         list.update(|list| {
                             if let Some(list) = list {
                                 received(list, change);
@@ -48,7 +54,12 @@ pub fn boards(shell: Shell) -> AnyView {
                         });
                     }
                 }
-                StreamUpdate::Closed(_) => closed.set(true),
+                // Nobody sees their names any more either.
+                StreamUpdate::Closed(_) => {
+                    shell.retain("board:", &BTreeSet::new());
+                    list.set(None);
+                    closed.set(true);
+                }
                 _ => {}
             }
         })));

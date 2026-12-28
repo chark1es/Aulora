@@ -135,6 +135,46 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - An annotation that was saved can't be removed or changed.
 - Text that only a font program explains reads as unknown.
 
+## Web client: starting without the server
+
+A page that is open goes on without its server. One that starts without it says that it can't reach the server, tries
+again by itself, and shows nothing that is stored. 1.x is the same, so 2.0 doesn't wait for this (28 December 2026).
+The files of the client are there already, from the service worker.
+
+What it would take:
+
+- **Who is signed in.** Only the server says that today. The browser would have to keep it, and it has to go with signing
+  out, also in other tabs, and with another account.
+- **The lease.** The store opens only after the server has let the account in. It would open under the lease that it
+  has, which ends after 14 days, and then hide everything.
+- **A frame without facts.** The rail, the list of channels, rights and names come from streams that aren't stored. They
+  would have to be, and the pages would have to say how old they are.
+- **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
+  say why it can't.
+
+## Web client: the first screen is too large (before 2.0)
+
+**Target: 550,000 bytes of Brotli again**, as `tests/budget.mjs` in `rust/web` had it before #391. The run of `db90b4542`
+measured 574,640, and #379 alone 547,824 (`b0fa2d574`). Every page begins with it. So 21 other limits went up too, each to
+1.5 % above what was measured, and they go back with it. `USUAL` is still 700,000.
+
+No single thing did it. The tables of `weigh` for both, in bytes of Brotli, where each row is compressed alone:
+
+| What came | Bytes | Of |
+| --- | --- | --- |
+| Code of Leptos that every new signal, memo and view gets a copy of | 5,600 in `reactive_graph`, 2,700 in `alloc`, 2,300 in `core`, 1,100 in `tachys` | all six |
+| `aulora_web_calls::rooms`: which rooms have a call, and who is in it | 5,500 | #314 and #300 |
+| Constants, and the tables of functions and exports that the parts need of the first file | 5,900 | all six |
+| `aulora_web_shell::rescue`: words from a place that is lost | 3,100 | #379 |
+| `aulora_web_meetings`: titles, hosts and the rest that calls ask it | 2,700 | #314 |
+| Functions of the browser that only a part calls, but that the first file imports | 2,200 | all six |
+| `aulora_web_shell::frame`, `shell` and `part` | 2,600 | #379, #382 and #300 |
+
+Begin with what nobody needs there. What calls ask of meetings and of the workspace can go into the part for calls, and
+so can the list of who is in a call: the first screen only has to know what draws it. `rescue` has to stay: it reads what
+somebody wrote just before a lost channel is deleted, and that never waits for a download. The limits of what calls and meetings share are far too high since the same
+bundle (24,898 of 80,000, and 33,699 of 52,000), because more of it is now in the parts of calls. Lower them then too.
+
 ## Files section of the native apps
 
 1.x has neither of these, and the feature audit asks for neither.

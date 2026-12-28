@@ -298,6 +298,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
 | A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
 | Files over the limit were refused after the upload. | They are refused before it. | Nobody. | Nothing. |
+| Somebody could begin 30 uploads a minute. | 300 at once and then 10 a second, so that a whole folder doesn't take an hour. Values of the owner's own stay. If only one of the two variables is set, the other is still that of 1.x. | People who add folders, and scripts that upload. | Set `UPLOAD_RATE_LIMIT` and `UPLOAD_RATE_WINDOW_MS` for other numbers. |
 | A picture without a preview answered with the original when the preview was asked for. | There is no address for a preview then. | Bots that always ask for the preview. | Use the original if `thumbnailUrl` is missing. |
 
 ## Files with a history
@@ -429,7 +430,7 @@ every script. The same goes for one that saves the files of a bot. All others ke
 
 | What | Limit | What happens then |
 | --- | --- | --- |
-| Changes of any kind | 1,000 at once, and 10 more each second | The app waits a moment and tries again by itself |
+| Changes of any kind | 1,000 at once, and 30 more each second | The app waits a moment and tries again by itself |
 | Requests at the database at the same time | 6 | The others wait their turn |
 | Open connections, one for each device and tab | 64 | The next one is refused until another closes |
 | Channels, boards and other things that all its devices follow together | 5,000 | The next one is followed later |

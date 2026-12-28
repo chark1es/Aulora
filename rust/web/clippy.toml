@@ -1,0 +1,6 @@
+# These are the browser's own and not Rust's: they make new tracks, which go on recording
+# until somebody stops each of them. For another handle to the same one, `Clone::clone(&it)`.
+disallowed-methods = [
+  { path = "web_sys::MediaStream::clone", reason = "it makes new tracks", allow-invalid = true },
+  { path = "web_sys::MediaStreamTrack::clone", reason = "it makes a new track", allow-invalid = true },
+]

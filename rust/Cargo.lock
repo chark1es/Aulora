@@ -801,6 +801,7 @@ name = "aulora-client-edit"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "serde_json",
 ]
 
 [[package]]
@@ -816,6 +817,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "aulora-client-log"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-client-notes"
@@ -1696,6 +1701,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-board",
  "aulora-chat",
+ "aulora-client-log",
  "aulora-notes",
  "aulora-schedule",
  "aulora-sync",

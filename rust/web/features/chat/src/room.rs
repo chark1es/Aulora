@@ -1,6 +1,6 @@
 //! One open channel or conversation: its stream, its messages, who is typing
 //! and what was read. It lives as long as its view.
-use crate::{counts::counts, line::Line, shelf, when};
+use crate::{counts::counts, line::Line, linked, parcel::Parcels, shelf, when};
 use aulora_api::{
     Id,
     access::Channel,
@@ -48,6 +48,8 @@ pub struct Room {
     /// Access ended while this was open.
     pub closed: RwSignal<bool>,
     subscription: StoredValue<Option<Subscription>, LocalStorage>,
+    /// Messages that wait for their files.
+    pub parcels: Parcels,
 }
 
 thread_local! {
@@ -84,6 +86,7 @@ impl Room {
             behind: RwSignal::new(false),
             closed: RwSignal::new(false),
             subscription: StoredValue::new_local(None),
+            parcels: Parcels::new(),
         };
         room.start();
         room.recall();
@@ -227,6 +230,11 @@ impl Room {
                 }
                 if let Some(message) = message {
                     self.receive(&message);
+                }
+                if let ("github", Some(data)) = (kind.as_str(), data)
+                    && let Some(id) = data["message"].as_str().and_then(Id::new)
+                {
+                    linked::told(id);
                 }
             }
             StreamUpdate::Signal { kind, data } if kind == "typing" => {

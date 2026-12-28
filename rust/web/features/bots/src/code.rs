@@ -168,8 +168,10 @@ impl Code {
                 }
             }
         });
-        if command.language.is_some() {
-            self.language.try_set(None);
+        // Another one can have been chosen meanwhile.
+        let same = |now: &Option<Language>| *now == command.language;
+        if command.language.is_some() && self.language.try_with_untracked(same) == Some(true) {
+            self.language.set(None);
         }
         self.saved.try_set(revision);
         self.page.shell.say(format!("Saved as revision {revision}"));

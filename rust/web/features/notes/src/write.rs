@@ -18,7 +18,7 @@ use aulora_client_notes::{
     folded, lines, mark,
 };
 use aulora_web_shell::{Draft, Storage, pause};
-use aulora_web_ui::{Icon, Show, TextField, focus_when_drawn, fresh_id, icon, icons};
+use aulora_web_ui::{Icon, Show, TextField, composes, focus_when_drawn, fresh_id, icon, icons};
 use aulora_web_workspace::document;
 use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
@@ -436,7 +436,7 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         });
     };
     let keys = move |event: KeyboardEvent| {
-        if !(event.ctrl_key() || event.meta_key()) || event.alt_key() || event.is_composing() {
+        if !(event.ctrl_key() || event.meta_key()) || event.alt_key() || composes(&event) {
             return;
         }
         let key = key_of(&event);
