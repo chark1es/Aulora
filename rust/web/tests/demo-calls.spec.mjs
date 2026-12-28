@@ -142,10 +142,10 @@ async function arrive(page, server, rust) {
 }
 
 /** Clicks Join, and has the server and LiveKit agree. */
-async function join(page, calls, line = 0) {
+async function join(page, calls, line = 0, more = {}) {
   await calls.answer("calls.start", {
     type: "joined",
-    call: calls.call(seated()),
+    call: calls.call(seated(), more),
     generation: 7,
     created: false,
   });
@@ -642,17 +642,31 @@ test("a new room is connected before the old one is left", async ({ page, server
   await expect(bar(page)).toBeVisible();
 });
 
-test("a transcript is announced before any sound leaves", async ({ page, server, rust }) => {
+/** Whether the microphone was quiet, each time that the engine was told. */
+const quiet = async (calls) =>
+  (await calls.heard())[0].filter(([what]) => what === "mute").map(([, , muted]) => muted);
+
+test("whoever enters a call that is being transcribed is told before any sound leaves", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const began = Date.now();
+  await join(page, calls, 0, { transcript: "t" });
+  await expect(bar(page)).toContainText("Being transcribed");
+  expect((await quiet(calls))[0]).toBe(true);
+  await expect.poll(async () => (await quiet(calls)).at(-1)).toBe(false);
+  expect(Date.now() - began).toBeGreaterThanOrEqual(2_900);
+});
+
+// What the transcriber gets is another stream, which waits for the notice by itself.
+test("a call goes on when a transcript starts in the middle", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
-  await calls.heard();
-  const before = calls.told[0].length;
   await calls.change(calls.call(seated(), { transcript: "t" }));
   await expect(bar(page)).toContainText("Being transcribed");
-  const since = async () =>
-    (await calls.heard())[0].slice(before).filter(([what]) => what === "mute");
-  expect(await since()).toEqual([["mute", "microphone", true]]);
-  await expect.poll(async () => (await since()).at(-1)).toEqual(["mute", "microphone", false]);
+  expect(await quiet(calls)).not.toContain(true);
 });
 
 test("whoever is alone is warned and can stay", async ({ page, server, rust }) => {
