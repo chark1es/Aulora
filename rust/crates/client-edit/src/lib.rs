@@ -4,6 +4,7 @@
 
 pub mod canvas;
 pub mod format;
+pub mod grid;
 pub mod look;
 pub mod marks;
 pub mod picture;

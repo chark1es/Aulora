@@ -3,7 +3,10 @@
 
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
-use crate::format::{Marks, of_cell, of_paragraph, of_text};
+use crate::{
+    format::{Marks, of_cell, of_paragraph, of_text},
+    grid::Area,
+};
 
 use aulora_api::documents::{
     Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
@@ -330,6 +333,21 @@ impl Table {
             self.columns = self.columns.max(column + 1);
         }
         self.cells.insert((row, column), cell);
+    }
+
+    /// Takes over the cells of this area that aren't in the part that came last.
+    pub fn keep(&mut self, old: &Self, area: &Area, new: &Area) {
+        for row in area.rows.clone() {
+            for column in area
+                .columns
+                .clone()
+                .filter(|&column| !new.has((row, column)))
+            {
+                if let Some(cell) = old.cells.get(&(row, column)) {
+                    self.cells.insert((row, column), cell.clone());
+                }
+            }
+        }
     }
 
     pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {

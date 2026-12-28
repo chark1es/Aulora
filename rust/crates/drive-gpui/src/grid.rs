@@ -1,6 +1,7 @@
-//! A table that scrolls in both directions to its real end, with the letters and numbers of its
-//! columns and rows always in sight. Only the cells in view are drawn. Of a Google Sheet only
-//! some are here, and the others are asked for once somebody rests at them.
+//! A table that scrolls in both directions to its real end. The letters and numbers of its columns
+//! and rows are always in sight, and so are those that the file wants there. Only the cells in view
+//! are drawn. Of a Google Sheet only some are here, and the others are asked for once somebody rests
+//! at them. Where everything is, `aulora_client_edit::grid` knows.
 
 use std::{
     cell::{Cell, OnceCell},
@@ -10,150 +11,124 @@ use std::{
 };
 
 use aulora_api::documents::Content;
-use aulora_client_edit::look::{Table, letters, name_of};
+use aulora_client_edit::{
+    grid::{Area, Axis, Layout, MOST, next},
+    look::{Table, letters, name_of},
+};
 use aulora_ui_gpui::kit;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Stateful, Task,
-    Window, canvas, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, Size, Stateful,
+    Task, Window, canvas, div, prelude::*, px,
 };
 
-use crate::paper::{Held, Shows, marked};
+use crate::paper::{Held, Place, Shows, marked};
 
-/// The most rows and columns of a workbook.
-const MOST: (usize, usize) = (1_048_576, 16_384);
 /// So many empty rows and columns come after the last filled cell, for something new.
 const EMPTY: (usize, usize) = (20, 5);
 /// So many rows and columns around those in view are asked for as well.
 const AHEAD: (usize, usize) = (100, 20);
+/// The most cells that are asked for at once. The server gives no more.
+const CELLS: usize = 50_000;
 /// Google answers only so often, so cells are asked for once nobody has scrolled for this long.
 const RESTS: Duration = Duration::from_millis(150);
 /// The shortest handle of a bar, in pixels.
 const HANDLE: f64 = 24.;
+/// From this height on, a row shows more than one line of a text.
+const TALL: f64 = 44.;
 
 const WAITS: &str = "These cells aren’t here yet.";
 const ENDS: &str = "This row ends before that column, so there is no cell to change.";
 const LOCKED: &str = "This cell can’t be changed here.";
 
-/// Rows or columns, with how much room there is for them. Pixels are `f64`, since a million rows
-/// have more of them than an `f32` can count.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Axis {
-    /// How long each of them is.
-    one: f64,
-    count: usize,
-    room: f64,
-}
-
-impl Axis {
-    /// As far as it goes.
-    fn end(&self) -> f64 {
-        (self.one * self.count as f64 - self.room).max(0.)
-    }
-
-    fn within(&self, at: f64) -> f64 {
-        at.clamp(0., self.end())
-    }
-
-    /// Those that are in view, also in part.
-    fn visible(&self, at: f64) -> Range<usize> {
-        let last = ((at + self.room) / self.one).ceil() as usize;
-        let last = last.min(self.count);
-        ((at / self.one).floor() as usize).min(last)..last
-    }
-
-    /// The nearest place where all of this one is in view.
-    fn showing(&self, at: f64, index: usize) -> f64 {
-        let from = index as f64 * self.one;
-        let to = from + self.one;
-        let near = if to > at + self.room {
-            to - self.room
-        } else {
-            at
-        };
-        self.within(near.min(from))
-    }
-
-    /// How many a page has.
-    fn page(&self) -> usize {
-        ((self.room / self.one) as usize).saturating_sub(1).max(1)
-    }
-
-    /// Where the handle of the bar begins, and how long it is. Nothing if everything fits.
-    fn handle(&self, at: f64) -> Option<(f64, f64)> {
-        let end = self.end();
-        if end <= 0. || self.room <= 0. {
-            return None;
-        }
-        let part = self.room / (self.one * self.count as f64);
-        let long = (self.room * part).max(HANDLE).min(self.room);
-        Some(((self.room - long) * at / end, long))
-    }
-
-    /// The other way round: the place for a handle that begins here.
-    fn pulled(&self, handle: f64) -> f64 {
-        let long = self.handle(0.).map_or(self.room, |(_, long)| long);
-        let way = self.room - long;
-        if way <= 0. {
-            return 0.;
-        }
-        self.within(handle / way * self.end())
-    }
-}
-
 /// Which of the cells are here, of a sheet that is this large.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
-    pub rows: Range<usize>,
-    pub columns: Range<usize>,
+    /// The one that has come last, and what else is still needed.
+    pub areas: Vec<Area>,
     pub size: (usize, usize),
 }
 
 impl Part {
-    fn holds(&self, rows: &Range<usize>, columns: &Range<usize>) -> bool {
-        let inside = |own: &Range<usize>, all: &Range<usize>| {
-            own.is_empty() || (all.start <= own.start && own.end <= all.end)
+    fn holds(&self, area: &Area) -> bool {
+        area.is_empty() || self.areas.iter().any(|own| own.holds(area))
+    }
+
+    /// Of what was here before, the cells that stay in sight are still needed, and those that
+    /// scroll as long as no others have come for them. Says what is kept.
+    pub fn keep(&mut self, old: Self, frozen: (usize, usize)) -> Vec<Area> {
+        let kind = |area: &Area| match area {
+            area if area.rows.end <= frozen.0 => Kind::Top,
+            area if area.columns.end <= frozen.1 => Kind::Left,
+            _ => Kind::Both,
         };
-        inside(rows, &self.rows) && inside(columns, &self.columns)
+        let Some(new) = self.areas.first().cloned() else {
+            return vec![];
+        };
+        for area in old.areas {
+            // The part that every table begins with has all three.
+            let pieces = match (kind(&new), kind(&area)) {
+                (Kind::Both, _) => vec![
+                    Area::new(
+                        area.rows.start..area.rows.end.min(frozen.0),
+                        area.columns.clone(),
+                    ),
+                    Area::new(
+                        area.rows.clone(),
+                        area.columns.start..area.columns.end.min(frozen.1),
+                    ),
+                ],
+                (new, area) if new == area => vec![],
+                _ => vec![area],
+            };
+            let needed = pieces.into_iter().filter(|area| !area.is_empty());
+            for area in needed {
+                if !self.holds(&area) {
+                    self.areas.push(area);
+                }
+            }
+        }
+        self.areas[1..].to_vec()
     }
 }
 
-/// Where the first of so many is, and how many: those in view and some around them.
-fn around(seen: &Range<usize>, ahead: usize, count: usize) -> (u32, u32) {
-    let first = seen.start.saturating_sub(ahead);
-    let last = (seen.end + ahead).min(count);
-    (first as u32, last.saturating_sub(first) as u32)
+/// Which lines an area is of: those that stay in sight on top or at the left, or those that
+/// scroll in both directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Top,
+    Left,
+    Both,
 }
 
-/// A key goes to this cell. Nothing if it isn't one of the table's.
-fn next(
-    key: &str,
-    (row, column): (usize, usize),
-    (down, right): (&Axis, &Axis),
-    far: bool,
-    aside: bool,
-) -> Option<(usize, usize)> {
-    let last = (down.count.checked_sub(1)?, right.count.checked_sub(1)?);
-    let (row, column) = match key {
-        "up" if far => (0, column),
-        "down" if far => (last.0, column),
-        "left" if far => (row, 0),
-        "right" if far => (row, last.1),
-        "up" => (row.saturating_sub(1), column),
-        "down" => (row + 1, column),
-        "left" => (row, column.saturating_sub(1)),
-        "right" => (row, column + 1),
-        "home" if far => (0, 0),
-        "end" if far => last,
-        "home" => (row, 0),
-        "end" => (row, last.1),
-        "pageup" if aside => (row, column.saturating_sub(right.page())),
-        "pagedown" if aside => (row, column + right.page()),
-        "pageup" => (row.saturating_sub(down.page()), column),
-        "pagedown" => (row + down.page(), column),
-        _ => return None,
+/// Where the first of so many is, and how many: those in view and some around them.
+fn around(seen: &Range<usize>, ahead: usize, count: usize) -> Range<usize> {
+    let first = seen.start.saturating_sub(ahead);
+    first..(seen.end + ahead).min(count).max(first)
+}
+
+/// What to ask for so that these cells are here. Lines that stay in sight are asked for as far as
+/// it goes, since they are needed wherever somebody is.
+fn wanted(seen: &Area, frozen: (usize, usize), size: (usize, usize)) -> Area {
+    let whole = |lines: usize, seen: &Range<usize>, count: usize| {
+        let most = (CELLS / lines.max(1)).max(1);
+        let ahead = most.saturating_sub(seen.len()) / 2;
+        around(seen, ahead, count)
     };
-    Some((row.min(last.0), column.min(last.1)))
+    if seen.rows.end <= frozen.0 {
+        Area::new(
+            0..seen.rows.end,
+            whole(seen.rows.end, &seen.columns, size.1),
+        )
+    } else if seen.columns.end <= frozen.1 {
+        let wide = seen.columns.end;
+        Area::new(whole(wide, &seen.rows, size.0), 0..wide)
+    } else {
+        Area::new(
+            around(&seen.rows, AHEAD.0, size.0),
+            around(&seen.columns, AHEAD.1, size.1),
+        )
+    }
 }
 
 /// The handle of a bar that somebody holds.
@@ -171,6 +146,7 @@ pub struct Grid {
     at: (f64, f64),
     /// The row and the column that the keyboard is at.
     chosen: (usize, usize),
+    layout: Layout,
     /// Where the cells are in the window.
     area: Rc<Cell<Bounds<Pixels>>>,
     focus: OnceCell<FocusHandle>,
@@ -183,24 +159,84 @@ impl Grid {
     pub fn begin(&mut self) {
         (self.at, self.chosen) = ((0., 0.), (0, 0));
         (self.pull, self.asks) = (None, None);
+        self.layout = Layout::default();
+    }
+
+    /// The table is laid out like this now. `part` is what of it is said, if that isn't all.
+    pub fn lay_out(&mut self, new: Layout, part: Option<&Area>) {
+        let new = match part {
+            Some(part) => new.over(&self.layout, part),
+            None => new,
+        };
+        if new == self.layout {
+            return;
+        }
+        let old = self.axes(MOST, Size::default());
+        self.layout = new;
+        let now = self.axes(MOST, Size::default());
+        self.at = (old.0.kept(self.at.0, &now.0), old.1.kept(self.at.1, &now.1));
     }
 
     pub fn focus(&self, cx: &App) -> &FocusHandle {
         self.focus.get_or_init(|| cx.focus_handle().tab_stop(true))
     }
 
-    fn axes(&self, (rows, columns): (usize, usize)) -> (Axis, Axis) {
-        let room = self.area.get().size;
-        let axis = |one: Pixels, count: usize, room: Pixels| Axis {
-            one: f64::from(one.as_f32()),
-            count,
-            room: f64::from(room.as_f32()),
+    /// Rows and columns with the room that they have, or this one before anything was drawn.
+    fn axes(&self, size: (usize, usize), first: Size<Pixels>) -> (Axis, Axis) {
+        let known = self.area.get().size;
+        let room = if known == Size::default() {
+            first
+        } else {
+            known
         };
+        let scale = f64::from(kit::space(100).as_f32()) / 400.;
+        let Layout {
+            rows,
+            columns,
+            frozen,
+            ..
+        } = &self.layout;
+        let room = (
+            f64::from(room.height.as_f32()),
+            f64::from(room.width.as_f32()),
+        );
         (
-            axis(kit::space(8), rows, room.height),
-            axis(kit::space(30), columns, room.width),
+            Axis::new(rows, size.0, frozen.0, scale, room.0),
+            Axis::new(columns, size.1, frozen.1, scale, room.1),
         )
     }
+}
+
+/// One of up to four parts of the table: whether its rows scroll, and its columns.
+struct Pane {
+    scrolls: (bool, bool),
+    seen: Area,
+}
+
+/// What is in view, the cells that scroll in both directions first.
+fn panes((down, right): (&Axis, &Axis), at: (f64, f64)) -> Vec<Pane> {
+    let (rows, columns) = (down.visible(at.0), right.visible(at.1));
+    let (top, left) = (0..down.frozen, 0..right.frozen);
+    let pane = |scrolls, rows: &Range<usize>, columns: &Range<usize>| Pane {
+        scrolls,
+        seen: Area::new(rows.clone(), columns.clone()),
+    };
+    let all = [
+        pane((true, true), &rows, &columns),
+        pane((false, true), &top, &columns),
+        pane((true, false), &rows, &left),
+        pane((false, false), &top, &left),
+    ];
+    all.into_iter()
+        .filter(|pane| !pane.seen.is_empty())
+        .collect()
+}
+
+/// How a cell is drawn: how large, and how far it goes if others are shown with it.
+struct Shape {
+    wide: f64,
+    high: f64,
+    end: Option<(usize, usize)>,
 }
 
 /// A view that shows a table.
@@ -208,7 +244,7 @@ pub trait Grids: Shows {
     /// How many rows and columns can be scrolled to.
     fn extent(&self, held: &Held, cx: &App) -> (usize, usize) {
         let paper = self.paper();
-        if let Some(part) = &paper.part {
+        if let Some(part) = paper.part() {
             return part.size;
         }
         let Some(table) = held.tables.get(paper.table) else {
@@ -228,16 +264,15 @@ pub trait Grids: Shows {
     fn axes(&self, cx: &App) -> Option<(Axis, Axis)> {
         let paper = self.paper();
         let held = paper.held.as_ref()?;
-        Some(paper.grid.axes(self.extent(held, cx)))
+        Some(paper.grid.axes(self.extent(held, cx), Size::default()))
     }
 
     /// Why this cell can't be changed.
     fn no_change(&self, held: &Held, (row, column): (usize, usize)) -> Option<&'static str> {
         let paper = self.paper();
-        let (rows, columns) = (row..row + 1, column..column + 1);
-        let here = paper.part.as_ref();
+        let here = paper.part();
         // What it holds isn't known, and somebody would type over it.
-        if here.is_some_and(|part| !part.holds(&rows, &columns)) {
+        if here.is_some_and(|part| !part.holds(&Area::cell((row, column)))) {
             return Some(WAITS);
         }
         let cell = held.tables.get(paper.table)?.get(row, column);
@@ -253,6 +288,8 @@ pub trait Grids: Shows {
             return;
         };
         let grid = &mut self.paper_mut().grid;
+        // Of cells that are shown as one, the first holds what they show.
+        let to = grid.layout.around(to).first();
         grid.chosen = to;
         grid.at = (
             down.showing(grid.at.0, to.0),
@@ -275,13 +312,17 @@ pub trait Grids: Shows {
         }
     }
 
-    /// The rows and columns in view, if some of them aren't here.
-    fn missing(&self, cx: &App) -> Option<(Range<usize>, Range<usize>, (usize, usize))> {
+    /// Cells in view that aren't here, and what to ask for so that they come.
+    fn missing(&self, cx: &App) -> Option<Area> {
         let (paper, (down, right)) = (self.paper(), self.axes(cx)?);
         let at = (down.within(paper.grid.at.0), right.within(paper.grid.at.1));
-        let (rows, columns) = (down.visible(at.0), right.visible(at.1));
-        let part = paper.part.as_ref()?;
-        (!part.holds(&rows, &columns)).then_some((rows, columns, part.size))
+        let part = paper.part()?;
+        // Those that scroll come last. The shared state reads the last ones again by itself as
+        // soon as somebody else changes the sheet.
+        let mut all = panes((&down, &right), at).into_iter().rev();
+        let missing = all.find(|pane| !part.holds(&pane.seen))?;
+        let frozen = (down.frozen, right.frozen);
+        Some(wanted(&missing.seen, frozen, part.size))
     }
 
     /// Asks for cells that are in view and not here, as soon as nobody scrolls any more.
@@ -300,12 +341,12 @@ pub trait Grids: Shows {
         if self.paper().is_changing(cx) {
             return;
         }
-        let Some((rows, columns, size)) = self.missing(cx) else {
+        let Some(area) = self.missing(cx) else {
             return;
         };
-        let rows = around(&rows, AHEAD.0, size.0);
-        let columns = around(&columns, AHEAD.1, size.1);
-        self.read_cells((rows.0, columns.0), (rows.1, columns.1), cx);
+        let at = (area.rows.start as u32, area.columns.start as u32);
+        let count = (area.rows.len() as u32, area.columns.len() as u32);
+        self.read_cells(at, count, cx);
     }
 
     fn change_chosen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -344,8 +385,9 @@ pub trait Grids: Shows {
         let Some((down, right)) = self.axes(cx) else {
             return;
         };
-        let chosen = self.paper().grid.chosen;
-        if let Some(to) = next(key, chosen, (&down, &right), far, mods.alt) {
+        let grid = &self.paper().grid;
+        let here = grid.layout.around(grid.chosen);
+        if let Some(to) = next(key, &here, (&down, &right), far, mods.alt) {
             self.choose_cell(to, cx);
             cx.stop_propagation();
         }
@@ -358,10 +400,10 @@ pub trait Grids: Shows {
         };
         let at = self.paper().grid.at;
         let to = match key {
-            "pageup" => at.0 - down.room,
-            "pagedown" => at.0 + down.room,
-            "up" => at.0 - down.one,
-            "down" => at.0 + down.one,
+            "pageup" => at.0 - down.free(),
+            "pagedown" => at.0 + down.free(),
+            "up" => at.0 - f64::from(kit::space(8).as_f32()),
+            "down" => at.0 + f64::from(kit::space(8).as_f32()),
             "home" => 0.,
             "end" => down.end(),
             _ => return false,
@@ -382,10 +424,10 @@ pub trait Grids: Shows {
         cx.stop_propagation();
     }
 
-    /// Where the pointer is on a bar, from its beginning.
-    fn on_bar(&self, at: Point<Pixels>, down: bool) -> f64 {
+    /// Where the pointer is on a bar, from its beginning beside the lines that stay in sight.
+    fn on_bar(&self, at: Point<Pixels>, down: bool, axis: &Axis) -> f64 {
         let from = at - self.paper().grid.area.get().origin;
-        f64::from(if down { from.y } else { from.x }.as_f32())
+        f64::from(if down { from.y } else { from.x }.as_f32()) - axis.fixed()
     }
 
     fn press_bar(&mut self, event: &MouseDownEvent, down: bool, cx: &mut Context<Self>) {
@@ -396,8 +438,8 @@ pub trait Grids: Shows {
             (true, at) => (rows, at.0),
             (false, at) => (columns, at.1),
         };
-        let here = self.on_bar(event.position, down);
-        let Some((from, long)) = axis.handle(axis.within(at)) else {
+        let here = self.on_bar(event.position, down, &axis);
+        let Some((from, long)) = axis.handle(axis.within(at), HANDLE) else {
             return;
         };
         // Beside the handle, its middle comes there.
@@ -416,10 +458,11 @@ pub trait Grids: Shows {
         let Some((down, right)) = self.axes(cx) else {
             return;
         };
-        let handle = self.on_bar(to, pull.down) - pull.off;
+        let axis = if pull.down { down } else { right };
+        let place = axis.pulled(self.on_bar(to, pull.down, &axis) - pull.off, HANDLE);
         let to = match pull.down {
-            true => (down.pulled(handle), at.1),
-            false => (at.0, right.pulled(handle)),
+            true => (place, at.1),
+            false => (at.0, place),
         };
         self.scroll_to(to, cx);
     }
@@ -431,9 +474,10 @@ pub trait Grids: Shows {
         let place = self.paper().grid.chosen;
         let cell = table.get(place.0, place.1);
         let cell = cell.as_deref();
+        let one = self.paper().grid.layout.around(place);
         let holds = cell.map(|cell| cell.typed.as_str()).unwrap_or_default();
         let why = self.no_change(held, place);
-        let name = name_of(place.0, place.1);
+        let name = named(place, Some(one.last()));
         let words = match why {
             Some(WAITS) => format!("{name}: {WAITS}"),
             _ => format!("{name}: {holds}"),
@@ -462,71 +506,110 @@ pub trait Grids: Shows {
         let colors = self.at().colors(cx);
         let grid = &self.paper().grid;
         let size = self.extent(held, cx);
-        let (down, right) = grid.axes(size);
+        let (down, right) = grid.axes(size, w.viewport_size());
         let at = (down.within(grid.at.0), right.within(grid.at.1));
-        // Before the first frame nobody knows how much room there is. The window has more.
-        let most = w.viewport_size();
-        let whole = |axis: Axis, room: Pixels| Axis {
-            room: f64::from(room.as_f32()),
-            ..axis
-        };
-        let rows = whole(down, most.height).visible(at.0);
-        let columns = whole(right, most.width).visible(at.1);
-        let off = |axis: Axis, index: usize, at: f64| px((index as f64 * axis.one - at) as f32);
+        let all = panes((&down, &right), at);
 
         let digits = size.0.to_string().len() as u16;
         let (side, top, bar) = (kit::space(4 + 2 * digits), kit::space(7), kit::space(3));
-        let head = |own: Div| {
-            own.absolute()
+        let long = |own: f64| px(own as f32);
+        let strong = |x: Div| x.font_weight(gpui::FontWeight::BOLD);
+        let chosen = grid.chosen;
+        let head = || {
+            div()
+                .absolute()
                 .overflow_hidden()
                 .text_size(kit::small())
                 .bg(kit::color(colors.surface_1))
         };
-        let strong = |x: Div| x.font_weight(gpui::FontWeight::BOLD);
-        let chosen = grid.chosen;
-        let above = columns.clone().map(|column| {
-            div()
-                .absolute()
-                .left(off(right, column, at.1))
-                .w(kit::space(30))
-                .px_2()
-                .when(column == chosen.1, strong)
-                .child(letters(column))
+        // The letters over columns that scroll, and over those that stay.
+        let above = [true, false].map(|scrolls| {
+            let seen = match scrolls {
+                true => right.visible(at.1),
+                false => 0..right.frozen,
+            };
+            let (from, off) = if scrolls {
+                (right.fixed(), at.1)
+            } else {
+                (0., 0.)
+            };
+            let own = seen
+                .filter(|column| right.size(*column) > 0.)
+                .map(|column| {
+                    div()
+                        .absolute()
+                        .left(long(right.offset(column) - off - from))
+                        .w(long(right.size(column)))
+                        .px_2()
+                        .truncate()
+                        .when(column == chosen.1, strong)
+                        .child(letters(column))
+                });
+            let row = head().top_0().h(top).left(side + long(from));
+            let row = match scrolls {
+                true => row.right(bar),
+                false => row.w(long(right.fixed())),
+            };
+            row.children(own)
         });
-        let beside = rows.clone().map(|row| {
-            div()
-                .absolute()
-                .top(off(down, row, at.0))
-                .h(kit::space(8))
-                .w_full()
-                .px_1()
-                .flex()
-                .items_center()
-                .justify_end()
-                .when(row == chosen.0, strong)
-                .child((row + 1).to_string())
+        let beside = [true, false].map(|scrolls| {
+            let seen = match scrolls {
+                true => down.visible(at.0),
+                false => 0..down.frozen,
+            };
+            let (from, off) = if scrolls {
+                (down.fixed(), at.0)
+            } else {
+                (0., 0.)
+            };
+            let own = seen.filter(|row| down.size(*row) > 0.).map(|row| {
+                div()
+                    .absolute()
+                    .top(long(down.offset(row) - off - from))
+                    .h(long(down.size(row)))
+                    .w_full()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when(row == chosen.0, strong)
+                    .child((row + 1).to_string())
+            });
+            let column = head().left_0().w(side).top(top + long(from));
+            let column = match scrolls {
+                true => column.bottom(bar),
+                false => column.h(long(down.fixed())),
+            };
+            column.children(own)
         });
-        let lines = rows.clone().map(|row| {
-            let cells = columns.clone();
-            div()
-                .absolute()
-                .top(off(down, row, at.0))
-                .left(off(right, columns.start, at.1))
-                .h(kit::space(8))
-                .flex()
-                .children(cells.map(|column| self.drawn_cell(table, (row, column), cx)))
+        let cells = all.iter().map(|pane| {
+            let own = self.drawn_pane(table, pane, (&down, &right), at, cx);
+            let from = |scrolls: bool, axis: &Axis| if scrolls { axis.fixed() } else { 0. };
+            let own = own
+                .top(long(from(pane.scrolls.0, &down)))
+                .left(long(from(pane.scrolls.1, &right)));
+            let own = match pane.scrolls.0 {
+                true => own.bottom_0(),
+                false => own.h(long(down.fixed())).border_b_1(),
+            };
+            let own = match pane.scrolls.1 {
+                true => own.right_0(),
+                false => own.w(long(right.fixed())).border_r_1(),
+            };
+            own.border_color(kit::color(colors.control))
         });
         let id = self.part("grid");
-        let named = match table.name.as_str() {
+        let name = match table.name.as_str() {
             "" => "Table".to_owned(),
             name => format!("Table {name}"),
         };
+        let edges = (side + long(right.fixed()), top + long(down.fixed()), bar);
         div()
             .id(id.clone())
             .accessibility_id(id)
             .debug_selector(|| "grid".into())
             .role(Role::Grid)
-            .aria_label(named)
+            .aria_label(name)
             .aria_row_count(size.0)
             .aria_column_count(size.1)
             .track_focus(grid.focus(cx))
@@ -548,26 +631,92 @@ pub trait Grids: Shows {
                     .bottom(bar)
                     .overflow_hidden()
                     .child(self.measured(cx))
-                    .children(lines),
+                    .children(cells),
             )
-            .child(
-                head(div())
-                    .top_0()
-                    .left(side)
-                    .right(bar)
-                    .h(top)
-                    .children(above),
-            )
-            .child(
-                head(div())
-                    .top(top)
-                    .left_0()
-                    .bottom(bar)
-                    .w(side)
-                    .children(beside),
-            )
-            .children(self.drawn_bar(true, down.handle(at.0), (side, top, bar), cx))
-            .children(self.drawn_bar(false, right.handle(at.1), (side, top, bar), cx))
+            .children(above)
+            .children(beside)
+            .children(self.drawn_bar(true, down.handle(at.0, HANDLE), edges, cx))
+            .children(self.drawn_bar(false, right.handle(at.1, HANDLE), edges, cx))
+    }
+
+    /// Cells that scroll together. Its place in the table is for the caller to say.
+    fn drawn_pane(
+        &self,
+        table: &Table,
+        pane: &Pane,
+        (down, right): (&Axis, &Axis),
+        at: (f64, f64),
+        cx: &Context<Self>,
+    ) -> Div {
+        // From the upper left corner of the pane.
+        let off = |axis: &Axis, scrolls: bool, index: usize, at: f64| {
+            let own = axis.offset(index);
+            if scrolls {
+                own - at - axis.fixed()
+            } else {
+                own
+            }
+        };
+        let top = |row: usize| off(down, pane.scrolls.0, row, at.0);
+        let left = |column: usize| off(right, pane.scrolls.1, column, at.1);
+        let long = |own: f64| px(own as f32);
+        let layout = &self.paper().grid.layout;
+        let merged = layout.merged.iter().filter(|area| area.meets(&pane.seen));
+        let merged: Vec<&Area> = merged.collect();
+        let columns = pane.seen.columns.clone();
+        let columns: Vec<usize> = columns.filter(|column| right.size(*column) > 0.).collect();
+        let rows = pane.seen.rows.clone();
+        let lines = rows.filter(|row| down.size(*row) > 0.).map(|row| {
+            let cells = columns.iter().map(|&column| {
+                let (wide, high) = (right.size(column), down.size(row));
+                if merged.iter().any(|area| area.has((row, column))) {
+                    let room = div().flex_none().w(long(wide));
+                    return room.into_any_element();
+                }
+                let shape = Shape {
+                    wide,
+                    high,
+                    end: None,
+                };
+                let cell = self.drawn_cell(table, (row, column), &shape, cx);
+                cell.into_any_element()
+            });
+            div()
+                .absolute()
+                .top(long(top(row)))
+                .left(long(left(pane.seen.columns.start)))
+                .h(long(down.size(row)))
+                .flex()
+                .children(cells)
+        });
+        let ones = merged.iter().map(|area| {
+            let (first, end) = (area.first(), (area.rows.end, area.columns.end));
+            let shape = Shape {
+                wide: left(end.1) - left(first.1),
+                high: top(end.0) - top(first.0),
+                end: Some(area.last()),
+            };
+            // It can reach over into another pane. Only one of them says what it is.
+            let owns = pane.scrolls == (first.0 >= down.frozen, first.1 >= right.frozen);
+            let place = div()
+                .absolute()
+                .top(long(top(first.0)))
+                .left(long(left(first.1)))
+                .h(long(shape.high))
+                .flex();
+            match owns {
+                true => place.child(self.drawn_cell(table, first, &shape, cx)),
+                false => {
+                    let border = kit::color(self.at().colors(cx).border);
+                    place.w(long(shape.wide)).border_1().border_color(border)
+                }
+            }
+        });
+        div()
+            .absolute()
+            .overflow_hidden()
+            .children(lines)
+            .children(ones)
     }
 
     /// Says where the cells are, and follows a pointer that holds a bar wherever it goes.
@@ -625,6 +774,7 @@ pub trait Grids: Shows {
         &self,
         down: bool,
         handle: Option<(f64, f64)>,
+        // Where the cells begin that scroll, and how thick a bar is.
         (side, top, bar): (Pixels, Pixels, Pixels),
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -666,12 +816,13 @@ pub trait Grids: Shows {
         &self,
         table: &Table,
         (row, column): (usize, usize),
+        shape: &Shape,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let colors = self.at().colors(cx);
         let paper = self.paper();
-        let part = paper.part.as_ref();
-        let here = part.is_none_or(|part| part.holds(&(row..row + 1), &(column..column + 1)));
+        let part = paper.part();
+        let here = part.is_none_or(|part| part.holds(&Area::cell((row, column))));
         let cell = table.get(row, column).filter(|_| here);
         let cell = cell.as_deref();
         let shown = match cell {
@@ -681,15 +832,24 @@ pub trait Grids: Shows {
         };
         let note = cell.and_then(|cell| cell.note.as_deref());
         let name = name_of(row, column);
+        let whole = named((row, column), shape.end);
         let spoken = match note {
-            _ if !here => format!("{name}: {WAITS}"),
-            Some(note) => format!("{name}: {shown}. {note}"),
-            None => format!("{name}: {shown}"),
+            _ if !here => format!("{whole}: {WAITS}"),
+            Some(note) => format!("{whole}: {shown}. {note}"),
+            None => format!("{whole}: {shown}"),
         };
         let chosen = paper.grid.chosen == (row, column);
         let id = self.part(&format!("cell.{name}"));
         let marks = cell.map(|cell| cell.marks).unwrap_or_default();
         let edge = if chosen { colors.focus } else { colors.border };
+        let place = Place::Cell {
+            table: paper.table,
+            row,
+            column,
+        };
+        let found = paper.is_found(place);
+        let scale = f64::from(kit::space(100).as_f32()) / 400.;
+        let tall = shape.high >= TALL * scale;
         div()
             .id(id.clone())
             .accessibility_id(id)
@@ -704,12 +864,20 @@ pub trait Grids: Shows {
             .flex()
             .flex_none()
             .items_center()
-            .w(kit::space(30))
+            .w(px(shape.wide as f32))
             .h_full()
             .px_2()
             .overflow_hidden()
+            .when_some(found, |x, now| {
+                let behind = if now {
+                    colors.selection
+                } else {
+                    colors.highlight
+                };
+                x.bg(kit::color(behind)).text_color(kit::color(colors.ink))
+            })
             .when(!here, |x| x.text_color(kit::color(colors.text_muted)))
-            .child(marked(div().truncate(), marks).child(shown.to_owned()))
+            .child(marked(div().when(!tall, |x| x.truncate()), marks).child(shown.to_owned()))
             .when(note.is_some(), |x| x.child("*"))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if this.is_busy(cx) {
@@ -725,91 +893,59 @@ pub trait Grids: Shows {
 
 impl<T: Shows> Grids for T {}
 
+/// `B2`, or `B2 to C5` for cells that are shown as one.
+fn named(first: (usize, usize), last: Option<(usize, usize)>) -> String {
+    let name = name_of(first.0, first.1);
+    match last.filter(|last| *last != first) {
+        Some(last) => format!("{name} to {}", name_of(last.0, last.1)),
+        None => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// As many rows as a workbook can have.
-    const ROWS: Axis = Axis {
-        one: 32.,
-        count: 1_048_576,
-        room: 600.,
-    };
-    const COLUMNS: Axis = Axis {
-        one: 120.,
-        count: 16_384,
-        room: 1_000.,
-    };
-
-    #[test]
-    fn the_last_row_of_the_largest_sheet_is_reached_exactly() {
-        let end = ROWS.end();
-        assert_eq!(end, 1_048_576. * 32. - 600.);
-        let seen = ROWS.visible(end);
-        assert_eq!((seen.end, seen.len()), (1_048_576, 19));
-        // The last one ends where the room does, to the pixel.
-        assert_eq!(1_048_576. * ROWS.one - end, ROWS.room);
-        assert_eq!(ROWS.showing(0., 1_048_575), end);
-        assert_eq!(ROWS.showing(end, 0), 0.);
-        // What is in view already stays where it is.
-        assert_eq!(ROWS.showing(100., 5), 100.);
-        assert_eq!(ROWS.within(end + 1.), end);
-    }
-
-    #[test]
-    fn a_table_that_fits_does_not_scroll() {
-        let small = Axis { count: 3, ..ROWS };
-        assert_eq!((small.end(), small.visible(0.)), (0., 0..3));
-        assert_eq!((small.handle(0.), small.pulled(50.)), (None, 0.));
-        let empty = Axis { count: 0, ..ROWS };
-        assert_eq!(empty.visible(0.), 0..0);
-        assert_eq!(next("down", (0, 0), (&empty, &small), false, false), None);
-        // Nobody knows the room before the first frame.
-        let unknown = Axis { room: 0., ..ROWS };
-        assert_eq!((unknown.handle(0.), unknown.page()), (None, 1));
-    }
-
-    #[test]
-    fn the_bar_goes_from_one_end_to_the_other() {
-        for axis in [ROWS, COLUMNS, Axis { count: 40, ..ROWS }] {
-            let (first, long) = axis.handle(0.).unwrap();
-            let (last, _) = axis.handle(axis.end()).unwrap();
-            // Far less than a pixel of the bar, and of the table.
-            let same = |one: f64, other: f64| (one - other).abs() < 1e-3;
-            assert!(first == 0. && same(last + long, axis.room));
-            assert!(axis.pulled(first) == 0. && same(axis.pulled(last), axis.end()));
-            // Beyond both ends of the bar as well.
-            assert_eq!((axis.pulled(-50.), axis.pulled(9e9)), (0., axis.end()));
-            assert!(long >= HANDLE);
-        }
-    }
-
-    #[test]
-    fn every_cell_can_be_reached_with_the_keyboard() {
-        let go = |key, from, far, aside| next(key, from, (&ROWS, &COLUMNS), far, aside).unwrap();
-        assert_eq!(go("down", (4, 2), false, false), (5, 2));
-        assert_eq!(go("left", (4, 0), false, false), (4, 0));
-        assert_eq!(go("end", (4, 2), true, false), (1_048_575, 16_383));
-        assert_eq!(go("right", (4, 2), true, false), (4, 16_383));
-        assert_eq!(go("home", (4, 2), false, false), (4, 0));
-        assert_eq!(go("pagedown", (0, 0), false, false), (17, 0));
-        assert_eq!(go("pagedown", (0, 0), false, true), (0, 7));
-        assert_eq!(go("pagedown", (1_048_570, 0), false, false), (1_048_575, 0));
-        assert_eq!(next("a", (0, 0), (&ROWS, &COLUMNS), false, false), None);
-    }
-
     #[test]
     fn cells_are_asked_for_with_some_around_them() {
-        let part = Part {
-            rows: 0..200,
-            columns: 0..26,
-            size: (10_000, 40),
+        let size = (100_000, 40);
+        let seen = Area::new(190..210, 0..12);
+        assert_eq!(wanted(&seen, (0, 0), size), Area::new(90..310, 0..32));
+        let last = Area::new(99_990..100_000, 30..40);
+        assert_eq!(
+            wanted(&last, (1, 1), size),
+            Area::new(99_890..100_000, 10..40)
+        );
+        // Lines that stay in sight come as far as one answer goes.
+        let top = Area::new(0..2, 8..20);
+        assert_eq!(wanted(&top, (2, 1), size), Area::new(0..2, 0..40));
+        let left = wanted(&Area::new(60_000..60_020, 0..1), (2, 1), size);
+        assert_eq!(left, Area::new(35_010..85_010, 0..1));
+    }
+
+    #[test]
+    fn what_stays_in_sight_is_kept_while_the_rest_goes() {
+        let part = |areas: Vec<Area>| Part {
+            areas,
+            size: (10_000, 100),
         };
-        assert!(part.holds(&(190..200), &(0..26)));
-        assert!(!part.holds(&(190..201), &(0..5)));
-        assert!(!part.holds(&(0..5), &(20..30)));
-        assert_eq!(around(&(190..210), 100, 10_000), (90, 220));
-        assert_eq!(around(&(9_990..10_000), 100, 10_000), (9_890, 110));
-        assert_eq!(around(&(0..12), 20, 40), (0, 32));
+        let first = Area::new(0..200, 0..26);
+        let mut new = part(vec![Area::new(5_000..5_200, 0..32)]);
+        let kept = new.keep(part(vec![first.clone()]), (1, 2));
+        assert_eq!(kept, [Area::new(0..1, 0..26), Area::new(0..200, 0..2)]);
+        assert!(new.holds(&Area::cell((0, 25))) && new.holds(&Area::cell((5_100, 9))));
+        // The columns of these rows are here, but not those of the rest.
+        assert!(!new.holds(&Area::cell((0, 26))) && !new.holds(&Area::cell((300, 0))));
+        assert!(!new.holds(&Area::cell((100, 9))));
+        // Lines that stay come beside those that scroll, and not in their place.
+        let mut top = part(vec![Area::new(0..1, 0..100)]);
+        let kept = top.keep(new, (1, 2));
+        assert_eq!(
+            kept,
+            [Area::new(5_000..5_200, 0..32), Area::new(0..200, 0..2)]
+        );
+        // Without such lines nothing of the old part is needed.
+        let mut new = part(vec![Area::new(5_000..5_200, 0..32)]);
+        assert!(new.keep(part(vec![first]), (0, 0)).is_empty());
     }
 }

@@ -7,7 +7,7 @@ use aulora_api::{
     documents::{Content, Edits},
     files::{FilePlace, Format, GoogleKind},
 };
-use aulora_client_edit::{look::Table, told::did};
+use aulora_client_edit::{grid::Area, look::Table, told::did};
 use aulora_client_files::{
     session::{State, Stop},
     view::Overview,
@@ -196,14 +196,16 @@ impl DocView {
                     let to = from.saturating_add(count).min(all);
                     from.min(to) as usize..to as usize
                 };
+                let area = Area::new(
+                    range(cells.at.0, cells.count.0, size.0),
+                    range(cells.at.1, cells.count.1, size.1),
+                );
                 Part {
-                    rows: range(cells.at.0, cells.count.0, size.0),
-                    columns: range(cells.at.1, cells.count.1, size.1),
+                    areas: vec![area],
                     size: (size.0 as usize, size.1 as usize),
                 }
             });
-            self.paper.take(held);
-            self.paper.part = part;
+            self.paper.take_part(held, part);
             // Somebody can have scrolled on since these cells were asked for.
             self.rest_at(cx);
         }
@@ -241,7 +243,6 @@ impl DocView {
             self.paper.table = at;
         }
         self.paper.take(held);
-        self.paper.part = None;
     }
 
     /// All of the document to look at, or the tab again that can be changed.

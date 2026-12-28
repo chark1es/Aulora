@@ -16,7 +16,7 @@ use aulora_api::documents::{
 };
 use aulora_client_edit::{
     canvas::{self as rules, Grip, Look, Nudge},
-    look::{Look as Kinds, Spot},
+    look::{Line, Look as Kinds, Spot},
 };
 use aulora_ui_gpui::kit::{self, Kind, Row};
 use gpui::{
@@ -400,6 +400,11 @@ fn nudges() -> [(&'static str, &'static str, Nudge); 10] {
     ]
 }
 
+/// Whether a line is a text of this slide.
+fn is_on(line: &Line, own: usize) -> bool {
+    matches!(line.spot, Some(Spot::Slide { slide, .. }) if slide == own)
+}
+
 /// The first words on a slide, to know it again.
 fn title(slide: &Slide) -> &str {
     let shapes = slide.shapes.iter().flat_map(|shape| &shape.paragraphs);
@@ -418,6 +423,32 @@ pub trait Slides: Shows {
         paper.close_line();
         (paper.stage.slide, paper.stage.chosen) = (slide, None);
         self.rests(cx);
+    }
+
+    /// Shows the slide that this line is on, and brings the line into view below it.
+    fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(held) = &self.paper().held else {
+            return;
+        };
+        let mut before = held.lines.iter().take(line + 1).rev();
+        let slide = before.find_map(|line| match line.look {
+            Kinds::Slide(number) => Some(number - 1),
+            _ => None,
+        });
+        let Some(slide) = slide else { return };
+        if self.paper().stage.slide != slide {
+            self.show_slide(slide, cx);
+        }
+        let paper = self.paper();
+        let (Some(held), Some(own)) = (&paper.held, self.slide_shown()) else {
+            return;
+        };
+        let above = held.lines.iter().take(line);
+        let above = above.filter(|line| is_on(line, slide)).count();
+        // The chosen shape, the slide's heading, that of the shapes, all shapes and the note.
+        let first = usize::from(self.shape_chosen().is_some()) + 3 + own.shapes.len();
+        paper.scroll().scroll_to_item(first + above);
+        cx.notify();
     }
 
     /// Nothing is held any more. A newer version can have waited for that.
@@ -827,9 +858,8 @@ pub trait Slides: Shows {
     fn below(&self, held: &Held, slide: &Slide, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.at().colors(cx);
         let (at, may) = (self.paper().stage.slide, self.may_change(cx));
-        let lines = held.lines.iter().enumerate().filter(
-            |(_, line)| matches!(line.spot, Some(Spot::Slide { slide, .. }) if slide == at),
-        );
+        let lines = held.lines.iter().enumerate();
+        let lines = lines.filter(|(_, line)| is_on(line, at));
         let lines: Vec<_> = lines
             .map(|(row, line)| self.drawn_line(row, line, may, w, cx))
             .collect();

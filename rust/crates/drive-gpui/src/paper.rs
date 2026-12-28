@@ -3,12 +3,14 @@
 
 use std::{
     borrow::Cow,
+    collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
 };
 
 use aulora_api::documents::{Content, Edits};
 use aulora_client_edit::{
     format::{self, Marks, Toggle},
+    grid::Layout,
     look::{Line, Look, Spot, Table, cell_change, line_change, lines, meant, name_of, tables},
     structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
 };
@@ -69,6 +71,19 @@ impl Editing {
     }
 }
 
+/// Somewhere in a document, for whoever looks for something in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Of the table with this number in [`Held::tables`]. All count from zero.
+    Cell {
+        table: usize,
+        row: usize,
+        column: usize,
+    },
+    /// The number of the line in [`Held::lines`].
+    Line(usize),
+}
+
 /// What a view has of a document.
 pub struct Paper {
     pub held: Option<Held>,
@@ -82,8 +97,13 @@ pub struct Paper {
     /// The table that is shown.
     pub table: usize,
     /// Nothing for a table that is here as a whole.
-    pub part: Option<Part>,
+    part: Option<Part>,
     pub grid: Grid,
+    /// The part of a large sheet that was held until now. Some of it can be needed on.
+    past: Option<(Held, Part)>,
+    /// What somebody has looked for, and the one that they are at.
+    found: HashSet<Place>,
+    now: Option<Place>,
     /// What is saved reads differently than what is held.
     is_old: bool,
     /// Somebody changes how the line looks that they are at, so it stays open.
@@ -104,6 +124,9 @@ impl Paper {
             table: 0,
             part: None,
             grid: Grid::default(),
+            past: None,
+            found: HashSet::new(),
+            now: None,
             is_old: false,
             stays: false,
             scroll: ScrollHandle::new(),
@@ -113,8 +136,44 @@ impl Paper {
 
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
-        self.stays = false;
+        (self.stays, self.past) = (false, None);
         self.stage.drop_it();
+        self.mark_found(vec![], None);
+    }
+
+    /// Shows where something was found, and which of all that is `now`. The marks go with the
+    /// next version, since everything can be elsewhere there.
+    pub fn mark_found(&mut self, all: Vec<Place>, now: Option<usize>) {
+        self.now = now.and_then(|now| all.get(now).copied());
+        self.found = all.into_iter().collect();
+    }
+
+    /// Whether something was found there, and then whether it is the one that they are at.
+    pub fn is_found(&self, place: Place) -> Option<bool> {
+        let found = self.found.contains(&place);
+        found.then(|| self.now == Some(place))
+    }
+
+    /// Which cells of a large sheet are here. Nothing if all are.
+    pub fn part(&self) -> Option<&Part> {
+        self.part.as_ref()
+    }
+
+    /// Another of the tables, from its beginning.
+    fn show_table(&mut self, table: usize) {
+        (self.table, self.editing) = (table, None);
+        self.grid.begin();
+        self.lay_out();
+    }
+
+    fn lay_out(&mut self) {
+        let Some(held) = &self.held else { return };
+        let Some(table) = held.tables.get(self.table) else {
+            return;
+        };
+        let new = Layout::named(&held.content, &table.name);
+        let area = self.part.as_ref().and_then(|part| part.areas.first());
+        self.grid.lay_out(new, area);
     }
 
     /// Somebody goes on from a line that they haven’t changed.
@@ -139,13 +198,34 @@ impl Paper {
         if self.is_changing(cx) {
             self.is_old = true;
         } else {
-            self.held = None;
+            let held = self.held.take();
+            self.past = held.zip(self.part.take());
         }
     }
 
     /// Takes a new version. What somebody types into a line belongs to the old one, so ask
     /// [`is_changing`](Self::is_changing) first.
     pub fn take(&mut self, held: Held) {
+        self.take_part(held, None);
+    }
+
+    /// The same for a large sheet of which only this part has come.
+    pub fn take_part(&mut self, mut held: Held, mut part: Option<Part>) {
+        let past = self.past.take();
+        let same = |old: &Held| old.version == held.version && old.tab == held.tab;
+        let past = past.filter(|(old, _)| same(old));
+        if let (Some((old, had)), Some(part), Some(table)) =
+            (past, &mut part, held.tables.first_mut())
+        {
+            let frozen = Layout::named(&held.content, &table.name).frozen;
+            for area in part.keep(had, frozen) {
+                if let Some(old) = old.tables.first() {
+                    table.keep(old, &area, &part.areas[0]);
+                }
+            }
+        }
+        self.part = part;
+        self.mark_found(vec![], None);
         self.table = self.table.min(held.tables.len().saturating_sub(1));
         // The same line is still open if it reads the same there.
         let table = held.tables.get(self.table);
@@ -164,6 +244,7 @@ impl Paper {
         self.editing = self.editing.take().filter(|own| stays && same(own));
         self.stage.take(&held.content);
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
+        self.lay_out();
     }
 
     pub fn rows(&self) -> &UniformListScrollHandle {
@@ -451,6 +532,33 @@ pub trait Shows: Sized + 'static {
         self.enter(Editing::Sheet(new, field), text, w, cx);
     }
 
+    /// Brings something into view, on its own sheet or slide. The keyboard stays where it is.
+    /// For Find, which isn't here yet.
+    #[allow(dead_code)]
+    fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        match place {
+            Place::Cell { table, row, column } => {
+                if self.paper().table != table {
+                    if self.is_busy(cx) {
+                        return;
+                    }
+                    self.paper_mut().show_table(table);
+                }
+                self.choose_cell((row, column), cx);
+            }
+            Place::Line(line) => {
+                let held = self.paper().held.as_ref();
+                let is_deck = held.is_some_and(|held| matches!(held.content, Content::Deck(_)));
+                if is_deck {
+                    self.go_to_line(line, cx);
+                } else {
+                    self.paper().scroll.scroll_to_item(line);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     /// Whether a key was for the line or the cell that somebody changes.
     fn paper_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let stroke = &event.keystroke;
@@ -623,7 +731,18 @@ pub trait Shows: Sized + 'static {
         let locked = line.locked.clone().filter(|_| may);
         div()
             .w_full()
-            .child(marked(look(row), line.marks).child(shown))
+            .child(
+                marked(look(row), line.marks)
+                    .when_some(self.paper().is_found(Place::Line(at)), |x, now| {
+                        let behind = if now {
+                            colors.selection
+                        } else {
+                            colors.highlight
+                        };
+                        x.bg(kit::color(behind)).text_color(kit::color(colors.ink))
+                    })
+                    .child(shown),
+            )
             .children(locked.map(|why| {
                 let id = self.part(&format!("line.{at}.why"));
                 kit::note(colors, id, format!("Can’t be changed here: {why}")).px_2()
@@ -700,9 +819,7 @@ pub trait Shows: Sized + 'static {
                         if this.is_busy(cx) {
                             return;
                         }
-                        let paper = this.paper_mut();
-                        (paper.table, paper.editing) = (at, None);
-                        paper.grid.begin();
+                        this.paper_mut().show_table(at);
                         cx.notify();
                     },
                 )
