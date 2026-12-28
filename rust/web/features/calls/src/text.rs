@@ -96,6 +96,11 @@ pub fn notice(desk: Desk, notice: &Notice) -> String {
             who(ask)
         ),
         Notice::Gone => "You aren't in the call any more.".into(),
+        Notice::NotOpen { .. } => "This call isn't open yet. You can wait on its page.".into(),
+        Notice::MustAsk => "A host has to let you in. You can ask on the page of the call.".into(),
+        Notice::Occupied => {
+            "Another planned call is using this channel right now. Try again when it's over.".into()
+        }
     }
 }
 

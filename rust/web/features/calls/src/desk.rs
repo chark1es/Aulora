@@ -14,9 +14,10 @@ use aulora_api::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
         LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
     },
+    meetings::JoinMeeting,
 };
 use aulora_client_calls::{
-    Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted,
+    Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted, meeting_entry,
 };
 use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard};
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
@@ -567,7 +568,24 @@ impl Desk {
                 ask,
                 target,
                 takeover,
-            } => self.enter(ask, target, takeover),
+            } => self.enter_call(ask, target, takeover),
+            Step::EnterMeeting {
+                ask,
+                meeting,
+                takeover,
+                claim,
+            } => {
+                let Some(client) = self.client() else { return };
+                let command = JoinMeeting {
+                    meeting,
+                    client,
+                    takeover,
+                    claim,
+                };
+                self.enter(&command, meeting_entry, move |session, answer, now| {
+                    session.entered_meeting(ask, answer, now)
+                });
+            }
             Step::Connect(number) => self.connect(number),
             Step::Disconnect(number) => {
                 self.with_line(number, |connection| connection.line.leave());
@@ -619,21 +637,29 @@ impl Desk {
         }
     }
 
-    fn enter(self, ask: u32, target: Target, takeover: bool) {
-        let client = self
-            .session
-            .with_value(|session| session.as_ref().map(Session::client));
-        let Some(client) = client else { return };
+    /// Asks for a seat, and gives the answer to the session if it is still about the
+    /// same account.
+    fn enter<C: Command, E: 'static>(
+        self,
+        command: &C,
+        read: fn(&Value) -> Option<E>,
+        entered: impl FnOnce(&mut Session, Option<E>, u64) -> Vec<Step> + 'static,
+    ) {
         let round = self.round.get_value();
-        let done = move |answer: Option<Value>| {
+        self.run(command, move |answer| {
             if self.round.get_value() == round {
-                let entry = answer.as_ref().and_then(entry);
+                let entry = answer.as_ref().and_then(read);
                 if answer.is_some() && entry.is_none() {
                     self.shell.tell("The answer couldn't be read. Try again.");
                 }
-                self.act(|session, now| session.entered(ask, entry, now));
+                self.act(|session, now| entered(session, entry, now));
             }
-        };
+        });
+    }
+
+    fn enter_call(self, ask: u32, target: Target, takeover: bool) {
+        let Some(client) = self.client() else { return };
+        let entered = move |session: &mut Session, entry, now| session.entered(ask, entry, now);
         match target {
             Target::Channel { id, kind } => {
                 let command = StartCall {
@@ -643,7 +669,7 @@ impl Desk {
                     client,
                     takeover,
                 };
-                self.run(&command, done);
+                self.enter(&command, entry, entered);
             }
             Target::Call(call) => {
                 let command = JoinCall {
@@ -651,9 +677,16 @@ impl Desk {
                     client,
                     takeover,
                 };
-                self.run(&command, done);
+                self.enter(&command, entry, entered);
             }
+            // It comes as `EnterMeeting`.
+            Target::Meeting { .. } => {}
         }
+    }
+
+    fn client(self) -> Option<Id> {
+        self.session
+            .with_value(|session| session.as_ref().map(Session::client))
     }
 
     fn connect(self, number: Number) {
