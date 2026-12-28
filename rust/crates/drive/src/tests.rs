@@ -1020,6 +1020,38 @@ fn a_download_goes_on_where_it_was() {
 }
 
 #[test]
+fn an_older_version_is_loaded_with_its_own_size() {
+    let version = |size: i64, kept: bool| {
+        json!([{"revision": 1, "parents": [], "author": "mira", "at": 1, "size": size,
+            "kept": kept, "lost": false},
+            {"revision": 2, "parents": [1], "author": "mira", "at": 2, "size": 5,
+            "kept": true, "lost": false}])
+    };
+    let mut app = App::online();
+    app.open("a", 2, "tiles");
+    let load = |app: &mut App, view| {
+        let to = To::View(view);
+        app.with(|drive, now| drive.load(&[id("a")], Some(1), &to, now))
+            .unwrap();
+        // The current one is another version, so its size says nothing.
+        assert_eq!(app.has("Content"), 0);
+    };
+    load(&mut app, 7);
+    app.answer("History", Ok(version(9, true)));
+    app.answer("Content", Ok(json!("/v2/files/content/t")));
+    assert_eq!(fetch(&mut app), 0..9);
+    let part = write(&mut app);
+    assert_eq!((part.to, part.is_last), (To::View(7), true));
+
+    // Retention has taken it away.
+    load(&mut app, 8);
+    app.answer("History", Ok(version(9, false)));
+    assert_eq!(app.has("Content"), 0);
+    let failed = app.drive.loads().into_iter().find_map(|it| it.failed);
+    assert_eq!(failed.as_deref(), Some("This version is no longer kept."));
+}
+
+#[test]
 fn a_whole_list_is_saved_also_what_is_not_on_screen() {
     let mut app = App::online();
     let folder = "/home/mira/Trail".to_owned();

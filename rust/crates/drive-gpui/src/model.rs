@@ -295,6 +295,9 @@ impl Files {
             self.touch(work, cx);
         }
         let changed = !step.says.is_empty();
+        if step.says.contains(&Say::Moving) {
+            self.miss_pictures(cx);
+        }
         for say in step.says {
             cx.emit(Heard(say));
         }
@@ -463,6 +466,18 @@ impl Files {
             self.pictures.insert(view, Picture::Failed);
         }
         view
+    }
+
+    /// A view whose picture doesn't come any more says so.
+    fn miss_pictures(&mut self, cx: &App) {
+        let loads = self.drive(cx).map(Drive::loads).unwrap_or_default();
+        for load in loads.into_iter().filter(|load| load.failed.is_some()) {
+            if let To::View(view) = load.to
+                && let Some(picture) = self.pictures.get_mut(&view)
+            {
+                *picture = Picture::Failed;
+            }
+        }
     }
 
     pub fn close_picture(&mut self, view: u64, cx: &mut Context<Self>) {

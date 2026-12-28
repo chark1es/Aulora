@@ -1219,6 +1219,133 @@ fn nobody_decides_over_a_version_that_they_have_not_seen(cx: &mut TestAppContext
     assert!(!stage.page(cx).contains("waits beside version"));
 }
 
+/// Two versions of this file wait for a decision, and one of them is on screen.
+fn open_waiting(file: &Value, cx: &mut TestAppContext) -> Stage {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.conflicts", &waiting(), cx);
+    stage
+}
+
+fn send_picture(stage: &mut Stage, revision: i64, bytes: Vec<u8>, cx: &mut TestAppContext) {
+    stage.wait("the question for a picture", cx, |this, _| {
+        this.question("files.content").is_some()
+    });
+    let asked = stage.question("files.content").unwrap();
+    assert_eq!(asked["revision"], json!(revision));
+    stage.answer("files.content", &json!("/v2/files/content/a"), cx);
+    stage.wait("the picture", cx, |this, _| !this.fetches.is_empty());
+    let ticket = stage.fetches.remove(0);
+    let fetched = Event::Fetched {
+        ticket,
+        status: 206,
+        bytes: Some(Bytes(bytes)),
+    };
+    stage.happens(fetched, cx);
+}
+
+#[gpui::test]
+fn two_versions_of_a_picture_are_seen_side_by_side(cx: &mut TestAppContext) {
+    let general = json!({"kind": "channel", "id": "general"});
+    let (current, other) = (plain_picture(), picture_of(40, 30));
+    assert_ne!(current.len(), other.len());
+    let mut stage = open_waiting(&picture_file(3, &general, &current), cx);
+    send_picture(&mut stage, 3, current.clone(), cx);
+    says(&mut stage, "Picture lake.png", cx);
+    press_on(&stage, "Decide between versions (1)", cx);
+    press_on(&stage, "Compare both side by side", cx);
+    assert_eq!(stage.focused(cx), "Both versions side by side");
+    send_picture(&mut stage, 3, current, cx);
+    says(&mut stage, "Picture, Version 3, the current one", cx);
+    assert!(!stage.page(cx).contains("Picture, Version 2"));
+
+    // The other one has another size, and only the history says which.
+    let version = |kept: bool| {
+        json!([{"revision": 2, "parents": [1], "author": "mira", "at": 1, "size": other.len(),
+            "kept": kept, "lost": false}])
+    };
+    stage.wait("the question for its size", cx, |this, _| {
+        this.question("files.history").is_some()
+    });
+    assert_eq!(
+        *stage.question("files.history").unwrap(),
+        json!({"file": "lake", "after": 1})
+    );
+    stage.answer("files.history", &version(true), cx);
+    send_picture(&mut stage, 2, other.clone(), cx);
+    says(&mut stage, "Picture, Version 2, the other one", cx);
+
+    // Escape leads back to the one that was there before.
+    stage.press("escape", cx);
+    says(&mut stage, "Picture lake.png", cx);
+    assert!(!stage.page(cx).contains("Both versions side by side"));
+
+    // Meanwhile the server has let go of the other one.
+    press_on(&stage, "Compare both side by side", cx);
+    stage.answer("files.history", &version(false), cx);
+    says(&mut stage, "A version couldn’t be loaded.", cx);
+    press_on(&stage, "Back", cx);
+    assert!(!stage.page(cx).contains("Both versions side by side"));
+}
+
+#[gpui::test]
+fn two_versions_of_a_pdf_are_read_side_by_side(cx: &mut TestAppContext) {
+    let mut file = file(3);
+    (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
+    // The older one has two pages.
+    let pages = |asked: &Value| {
+        let revision = asked["of"]["revision"].as_i64().unwrap();
+        let sizes = vec![[200.0, 100.0]; if revision == 2 { 2 } else { 1 }];
+        json!({"sizes": sizes, "url": format!("/v2/files/pages/t{revision}")})
+    };
+    let text = |asked: &Value| {
+        let words = match asked["of"]["revision"].as_i64() {
+            Some(2) => "The old lake",
+            _ => "The new lake",
+        };
+        let boxes = vec![[10.0, 20.0, 15.0, 30.0]; words.len()];
+        json!({"text": words, "boxes": boxes, "complete": true, "missing": false})
+    };
+    let mut stage = open_waiting(&file, cx);
+    stage.answer_each("files/pages", pages, cx);
+    press_on(&stage, "Decide between versions (1)", cx);
+    press_on(&stage, "Compare both side by side", cx);
+    assert_eq!(stage.focused(cx), "Both versions side by side");
+    stage.wait("both questions", cx, |this, _| {
+        let asked = this.asked.iter();
+        asked.filter(|(_, to)| to.ends_with("/files/pages")).count() == 2
+    });
+    stage.answer_each("files/pages", pages, cx);
+    says(&mut stage, "Page 1 of 1.", cx);
+    says(&mut stage, "Page 1 of 2.", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("PDF walk.pdf, version 3"), "{page}");
+    assert!(page.contains("PDF walk.pdf, version 2"), "{page}");
+    // Whoever hears them gets the words of each.
+    let whole = ["Page 1 of 1. The new lake", "Page 1 of 2. The old lake"];
+    let reads = |stage: &Stage, cx: &mut TestAppContext| {
+        let page = stage.page(cx);
+        whole.iter().all(|words| page.contains(words))
+    };
+    while !reads(&stage, cx) {
+        stage.wait("the words of both", cx, |this, cx| {
+            this.question("files/page-text").is_some() || reads(this, cx)
+        });
+        if stage.question("files/page-text").is_some() {
+            stage.answer_each("files/page-text", text, cx);
+        }
+    }
+    // The keyboard comes to each of them, and leads back.
+    tab_until(&stage, "PDF walk.pdf, version 3", cx);
+    tab_until(&stage, "PDF walk.pdf, version 2", cx);
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Both versions side by side"));
+    assert!(!stage.page(cx).contains("walk.pdf, version 2"));
+}
+
 /// The versions of a text by their numbers.
 fn versions<'a>(all: &'a [(i64, &'a str)]) -> impl Fn(&Value) -> Value + 'a {
     move |asked| {

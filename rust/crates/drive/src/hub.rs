@@ -58,6 +58,8 @@ pub(crate) enum Asked {
         round: u32,
         index: u32,
     },
+    /// How large the older version is that this download is for.
+    Size(u64),
     Address(u64),
     Bytes {
         load: u64,
