@@ -106,12 +106,15 @@ pub struct Lists {
 struct Pages {
     round: u32,
     found: Vec<Channel>,
+    /// The newest list is here with all of its pages.
+    whole: bool,
 }
 
 impl Pages {
     fn restart(&mut self, found: Vec<Channel>) -> u32 {
         self.round += 1;
         self.found = found;
+        self.whole = false;
         self.round
     }
 }
@@ -140,6 +143,14 @@ impl Lists {
     /// What every member may know about the workspace. Nothing until it has said so.
     pub fn workspace(&self) -> Option<&Workspace> {
         self.about.as_ref()
+    }
+
+    /// Whether [`Lists::channels`] has every channel and conversation of this person. Before the
+    /// server has said so, and while a long list is on its way, some can be missing.
+    pub fn has_all_channels(&self) -> bool {
+        // Whoever is outside has none.
+        let has_none = self.standing == Standing::Outside;
+        has_none || self.channel_pages.whole && self.direct_pages.whole
     }
 
     /// Everything that is held for `stream` is replaced.
@@ -357,6 +368,9 @@ impl Lists {
             .retain(|_, channel| channel.kind.is_direct() != direct);
         if direct {
             self.recent = list.iter().map(|channel| channel.id.clone()).collect();
+            self.direct_pages.whole = true;
+        } else {
+            self.channel_pages.whole = true;
         }
         let people = list.iter().flat_map(|channel| channel.people.clone());
         let people = people.collect();
@@ -655,7 +669,11 @@ mod tests {
 
     #[test]
     fn a_long_list_is_read_in_pages_and_a_newer_one_wins() {
+        assert!(!Lists::new(id("mira")).has_all_channels());
         let mut lists = joined();
+        assert!(!lists.has_all_channels(), "only the conversations are here");
+        lists.snapshot(WORKSPACE, &workspace(&[], &[]));
+        assert!(lists.has_all_channels());
         let page = |name: &str, more| access(&[channel(name, "text", 0)], more);
         let needs = lists.event("access", &page("a", true));
         let [Need::Channels(first, after)] = &needs[..] else {
@@ -677,7 +695,9 @@ mod tests {
         assert!(lists.groups().is_empty());
         let more = lists.more_channels(*second, answer(page("c", true)));
         assert_eq!(more, [Need::Channels(*second, Some(id("c")))]);
+        assert!(!lists.has_all_channels());
         lists.more_channels(*second, answer(page("d", false)));
+        assert!(lists.has_all_channels());
         assert_eq!(shown(&lists), ["# Channels", "b", "c", "d"]);
     }
 
