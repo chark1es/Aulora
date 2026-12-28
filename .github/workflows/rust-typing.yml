@@ -1,13 +1,9 @@
 name: Rust typing times
 
-# How long the apps need for one letter in a long note. It runs by hand, and when this file
-# changes. The tests that it needs can be on a branch that isn't merged yet:
+# How long the apps need for one letter in a long note. It runs by hand only. The tests that it needs can be on a branch that isn't merged yet:
 #
 #   gh workflow run rust-typing.yml --ref <a branch with this file> -f measured=<the branch to measure>
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/rust-typing.yml"
   workflow_dispatch:
     inputs:
       measured:

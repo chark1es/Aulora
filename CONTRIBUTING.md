@@ -56,6 +56,30 @@ cargo xtask test-only
 
 Install cargo-deny for the license check. M0a requires [the D11 inventory](docs/rust-redesign/architecture.md#d11-license-inventory) in `rust/licenses/inventory.toml` and policy in `rust/deny.toml`. Locally and in Rust CI, use `cargo xtask license-drift` to compare all third-party package names, versions and sources in `rust/Cargo.lock` against the inventory. Fail on drift or unreviewed entries. Review non-crate components by hand and include the reports in the PR.
 
+### Which Rust tests run when
+
+| When | What |
+| --- | --- |
+| Each push to a pull request and to `main` | `CI`, and **"Rust quick"**: lint, licences and the tests that need no browser, no phone and no installed server, for each workspace that changed. A new push ends the older run |
+| A label on a pull request | The long tests below, once. A push doesn't start them again: take the label off and set it anew |
+| Each night | All of them on `main`, if it has changed |
+| By hand | `gh workflow run rust-tests.yml --ref <branch> -f tests="web deploy"`. Before a release, [each workflow by its own name](docs/rust-redesign/releasing-2.md) |
+
+| Label | Tests |
+| --- | --- |
+| `test:web` | The web client in three browsers, with the real server, and its storage |
+| `test:desktop` | The desktop app on Linux, Windows and macOS, with calls, benchmarks, the import compared with 1.x, frame times |
+| `test:android`, `test:ios` | The app in an emulator or simulator, with a server and with calls |
+| `test:calls` | The call engines of all apps and of the web client |
+| `test:files` | The editors, the sync with Drive and its simulations, damaged files, PDF pages |
+| `test:deploy` | The installer, updates, backups and Coolify's file, with the real images |
+| `test:import` | Large imports, and what apps of 1.x hear |
+| `test:crypto` | Encryption against values of 1.x |
+| `test:release` | The packages of a release |
+| `test:all` | Everything |
+
+**Set the labels of what you changed before a merge.** "Rust quick" compiles neither the phones' apps nor the desktop app on Windows and macOS.
+
 For backend changes under `rust/server`, include the applicable [M2 and M5 benchmark evidence](docs/rust-redesign/architecture.md#backend-benchmark) in the PR.
 
 ## Documentation

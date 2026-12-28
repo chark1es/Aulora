@@ -2,23 +2,10 @@ name: Rust import scale
 
 # How long the messages of a large history take to be read, stored, connected and compared,
 # and how much memory and disk that needs. Two sizes show whether the time grows faster than
-# the history. It runs only when one of these steps changes, or by hand.
+# the history.
 on:
-  pull_request:
-    paths:
-      - "rust/backend/src/chat/import.rs"
-      - "rust/backend/src/import/check.rs"
-      - "rust/backend/src/import/run.rs"
-      - "rust/backend/src/import/source.rs"
-      - "rust/backend/src/import/target.rs"
-      - "rust/backend/migrations/0400_chat.sql"
-      - "rust/backend/migrations/0401_message_imports.sql"
-      - "rust/backend/migrations/0402_message_imports_written.sql"
-      - "rust/backend/migrations/1800_import.sql"
-      - "rust/backend/migrations/1801_import_notes_row.sql"
-      - "rust/backend/tests/import/export.rs"
-      - "rust/backend/tests/import/scale.rs"
-      - ".github/workflows/rust-import-scale.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
     inputs:
       messages:
@@ -26,7 +13,7 @@ on:
         default: "1000000,5000000"
 
 concurrency:
-  group: rust-import-scale-${{ github.ref }}
+  group: rust-import-scale-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
