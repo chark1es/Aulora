@@ -316,9 +316,9 @@ A picture in a call is light and color in one of several ways. All apps here rea
 light from 16 to 235, which is what they send themselves. A canvas in Chromium comes in BT.709 from 0 to 255, and
 then 00c800 is 01fd00 on a phone. Dark parts have to turn black like that, and light ones white.
 
-**Who sends one:** 1.x, for a camera with a background effect (`background-effect.ts`) and for the screen that its
-desktop app shares (`desktop-display.ts`). Neither was measured. So it matters if people with 1.x and with 2.0 can
-be in one call, and as soon as a web client of 2.0 paints over a camera.
+**Who sends one:** the web client of 2.0, for a camera with something behind the person. `cover.js` makes each of its
+pictures from an `OffscreenCanvas`. That one isn't measured yet. It is to be put right where it is sent, so that no
+app has to know about it.
 
 **A screen shared from a browser is right.** Measured on an emulator with Android 16 at de1f48885, with a real
 `getDisplayMedia` in Chromium, as sent and as shown:
