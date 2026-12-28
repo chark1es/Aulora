@@ -95,7 +95,8 @@ struct Screen {
 impl Screen {
     fn new() -> Self {
         let (talk, first) = Conversation::new(id("c"), id("mira"));
-        assert_eq!(first.wants, [Want::Draft(Slot::Channel), Want::Open]);
+        let asks = [Want::Draft(Slot::Channel), Want::Open, Want::Unfinished];
+        assert_eq!(first.wants, asks);
         Self {
             talk,
             rows: vec![],
@@ -468,7 +469,7 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
     };
     assert_eq!(send(&mut screen.talk, "o1"), Err(Unsendable::Empty));
     screen.run(|talk| talk.typed(slot.clone(), "hello".into(), at(0)));
-    screen.talk.quote(slot.clone(), Some(&id("m2")));
+    screen.run(|talk| talk.quote(slot.clone(), Some(&id("m2")), at(0)));
     screen.wants.clear();
     screen.run(|talk| send(talk, "o1").unwrap());
     let [
@@ -478,6 +479,7 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
             slot: Some(Slot::Channel),
             ..
         },
+        Want::Keep(Keep::Unfinished(_)),
         Want::End(Place::Channel),
     ] = &screen.wants[..]
     else {
@@ -492,6 +494,8 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
     screen.run(|talk| talk.typed(slot.clone(), "and more".into(), at(0)));
     screen.run(|talk| talk.saved(&id("o1"), Err("Too many.".into()), at(0)));
     assert_eq!(screen.talk.draft(&slot), "hello\nand more");
+    // With what it replies to.
+    assert_eq!(screen.talk.quoted(&slot).unwrap().id, id("m2"));
     assert_eq!(screen.wants.last(), Some(&Want::Tell("Too many.".into())));
 }
 
@@ -520,7 +524,7 @@ fn a_reply_can_go_to_the_channel_too() {
 fn an_edit_stays_until_the_server_has_it() {
     let mut screen = Screen::with(window(1..=3, false, false), 3);
     let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
-    screen.talk.start_edit(&own);
+    screen.run(|talk| talk.start_edit(&own, at(0)));
     assert_eq!(screen.talk.draft(&slot), "text 2");
     screen.run(|talk| talk.typed(slot.clone(), "better".into(), at(0)));
     screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
@@ -534,7 +538,7 @@ fn an_edit_stays_until_the_server_has_it() {
     assert_eq!(screen.talk.draft(&slot), "");
 
     // Someone else deletes a message while it is being changed.
-    screen.talk.start_edit(&own);
+    screen.run(|talk| talk.start_edit(&own, at(0)));
     screen.run(|talk| talk.typed(slot.clone(), "in vain".into(), at(0)));
     let deleted = Message {
         body: None,
@@ -543,6 +547,102 @@ fn an_edit_stays_until_the_server_has_it() {
     };
     screen.hear(&event(101, &deleted), 0);
     assert_eq!(screen.rescued(), [(slot, "in vain".into())]);
+}
+
+/// What the device is told to keep of what someone is in the middle of.
+fn unfinished(screen: &Screen) -> Unfinished {
+    let kept = screen.wants.iter().rev().find_map(|want| match want {
+        Want::Keep(Keep::Unfinished(kept)) => Some(kept.clone()),
+        _ => None,
+    });
+    kept.expect("something unfinished")
+}
+
+#[test]
+fn an_edit_and_a_quote_are_there_again_after_a_restart() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let (edit, slot) = (Slot::Edit(id("m2")), Slot::Channel);
+    screen.run(|talk| talk.start_edit(&id("m2"), at(0)));
+    screen.run(|talk| talk.typed(edit.clone(), "better".into(), at(0)));
+    screen.run(|talk| talk.quote(slot.clone(), Some(&id("m3")), at(0)));
+    let kept = unfinished(&screen);
+
+    let mut again = Screen::new();
+    // The device has only the newest message.
+    again.run(|talk| talk.opened(Some((90, window(3..=3, true, false))), at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    assert_eq!(again.talk.draft(&edit), "better");
+    assert!(again.talk.edits().eq([&id("m2")]));
+    assert_eq!(again.talk.quoted(&slot).unwrap().id, id("m3"));
+
+    // Now it doesn't have the message at all, and the server does.
+    let mut again = Screen::new();
+    again.run(|talk| talk.opened(None, at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    assert!(again.talk.awaits_quote(&slot) && again.talk.quoted(&slot).is_none());
+    let asks = |screen: &Screen| {
+        let asks = screen.wants.iter().filter(|want| {
+            matches!(
+                want,
+                Want::Ask {
+                    question: Question::MessagesById(_),
+                    ..
+                }
+            )
+        });
+        asks.count()
+    };
+    assert_eq!(asks(&again), 0);
+    again.hear(&snapshot(100, window(8..=9, true, false), 9), 0);
+    again.hear(&ready(), 0);
+    let (ask, _) = again.asked();
+    assert_eq!(asks(&again), 1);
+    again.answer(ask, &json!([message(3, "theo")]));
+    assert_eq!(again.talk.quoted(&slot).unwrap().id, id("m3"));
+    assert!(!again.talk.awaits_quote(&slot));
+}
+
+#[test]
+fn a_reply_that_leaves_early_still_replies_to_the_same_message() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let slot = Slot::Channel;
+    screen.run(|talk| talk.quote(slot.clone(), Some(&id("m3")), at(0)));
+    let kept = unfinished(&screen);
+    let mut again = Screen::new();
+    again.run(|talk| talk.opened(None, at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    again.run(|talk| talk.typed(slot.clone(), "yes".into(), at(0)));
+    let names = Names::default();
+    again.run(|talk| talk.send(&slot, id("o1"), None, &names, at(0)).unwrap());
+    let replies: Vec<_> = again
+        .wants
+        .iter()
+        .filter_map(|want| match want {
+            Want::Send { message, .. } => Some(message.reply_to.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, [Some(id("m3"))]);
+    assert_eq!(unfinished(&again), Unfinished::default());
+}
+
+#[test]
+fn what_was_deleted_meanwhile_gives_the_words_back() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.run(|talk| talk.start_edit(&id("m2"), at(0)));
+    screen.run(|talk| talk.quote(Slot::Channel, Some(&id("m2")), at(0)));
+    let kept = unfinished(&screen);
+    let mut again = Screen::new();
+    again.run(|talk| talk.opened(Some((90, window(1..=3, false, false))), at(0)));
+    again.run(|talk| talk.found_unfinished(&kept, at(0)));
+    let mut now = window(1..=3, false, false);
+    now.messages[1].body = None;
+    now.messages[1].deleted_at = Some(1);
+    again.hear(&snapshot(100, now, 3), 0);
+    let words = (Slot::Edit(id("m2")), "text 2".to_owned());
+    assert_eq!(again.rescued(), [words]);
+    assert!(again.talk.quoted(&Slot::Channel).is_none());
+    assert_eq!(unfinished(&again), Unfinished::default());
 }
 
 // Pages, jumps and threads.

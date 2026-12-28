@@ -14,6 +14,8 @@ have been through several rounds with the real server. The web client still has 
 | [`Line`](src/line.rs) | A list of messages, and what changes in it: rows inserted, changed or removed |
 | [`Shelf`](src/shelf.rs) | What the device keeps: messages, the search index and drafts |
 | [`Post`](src/post.rs) | Messages on their way, one for each account |
+| [`Index`, `Archives`](src/search.rs) | Fill the search on the device: first what each channel had since the last time, then its past, a page at a time |
+| [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown |
 
 ## Use it
 
@@ -46,7 +48,12 @@ Each of these has a test, because each went wrong once:
   on the device, and `Want::Rescue` hands over the words that nobody received. Offer them for copying, once.
 - An answer that is older than an event doesn't undo it, and a late page doesn't join another list.
 
+- An edit, and the message that a draft replies to, are there again after a restart. If the message was deleted
+  meanwhile, the words come back through `Want::Rescue`. The device keeps only the ID of a quoted message.
+- The store waits for each archive page that it handed out. `Fill::Save` gives it back when the connection
+  ends, or the index would never go on.
+
 ## Not in here yet
 
-The search on the device, and restoring an unfinished edit or the message that a draft replies to after a
-restart. Attachments are only IDs: `client-files` will know the rest.
+Attachments are only IDs: `client-files` will know the rest. The list of threads that someone follows, and the
+counts of unread messages for the list of channels, belong to the account and not to one conversation.

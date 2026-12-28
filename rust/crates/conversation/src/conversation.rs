@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::{
     Act, Now, Out, Place, Question, Rescued, Slot, Want,
     line::{Change, Line, Page},
-    shelf::{Edge, Keep, missing_quotes},
+    shelf::{Edge, Keep, Unfinished, missing_quotes},
 };
 
 /// Reading for this long counts. Scrolling past doesn't.
@@ -61,6 +61,8 @@ enum Purpose {
     Thread(Id, Option<Id>),
     Locate(Id),
     Quotes,
+    /// The messages that drafts from before a restart reply to.
+    Quoted,
     LeftOff,
     Readers,
     /// Whether it begins the list anew.
@@ -100,9 +102,11 @@ pub struct Conversation {
     last: u64,
     drafts: BTreeMap<Slot, String>,
     quoting: BTreeMap<Slot, Message>,
+    /// The same from before a restart, until the messages themselves are here.
+    awaited: BTreeMap<Slot, Id>,
     announcers: BTreeMap<Slot, Announcer>,
-    /// On their way into the store, with the words to give back if that fails.
-    saving: BTreeMap<Id, (Slot, String)>,
+    /// On their way into the store, with what to give back if that fails.
+    saving: BTreeMap<Id, (Slot, String, Option<Message>)>,
     unsent: Vec<Unsent>,
     /// Who can read this, for the names to choose from.
     readers: Option<Vec<Id>>,
@@ -154,13 +158,14 @@ impl Conversation {
             last: 0,
             drafts: BTreeMap::new(),
             quoting: BTreeMap::new(),
+            awaited: BTreeMap::new(),
             announcers: BTreeMap::new(),
             saving: BTreeMap::new(),
             unsent: vec![],
             readers: None,
         };
         let out = Out {
-            wants: vec![Want::Draft(Slot::Channel), Want::Open],
+            wants: vec![Want::Draft(Slot::Channel), Want::Open, Want::Unfinished],
             ..Out::default()
         };
         (this, out)
@@ -228,6 +233,19 @@ impl Conversation {
         self.drafts.get(slot).map_or("", String::as_str)
     }
 
+    /// The messages that are being changed. After a restart too, so open their editors again.
+    pub fn edits(&self) -> impl Iterator<Item = &Id> {
+        self.drafts.keys().filter_map(|slot| match slot {
+            Slot::Edit(message) => Some(message),
+            _ => None,
+        })
+    }
+
+    /// Whether the next message replies to one that isn't here yet. It does so all the same.
+    pub fn awaits_quote(&self, slot: &Slot) -> bool {
+        self.awaited.contains_key(slot)
+    }
+
     /// The message that the next one replies to.
     pub fn quoted(&self, slot: &Slot) -> Option<&Message> {
         self.quoting.get(slot)
@@ -266,6 +284,109 @@ impl Conversation {
         if !self.closed && !text.is_empty() {
             self.drafts.entry(slot).or_insert(text);
         }
+    }
+
+    /// What someone was in the middle of when the app ended.
+    pub fn found_unfinished(&mut self, found: &Unfinished, now: Now) -> Out {
+        let mut out = Out::default();
+        if !self.closed {
+            for (message, text) in &found.edits {
+                let slot = Slot::Edit(message.clone());
+                self.drafts.entry(slot).or_insert_with(|| text.clone());
+            }
+            for (slot, id) in found.quotes() {
+                // What someone has chosen since is newer.
+                if !self.quoting.contains_key(&slot) {
+                    self.awaited.insert(slot, id);
+                }
+            }
+            self.drop_deleted(None, &mut out);
+            self.find_awaited(&mut out);
+        }
+        self.finish(out, now)
+    }
+
+    /// Looks here for the messages that drafts reply to, and asks the server for the others
+    /// once the stream has caught up.
+    fn find_awaited(&mut self, out: &mut Out) {
+        let lines = || std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
+        let here =
+            |id: &Id| lines().find_map(|line| Some(line.row(line.position(id)?)?.message.clone()));
+        let found: Vec<(Slot, Message)> = self
+            .awaited
+            .iter()
+            .filter_map(|(slot, id)| Some((slot.clone(), here(id)?)))
+            .collect();
+        for (slot, message) in found {
+            self.awaited.remove(&slot);
+            if message.deleted_at.is_none() {
+                self.quoting.insert(slot, message);
+            }
+        }
+        let mut asks = self.asks.values();
+        let asked = asks.any(|purpose| matches!(purpose, Purpose::Quoted));
+        if self.caught_up && !asked && !self.awaited.is_empty() {
+            let messages = self.awaited.values().take(MAX_MESSAGES).cloned().collect();
+            let question = Question::MessagesById(MessagesById { messages });
+            self.ask(Purpose::Quoted, question, out);
+        }
+    }
+
+    /// An edit or a quote of a message that is deleted leads nowhere. What was written goes
+    /// back to the person.
+    /// `deleted` is one that need not be loaded.
+    fn drop_deleted(&mut self, deleted: Option<&Id>, out: &mut Out) {
+        self.awaited.retain(|_, id| deleted != Some(&*id));
+        let gone = |id: &Id| {
+            if deleted == Some(id) {
+                return true;
+            }
+            let at = |line: &Line| Some(line.row(line.position(id)?)?.message.deleted_at.is_some());
+            let mut lines =
+                std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
+            lines.any(|line| at(line) == Some(true))
+        };
+        let edits: Vec<Slot> = self
+            .edits()
+            .filter(|id| gone(id))
+            .cloned()
+            .map(Slot::Edit)
+            .collect();
+        let quotes: Vec<Slot> = self
+            .quoting
+            .iter()
+            .filter(|(_, message)| gone(&message.id))
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        if edits.is_empty() && quotes.is_empty() {
+            return;
+        }
+        for slot in quotes {
+            self.quoting.remove(&slot);
+        }
+        let mut rescued = vec![];
+        for slot in edits {
+            if let Some(text) = self.drafts.remove(&slot).filter(|text| !text.is_empty()) {
+                rescued.push(Rescued { slot, text });
+            }
+        }
+        if !rescued.is_empty() {
+            out.wants.push(Want::Rescue(rescued));
+        }
+        self.keep_unfinished(out);
+    }
+
+    fn keep_unfinished(&self, out: &mut Out) {
+        let edits = self.drafts.iter().filter_map(|(slot, text)| match slot {
+            Slot::Edit(message) => Some((message.clone(), text.clone())),
+            _ => None,
+        });
+        let quoting = self.quoting.iter().map(|(slot, one)| (slot, &one.id));
+        let quotes = quoting
+            .chain(self.awaited.iter())
+            .map(|(slot, id)| (slot.clone(), id.clone()));
+        let unfinished = Unfinished::new(edits.collect(), quotes);
+        out.wants.push(Want::Keep(Keep::Unfinished(unfinished)));
     }
 
     /// What [`Want::Older`] found, or nothing. Then the server is asked.
@@ -332,6 +453,7 @@ impl Conversation {
             News::Ready { stream } if *stream == own => {
                 self.caught_up = true;
                 self.delayed = false;
+                self.find_awaited(&mut out);
                 // It says so only in a snapshot, and not when it goes on from an event.
                 if self.read.is_none() {
                     let channels = vec![self.channel.clone()];
@@ -394,12 +516,7 @@ impl Conversation {
         self.repin(&message);
         self.typists.wrote(&message.author);
         if message.deleted_at.is_some() {
-            self.quoting.retain(|_, quoted| quoted.id != message.id);
-            // Nothing can come of this edit any more.
-            let slot = Slot::Edit(message.id.clone());
-            if let Some(text) = self.drafts.remove(&slot).filter(|text| !text.is_empty()) {
-                out.wants.push(Want::Rescue(vec![Rescued { slot, text }]));
-            }
+            self.drop_deleted(Some(&message.id), out);
         }
         if new && looking && message.author != self.me && message.system.is_none() {
             out.wants.push(Want::Speak(Box::new(message)));
@@ -411,7 +528,11 @@ impl Conversation {
     fn close(&mut self, out: &mut Out) {
         let mut rescued: Vec<Rescued> = std::mem::take(&mut self.drafts)
             .into_iter()
-            .chain(std::mem::take(&mut self.saving).into_values())
+            .chain(
+                std::mem::take(&mut self.saving)
+                    .into_values()
+                    .map(|(slot, text, _)| (slot, text)),
+            )
             .filter(|(_, text)| !text.trim().is_empty())
             .map(|(slot, text)| Rescued { slot, text })
             .collect();
@@ -429,6 +550,7 @@ impl Conversation {
         self.typists = Typists::default();
         self.readers = None;
         self.quoting.clear();
+        self.awaited.clear();
         self.announcers.clear();
         self.asks.clear();
         self.acts.clear();
@@ -586,6 +708,19 @@ impl Conversation {
                     self.rows(&Place::Channel, changes, out);
                 }
             }
+            // Without an answer it is asked again once the stream has caught up anew.
+            Purpose::Quoted => {
+                if let Ok(found) = read::<MessagesById>(answer) {
+                    // Whatever isn't among them can't be read any more.
+                    for (slot, id) in std::mem::take(&mut self.awaited) {
+                        let message = found.iter().find(|one| one.id == id);
+                        if let Some(message) = message.filter(|one| one.deleted_at.is_none()) {
+                            self.quoting.insert(slot, message.clone());
+                        }
+                    }
+                    self.keep_unfinished(out);
+                }
+            }
             Purpose::LeftOff => {
                 let found = read::<UnreadCounts>(answer).ok();
                 let read = found.and_then(|found| Some(found.first()?.read));
@@ -630,6 +765,10 @@ impl Conversation {
         if let Some(line) = self.line_mut(place) {
             let changes = line.show(window, &me);
             self.rows(place, changes, out);
+        }
+        if !self.closed {
+            // Someone can have deleted a message while this was away.
+            self.drop_deleted(None, out);
         }
     }
 
@@ -949,6 +1088,7 @@ impl Conversation {
                 let slot = Slot::Edit(edit.message);
                 if self.draft(&slot) == edit.body {
                     self.drafts.remove(&slot);
+                    self.keep_unfinished(&mut out);
                 }
             }
             (Some(Act::FollowThread(follow)), Ok(())) => {
@@ -1020,8 +1160,8 @@ impl Conversation {
         if self.closed || self.draft(&slot) == text {
             return self.finish(out, now);
         }
-        // An edit is over with its message, and isn't kept.
-        if !matches!(slot, Slot::Edit(_)) {
+        let is_edit = matches!(slot, Slot::Edit(_));
+        if !is_edit {
             let announcer = self.announcers.entry(slot.clone()).or_default();
             let typing = announcer.changed(text.is_empty(), now.server);
             signal(&slot, typing, &mut out);
@@ -1033,6 +1173,9 @@ impl Conversation {
         // Empty is different from never written: a draft that comes from the store late
         // must not bring back what someone has just deleted.
         self.drafts.insert(slot, text);
+        if is_edit {
+            self.keep_unfinished(&mut out);
+        }
         self.finish(out, now)
     }
 
@@ -1045,7 +1188,11 @@ impl Conversation {
     }
 
     /// The next message from this slot replies to that one. Nothing takes it back.
-    pub fn quote(&mut self, slot: Slot, message: Option<&Id>) {
+    pub fn quote(&mut self, slot: Slot, message: Option<&Id>, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.closed {
+            return out;
+        }
         let place = match &slot {
             Slot::Thread(root) => Place::Thread(root.clone()),
             Slot::Channel | Slot::Edit(_) => Place::Channel,
@@ -1055,9 +1202,12 @@ impl Conversation {
             Some(line.row(line.position(id)?)?.message.clone())
         });
         match found.filter(|message| message.deleted_at.is_none()) {
-            Some(message) => self.quoting.insert(slot, message),
+            Some(message) => self.quoting.insert(slot.clone(), message),
             None => self.quoting.remove(&slot),
         };
+        self.awaited.remove(&slot);
+        self.keep_unfinished(&mut out);
+        self.finish(out, now)
     }
 
     /// Sends what is written in a slot, and empties it. `id` is a new one, and `copy`
@@ -1085,11 +1235,14 @@ impl Conversation {
             return Err(Unsendable::Empty);
         }
         let mut out = self.stopped_typing(slot, now);
+        let quoted = self.quoting.remove(slot);
+        let awaited = self.awaited.remove(slot);
+        let quotes = quoted.is_some() || awaited.is_some();
         let message = SendMessage {
             channel: self.channel.clone(),
             mentions: names.resolve(&body),
             body: body.clone(),
-            reply_to: self.quoting.remove(slot).map(|quoted| quoted.id),
+            reply_to: quoted.as_ref().map(|quoted| quoted.id.clone()).or(awaited),
             attachments: vec![],
             thread,
         };
@@ -1103,7 +1256,7 @@ impl Conversation {
             Want::Send { id, message, slot }
         });
         let place = message.thread.clone().map_or(Place::Channel, Place::Thread);
-        self.saving.insert(id.clone(), (slot.clone(), body));
+        self.saving.insert(id.clone(), (slot.clone(), body, quoted));
         self.drafts.insert(slot.clone(), String::new());
         out.wants.push(Want::Send {
             id,
@@ -1111,6 +1264,10 @@ impl Conversation {
             slot: Some(slot.clone()),
         });
         out.wants.extend(copy);
+        // Only now, so that a crash can't leave the draft without what it replies to.
+        if quotes {
+            self.keep_unfinished(&mut out);
+        }
         let end = self.newest(&place, now);
         out.wants.extend(end.wants);
         Ok(self.finish(out, now))
@@ -1122,14 +1279,18 @@ impl Conversation {
         let mut out = Out::default();
         let words = self.saving.remove(id);
         if let Err(why) = result {
-            if let Some((slot, text)) = words {
+            if let Some((slot, text, quoted)) = words {
                 let since = self.draft(&slot).to_owned();
                 let text = if since.is_empty() {
                     text
                 } else {
                     format!("{text}\n{since}")
                 };
-                out = self.typed(slot, text, now);
+                out = self.typed(slot.clone(), text, now);
+                if let Some(quoted) = quoted.filter(|_| !self.closed) {
+                    self.quoting.entry(slot).or_insert(quoted);
+                    self.keep_unfinished(&mut out);
+                }
             }
             if !self.closed {
                 out.wants.push(Want::Tell(why));
@@ -1152,7 +1313,8 @@ impl Conversation {
     }
 
     /// Begins to change a message. [`Conversation::draft`] has its text then.
-    pub fn start_edit(&mut self, message: &Id) {
+    pub fn start_edit(&mut self, message: &Id, now: Now) -> Out {
+        let mut out = Out::default();
         let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
         let found = lines.find_map(|line| Some(line.row(line.position(message)?)?.message));
         let body = found
@@ -1161,11 +1323,18 @@ impl Conversation {
         if let Some(body) = body {
             let slot = Slot::Edit(message.clone());
             self.drafts.entry(slot).or_insert(body);
+            self.keep_unfinished(&mut out);
         }
+        self.finish(out, now)
     }
 
-    pub fn cancel_edit(&mut self, message: &Id) {
-        self.drafts.remove(&Slot::Edit(message.clone()));
+    pub fn cancel_edit(&mut self, message: &Id, now: Now) -> Out {
+        let mut out = Out::default();
+        let slot = Slot::Edit(message.clone());
+        if self.drafts.remove(&slot).is_some() {
+            self.keep_unfinished(&mut out);
+        }
+        self.finish(out, now)
     }
 
     /// Sends the new text. It stays in its slot until the server has it.

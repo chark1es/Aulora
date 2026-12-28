@@ -8,6 +8,7 @@
 mod conversation;
 mod line;
 mod post;
+mod search;
 mod shelf;
 #[cfg(test)]
 mod stored;
@@ -27,7 +28,8 @@ pub use self::{
     conversation::{Conversation, Pinned, Thread},
     line::{Change, Key, Line, Row},
     post::{Leave, Post},
-    shelf::{Edge, Keep, Kept, Shelf},
+    search::{Archives, Fill, Find, Found, Index, Next, Search},
+    shelf::{Edge, Keep, Kept, Shelf, Unfinished},
 };
 
 /// Two clocks. `ticks` is in milliseconds, from any start, and never goes back. `server` is
@@ -63,6 +65,8 @@ pub enum Want {
     Open,
     /// The same with [`Shelf::draft`], for [`Conversation::found_draft`].
     Draft(Slot),
+    /// The same with [`Shelf::unfinished`], for [`Conversation::found_unfinished`].
+    Unfinished,
     /// The same with [`Shelf::older`], for [`Conversation::found_older`].
     Older { ask: u64, before: Edge },
     /// Write it down with [`Shelf::keep`].
