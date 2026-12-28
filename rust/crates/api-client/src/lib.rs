@@ -3,7 +3,7 @@
 //! See the README for a client that drives it.
 mod connection;
 mod gate;
-pub use connection::{Connection, Effect, Link, News};
+pub use connection::{Connection, Effect, Link, News, Reader};
 pub use gate::{Fetch, Gate, OLD_SERVER, Reply, check};
 
 /// Keeps the example in the README working.

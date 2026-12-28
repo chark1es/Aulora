@@ -1,9 +1,12 @@
-//! One socket for the page. This decides what to send and when to try again.
-//! It holds no socket and no clock: the caller passes in what happened and
-//! the time, and carries out the [`Effect`]s in order.
+//! One socket for one account on one server. This decides what to send and when
+//! to try again. It holds no socket and no clock: the caller passes in what
+//! happened and the time, and carries out the [`Effect`]s in order.
 use aulora_api::{Call, Client, Code, EPOCH_MS, Failure, Id, Server};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 const FIRST_DELAY: u64 = 500;
 const LONGEST_DELAY: u64 = 30_000;
@@ -15,6 +18,11 @@ const QUIET: u64 = 25_000;
 /// Without any frame for this long after a question or a command, the
 /// connection counts as lost. Sending a command again is safe.
 const ANSWER: u64 = 10_000;
+/// The server drops a client that it hasn't heard for this long. A device that
+/// slept so long has no connection left, whatever its system says.
+const GONE: u64 = 75_000;
+/// How long a stream stays open after its last reader, for a quick return.
+const GRACE: u64 = 20_000;
 /// How often an operation is sent again while the server says `Unavailable`.
 const TRIES: u32 = 5;
 
@@ -87,7 +95,8 @@ pub enum Effect {
     Close,
     Send(Client),
     /// Ask over HTTP whether the session is good, because a page can't see
-    /// why a socket was refused. Answer with [`Connection::probed`].
+    /// why a socket was refused. Answer with [`Connection::probed`]. A
+    /// [native](Connection::native) client never gets this.
     Probe,
     /// Call [`Connection::tick`] after this long. Replaces an earlier one.
     Wake(u64),
@@ -103,9 +112,23 @@ struct Pending {
     after: Option<u64>,
 }
 
+/// One view's hold on a stream. The stream stays open until each of its readers
+/// has gone to [`Connection::unsubscribe`].
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "the stream stays open until this is given back"]
+pub struct Reader {
+    stream: String,
+    id: u64,
+}
+
 /// A stream that someone follows.
 #[derive(Default)]
 struct Stream {
+    readers: BTreeSet<u64>,
+    /// Nobody reads it any more. Let it go at this time.
+    leave: Option<u64>,
+    /// Closed at the server until a window is shown again.
+    resting: bool,
     /// The last event told. Nothing until its snapshot comes.
     cursor: Option<i64>,
     /// How often in a row the server couldn't serve it.
@@ -123,12 +146,15 @@ pub struct Connection {
     failures: u32,
     retry: Option<u64>,
     streams: BTreeMap<String, Stream>,
+    last_reader: u64,
     pending: Vec<Pending>,
     /// How many answers are due on this socket for operations that are kept
     /// elsewhere. Each frame gets one.
     relayed: BTreeMap<Id, u32>,
     /// The server's time less ours.
     ahead: Option<i64>,
+    /// It can't see why the server refused a socket.
+    page: bool,
     /// 0 to 1, for jitter.
     random: fn() -> f64,
 }
@@ -136,6 +162,7 @@ pub struct Connection {
 type Effects = Vec<Effect>;
 
 impl Connection {
+    /// For a page in a browser. `random` gives 0 to 1.
     pub fn new(random: fn() -> f64) -> Self {
         Self {
             link: Link::Offline,
@@ -146,10 +173,21 @@ impl Connection {
             failures: 0,
             retry: None,
             streams: BTreeMap::new(),
+            last_reader: 0,
             pending: vec![],
             relayed: BTreeMap::new(),
             ahead: None,
+            page: true,
             random,
+        }
+    }
+
+    /// For a client that sends its token with the socket's request, and so
+    /// sees the answer. Begin with [`Connection::signed_in`].
+    pub fn native(random: fn() -> f64) -> Self {
+        Self {
+            page: false,
+            ..Self::new(random)
         }
     }
 
@@ -170,7 +208,8 @@ impl Connection {
         }
     }
 
-    /// Checks the session first, so that the sign-in page causes no refused socket.
+    /// For a page. Checks the session first, so that the sign-in page causes no
+    /// refused socket.
     pub fn start(&mut self) -> Effects {
         vec![Effect::Probe]
     }
@@ -186,9 +225,21 @@ impl Connection {
         out
     }
 
-    /// The network came back or the page was shown again: don't wait.
+    /// Whether the socket can't be alive any more.
+    fn dead(&self, now: u64) -> bool {
+        self.asked.is_some_and(|at| now >= at + ANSWER) || now >= self.heard + GONE
+    }
+
+    /// The network came back, the device woke up or a window was shown again:
+    /// don't wait.
     pub fn nudge(&mut self, now: u64) -> Effects {
         match self.link {
+            Link::Online | Link::Connecting if self.dead(now) => {
+                let mut out = vec![Effect::Close];
+                out.extend(self.closed(now));
+                out.extend(self.open(now));
+                out
+            }
             Link::Offline if self.retry.is_some() => self.open(now),
             Link::Online if self.asked.is_none() => {
                 let mut out = vec![];
@@ -210,13 +261,15 @@ impl Connection {
         out
     }
 
-    /// The session's cookie was just set.
+    /// There is a session: its cookie was just set, or a native client has its
+    /// token.
     pub fn signed_in(&mut self, now: u64) -> Effects {
         self.failures = 0;
         self.open(now)
     }
 
-    /// The answer to [`Effect::Probe`]. `None` when nothing answered.
+    /// The answer to [`Effect::Probe`]. `None` when nothing answered. Also say
+    /// `Some(false)` when any other request finds that the session is over.
     pub fn probed(&mut self, signed_in: Option<bool>, now: u64) -> Effects {
         match (self.link, signed_in) {
             (Link::SignedOut, _) => vec![],
@@ -230,6 +283,16 @@ impl Connection {
                 out
             }
             _ => vec![],
+        }
+    }
+
+    /// The server answered the socket's request with 401. Any other refusal is
+    /// [`Connection::closed`].
+    pub fn refused(&mut self) -> Effects {
+        if self.link == Link::Connecting {
+            self.sign_out()
+        } else {
+            vec![]
         }
     }
 
@@ -267,7 +330,7 @@ impl Connection {
         self.relayed.clear();
         self.become_link(Link::Offline, &mut out);
         self.back_off(now, &mut out);
-        if refused {
+        if refused && self.page {
             out.push(Effect::Probe);
         }
         out
@@ -289,7 +352,12 @@ impl Connection {
                 self.pending
                     .iter()
                     .filter_map(|p| p.after)
-                    .chain(self.streams.values().filter_map(|s| s.after))
+                    .chain(
+                        self.streams
+                            .values()
+                            .flat_map(|s| [s.after, s.leave])
+                            .flatten(),
+                    )
                     .chain([silence])
                     .min()
             }
@@ -309,7 +377,7 @@ impl Connection {
                 }
             }
             Link::Connecting | Link::Online => {
-                if self.asked.is_some_and(|at| now >= at + ANSWER) {
+                if self.dead(now) {
                     out.push(Effect::Close);
                     out.extend(self.closed(now));
                     return out;
@@ -318,6 +386,13 @@ impl Connection {
                     if self.asked.is_none() && now >= self.heard + QUIET {
                         self.ask(now, &mut out);
                     }
+                    self.streams.retain(|name, stream| {
+                        let keep = stream.leave.is_none_or(|at| at > now);
+                        if !keep && !stream.resting {
+                            out.push(unsubscribe(name));
+                        }
+                        keep
+                    });
                     for (name, stream) in &mut self.streams {
                         if stream.after.is_some_and(|at| now >= at) {
                             stream.after = None;
@@ -341,35 +416,82 @@ impl Connection {
     /// it asks for a new snapshot, also when the stream is already open, for a
     /// view that joins later. Whoever follows the same stream hears everything
     /// that is sent again, so skip events that you have.
-    pub fn subscribe(&mut self, stream: &str, from: Option<i64>) -> Effects {
+    pub fn subscribe(&mut self, stream: &str, from: Option<i64>) -> (Reader, Effects) {
+        self.last_reader += 1;
+        let reader = Reader {
+            stream: stream.into(),
+            id: self.last_reader,
+        };
         if self.link == Link::SignedOut {
-            return vec![];
+            return (reader, vec![]);
         }
         let open = self.streams.contains_key(stream);
         let held = self.streams.entry(stream.into()).or_default();
+        held.readers.insert(reader.id);
+        held.leave = None;
+        let rested = mem::take(&mut held.resting);
         let covered = |from: i64| held.cursor.is_none_or(|at| at <= from);
         if open && from.is_some_and(covered) {
-            // Everything after it is on its way already.
-            return vec![];
-        }
-        held.cursor = from;
-        held.after = None;
-        if self.link == Link::Online {
-            vec![subscribe(stream, from)]
+            if !rested {
+                // Everything after it is on its way already.
+                return (reader, vec![]);
+            }
         } else {
-            vec![]
+            held.cursor = from;
         }
+        held.after = None;
+        let mut out = vec![];
+        if self.link == Link::Online {
+            out.push(subscribe(stream, held.cursor));
+        }
+        (reader, out)
     }
 
-    pub fn unsubscribe(&mut self, stream: &str) -> Effects {
-        let held = self.streams.remove(stream).is_some();
-        if held && self.link == Link::Online {
-            vec![Effect::Send(Client::Unsubscribe {
-                stream: stream.into(),
-            })]
-        } else {
-            vec![]
+    /// A view is done with its stream. Without another reader, the stream goes
+    /// too, after a while.
+    pub fn unsubscribe(&mut self, reader: Reader, now: u64) -> Effects {
+        let mut out = vec![];
+        let Some(held) = self.streams.get_mut(&reader.stream) else {
+            return out;
+        };
+        if held.readers.remove(&reader.id) && held.readers.is_empty() {
+            held.leave = Some(now + GRACE);
+            if self.link == Link::Online {
+                self.schedule(now, &mut out);
+            }
         }
+        out
+    }
+
+    /// No window is shown any more. The streams in `keep` go on, such as the
+    /// account's own. The others rest, and their readers stay. A stream that is
+    /// subscribed to meanwhile doesn't rest.
+    pub fn background(&mut self, keep: &[&str]) -> Effects {
+        let mut out = vec![];
+        let online = self.link == Link::Online;
+        self.streams.retain(|name, stream| {
+            if keep.contains(&name.as_str()) {
+                return true;
+            }
+            if online && !stream.resting {
+                out.push(unsubscribe(name));
+            }
+            stream.resting = true;
+            stream.after = None;
+            stream.leave.is_none()
+        });
+        out
+    }
+
+    /// A window is shown again. Every stream goes on from its last event.
+    pub fn foreground(&mut self, now: u64) -> Effects {
+        let mut out = self.nudge(now);
+        for (name, stream) in &mut self.streams {
+            if mem::take(&mut stream.resting) && self.link == Link::Online {
+                out.push(subscribe(name, stream.cursor));
+            }
+        }
+        out
     }
 
     /// Typing and the like. Dropped while offline, because it would be stale.
@@ -503,9 +625,13 @@ impl Connection {
                 self.asked = None;
                 self.become_link(Link::Online, &mut out);
                 out.push(Effect::Tell(News::Welcome { epoch, user }));
+                self.streams
+                    .retain(|_, stream| stream.leave.is_none_or(|at| at > now));
                 for (name, stream) in &mut self.streams {
                     stream.after = None;
-                    out.push(subscribe(name, stream.cursor));
+                    if !stream.resting {
+                        out.push(subscribe(name, stream.cursor));
+                    }
                 }
                 // Whatever had no answer goes again under its own ID.
                 for p in &mut self.pending {
@@ -539,6 +665,7 @@ impl Connection {
                         }
                         // Its snapshot is on the way and includes this.
                         None => {}
+                        _ if held.resting => {}
                         // Something is missing. Ask again from what is held.
                         at => out.push(subscribe(&stream, at)),
                     }
@@ -558,10 +685,12 @@ impl Connection {
             Server::Closed { stream, error } => {
                 let busy = matches!(error.code, Code::Unavailable | Code::RateLimited);
                 if busy && let Some(held) = self.streams.get_mut(&stream) {
-                    // The server asks for at least this long.
-                    let least = error.retry_after_ms.unwrap_or(0);
-                    held.after = Some(now + pause(held.tries, self.random).max(least));
-                    held.tries += 1;
+                    if !held.resting {
+                        // The server asks for at least this long.
+                        let least = error.retry_after_ms.unwrap_or(0);
+                        held.after = Some(now + pause(held.tries, self.random).max(least));
+                        held.tries += 1;
+                    }
                 } else if self.streams.remove(&stream).is_some() {
                     out.push(Effect::Tell(News::Closed { stream, error }));
                 }
@@ -618,6 +747,12 @@ fn subscribe(stream: &str, cursor: Option<i64>) -> Effect {
     Effect::Send(Client::Subscribe {
         stream: stream.into(),
         cursor,
+    })
+}
+
+fn unsubscribe(stream: &str) -> Effect {
+    Effect::Send(Client::Unsubscribe {
+        stream: stream.into(),
     })
 }
 
@@ -696,6 +831,20 @@ mod tests {
             data: json!([]),
         }
     }
+    fn follow(c: &mut Connection, from: Option<i64>) -> Effects {
+        c.subscribe("chat:a", from).1
+    }
+    fn asks(cursor: Option<i64>) -> Client {
+        Client::Subscribe {
+            stream: "chat:a".into(),
+            cursor,
+        }
+    }
+    fn leaves() -> Client {
+        Client::Unsubscribe {
+            stream: "chat:a".into(),
+        }
+    }
     /// Online at time 0 under epoch 1000.
     fn online() -> Connection {
         let mut c = Connection::new(|| 1.);
@@ -720,7 +869,7 @@ mod tests {
     #[test]
     fn resumes_each_stream_from_its_last_event() {
         let mut c = online();
-        assert_eq!(sent(&c.subscribe("chat:a", None)).len(), 1);
+        assert_eq!(sent(&follow(&mut c, None)).len(), 1);
         c.received(snapshot(4), 1);
         c.received(event(5), 2);
         c.closed(3);
@@ -735,7 +884,7 @@ mod tests {
     #[test]
     fn repeats_are_dropped_and_gaps_are_asked_for() {
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.received(snapshot(4), 1);
         assert!(told(&c.received(event(4), 2)).is_empty());
         assert_eq!(told(&c.received(event(5), 2)).len(), 1);
@@ -752,13 +901,13 @@ mod tests {
     #[test]
     fn a_second_view_gets_a_snapshot_of_its_own() {
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.received(snapshot(4), 1);
         let fresh = Client::Subscribe {
             stream: "chat:a".into(),
             cursor: None,
         };
-        assert_eq!(sent(&c.subscribe("chat:a", None)), [fresh]);
+        assert_eq!(sent(&follow(&mut c, None)), [fresh]);
         // Sent before the server read the new request.
         assert!(told(&c.received(event(5), 2)).is_empty());
         assert_eq!(told(&c.received(snapshot(5), 3)).len(), 1);
@@ -768,7 +917,7 @@ mod tests {
     #[test]
     fn a_closed_stream_is_not_resumed() {
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.received(snapshot(4), 1);
         let closed = Server::Closed {
             stream: "chat:a".into(),
@@ -799,7 +948,7 @@ mod tests {
             cursor: 4,
         };
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.received(snapshot(4), 0);
         // Nobody hears of it, because it says nothing about access.
         let out = c.received(closed(Code::Unavailable, None), 0);
@@ -925,18 +1074,130 @@ mod tests {
             cursor,
         };
         let mut c = online();
-        assert_eq!(sent(&c.subscribe("chat:a", Some(4))), [from(Some(4))]);
+        assert_eq!(sent(&follow(&mut c, Some(4))), [from(Some(4))]);
         assert_eq!(told(&c.received(event(5), 1)).len(), 1);
         assert_eq!(told(&c.received(event(6), 1)).len(), 1);
         // The second one has as much, or less.
-        assert!(c.subscribe("chat:a", Some(6)).is_empty());
-        assert_eq!(sent(&c.subscribe("chat:a", Some(5))), [from(Some(5))]);
+        assert!(follow(&mut c, Some(6)).is_empty());
+        assert_eq!(sent(&follow(&mut c, Some(5))), [from(Some(5))]);
         assert_eq!(told(&c.received(event(6), 2)).len(), 1);
         // The snapshot that is on its way will do for a later one.
-        assert_eq!(sent(&c.subscribe("chat:a", None)), [from(None)]);
-        assert!(c.subscribe("chat:a", Some(2)).is_empty());
+        assert_eq!(sent(&follow(&mut c, None)), [from(None)]);
+        assert!(follow(&mut c, Some(2)).is_empty());
         let news = told(&c.received(snapshot(8), 3));
         assert!(matches!(news[..], [News::Snapshot { head: 8, .. }]));
+    }
+
+    #[test]
+    fn a_stream_stays_open_until_its_last_reader_has_gone() {
+        let mut c = online();
+        let (first, _) = c.subscribe("chat:a", None);
+        let (second, _) = c.subscribe("chat:a", None);
+        c.received(snapshot(4), 0);
+        assert!(c.unsubscribe(first, 100).is_empty());
+        assert_eq!(wake(&c.unsubscribe(second, 200)), GRACE);
+        // Someone who comes back in time finds it open.
+        let (third, out) = c.subscribe("chat:a", Some(4));
+        assert!(out.is_empty());
+        assert!(sent(&c.tick(200 + GRACE)).is_empty());
+        c.unsubscribe(third, 21_000);
+        assert_eq!(told(&c.received(event(5), 40_000)).len(), 1);
+        assert!(sent(&c.tick(20_999 + GRACE)).is_empty());
+        assert_eq!(sent(&c.tick(21_000 + GRACE)), [leaves()]);
+        assert!(told(&c.received(event(6), 41_001)).is_empty());
+    }
+
+    #[test]
+    fn a_reader_of_a_stream_that_ended_ends_nothing_else() {
+        let mut c = online();
+        let (old, _) = c.subscribe("chat:a", None);
+        let closed = Server::Closed {
+            stream: "chat:a".into(),
+            error: failure(Code::Denied, ""),
+        };
+        c.received(closed, 1);
+        // Access came back, and a new view opened.
+        follow(&mut c, None);
+        assert!(c.unsubscribe(old, 2).is_empty());
+        assert!(sent(&c.tick(3 + GRACE)).is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_was_left_offline_is_not_resumed() {
+        let mut c = online();
+        let (reader, _) = c.subscribe("chat:a", None);
+        c.closed(1);
+        assert!(c.unsubscribe(reader, 2).is_empty());
+        c.nudge(2 + GRACE);
+        assert!(sent(&c.received(welcome(2000), 3 + GRACE)).is_empty());
+    }
+
+    #[test]
+    fn channels_rest_in_the_background_and_go_on_afterwards() {
+        let mut c = online();
+        let (_account, _) = c.subscribe("user:eli", None);
+        follow(&mut c, None);
+        c.received(snapshot(4), 0);
+        assert_eq!(sent(&c.background(&["user:eli"])), [leaves()]);
+        assert!(c.background(&["user:eli"]).is_empty());
+        // One that was on its way still counts.
+        assert_eq!(told(&c.received(event(5), 1)).len(), 1);
+        // Only the account's own stream comes back with the connection.
+        c.closed(2);
+        c.nudge(3);
+        let account = Client::Subscribe {
+            stream: "user:eli".into(),
+            cursor: None,
+        };
+        assert_eq!(sent(&c.received(welcome(2000), 4)), [account]);
+        assert_eq!(sent(&c.foreground(5)), [Client::Ping, asks(Some(5))]);
+        assert!(c.foreground(6).is_empty());
+        // A new view needn't wait for the window.
+        c.background(&["user:eli"]);
+        assert_eq!(sent(&follow(&mut c, Some(9))), [asks(Some(5))]);
+    }
+
+    #[test]
+    fn a_sign_out_elsewhere_ends_everything_without_a_window() {
+        let mut c = online();
+        follow(&mut c, None);
+        c.background(&[]);
+        let out = c.received(Server::SignInRequired, 1);
+        assert_eq!(told(&out), [News::Link(Link::SignedOut)]);
+        c.signed_in(2);
+        c.received(welcome(2000), 3);
+        assert!(sent(&c.foreground(4)).iter().all(|f| *f == Client::Ping));
+    }
+
+    #[test]
+    fn a_device_that_slept_connects_again_at_once() {
+        // The system says nothing about the socket, which the server gave up.
+        let mut c = online();
+        let out = c.nudge(GONE);
+        assert_eq!(out[0], Effect::Close);
+        assert!(out.contains(&Effect::Open));
+        assert_eq!(c.link(), Link::Connecting);
+        // The timer can come first.
+        let mut c = online();
+        assert_eq!(c.tick(GONE)[0], Effect::Close);
+        assert!(c.nudge(GONE + 1).contains(&Effect::Open));
+        // After a nap, asking is enough.
+        let mut c = online();
+        assert_eq!(sent(&c.nudge(GONE - 1)), [Client::Ping]);
+    }
+
+    #[test]
+    fn a_native_client_needs_no_second_question() {
+        let mut c = Connection::native(|| 1.);
+        assert!(c.signed_in(0).contains(&Effect::Open));
+        let out = c.closed(1);
+        assert!(!out.contains(&Effect::Probe));
+        assert_eq!(wake(&out), FIRST_DELAY);
+        c.tick(1 + FIRST_DELAY);
+        assert_eq!(c.link(), Link::Connecting);
+        assert!(told(&c.refused()).contains(&News::Link(Link::SignedOut)));
+        assert!(c.refused().is_empty());
+        assert!(c.tick(1_000_000).is_empty());
     }
 
     #[test]
@@ -1077,7 +1338,7 @@ mod tests {
     #[test]
     fn any_frame_proves_that_the_connection_works() {
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.received(snapshot(4), 0);
         c.command(id("op-1"), "a.b", json!({}), 1000);
         c.received(event(5), 2000);
@@ -1109,7 +1370,7 @@ mod tests {
     #[test]
     fn signing_out_forgets_the_account() {
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.command(id("op-1"), "a.b", json!({}), 0);
         let out = c.received(Server::SignInRequired, 1);
         assert_eq!(out[0], Effect::Close);
@@ -1121,7 +1382,7 @@ mod tests {
     #[test]
     fn a_late_frame_after_the_end_changes_nothing() {
         let mut c = online();
-        c.subscribe("chat:a", None);
+        follow(&mut c, None);
         c.closed(1);
         assert!(c.received(snapshot(9), 2).is_empty());
         assert!(c.signal("chat:a", "typing", json!({})).is_empty());
