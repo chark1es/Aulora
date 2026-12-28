@@ -351,6 +351,16 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub MessageText => "dev.spwnd.aulora.ui.MessageText",
+    type_map = {
+        Context => "android.content.Context",
+        TextView => "android.widget.TextView",
+    },
+    is_instance_of = { TextView },
+    constructors { fn new(context: Context) },
+}
+
+jni::bind_java_type! {
     pub Labels => "dev.spwnd.aulora.ui.Labels",
     type_map = {
         AccessibilityDelegate => "android.view.View$AccessibilityDelegate",

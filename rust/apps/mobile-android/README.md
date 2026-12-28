@@ -8,7 +8,7 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 | Adding a workspace: the server's address, password, second factor, registering, a provider in the system browser, a link for a new password | Written, with host tests for what it decides. Not checked on a device or against a real server yet |
 | Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
 | Signed-in devices, and signing them out | The same |
-| Channels, conversations and threads: reading, writing, replies, reactions, edits, pins, drafts and the outbox | Written, with host tests and a check with the real server. Text is still plain: no formatting and no links to tap. Names can't be completed while typing, and there is no search field yet |
+| Channels, conversations and threads: reading, writing, replies, reactions, edits, pins, drafts and the outbox | Written, with host tests and a check with the real server. Names can't be completed while typing, and there is no search field yet |
 | Joining a workspace with an invite link or code, or without one where that is allowed | The same |
 
 ### Before a release

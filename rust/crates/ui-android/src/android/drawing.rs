@@ -23,6 +23,28 @@ bind! { DisplayMetrics => "android.util.DisplayMetrics",
 bind! { Typeface => "android.graphics.Typeface",
     methods { static fn create_from_asset(assets: AssetManager, path: JString) -> Typeface },
 }
+bind! { ForegroundColorSpan => "android.text.style.ForegroundColorSpan",
+    constructors { fn new(color: jint) },
+}
+bind! { BackgroundColorSpan => "android.text.style.BackgroundColorSpan",
+    constructors { fn new(color: jint) },
+}
+bind! { StyleSpan => "android.text.style.StyleSpan",
+    constructors { fn new(style: jint) },
+}
+bind! { TypefaceSpan => "android.text.style.TypefaceSpan",
+    constructors {
+        fn new(typeface: Typeface),
+        fn of_family(family: JString),
+    },
+}
+bind! { UrlSpan => "android.text.style.URLSpan",
+    constructors { fn new(address: JString) },
+}
+bind! { SpannableString => "android.text.SpannableString",
+    constructors { fn new(text: JCharSequence) },
+    methods { fn set_span(what: JObject, from: jint, to: jint, flags: jint) },
+}
 bind! { Icon => "android.graphics.drawable.Icon",
     methods { static fn create_with_resource(context: Context, id: jint) -> Icon },
 }

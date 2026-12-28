@@ -42,17 +42,24 @@ fn stays_empty(phone: &Phone) -> Outcome {
 
 /// Sends, and checks that exactly one message holds exactly `body`.
 fn sends(phone: &Phone, body: &str) -> Outcome {
-    let rows = phone.counter("rows")?;
+    let rows = adds(phone)?;
+    is_there_once(phone, body, rows)
+}
+
+/// Sends what is in the field, and says how many rows there are then.
+fn adds(phone: &Phone) -> Outcome<u64> {
+    let rows = phone.counter("rows")? + 1;
     phone.press("Send")?;
-    phone.until_counter("rows", |now| now == rows + 1)?;
+    phone.until_counter("rows", |now| now == rows)?;
+    Ok(rows)
+}
+
+fn is_there_once(phone: &Phone, body: &str, rows: u64) -> Outcome {
     let label = format!("{ME}: {body}");
     phone.find(&label)?;
     let count = phone.rows()?.iter().filter(|r| r.label() == label).count();
     ensure!(count == 1, "“{body}” is there {count} times");
-    ensure!(
-        phone.counter("rows")? == rows + 1,
-        "more than one was added"
-    );
+    ensure!(phone.counter("rows")? == rows, "more than one was added");
     holds(phone, "")
 }
 
@@ -249,9 +256,10 @@ pub fn absurd_inset(phone: &Phone) -> Outcome {
     // And it still works.
     phone.press("Cancel reply")?;
     keyboard.commit("まだ書ける")?;
-    sends(phone, "まだ書ける")?;
-    // The title made room, and comes back when the keyboard goes.
+    let rows = adds(phone)?;
+    // The title made room, and comes back when the keyboard goes. So do the messages, of
+    // which Android 10 has no room for any.
     phone.shell("input keyevent KEYCODE_BACK")?;
     phone.find("Back")?;
-    Ok(())
+    is_there_once(phone, "まだ書ける", rows)
 }

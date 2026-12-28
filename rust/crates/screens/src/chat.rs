@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Client, Pane,
+    text::{self, Mark},
     view::{Action, Button, Row, Shape, View},
 };
 
@@ -60,6 +61,8 @@ pub enum Does {
     Thread,
     React(String, bool),
     Copy,
+    /// A link in it.
+    Open(String),
     Edit,
     Pin(bool),
     /// Asks first.
@@ -74,6 +77,8 @@ pub enum Hint {
     /// Have the screen reader say it.
     Say(String),
     Copy(String),
+    /// Open this address in the browser.
+    Open(String),
     /// Bring this row into view.
     Show(Room, i64),
     /// Go to the end of the list.
@@ -139,6 +144,8 @@ pub struct Said {
     /// Who wrote what this replies to, and how that begins.
     pub quote: Option<(String, String)>,
     pub text: Text,
+    /// How parts of the text look. An outer one comes before those inside it.
+    pub marks: Vec<Mark>,
     /// Below the text, such as reactions.
     pub notes: Vec<String>,
     /// It names this person.
@@ -240,19 +247,24 @@ fn notes(lists: &Lists, message: &Message, in_thread: bool) -> Vec<String> {
     notes
 }
 
-fn said(lists: &Lists, talk: &Conversation, room: &Room, at: usize) -> Option<Said> {
+fn said(lists: &Lists, me: &Id, talk: &Conversation, room: &Room, at: usize) -> Option<Said> {
     let line = line(talk, room)?;
     let Some(row) = line.row(at) else {
         let unsent = talk.unsent(&room.place()).nth(at - line.len())?;
-        return Some(unsent_row(unsent));
+        return Some(unsent_row(lists, me, unsent));
     };
     let message = row.message;
     let before = at.checked_sub(1).and_then(|at| line.row(at));
     let deleted = message.deleted_at.is_some();
+    let mut marks = vec![];
     let text = match (&message.system, &message.body) {
         _ if deleted => Text::Deleted,
         (Some(system), _) => Text::Happened(happened(system)),
-        (None, Some(body)) => Text::Message(body.clone()),
+        (None, Some(body)) => {
+            let (text, found) = text::draw(lists, me, body, &message.mentions);
+            marks = found;
+            Text::Message(text)
+        }
         (None, None) => Text::Message("This message can’t be opened.".into()),
     };
     let reply = message.reply_to.as_ref().filter(|_| !deleted);
@@ -266,6 +278,7 @@ fn said(lists: &Lists, talk: &Conversation, room: &Room, at: usize) -> Option<Sa
         before: before.map(|row| row.message.at),
         quote: reply.map(|reply| quote(lists, &reply.author, reply.excerpt.as_deref())),
         text,
+        marks,
         notes: if deleted {
             vec![]
         } else {
@@ -276,7 +289,9 @@ fn said(lists: &Lists, talk: &Conversation, room: &Room, at: usize) -> Option<Sa
     })
 }
 
-fn unsent_row(unsent: &Unsent) -> Said {
+fn unsent_row(lists: &Lists, me: &Id, unsent: &Unsent) -> Said {
+    let message = &unsent.message;
+    let (text, marks) = text::draw(lists, me, &message.body, &message.mentions);
     Said {
         message: unsent.id.clone(),
         author: "You".into(),
@@ -285,7 +300,8 @@ fn unsent_row(unsent: &Unsent) -> Said {
         at: None,
         before: None,
         quote: None,
-        text: Text::Message(unsent.message.body.clone()),
+        text: Text::Message(text),
+        marks,
         notes: vec![],
         for_me: false,
         state: match &unsent.failed {
@@ -592,7 +608,14 @@ impl Client {
     }
 
     pub fn said(&self, room: &Room, at: usize) -> Option<Said> {
-        said(self.lists(room)?, self.talk(room)?, room, at)
+        let account = self.accounts.account(room.account)?;
+        said(
+            &account.lists,
+            &account.kept.user,
+            self.talk(room)?,
+            room,
+            at,
+        )
     }
 
     /// The field has this text now, because someone typed it or because of [`Field::fill`].
@@ -785,6 +808,10 @@ impl Client {
                 self.hints.extend(text.map(Hint::Copy));
                 vec![]
             }
+            Does::Open(address) => {
+                self.hints.push(Hint::Open(address.clone()));
+                vec![]
+            }
             Does::Edit => {
                 self.editing.insert(room.clone(), message.clone());
                 self.hints.push(Hint::Write(room.clone()));
@@ -855,6 +882,9 @@ impl Client {
             }
             add("Copy text".into(), Does::Copy, "Copy");
         } else if let Some(found) = found {
+            for link in found.body.iter().flat_map(|body| text::links(body)) {
+                add(format!("Open {link}"), Does::Open(link), "Open");
+            }
             let may = |ask: fn(&Rights<'_>, &Message) -> bool| {
                 self.rights(room, now, |rights| ask(&rights, found)) == Some(true)
             };
