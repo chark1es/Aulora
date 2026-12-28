@@ -6,8 +6,10 @@ publish.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 aulora-api.workspace = true
+aulora-client-avatars.workspace = true
 aulora-client-chat.workspace = true
 aulora-client-settings.workspace = true
+aulora-web-attachments.workspace = true
 aulora-web-client.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-shell.workspace = true
@@ -21,4 +23,4 @@ wasm-bindgen-futures = "0.4"
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
-features = ["Clipboard", "Crypto", "Location", "Navigator", "Window"]
+features = ["Blob", "Clipboard", "Crypto", "Location", "Navigator", "Response", "Url", "Window"]

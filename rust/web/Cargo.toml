@@ -13,6 +13,8 @@ publish = false
 [workspace.dependencies]
 aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
+# The browser has its own tables of letters.
+aulora-client-avatars = { path = "../crates/client-avatars", default-features = false }
 aulora-client-board = { path = "../crates/client-board" }
 aulora-client-clean = { path = "../crates/client-clean" }
 aulora-client-files = { path = "../crates/client-files" }

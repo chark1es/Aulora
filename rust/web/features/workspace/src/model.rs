@@ -273,7 +273,22 @@ impl Workspace {
             .with_value(|authors| authors.name(user).map(str::to_owned))
     }
 
-    /// Those of these people's names that more than one of them has. Tracks them.
+    /// The picture that someone has uploaded, or none. Nothing while nobody knows.
+    /// Tracks it, and asks for whoever isn't known yet.
+    pub fn picture(&self, user: &Id) -> Option<Option<Id>> {
+        let known = self.people.with(|people| {
+            let person = people.get(user)?.as_ref();
+            Some(person.and_then(|person| person.avatar.clone()))
+        });
+        // Webhooks are in no list of people.
+        if known.is_none() && kind(user) != Some(Kind::Webhook) {
+            self.want(user);
+            return None;
+        }
+        Some(known.flatten())
+    }
+
+    /// The nickname, or else the account's own name. Tracks them.
     pub fn shared_names(&self, people: &[Id]) -> BTreeSet<String> {
         let mut seen = BTreeSet::new();
         let names = people.iter().map(|id| self.name(id));

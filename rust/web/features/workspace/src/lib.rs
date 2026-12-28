@@ -7,6 +7,7 @@ pub mod asked;
 mod bans;
 mod blocked;
 mod channels;
+mod face;
 mod features;
 mod invites;
 mod join;
@@ -16,16 +17,19 @@ mod naming;
 mod people;
 mod permissions;
 mod picker;
+mod portrait;
 mod roles;
 mod text;
 mod why;
 pub use admin::{Admin, administration, comings, places_with};
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
+pub use face::{emblem, face};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
 pub use people::{People, Presence};
 pub use picker::{NewConversation, PeoplePicker};
+pub use portrait::portrait;
 pub use text::{body, document, named};
 
 use aulora_web_shell::Shell;
@@ -50,6 +54,7 @@ fn day_end(day: &str) -> Option<i64> {
 /// Once, after `aulora_web_identity::begin`.
 pub fn begin(shell: Shell) {
     model::begin(shell);
+    face::begin(shell);
 }
 
 /// Above every view.

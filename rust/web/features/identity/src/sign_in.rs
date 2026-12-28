@@ -18,7 +18,7 @@ use aulora_web_client::{
     sign_in::{Effect as Todo, SignIn, Step, Ticket},
 };
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Show, TextField};
+use aulora_web_ui::{Avatar, Picture, Show, TextField};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::RefCell;
@@ -339,13 +339,14 @@ fn Ways(shell: Shell) -> impl IntoView {
 
 /// Which workspace this is. It stands above every step.
 fn welcome(front: Welcome) -> impl IntoView {
-    let logo = front.logo.then(|| {
-        // Its name stands beside it, so it has none of its own.
-        view! { <img class="logo" src=LOGO alt="" width="48" height="48" /> }
-    });
+    let picture = if front.logo {
+        Picture::At(LOGO.into())
+    } else {
+        Picture::Drawn
+    };
     view! {
         <p class="workspace">
-            {logo}
+            <Avatar seed=front.icon_seed picture=Signal::stored(picture) size=48 square=true />
             <strong>{front.name}</strong>
         </p>
     }

@@ -1,12 +1,14 @@
 //! Ember Loam components for the browser. Each one is a native element with
 //! its own role, so the browser supplies focus, text editing, composition,
 //! selection and the accessibility tree.
+mod avatar;
 mod composer;
 mod dialog;
 mod field;
 mod heights;
 mod once;
 mod rows;
+pub use avatar::{Avatar, Picture, when_near};
 pub use composer::{Assist, Composer, sends};
 pub use dialog::{Confirm, Dialog};
 pub use field::{Choice, Field, TextArea, TextField, Toggle, focus_when_drawn, set_back};

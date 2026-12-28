@@ -2,6 +2,7 @@
 use crate::{
     asked::Pick,
     bans::BanDialog,
+    face::face,
     for_members,
     picker::{Finder, talk_to},
     why::Why,
@@ -57,6 +58,7 @@ fn directory() -> AnyView {
         view! {
             <li class="row">
                 <span>
+                    {face(&id, 32)}
                     <a href=Route::Person(id).to_string()>{move || workspace().name(&named)}</a> " "
                     <Presence user=seen />
                 </span>
@@ -252,7 +254,10 @@ fn person(shell: Shell, id: Id) -> AnyView {
             <p>
                 <a href=Route::People.to_string()>"All people"</a>
             </p>
-            <h1>{name}</h1>
+            <div class="portrait">
+                {face(&user(), 64)}
+                <h1>{name}</h1>
+            </div>
             <p>
                 <Presence user=user() />
             </p>

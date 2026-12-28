@@ -40,7 +40,9 @@ part!(
     settings,
     draw_preferences,
     PREFERENCES,
-    feature!(aulora_web_identity::Preferences)
+    feature!(aulora_web_identity::Preferences {
+        picture: aulora_web_workspace::portrait,
+    })
 );
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);

@@ -4,6 +4,7 @@ use crate::{
     channels::{NewChannel, Overrides},
     features::FeaturesPage,
     for_members, invites, log,
+    portrait::logo,
     roles::Roles,
     workspace,
 };
@@ -339,6 +340,7 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
                 "Save"
             </button>
         </form>
+        {logo(shell)}
         <Show when=move || settings.with(Option::is_some)>
             <section aria-label="Joining">
                 <h2>"Joining"</h2>

@@ -217,6 +217,17 @@ The words, who may do what, and the checks before a request are in
 says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
 else changes the same text meanwhile, both stand there, and the person chooses.
 
+## Pictures of people
+
+[`face` and `emblem`](features/workspace/src/face.rs) draw somebody's picture and the logo of the workspace, wherever a
+name stands. Without an uploaded one there is the picture that belongs to the account, drawn by
+[`aulora-client-avatars`](../crates/client-avatars/README.md) as in 1.x. [`Avatar`](crates/ui/src/avatar.rs) has its
+size from the first moment. An uploaded picture is loaded once it is nearly on screen, and stays with the page: an
+address of the server ends after five minutes. If it can't be loaded, the generated one stands there.
+
+[`portrait.rs`](features/workspace/src/portrait.rs) chooses one's own picture and the logo. Nothing goes up that says
+where it was taken.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
