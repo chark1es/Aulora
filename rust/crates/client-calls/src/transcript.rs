@@ -98,6 +98,16 @@ impl Shelf {
     }
 }
 
+/// Whether what a transcript is called has all of these words, whatever their case. The
+/// title or the channel is enough, because people remember one of them.
+#[must_use]
+pub fn is_called(title: &str, channel: Option<&str>, wanted: &str) -> bool {
+    let names = [title, channel.unwrap_or_default()].map(str::to_lowercase);
+    let wanted = wanted.to_lowercase();
+    let has = |word: &str| names.iter().any(|name| name.contains(word));
+    wanted.split_whitespace().all(has)
+}
+
 /// What one speaker says without a long pause.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn<'a> {
@@ -237,6 +247,10 @@ pub fn summary(detail: &TranscriptDetail, pending_ms: i64) -> Offer {
             button("Ask again"),
         ),
         SummaryStatus::Pending => (Some("The summary is being written."), None),
+        SummaryStatus::Failed if has_one => (
+            Some("The new summary couldn’t be written. This is still the old one."),
+            button("Try again"),
+        ),
         _ if has_one => (None, button("Write a new summary")),
         SummaryStatus::Failed => (
             Some("The summary couldn’t be written."),
@@ -250,6 +264,16 @@ pub fn summary(detail: &TranscriptDetail, pending_ms: i64) -> Offer {
         _ => (Some("There is no summary yet."), button("Write a summary")),
     };
     Offer { text, button }
+}
+
+/// Say this too before somebody asks for another summary, if there is something to lose.
+#[must_use]
+pub fn loses(detail: &TranscriptDetail) -> Option<&'static str> {
+    let corrected = detail.summary.is_some() && detail.summary_edited_at.is_some();
+    corrected.then_some(
+        "Somebody has corrected the summary that is there. The new one takes its place, and the \
+         corrections are lost.",
+    )
 }
 
 /// Say this before somebody asks for a summary: it sends what was said elsewhere.
@@ -519,8 +543,14 @@ mod tests {
         detail.transcript.summary = SummaryStatus::Failed;
         assert_eq!(button(&detail), Some("Try again"));
         detail.summary = Some(Summary::default());
+        assert!(summary(&detail, 0).text.unwrap().contains("the old one"));
+        assert_eq!(button(&detail), Some("Try again"));
+        detail.transcript.summary = SummaryStatus::Ready;
         assert_eq!(summary(&detail, 0).text, None);
         assert_eq!(button(&detail), Some("Write a new summary"));
+        assert_eq!(loses(&detail), None);
+        detail.summary_edited_at = Some(1);
+        assert!(loses(&detail).unwrap().contains("corrections are lost"));
         detail.summaries_go_to = None;
         assert_eq!(button(&detail), None);
         detail.summary = None;
@@ -550,6 +580,16 @@ mod tests {
         for text in ["", "-1", "3651", "soon"] {
             assert!(retention(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn it_is_found_by_its_title_or_its_channel() {
+        let found = |wanted| is_called("Trail review", Some("Porch"), wanted);
+        for wanted in ["", "  ", "trail", "REVIEW tr", "porch", "review porch"] {
+            assert!(found(wanted), "{wanted}");
+        }
+        assert!(!found("trail shed"));
+        assert!(!is_called("Trail review", None, "porch"));
     }
 
     #[test]

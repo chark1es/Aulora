@@ -591,6 +591,7 @@ impl<'a> Restore<'a> {
         let mut db = pool.acquire().await?;
         let wanted = references(&mut db).await?;
         drop(db);
+        let mut gone_for_good = Vec::new();
         for (key, reference) in &wanted {
             let bytes = there.get(key.as_str()).copied();
             // The files with a history are read whole, below.
@@ -602,6 +603,7 @@ impl<'a> Restore<'a> {
                     "missing"
                 };
                 report.lost.push(format!("the stored file {key} is {how}"));
+                gone_for_good.push(key.clone());
             }
         }
 
@@ -644,6 +646,7 @@ impl<'a> Restore<'a> {
         // What this database doesn't know is still in the bucket. It counts as deleted,
         // and goes once nobody can go back any more.
         let now = Clock::System.now();
+        backup::give_up(pool, &gone_for_good, now).await?;
         let uploads = attachments::adopt(pool, &bucket, now).await?;
         files::measure(pool, &bucket).await?;
         administration::recount(pool, now)

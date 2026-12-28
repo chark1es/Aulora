@@ -160,6 +160,9 @@ pub fn problem(problem: &Problem) -> &'static str {
         Problem::BackgroundUnavailable => {
             "This version can’t hide your background yet, so everyone would see your room. The camera is off."
         }
+        Problem::BackgroundTooSlow => {
+            "This computer isn’t fast enough to cover your background. The camera is off, so nobody sees your room."
+        }
         Problem::Share(why) => share(why),
         Problem::ShareSound(_) => "Your screen is shared without its sound.",
         Problem::NotPermitted(source) => match source {

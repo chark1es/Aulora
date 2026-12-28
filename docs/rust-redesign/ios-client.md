@@ -164,8 +164,9 @@ part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choice
   and the app asks: "Leave it off", or "Turn on the camera anyway".
 - A yes is kept beside the choice, which stays as it was for the day when effects arrive.
 - A test shows that nothing goes on by itself, and that nothing is sent before the yes.
-- Until an app has said what 1.x left, with `Client::calls_from_1x`, the camera asks as well. "Nothing" is an answer too,
-  so an app says it at every start.
+- Until an app has said what 1.x left, with `Client::choices_from_1x`, the camera asks as well, and also if that can't be
+  read. "Nothing" is an answer too, so an app says it at every start. Only without 1.x, or if nobody hid anything there,
+  does the camera go on without this question.
 
 ### When the app isn't in front
 

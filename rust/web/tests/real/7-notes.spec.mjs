@@ -61,6 +61,24 @@ withNotes("a note is made, written and filed", async ({ owner, member, write }) 
   await expect(words(page)).toHaveValue("Bring **maps**");
   await words(page).press("ControlOrMeta+z");
   await expect(words(page)).toHaveValue("Bring maps");
+  await press(view(page), "Redo");
+  await expect(words(page)).toHaveValue("Bring **maps**");
+  await press(view(page), "Undo");
+  await expect(words(page)).toHaveValue("Bring maps");
+  // Keys as in 1.x, and what they choose is ready to be written over.
+  await words(page).press("ControlOrMeta+Shift+Digit7");
+  await expect(words(page)).toHaveValue("1. Bring maps");
+  await press(view(page), "Numbered list");
+  await expect(words(page)).toHaveValue("Bring maps");
+  await words(page).evaluate((area) => area.setSelectionRange(6, 10));
+  await words(page).press("ControlOrMeta+k");
+  await page.keyboard.type("https://a.example/map");
+  await expect(words(page)).toHaveValue("Bring [maps](https://a.example/map)");
+  await press(view(page), "Preview");
+  const preview = view(page).getByRole("region", { name: "Preview" });
+  await expect(preview).toHaveText("Bring maps (https://a.example/map)");
+  await expect(preview.getByRole("link")).toHaveAttribute("href", "https://a.example/map");
+  await press(view(page), "Preview");
   await words(page).fill("## Things\n\n- [ ] maps\n- [ ] **rope**");
   await press(view(page), "Done");
   await expect(view(page).getByRole("heading", { name: "Things" })).toBeVisible();

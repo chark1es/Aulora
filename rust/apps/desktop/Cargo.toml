@@ -23,6 +23,7 @@ aulora-api-client = { path = "../../crates/api-client" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-client-notices = { path = "../../crates/notices" }
+aulora-client-update = { path = "../../crates/client-update" }
 aulora-conversation = { path = "../../crates/conversation" }
 aulora-desktop-board = { path = "../../crates/desktop-board" }
 aulora-drive-gpui = { path = "../../crates/drive-gpui" }

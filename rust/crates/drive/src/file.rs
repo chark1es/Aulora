@@ -35,6 +35,9 @@ pub(crate) const EDITS_SLOT: &str = "drive/edits";
 
 const DELETED: &str = "This file was deleted. It can be brought back for 30 days.";
 const NOT_HERE: &str = "This file isn’t on this device. It opens once you’re connected.";
+/// What was changed has no words that could be copied.
+pub(crate) const UNSENT: &str =
+    "A change that you made to a file is lost: the file is gone, or you can’t use it any more.";
 const UNDECIDED: &str = "Changes that you made to a file aren’t saved yet. Open it to decide.";
 const CANT_EDIT: &str = "This file can’t be changed here.";
 const READ_ONLY: &str = "You can still read this file, but not change it any more.";
@@ -293,6 +296,11 @@ impl Sheets {
         sheet.loading = 1;
         hub.load(sheet.slot(EDITS_SLOT));
         self.open.insert(id.clone(), sheet);
+    }
+
+    /// The device hasn't said yet what is kept of it, which can be something that nobody has saved.
+    pub fn is_loading(&self, id: &Id) -> bool {
+        self.open.get(id).is_some_and(|sheet| sheet.loading > 0)
     }
 
     /// Whether what was typed here is newer than the content that the device keeps.
@@ -761,7 +769,9 @@ impl Sheets {
         };
         if let Some(edits) = sheet.unsaved() {
             let text = typed(&edits);
-            if !text.is_empty() {
+            if text.trim().is_empty() {
+                hub.tell(UNSENT);
+            } else {
                 let name = sheet.file.as_ref().and_then(|file| file.name.clone());
                 hub.rescue(Rescued {
                     file: id.clone(),

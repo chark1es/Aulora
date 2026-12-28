@@ -5,7 +5,12 @@ use aulora_api::{
     Id,
     chat::{Message, Quote, React, System},
 };
-use aulora_client_chat::{lines, unread::label};
+use aulora_client_chat::{
+    authors::{Kind, kind},
+    lines,
+    unread::label,
+};
+use aulora_web_attachments::attached;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{For, Show, icon, icons};
@@ -17,16 +22,29 @@ use leptos::prelude::*;
 #[component]
 pub fn Author(user: Id) -> impl IntoView {
     let (named, colored) = (user.clone(), user.clone());
-    view! {
-        <a class="by" href=Route::Person(user).to_string()>
-            {move || {
-                workspace()
-                    .color(&colored)
-                    .map(|color| view! { <span class="role-dot" style:background-color=color></span> })
-            }}
-            {move || workspace().name(&named)}
-        </a>
-    }
+    let kind = kind(&user);
+    let shown = view! {
+        {move || {
+            workspace()
+                .color(&colored)
+                .map(|color| view! { <span class="role-dot" style:background-color=color></span> })
+        }}
+        {move || workspace().name(&named)}
+    };
+    // A webhook is nobody whose page could be opened.
+    let named = if kind == Some(Kind::Webhook) {
+        view! { <span class="by">{shown}</span> }.into_any()
+    } else {
+        view! {
+            <a class="by" href=Route::Person(user).to_string()>
+                {shown}
+            </a>
+        }
+        .into_any()
+    };
+    // Anyone with the right can call one like a member.
+    let kind = kind.map(|kind| view! { " " <span class="tag">{kind.label()}</span> });
+    view! { {named} {kind} }
 }
 
 pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
@@ -44,7 +62,8 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
     let quote = Memo::new(move |_| message.with(|m| m.reply_to.clone()));
     let system = first.system.clone();
     let text = Memo::new(move |_| message.with(|m| (m.body.clone(), m.mentions.clone())));
-    let files = Memo::new(move |_| message.with(|m| m.attachments.len()));
+    let files = Memo::new(move |_| message.with(|m| m.attachments.clone()));
+    let has_files = Memo::new(move |_| files.with(|files| !files.is_empty()));
     let (author, at) = (first.author.clone(), first.at);
     let named = author.clone();
     let is_thread = line.thread().is_some();
@@ -61,13 +80,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
             <div class="text">
                 {move || text.with(|(text, mentions)| body(text.as_deref().unwrap_or(""), mentions))}
             </div>
-            {move || match files.get() {
-                0 => None,
-                count => {
-                    let what = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
-                    Some(view! { <p class="hint">{what} ", which this version can't show yet"</p> })
-                }
-            }}
+            {move || has_files.get().then(|| attached(files.into(), None))}
             <Show when=move || edited.get()>
                 <span class="hint">"(edited)"</span>
             </Show>
@@ -218,6 +231,9 @@ fn reactions(room: Room, message: RwSignal<Message>) -> impl IntoView {
                     let on = !one.with_untracked(|one| one.as_ref().is_some_and(|one| one.1));
                     let message = message.with_untracked(|m| m.id.clone());
                     let emoji = emoji.clone();
+                    if on {
+                        aulora_web_workspace::emojis().used(&emoji);
+                    }
                     run(room.shell, React { message, emoji, on }, |()| {});
                 }
             >

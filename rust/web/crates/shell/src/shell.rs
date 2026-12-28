@@ -234,7 +234,13 @@ impl Shell {
     /// Has a screen reader say something that has no other element. Don't put
     /// private text here that isn't on screen.
     pub fn say(&self, text: impl Into<String>) {
-        self.announcement.set(text.into());
+        let mut text = text.into();
+        // The same words again change nothing in the page, and nobody would
+        // hear them. A blank at the end isn't read.
+        if self.announcement.with_untracked(|said| *said == text) {
+            text.push('\u{a0}');
+        }
+        self.announcement.set(text);
     }
 
     /// Shows a message until the reader dismisses it, on every page. For a
@@ -667,7 +673,12 @@ pub(crate) fn heading_focused() -> bool {
 /// Names the page after its heading.
 fn entitle() {
     if let Some(text) = heading().and_then(|h| h.text_content()) {
-        document().set_title(&format!("{} · Aulora", text.trim()));
+        let title = match text.trim() {
+            // A page that waits for the server has no name of its own yet.
+            "Aulora" => "Aulora".to_owned(),
+            name => format!("{name} · Aulora"),
+        };
+        document().set_title(&title);
     }
 }
 

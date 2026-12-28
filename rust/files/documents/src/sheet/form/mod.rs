@@ -2,6 +2,7 @@
 //! columns, merged cells and formats, and the edits that change them: one at a
 //! time, each checked against what the model says must come of it.
 
+mod beside;
 mod book;
 mod layout;
 mod loss;

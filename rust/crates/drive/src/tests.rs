@@ -16,7 +16,9 @@ use aulora_client_files::{
     session::{State, Stop},
     viewer::{Can, Pdf},
 };
-use aulora_storage::{Account, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store};
+use aulora_storage::{
+    Account, DataKey, DraftSave, KeyError, KeyProvider, MemoryBackend, Options, Store,
+};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -74,12 +76,12 @@ pub(crate) fn file(name: &str, revision: i64) -> Value {
     })
 }
 
-fn opened(file: Value) -> Value {
+pub(crate) fn opened(file: Value) -> Value {
     json!({"file": file, "way": "edit_original", "reason": null, "url": "/v2/files/content/a",
         "links": []})
 }
 
-fn part(revision: i64, parts: usize, text: &str) -> Value {
+pub(crate) fn part(revision: i64, parts: usize, text: &str) -> Value {
     let content = Content::Text(Text {
         kind: TextKind::Text,
         text: vec![text.into()],
@@ -476,6 +478,102 @@ fn a_change_says_that_it_is_on_its_way_and_what_came_of_it() {
     assert_eq!(app.has("Rename") + app.has("Delete"), 0);
     let refused = |say: &&Say| matches!(say, Say::Acted { result: Err(_), .. });
     assert_eq!(app.says.iter().filter(refused).count(), 3);
+}
+
+#[test]
+fn a_moment_of_connection_is_enough_to_forget_files_that_nobody_may_read_any_more() {
+    let mut app = App::online();
+    for name in ["a", "b"] {
+        app.open(name, 1, "tiles");
+        app.call(|drive, now| drive.close_file(&id(name), now));
+    }
+    app.passes(5_000);
+    let kept = |app: &App| ["a", "b"].map(|name| app.drive.kept(&id(name)));
+    assert_eq!(kept(&app), [Some(false); 2]);
+    // Only a real answer takes anything away: not a server that is too busy or too old for the
+    // question, nor something else in its place.
+    let others = [
+        no(Code::Unavailable),
+        no(Code::Invalid),
+        no(Code::NotFound),
+        Ok(json!({"files": []})),
+        Ok(Value::Null),
+    ];
+    for other in others {
+        app.cut();
+        app.welcome(2);
+        app.answer("Readable", other);
+        assert_eq!(kept(&app), [Some(false); 2]);
+    }
+    // And none at all before the connection is gone again.
+    app.cut();
+    app.welcome(2);
+    app.cut();
+    assert_eq!(kept(&app), [Some(false); 2]);
+    // A few seconds after the last look, and with one question for all of them.
+    app.cut();
+    app.welcome(3);
+    assert_eq!((app.has("Readable"), app.has("Open")), (1, 0));
+    app.answer("Readable", Ok(json!(["b"])));
+    app.cut();
+    assert_eq!(kept(&app), [None, Some(false)]);
+    let mut app = app.restart();
+    for (name, there) in [("a", false), ("b", true)] {
+        app.call(|drive, now| drive.open_file(&id(name), now));
+        assert_eq!(app.sheet(name).content().is_some(), there, "{name}");
+    }
+}
+
+#[test]
+fn what_nobody_has_saved_is_offered_before_a_file_is_forgotten() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.cut();
+    edit_a(&mut app, "my words");
+    app.passes(5_000);
+    let mut app = App {
+        slow: true,
+        ..App::on(app.store)
+    };
+    // The server answers before the device has read what was typed.
+    let can = Can {
+        edit: true,
+        pdf: Pdf::Server,
+    };
+    let (drive, first) = Drive::new(id("mira"), can, chance());
+    app.drive = drive;
+    app.take(first);
+    app.welcome(2);
+    while app.has("Readable") == 0 {
+        let job = app.jobs.pop_front().expect("the list of kept files");
+        app.store(job);
+    }
+    assert!(app.drive.file(&id("a")).unwrap().unsaved().is_none());
+    app.answer("Readable", Ok(json!([])));
+    assert_eq!(app.drive.kept(&id("a")), Some(false), "not yet");
+    app.catch_up();
+    let rescued = app.drive.rescued().iter().map(|it| it.text.as_str());
+    assert_eq!(rescued.collect::<Vec<_>>(), ["my words"]);
+    assert_eq!(app.drive.kept(&id("a")), None);
+
+    // Whoever has only taken something out has no words to copy, and is told all the same.
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.cut();
+    let less = Edits::Text(vec![TextEdit {
+        start: 0,
+        end: 5,
+        seen: "tiles".into(),
+        new: String::new(),
+    }]);
+    app.with(|drive, now| drive.edit(&id("a"), less, now))
+        .unwrap();
+    app.welcome(2);
+    app.says.clear();
+    app.answer("Readable", Ok(json!([])));
+    assert!(app.drive.rescued().is_empty());
+    let told = |say: &Say| matches!(say, Say::Tell(why) if why.contains("is lost"));
+    assert!(app.says.iter().any(told), "{:?}", app.says);
 }
 
 #[test]
@@ -1828,4 +1926,94 @@ fn words_of_a_file_that_nobody_has_open_wait_until_somebody_takes_them() {
     assert!(app.drive.has_changes());
     app.call(|drive, now| drive.take_rescued(&id("a"), now));
     assert!(app.drive.rescued().is_empty() && !app.drive.has_changes());
+}
+
+// What goes with the account.
+
+#[test]
+fn what_the_server_does_not_have_is_found_without_opening_anything() {
+    let found = |app: &App| has_unsaved(&app.store).unwrap();
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    let to = To::Folder("/home/mira".into());
+    app.with(|drive, now| drive.load(&[id("a")], None, &to, now))
+        .unwrap();
+    app.passes(2_000);
+    assert!(!found(&app), "a download is no loss");
+    app.cut();
+    edit_a(&mut app, "blue ");
+    assert!(found(&app));
+    // Too long for one record.
+    edit_a(&mut app, &"ä".repeat(1024 * 1024));
+    let mut app = app.restart();
+    assert!(found(&app));
+    app.welcome(2);
+    app.passes(5_000);
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    app.passes(2_000);
+    assert!(!found(&app));
+
+    app.open_doc("tiles");
+    app.cut();
+    app.type_into_doc("tiles", "blue ");
+    assert!(found(&app));
+
+    let mut app = App::online();
+    app.cut();
+    let place = FilePlace::Private;
+    let files = vec![(source("c.txt", 3), String::new())];
+    app.with(|drive, now| drive.upload(None, files, &place, &[], now));
+    assert!(found(&app));
+    let number = app.drive.uploads()[0].number;
+    app.call(|drive, now| drive.cancel(number, now));
+    app.passes(2_000);
+    assert!(!found(&app));
+
+    let mut app = App::online();
+    app.cut();
+    app.with(|drive, now| drive.new_file("b.txt", Format::Text, &place, &[], now));
+    assert!(found(&app));
+}
+
+#[test]
+fn what_cannot_be_read_is_not_taken_for_nothing() {
+    let mut damaged = store();
+    let kept = damaged.save_draft("drive:work", "7", 0, "{").unwrap();
+    assert!(matches!(kept, DraftSave::Saved(_)));
+    assert!(has_unsaved(&damaged).is_err());
+    let mut damaged = store();
+    let kept = damaged.save_draft("user:mira", "drive/waiting", 0, "{");
+    assert!(matches!(kept.unwrap(), DraftSave::Saved(_)));
+    assert!(has_unsaved(&damaged).is_err());
+}
+
+#[test]
+fn whoever_goes_on_working_gets_another_mark() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    assert_eq!(app.drive.unsaved_mark(), None);
+    let mut seen = vec![];
+    let mut is_new = |app: &App| {
+        let mark = app.drive.unsaved_mark();
+        assert!(mark.is_some() && !seen.contains(&mark));
+        seen.push(mark);
+    };
+    edit_a(&mut app, "blue ");
+    is_new(&app);
+    edit_a(&mut app, "light ");
+    is_new(&app);
+    app.passes(2_000);
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    assert_eq!(app.drive.unsaved_mark(), None);
+    // As the first time, and still another one.
+    edit_a(&mut app, "blue ");
+    is_new(&app);
+    let place = FilePlace::Private;
+    let files = vec![(source("c.txt", 3), String::new())];
+    app.with(|drive, now| drive.upload(None, files, &place, &[], now));
+    is_new(&app);
 }

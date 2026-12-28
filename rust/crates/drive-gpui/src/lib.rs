@@ -56,6 +56,14 @@ const JUMP: usize = 50;
 /// Register it once, before the first window opens.
 pub struct DriveFeature;
 
+/// Stands for what this account did with files and the server doesn't have, also without a tab.
+/// Another number after each change. It opens nothing: what nobody has looked at since the start is
+/// only in the store, see [`aulora_drive::has_unsaved`]. A line that somebody is still typing isn't
+/// in it, because its tab says so by itself, and neither is what [`Feature::busy`] names.
+pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
+    known(account, cx)?.read(cx).drive(cx)?.unsaved_mark()
+}
+
 impl Feature for DriveFeature {
     fn manifest(&self) -> Manifest {
         Manifest {

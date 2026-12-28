@@ -4,7 +4,7 @@ use std::{fs, io, path::Path};
 use md5::{Digest as _, Md5};
 use serde_json::{Map, Value};
 
-use crate::{Entries, Problem, is_sign_in, is_wanted, replace};
+use crate::{Entries, Problem, VOICE, is_sign_in, is_wanted, replace};
 
 const MANIFEST: &str = "manifest.json";
 
@@ -44,9 +44,12 @@ pub fn read(folder: &Path) -> Result<Option<Entries>, Problem> {
         }
         let value = match value {
             Value::String(value) => value,
-            // 1.x takes a missing file for a missing value too.
             _ => match bytes(&folder.join(name(&key)))? {
                 Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                // Something was chosen for calls, and nobody can read it any more. It can have
+                // been that their room is hidden, so it isn't the same as no choice.
+                None if key == VOICE => String::new(),
+                // 1.x takes a missing file for a missing value too.
                 None => continue,
             },
         };

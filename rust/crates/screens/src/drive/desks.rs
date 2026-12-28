@@ -211,7 +211,7 @@ struct Shared {
 }
 
 pub(crate) struct Desk {
-    number: u64,
+    pub(super) number: u64,
     /// Names the folder for the copies of picked files. Nothing if the account can't have one.
     owner: Option<String>,
     runner: Runner,

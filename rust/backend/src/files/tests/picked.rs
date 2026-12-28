@@ -114,6 +114,16 @@ async fn only_whoever_picked_a_file_hears_of_it_and_for_a_day() {
     let list = seen(&world, "mira").await;
     let plan = list.iter().find(|one| one.drive_file == "plan").unwrap();
     assert_eq!(plan.linked, Some(file(1)));
+    // Nobody else learns that this file is linked to that one.
+    let (theo, _) = world.server.sign_in("theo").await;
+    let mut said = vec![];
+    for drive_file in ["plan", "photo"] {
+        let asked = link(file(1), drive_file);
+        let refused = crate::files::picked::may_link(&world.server.state, &theo, &asked).await;
+        let refused = refused.unwrap_err().into_failure();
+        said.push((refused.code, refused.message));
+    }
+    assert_eq!(said[0], said[1]);
 
     // A day later there is nothing to see or to use, and then not even the rows.
     world.server.advance(DAY);

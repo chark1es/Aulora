@@ -3,20 +3,21 @@
 use super::*;
 use crate::desktop::{
     Desktop,
-    tests::{start, windows},
+    tests::{settle, start, windows},
 };
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
 use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Limit, Room, call, hosts};
 use aulora_client_notices::Cue;
+use aulora_client_update::Phase as Update;
 use aulora_from_1x::{Past, Places};
 use aulora_media::{
     audio::device::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
     engine::TileKey,
-    settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
+    settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -488,6 +489,113 @@ fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppCont
     assert_eq!(args, json!({"transcript": "t1"}));
 }
 
+#[gpui::test]
+fn whoever_may_read_transcripts_finds_the_one_of_their_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(Some("t1"), cx);
+    stage.sees(words::TRANSCRIBED, cx);
+    // Everyone hears of it, and only some may read it.
+    assert!(!stage.page(cx).contains("Open the transcript"));
+    let mut voice = fixtures::channel("voice", "voice", 0);
+    let bits = |some: &[Permission]| {
+        let all = some.iter().fold(0_u64, |all, one| all | (1 << *one as u64));
+        json!(all.to_string())
+    };
+    voice["permissions"] = bits(&[Permission::ViewChannel, Permission::Connect]);
+    let mut workspace = fixtures::workspace(&[], &[voice]);
+    workspace["workspace"]["addons"] = json!(["transcription"]);
+    workspace["access"]["me"]["permissions"] = bits(&[Permission::ViewTranscripts]);
+    stage.snapshot("workspace", workspace, cx);
+    stage.sees("Open the transcript", cx);
+    stage.choose("Leave call", cx);
+    stage.sees("Your last call was transcribed.", cx);
+    stage.choose("Open the transcript", cx);
+    stage.wait("the transcript", cx, |this, _| {
+        let own = |frame: &Value| frame["stream"] == "transcript:t1";
+        this.frames.iter().any(own)
+    });
+}
+
+/// Mira may bring guests into the call of the voice channel.
+fn guests_are_welcome(stage: &Stage, cx: &mut TestAppContext) {
+    let mut voice = fixtures::channel("voice", "voice", 0);
+    let bits = |some: &[Permission]| {
+        let all = some.iter().fold(0_u64, |all, one| all | (1 << *one as u64));
+        json!(all.to_string())
+    };
+    voice["permissions"] = bits(&[Permission::ViewChannel, Permission::Connect]);
+    let mut workspace = fixtures::workspace(&[], &[voice]);
+    workspace["workspace"]["addons"] = json!(["guestCalls"]);
+    workspace["access"]["me"]["permissions"] = bits(&[Permission::CreateGuestLinks]);
+    stage.snapshot("workspace", workspace, cx);
+    let none = json!({"meetings": [], "own": [], "waiting": []});
+    stage.snapshot("meetings", none, cx);
+}
+
+/// Who waits at the call, and who was let in.
+fn lobby(stage: &Stage, seq: i64, pending: &[&str], admitted: &[&str], cx: &mut TestAppContext) {
+    let guests = |names: &[&str]| -> Value {
+        let guest = |name: &&str| {
+            json!({"guest": name.to_lowercase(), "name": name, "affiliation": null,
+                "requestedAt": 0, "expiresAt": 9_000_000_000_000_i64})
+        };
+        names.iter().map(guest).collect()
+    };
+    let lobby = json!({"pending": guests(pending), "admitted": guests(admitted)});
+    let frame = Server::Event {
+        stream: "meetings".into(),
+        seq,
+        kind: "lobby".into(),
+        data: Some(json!({"call": "c1", "lobby": lobby})),
+    };
+    stage.hear(frame, cx);
+}
+
+#[gpui::test]
+fn guests_of_a_channel_are_let_in_and_put_out_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    guests_are_welcome(&stage, cx);
+    lobby(&stage, 2, &["Ada", "Ben"], &[], cx);
+    stage.sees("2 guests are waiting to be let in.", cx);
+    stage.choose("Show guests", cx);
+    stage.sees("Let in Ada", cx);
+    // The panel says it now, so the notice above the stage is gone.
+    assert!(!stage.page(cx).contains("Show guests"));
+    stage.choose("Let in Ada", cx);
+    let (_, args) = stage.command("guests.admit", cx);
+    assert_eq!(args, json!({"guest": "ada"}));
+    stage.choose("Turn away Ben", cx);
+    let (_, args) = stage.command("guests.deny", cx);
+    assert_eq!(args, json!({"guest": "ben"}));
+    lobby(&stage, 3, &[], &["Ada"], cx);
+    stage.sees("Guests in the call", cx);
+    stage.choose("Remove Ada", cx);
+    let (_, args) = stage.command("guests.remove", cx);
+    assert_eq!(args, json!({"guest": "ada"}));
+    stage.choose("Make a link", cx);
+    let (_, args) = stage.command("guests.create_link", cx);
+    assert_eq!(args["channel"], "voice");
+}
+
+#[gpui::test]
+fn whoever_looks_at_something_else_hears_that_a_guest_waits(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    guests_are_welcome(&stage, cx);
+    let server = cx.update(|cx| id_of(&stage.people.read(cx).accounts().all()[0]).unwrap());
+    let link = format!("aulora://open/{server}/chat");
+    cx.update(|cx| stage.desktop.follow(&link, cx));
+    lobby(&stage, 2, &["Ada"], &[], cx);
+    stage.sees("1 guest is waiting to be let in.", cx);
+    stage.choose("Show the call, where guests are waiting", cx);
+    stage.sees("Show guests", cx);
+    lobby(&stage, 3, &[], &[], cx);
+    stage.wait("quiet", cx, |stage, cx| {
+        !stage.page(cx).contains("waiting to be let in")
+    });
+}
+
 /// What the page of a meeting does when someone presses "Join", or when a door opens.
 fn meet(stage: &Stage, cx: &mut TestAppContext) {
     let meeting = json!({
@@ -793,6 +901,85 @@ fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn someone_chooses_what_is_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let now = |stage: &Stage, cx: &mut TestAppContext| {
+        let all = settings(stage, cx);
+        (all.background_effect, all.background_image)
+    };
+    stage.choose("My room, a little blurred", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::Blur);
+    assert_eq!(settings(&stage, cx).background_blur, BlurStrength::Light);
+    stage.choose("Sand", cx);
+    assert_eq!(now(&stage, cx), (BackgroundEffect::Image, "sand".into()));
+    // Their own one, which isn't on this computer.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.set(|all| all.background_image = "custom".into(), cx);
+        });
+    });
+    stage.sees("so your room is blurred", cx);
+    stage.choose("My room, as it is", cx);
+    assert_eq!(now(&stage, cx).0, BackgroundEffect::None);
+}
+
+#[gpui::test]
+fn someone_puts_their_own_picture_behind_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::starts(cx);
+    let left = json!({"backgroundEffect": "blur"});
+    stage.finds(Some(&choices(&left)), cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    let kept = stage.folder.0.join("ours/calls-background.jpg");
+    let chosen = stage.folder.0.join("lake.png");
+    let pick = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.choose("Use a picture of mine…", cx);
+        assert!(cx.did_prompt_for_paths());
+        let chosen = stage.folder.0.join("lake.png");
+        cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    };
+    stage.sees("it stayed there", cx);
+    fs::write(&chosen, "no picture").unwrap();
+    pick(&stage, cx);
+    stage.sees("This picture can’t be read", cx);
+    assert!(!kept.exists());
+
+    image::RgbImage::from_pixel(1_600, 900, image::Rgb([90, 120, 30]))
+        .save(&chosen)
+        .unwrap();
+    pick(&stage, cx);
+    stage.sees("My own picture", cx);
+    assert!(!stage.page(cx).contains("it stayed there"));
+    let now = settings(&stage, cx);
+    assert_eq!(now.background_effect, BackgroundEffect::Image);
+    assert_eq!(now.background_image, "custom");
+    let drawn = image::open(&kept).unwrap();
+    assert_eq!((drawn.width(), drawn.height()), (1_280, 720));
+    // The next run has it too.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            calling.cover.set(None);
+            calling.load_cover(cx);
+        });
+    });
+    stage.wait("the picture", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).has_cover())
+    });
+
+    // Without it the room is blurred, and never shown.
+    stage.choose("Forget my picture", cx);
+    assert!(!kept.exists());
+    assert_eq!(
+        settings(&stage, cx).background_effect,
+        BackgroundEffect::Blur
+    );
+}
+
+#[gpui::test]
 fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     cx.update(|cx| {
@@ -1041,6 +1228,67 @@ fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn no_update_restarts_the_app_during_a_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    // Closing the window leaves the app running.
+    let tray = aulora_ui_gpui::settings::System {
+        tray: true,
+        ..Default::default()
+    };
+    cx.update(|cx| aulora_ui_gpui::settings::Settings::set_system(tray, cx));
+    let updating = cx.update(|cx| crate::update::tests::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let refused = |stage: &Stage, cx: &mut TestAppContext| {
+        assert!(cx.update(|cx| stage.calling.read(cx).is_busy()));
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        settle(&stage.people, cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(phase(cx), Update::Ready);
+    };
+
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.sees("Call in voice", cx);
+    stage.choose("Join", cx);
+    stage.wait("the way in", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+    // The server hasn't answered yet, so the menus know of no call.
+    assert!(cx.update(|cx| stage.calling.read(cx).shown(cx).is_none()));
+    refused(&stage, cx);
+
+    stage.let_in(None, cx);
+    refused(&stage, cx);
+
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).above.is_some())
+    });
+    let mut main = VisualTestContext::from_window(stage.window.into(), cx);
+    assert!(main.simulate_close(), "the call goes on without it");
+    let closed = stage.window.update(cx, |_, w, _| w.remove_window());
+    closed.unwrap();
+    cx.run_until_parked();
+    assert!(windows(&stage.desktop, cx).is_empty());
+    refused(&stage, cx);
+
+    let left = cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.leave_for_good(cx))
+    });
+    assert!(left.is_some());
+    stage.command("calls.leave", cx);
+    stage.wait("the end", cx, |stage, cx| {
+        !cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    stage.wait("the new version", cx, |_, cx| {
+        phase(cx) == Update::Installing
+    });
+}
+
+#[gpui::test]
 fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
     let (desktop, _events) = start(cx);
     cx.executor().allow_parking();
@@ -1073,4 +1321,35 @@ fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
     cx.update(|cx| {
         calling.update(cx, |calling, cx| calling.asked(CallRequest::Leave, cx));
     });
+}
+
+#[gpui::test]
+fn whoever_was_put_out_can_be_let_back_in(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    // Mira may end calls, and so put people out of them.
+    let mut voice = fixtures::channel("voice", "voice", 0);
+    let rights = [
+        Permission::ViewChannel,
+        Permission::Connect,
+        Permission::MuteMembers,
+    ];
+    let rights = rights
+        .iter()
+        .fold(0_u64, |all, one| all | (1 << *one as u64));
+    voice["permissions"] = json!(rights.to_string());
+    stage.snapshot("workspace", fixtures::workspace(&[], &[voice]), cx);
+    stage.join(None, cx);
+    stage.choose("People", cx);
+    stage.sees("Remove Theo Park from the call", cx);
+    stage.answer("calls.removed", &json!(["ana"]), cx);
+    stage.answer(
+        "people.by_id",
+        &json!([fixtures::person("ana", "Ana Holm", None)]),
+        cx,
+    );
+    stage.sees("Removed from the call", cx);
+    stage.choose("Let Ana Holm back into the call", cx);
+    let (_, args) = stage.command("calls.remove", cx);
+    assert_eq!(args["user"], "ana");
+    assert_eq!(args["removed"], false);
 }

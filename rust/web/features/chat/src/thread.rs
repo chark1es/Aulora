@@ -10,12 +10,18 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    chat::{Anchor, FollowThread, Followed, GetThread, Message, SeeThreads, ThreadPage, Threads},
+    access::Permission,
+    attachments,
+    chat::{
+        Anchor, FollowThread, Followed, GetThread, MAX_ATTACHMENTS, Message, SeeThreads,
+        ThreadPage, Threads,
+    },
 };
+use aulora_web_attachments::Tray;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Show, Timeline};
-use leptos::{html::Textarea, prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 
 #[component]
 pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
@@ -82,8 +88,17 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             room.see_thread(id.get_value(), message.seq);
         }
     });
-    let actions = Actions::new();
-    let node = NodeRef::<Textarea>::new();
+    let actions = Actions::new(room, true);
+    let node = actions.writing;
+    let tray = Tray::new(
+        attachments::Place::Channel(room.id()),
+        MAX_ATTACHMENTS,
+        None,
+    );
+    let attaches = Memo::new(move |_| {
+        let channel = room.channel();
+        channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
+    });
     let close = move |_| {
         shell.go(&Route::Channel(room.id()));
     };
@@ -100,7 +115,15 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
         });
     };
     view! {
-        <section class="thread conversation" aria-labelledby="thread-title">
+        <section
+            class="thread conversation"
+            aria-labelledby="thread-title"
+            on:drop=move |event| {
+                if attaches.get_untracked() {
+                    tray.dropped(&event);
+                }
+            }
+        >
             <header>
                 <h2 id="thread-title">"Thread"</h2>
                 <button
@@ -115,7 +138,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                     "Close thread"
                 </button>
             </header>
-            <div class="messages">
+            <div class="messages" on:contextmenu=move |event| actions.asked(line, &event)>
                 <Show when=move || line.problem.with(Option::is_some)>
                     <p class="problem" role="alert">
                         {move || line.problem.get()}
@@ -139,18 +162,9 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                 />
             </div>
             <Show when=move || there.get()>
-                <Writer room thread=Some(id.get_value()) actions node />
+                <Writer room thread=Some(id.get_value()) actions node tray />
             </Show>
-            <ActionDialogs
-                room
-                actions
-                in_thread=true
-                after_quote=Callback::new(move |()| {
-                    if let Some(area) = node.get_untracked() {
-                        let _ = area.focus();
-                    }
-                })
-            />
+            <ActionDialogs actions />
         </section>
     }
 }
@@ -172,7 +186,7 @@ fn FirstMessage(message: Message) -> impl IntoView {
     .into_any()
 }
 
-/// The threads that this account follows, mentions first.
+/// The threads that this account follows, mentions first. The start page has the heading.
 #[component]
 pub fn ThreadList(shell: Shell) -> impl IntoView {
     let found = RwSignal::new(None::<ThreadPage>);
@@ -240,9 +254,14 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
         })
     };
     view! {
-        <section aria-labelledby="threads-title">
-            <h2 id="threads-title">"Your threads"</h2>
+        <div>
             <p class="problem">{move || problem.get()}</p>
+            // The same words in the same place as before this part was here.
+            <Show when=move || found.with(Option::is_none) && problem.with(Option::is_none)>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </Show>
             <Show when=move || unseen().is_some()>
                 <button
                     class="button"
@@ -275,6 +294,6 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
                     "Show more"
                 </button>
             </Show>
-        </section>
+        </div>
     }
 }

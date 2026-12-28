@@ -16,8 +16,6 @@ The measurements above still decide whether it is enough.
 
 ## Desktop client (slices 6 and later)
 
-- **Jump offers only people one has a conversation with.** For anyone else it would have to ask the server
-  who there is, and to begin a conversation.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
@@ -325,3 +323,10 @@ know them. A common domain of the project's would work, but every sign-in would 
 
 **Proposal:** don't build them. Take `Return::Link` and `/auth/return` out before 2.0, because no client asks for them,
 and note at A09 that they were dropped. An operator who builds their own apps could add them later.
+
+## Phones have no backgrounds in calls
+
+1.x has a blur and pictures behind the person only in the browser and on computers, and so has 2.0. On a phone the
+camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
+`crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
+picture as computers do.

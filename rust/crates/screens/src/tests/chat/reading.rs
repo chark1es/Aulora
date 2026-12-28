@@ -102,20 +102,25 @@ fn a_reply_can_go_to_the_channel_too_and_only_that_one() {
     };
     assert_eq!(phone.client.also_there(&thread, phone.now()), Some(false));
     phone.client.also(&thread, true);
-    for expected in [2, 1] {
+    for both in [true, false] {
         phone.out.clear();
         phone.call(|client, now| client.write(&thread, "see you".into(), now));
         phone.call(|client, now| client.send(&thread, now));
         let sent = phone.left("chat.send");
-        // One at a time leaves, so the outbox tells how many there are.
+        // One operation, which has the message for the channel with it.
         let waits = phone.client.rooms.talks(phone.account).unwrap().unsent();
-        assert_eq!(waits.len(), expected, "{sent:?}");
+        assert_eq!(waits.len(), 1, "{sent:?}");
+        assert_eq!(waits[0].copy.is_some(), both, "{sent:?}");
         phone.out.clear();
         for call in sent {
             phone.done(&call, json!({"id": "m9", "seq": 9, "at": 0}));
         }
         phone.pass(10);
-        for call in phone.left("chat.send") {
+        // The one for the channel leaves once the server has the reply.
+        let copies = phone.left("chat.send");
+        assert_eq!(copies.len(), usize::from(both));
+        for call in copies {
+            assert_eq!(call["args"]["thread"], Value::Null);
             phone.done(&call, json!({"id": "m8", "seq": 8, "at": 0}));
         }
     }

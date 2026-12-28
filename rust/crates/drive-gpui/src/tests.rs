@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use aulora_api::{
     attachments::PART,
-    files::{FilePlace, Shelf},
+    files::{FilePlace, Format, Shelf},
 };
 use aulora_drive::{Change, Fresh, Say, Take};
 use aulora_feature::{
@@ -325,4 +325,32 @@ async fn a_picture_that_cannot_be_cleaned_can_stay_out(cx: &mut TestAppContext) 
     assert!(stage.uploads(cx).is_empty());
     assert!(stage.answer(asks, Take::Leave, cx).is_none());
     assert_eq!(stage.uploads(cx), [("words.txt".to_owned(), 5)]);
+}
+
+#[gpui::test]
+fn what_the_server_does_not_have_has_a_mark_also_without_a_tab(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let number = stage.access.number();
+    let mark = |cx: &mut TestAppContext| cx.update(|cx| crate::unsaved_mark(number, cx));
+    assert_eq!(mark(cx), None);
+    stage.play(cx, Played::cut);
+    let add = |name: &str, cx: &mut TestAppContext| {
+        let place = FilePlace::Private;
+        stage.files.update(cx, |files, cx| {
+            files.with(cx, |drive, now| {
+                drive.new_file(name, Format::Text, &place, &[], now)
+            })
+        });
+    };
+    add("one.txt", cx);
+    let first = mark(cx);
+    assert!(first.is_some());
+    add("two.txt", cx);
+    assert!(mark(cx).is_some() && mark(cx) != first);
+    // Nobody is there with this number, and asking makes nobody.
+    assert_eq!(cx.update(|cx| crate::unsaved_mark(number + 1, cx)), None);
+    assert!(
+        cx.update(|cx| crate::model::known(number + 1, cx))
+            .is_none()
+    );
 }

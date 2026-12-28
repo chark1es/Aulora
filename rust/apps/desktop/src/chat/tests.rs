@@ -7,9 +7,10 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{BUSY, start, type_in, windows},
+        tests::{BUSY, settle, start, type_in, windows},
     },
     people::id_of,
+    update::tests as update,
 };
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
@@ -20,6 +21,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
+use aulora_client_update::Phase;
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -988,6 +990,61 @@ fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_restart_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let restart = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        settle(&stage.people, cx);
+    };
+    let answer = |button: &str, cx: &mut TestAppContext| {
+        cx.simulate_prompt_answer(button);
+        settle(&stage.people, cx);
+        assert!(!cx.has_pending_prompt());
+    };
+    BUSY.set(Some("A card is still being moved."));
+    restart(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Restart Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    answer("Cancel", cx);
+    assert_eq!(phase(cx), Phase::Ready);
+
+    restart(cx);
+    answer("Restart anyway", cx);
+    assert_eq!(phase(cx), Phase::Installing);
+    let mut restarts = cx.expect_restart();
+    assert_eq!(restarts.try_recv(), Ok(None), "it isn't in its place yet");
+    // It says how far it is, and somebody has agreed to that already.
+    BUSY.set(Some("The card is almost there."));
+    cx.update(|cx| update::exchange(&updating, cx));
+    settle(&stage.people, cx);
+    assert!(restarts.try_recv().unwrap().is_some());
+}
+
+#[gpui::test]
+fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    // Nothing to ask about.
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    settle(&stage.people, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        updating.read_with(cx, |it, _| it.phase()),
+        Phase::Installing
+    );
+    // The system can ask for a password meanwhile, and that can take long.
+    BUSY.set(Some("A card is still being moved."));
+    let mut restarts = cx.expect_restart();
+    cx.update(|cx| update::exchange(&updating, cx));
+    settle(&stage.people, cx);
+    assert_eq!(restarts.try_recv(), Ok(None));
+    assert!(!crate::session::has_agreed());
+}
+
+#[gpui::test]
 fn whoever_knows_more_says_what_waits(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let total = Total {
@@ -1650,6 +1707,45 @@ fn a_pdf_is_read_with_the_keyboard_and_leads_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_film_and_its_copy_go_with_the_account(cx: &mut TestAppContext) {
+    use aulora_player::fixtures;
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs], 1, cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": film.len(), "name": "lake.mp4",
+        "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.page(cx);
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+    let event = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status: 206,
+        bytes: Some(Bytes(film)),
+    };
+    stage.happens(event, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    let copy = player.path();
+    assert!(player.is_open() && copy.exists());
+    stage.people.update(cx, |people, cx| {
+        let number = people.accounts().all()[0].number;
+        people.sign_out(number, cx);
+    });
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
+}
+
+#[gpui::test]
 fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppContext) {
     let mut png = vec![];
     let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
@@ -1705,4 +1801,24 @@ fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppC
     stage.press("escape", cx);
     let there = stage.focused(cx);
     assert!(there.contains("The lake"), "{there}");
+}
+
+#[gpui::test]
+fn a_link_to_github_has_a_card_below_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let url = "https://github.com/ridgeline/maps/pull/7";
+    let linked = message(1, "theo", &format!("Look at {url}"));
+    stage.has(vec![linked, message(2, "theo", "Nothing else")], 2, cx);
+    stage.name_everyone(cx);
+    // What Theo showed everybody. It needs no account there.
+    let shared = json!({"url": url, "title": "Show the tide", "kind": "pull", "state": "open"});
+    let cards = json!([{"message": "m1", "shared": shared}]);
+    stage.answer("github.cards", &cards, cx);
+    let page = stage.page(cx);
+    let card = "Show the tide, ridgeline/maps#7, Pull request, open";
+    assert!(page.contains(&format!("From GitHub: {card}")), "{page}");
+    // The first Tab leads to the row, and then its card is in reach.
+    stage.press("shift-tab", cx);
+    stage.press("up", cx);
+    stage.tab_to(card, cx);
 }

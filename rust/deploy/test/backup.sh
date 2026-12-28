@@ -210,9 +210,11 @@ python3 -I "$here/client.py" $api open-file "$token" "$later" | cmp - "$work/lat
 step 'a way back to a lost file is refused, and names it, until it is forced'
 ctl restore "$earlier" --replace
 object -f -X DELETE "$(url "$key")"
+object -f -X DELETE "$(url files/two)"
 if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to a file without content'; fi
 cat "$work/output"
 grep -q "a version of the file $later, the current one among them" "$work/output"
+grep -q 'the stored file files/two is missing' "$work/output"
 proxy_ready
 [ "$(sql "SELECT count(*) FROM files WHERE id = '$later'")" = 0 ] || fail 'something was changed'
 ctl restore --undo --force
@@ -220,6 +222,12 @@ proxy_ready
 python3 -I "$here/client.py" $api query-file "$token" "$later" | has '"lost": true'
 [ "$(sql "SELECT writes_open FROM file_gate")" = t ] || fail 'files stay closed'
 ctl restore --forget
+
+step 'no later backup misses what somebody gave up'
+ctl backup
+given_up=$(newest)
+[ "$(result)" = 'succeeded 0' ] || { result; fail 'one lost file makes every backup incomplete for good'; }
+trial "$given_up" || { cat "$work/report"; fail 'a check still misses it'; }
 
 step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
@@ -241,7 +249,25 @@ ctl backup
 name=$(newest)
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = f ]
 ctl backup list | has "$name (off site)"
-[ "$(ctl backup list | grep -vc 'off site')" -le 2 ] || fail 'old backups stay'
+# only <name>...: exactly these are on this machine.
+only() {
+  ctl backup list | grep -v 'off site' | sort > "$work/here"
+  printf '%s\n' "$@" | sort > "$work/wanted"
+  cmp -s "$work/here" "$work/wanted" && return
+  echo 'These are here:' && ctl backup list
+  echo 'and these should be:' && cat "$work/wanted"
+  fail 'retention kept others'
+}
+# The two from before an update lost a file, and stay as long as one could go back to them.
+mapfile -t pinned < <(in_backups 'cd /backup/runs && ls -d */pinned' | cut -d/ -f1)
+[ "${#pinned[@]}" = 2 ] || { printf '%s\n' "${pinned[@]}"; fail 'nothing keeps the backup of an update'; }
+only "${pinned[@]}" "$given_up" "$name"
+operator backup pin
+sleep 1
+ctl backup
+# Of the whole ones two stay, and none of those that lost a file.
+only "$name" "$(newest)"
+name=$(newest)
 
 step 'damage in the second copy is repaired'
 elsewhere() {
@@ -287,7 +313,8 @@ docker network disconnect aulora_out aulora-test-store
 docker network disconnect aulora_front "$relay"
 compose --profile '*' down --volumes
 sed -i 's/^BACKUP_RETENTION=.*/BACKUP_RETENTION=1/' "$site/.env"
-compose up -d server
+# The backups too, because only they need the network that the store is in.
+compose up -d server backup
 mail_join
 docker network connect --alias elsewhere aulora_out aulora-test-store
 ctl install --yes > "$work/output"

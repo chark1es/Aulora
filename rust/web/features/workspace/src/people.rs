@@ -2,6 +2,7 @@
 use crate::{
     asked::Pick,
     bans::BanDialog,
+    dialogs::{LateDialog, late},
     for_members,
     picker::{Finder, talk_to},
     why::Why,
@@ -66,7 +67,7 @@ fn directory() -> AnyView {
     };
     // Someone who has left, or was removed just now, isn't listed any more.
     let present = move || {
-        let mut present = finder.people.get();
+        let mut present = finder.found();
         workspace().members().with(|members| {
             present.retain(|id| members.get(id).is_none_or(Option::is_some));
         });
@@ -115,6 +116,35 @@ pub fn Presence(user: Id) -> impl IntoView {
     view! { <span class="hint">{shown}</span> }
 }
 
+/// What others see of this account now. It opens what sets that.
+#[component]
+pub fn OwnStatus() -> impl IntoView {
+    let open = RwSignal::new(false);
+    let me = workspace().shell().user();
+    view! {
+        {move || {
+            me.get()
+                .map(|user| {
+                    let named = user.clone();
+                    view! {
+                        <button
+                            class="own-status"
+                            type="button"
+                            aria-haspopup="dialog"
+                            data-tip="Your status"
+                            on:click=move |_| open.set(true)
+                        >
+                            <span>{move || workspace().name(&named)}</span>
+                            " "
+                            <Presence user />
+                        </button>
+                    }
+                })
+        }}
+        {late(LateDialog::Status { open })}
+    }
+}
+
 /// What someone is here, in a few words. Tracks the roles.
 fn standing(member: &MemberView) -> String {
     let mut parts = vec![];
@@ -151,6 +181,27 @@ fn person(shell: Shell, id: Id) -> AnyView {
     let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
     // Which version of the note this is, and the words of another device that came between.
     let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
+    let last_online = RwSignal::new(None::<i64>);
+    let offline = Memo::new(move |_| {
+        let presence = own.with_value(|id| workspace().presence(id));
+        presence.is_some_and(|presence| presence.status == Status::Offline)
+    });
+    // Again when they leave, because the time is known only then.
+    Effect::new(move |_| {
+        if !offline.get() {
+            return;
+        }
+        let user = user();
+        spawn_local(async move {
+            if let Ok(profile) = shell.http().ask(&GetProfile { user }).await {
+                last_online.try_set(profile.last_online_at);
+            }
+        });
+    });
+    let last_seen = move || {
+        let at = last_online.get().filter(|_| offline.get())?;
+        Some(view! { <p class="hint">{format!("Last online {}", moment(at))}</p> })
+    };
     let about = user();
     spawn_local(async move {
         let http = shell.http();
@@ -299,6 +350,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
             <p>
                 <Presence user=user() />
             </p>
+            {last_seen}
             <Show when=move || member.with(|m| matches!(m, Some(None)))>
                 <p>"This person isn't in the workspace any more."</p>
             </Show>

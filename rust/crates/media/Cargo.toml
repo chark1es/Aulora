@@ -20,6 +20,8 @@ livekit = ["dep:livekit", "dep:livekit-net", "dep:livekit-signaling", "dep:libwe
 devices = ["livekit", "dep:cpal", "dep:nokhwa", "dep:zune-jpeg", "dep:libloading", "dep:libpulse-binding", "dep:libpulse-simple-binding", "dep:wasapi", "dep:windows-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio-types", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-core-media", "dep:objc2-core-video", "dep:objc2-screen-capture-kit", "dep:block2", "dep:dispatch2"]
 
 [dependencies]
+# Finds the person for backgrounds. It has no dependencies of its own.
+aulora-person = { path = "../person" }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 log = "0.4"
 nnnoiseless = { version = "0.5", default-features = false }
@@ -81,3 +83,6 @@ toml = "1"
 debug = 0
 # Signal and pixel work is far too slow without any.
 opt-level = 1
+# So are the 33 million multiplications for one picture.
+[profile.dev.package.aulora-person]
+opt-level = 3

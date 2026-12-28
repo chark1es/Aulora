@@ -426,8 +426,8 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
 - The color of the other person's camera is on the screen, also after someone has turned the phone.
-- The phone's own camera asks first. The other person sees it from either side, the right way up however the phone
-  is held, and it goes off when someone leaves the app.
+- The phone's own camera stays off until Android's question is answered. The other person sees it from either side, the
+  right way up however the phone is held, and it goes off when someone leaves the app.
 - A call that comes in is answered on its card.
 
 Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone

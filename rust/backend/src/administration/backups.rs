@@ -206,7 +206,9 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
             }
             if facts.lost > 0 {
                 let what = if good.state == BackupState::Incomplete {
-                    "and not every one of them is in a backup. Look at the disk"
+                    "and not every one of them is in a backup. Look at the disk. If they can't be \
+                     had back, `auloractl restore <the last backup> --replace --force` goes on \
+                     without them for good"
                 } else {
                     "and the last backup still has them. Look at the disk, and restore that backup \
                      to have them back"

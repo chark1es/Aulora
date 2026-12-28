@@ -20,7 +20,7 @@ use aulora_client_files::{
 
 use crate::{
     Fresh, Now, Rescued, Say,
-    file::EDITS_SLOT,
+    file::{EDITS_SLOT, UNSENT},
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     words::{refusal, typed},
@@ -264,7 +264,7 @@ impl Doc {
 }
 
 /// It is no stream of the server's. The device keeps what was typed under this name.
-fn stream(doc: &Id) -> String {
+pub(crate) fn stream(doc: &Id) -> String {
     format!("google:{doc}")
 }
 
@@ -730,8 +730,11 @@ impl Docs {
         let Some(doc) = self.open.get_mut(id) else {
             return;
         };
-        let text = doc.unsaved().map(|edits| typed(&edits)).unwrap_or_default();
-        if !text.is_empty() {
+        let text = doc.unsaved().map(|edits| typed(&edits));
+        if text.as_ref().is_some_and(|text| text.trim().is_empty()) {
+            hub.tell(UNSENT);
+        }
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
             let name = doc.opened.as_ref().and_then(|it| it.file.name.clone());
             hub.rescue(Rescued {
                 file: id.clone(),

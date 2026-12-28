@@ -51,7 +51,11 @@ An app tells the client what happened, carries out what it returns, and draws wh
 | Drawing | `view()`, the screen on top | `open()`, all of them. A swipe back shows the one below while it lasts |
 | Going back | `back()` closes the top one. If it returns false, the app is left | UIKit does it by itself, and `settle()` says how many screens are left |
 
-`place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
+`place()` says where someone is, by addresses and IDs. [`reopening::Note`](src/reopening.rs) takes that at the next start,
+before anything else, and `Note::follow` comes after every call, once the new place is written down. A page can end the app,
+and it would do so at every start. So the note lies on the disk until the pages were on the screen for ten seconds, or until
+someone went back to a list or left the app. If a start finds it, it opens the lists and says why. The iPhone does this.
+Android begins with the lists at every start, so it needs none.
 
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
 

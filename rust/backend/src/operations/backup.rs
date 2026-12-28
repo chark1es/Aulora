@@ -35,7 +35,8 @@ pub(super) struct Reference {
 
 /// What the database says about stored objects. Each feature that stores some
 /// has a view `stored_objects_<feature>` with `key text`, `sha256 bytea` of the
-/// stored bytes and `bytes bigint`, so this list can't forget one.
+/// stored bytes and `bytes bigint`, so this list can't forget one. What was given up isn't
+/// in it, or every later backup would miss it again.
 pub(super) async fn references(
     db: &mut PgConnection,
 ) -> anyhow::Result<BTreeMap<String, Reference>> {
@@ -56,7 +57,26 @@ pub(super) async fn references(
                 .map(|(key, sha256, bytes)| (key, Reference { sha256, bytes })),
         );
     }
+    let given_up: Vec<String> = sqlx::query_scalar("SELECT key FROM objects_given_up")
+        .fetch_all(&mut *db)
+        .await?;
+    for key in given_up {
+        found.remove(&key);
+    }
     Ok(found)
+}
+
+/// Notes that these are gone for good, and that somebody knows.
+pub(super) async fn give_up(pool: &PgPool, keys: &[String], now: i64) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO objects_given_up SELECT key, $2 FROM unnest($1::text[]) AS key
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(keys)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 impl Reference {

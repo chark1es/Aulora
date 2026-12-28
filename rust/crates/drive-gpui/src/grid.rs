@@ -208,7 +208,7 @@ impl Grid {
 }
 
 /// One of up to four parts of the table: whether its rows scroll, and its columns.
-struct Pane {
+pub struct Pane {
     scrolls: (bool, bool),
     seen: Area,
 }
@@ -233,7 +233,7 @@ fn panes((down, right): (&Axis, &Axis), at: (f64, f64)) -> Vec<Pane> {
 }
 
 /// How a cell is drawn: how large, and how far it goes if others are shown with it.
-struct Shape {
+pub struct Shape {
     wide: f64,
     high: f64,
     end: Option<(usize, usize)>,
@@ -621,7 +621,7 @@ pub trait Grids: Shows {
             .border_color(gpui::transparent_black())
             .focus_visible(|x| x.border_color(kit::color(colors.focus)))
             .on_key_down(cx.listener(Self::grid_key))
-            .on_scroll_wheel(cx.listener(|this, event, w, cx| this.wheel(event, w, cx)))
+            .on_scroll(cx.listener(|this, event, w, cx| this.wheel(event, w, cx)))
             .child(
                 div()
                     .absolute()

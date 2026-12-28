@@ -438,15 +438,16 @@ impl Client {
                     return vec![];
                 }
                 let known = desk.people_of(known);
+                let had = known.iter().find(|own| own.user == *user);
+                if had.map(|own| own.edit) == *edit {
+                    return vec![];
+                }
                 let others = known.iter().filter(|own| own.user != *user);
                 let mut people: Vec<Person> = others.cloned().collect();
                 people.extend(edit.map(|edit| Person {
                     user: user.clone(),
                     edit,
                 }));
-                if people == known {
-                    return vec![];
-                }
                 self.with_desk(account, |desk, accounts| {
                     desk.share(accounts, file, people, now)
                 })

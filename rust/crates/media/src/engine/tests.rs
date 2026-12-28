@@ -14,7 +14,10 @@ use crate::{
     settings::BackgroundEffect,
     synthetic::{ColourCamera, ColourScreen, ToneAudio},
     transcriber::stand_in,
-    video::{CameraEncoding, VideoSink},
+    video::{
+        CameraEncoding, VideoSink,
+        blur::{MASK_SIZE, Segmenter},
+    },
 };
 
 const DECODES: [VideoCodec; 3] = [VideoCodec::Vp8, VideoCodec::Vp9, VideoCodec::Av1];
@@ -410,6 +413,10 @@ struct Rig {
 
 impl Rig {
     fn new(settings: Settings) -> Self {
+        Self::with(settings, Arc::new(NoEffects))
+    }
+
+    fn with(settings: Settings, effects: Arc<dyn EffectProvider>) -> Self {
         let server = Arc::new(Server::default());
         let room = Arc::new(Room::default());
         let camera = ColourCamera::new([255, 0, 0]);
@@ -426,7 +433,7 @@ impl Rig {
                 hz: 880.0,
                 muted_system: muted_system.clone(),
             }),
-            effects: Arc::new(NoEffects),
+            effects,
             processor: Arc::new(|| Box::new(Unprocessed)),
             transcriber: Some(dial),
         };
@@ -846,6 +853,53 @@ fn whoever_hid_their_room_shows_it_only_after_a_yes() {
         rig.seen("pictures", || *room.pictures.lock().unwrap() > 0)
             .await;
         assert_eq!(rig.view.borrow().problems, []);
+    });
+}
+
+/// Needs so long for each picture, and says that nobody is there.
+struct Slow(Duration);
+
+impl EffectProvider for Slow {
+    fn segmenter(&self) -> Option<Box<dyn Segmenter>> {
+        struct Waits(Duration);
+        impl Segmenter for Waits {
+            fn segment(&mut self, _: &[u8], _: Duration, mask: &mut [u8; MASK_SIZE]) -> bool {
+                std::thread::sleep(self.0);
+                mask.fill(0);
+                true
+            }
+        }
+        Some(Box::new(Waits(self.0)))
+    }
+    fn image(&self, _: &str) -> Option<I420Frame> {
+        None
+    }
+}
+
+#[test]
+fn a_computer_that_cannot_keep_up_turns_the_camera_off() {
+    limited(Clock::Real, || async {
+        let blurred = Settings {
+            background_effect: BackgroundEffect::Blur,
+            // Not even for whoever once said that their room may be seen.
+            background_shown: true,
+            ..plain()
+        };
+        let mut rig = Rig::with(blurred, Arc::new(Slow(Duration::from_millis(250))));
+        rig.join().await;
+        rig.engine.send(Command::Camera(true));
+        rig.until("the camera", |view| view.media.camera).await;
+        let view = rig
+            .until("giving up", |view| !view.problems.is_empty())
+            .await;
+        assert_eq!(view.problems, [Problem::BackgroundTooSlow]);
+        assert!(!view.media.camera);
+        // Another try is allowed, and it has its cover too.
+        rig.engine.send(Command::Camera(true));
+        let view = rig.until("a new try", |view| view.media.camera).await;
+        assert!(!view.problems.contains(&Problem::BackgroundUnavailable));
+        rig.engine.send(Command::Camera(false));
+        rig.until("the end", |view| !view.media.camera).await;
     });
 }
 

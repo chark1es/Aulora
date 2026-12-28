@@ -273,8 +273,8 @@ fn is_dark(now: &Value) -> bool {
     now["camera"] == false && now["frames"] == 0
 }
 
-/// Theo's camera goes on after two questions, films with either side however the phone is held,
-/// and goes off with the app.
+/// Theo's camera goes on after Android's own question, films with either side however the phone is
+/// held, and goes off with the app.
 pub fn shows(phone: &Phone) -> Outcome {
     begins(phone)?;
     press_row(phone, HER_ROW)?;
@@ -286,10 +286,16 @@ pub fn shows(phone: &Phone) -> Outcome {
     until_she_sees(phone, "no camera yet", is_dark)?;
 
     press_button(phone, "Turn camera on")?;
-    // Nobody has told this app yet whether they hid their room in 1.x, so it asks.
-    phone.find("Turn on the camera?")?;
+    // 1.x was never on this phone, so nobody hid their room there, and the app has nothing to ask
+    // itself. Its tests have the other cases. This would wait in vain behind a question of its own.
+    phone.until("Android's question about the camera", 15, || {
+        let nodes = phone.nodes(None)?;
+        let is_there = nodes
+            .iter()
+            .any(|node| node.label().contains("take pictures"));
+        Ok(is_there.then_some(()))
+    })?;
     until_she_sees(phone, "no camera before the answer", is_dark)?;
-    press_button(phone, "Turn on the camera anyway")?;
     answer(phone, "camera", true)?;
     phone.find("Turn camera off")?;
     until_she_sees(phone, "the front camera, upright", |now| films(now, true))?;

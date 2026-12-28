@@ -37,6 +37,7 @@ mod pins;
 pub mod prose;
 mod reach;
 pub mod reacting;
+pub mod reopening;
 pub mod review;
 mod rooms;
 mod rows;
@@ -253,6 +254,8 @@ pub struct Client {
     panes: Panes<u64, Pane>,
     /// Where someone was in the last run, until the accounts are here.
     before: Place,
+    /// Whether what was open then may end the app.
+    trial: reopening::Trial,
     /// What to do about a certificate whose issuer the phone doesn't know. It names the
     /// system's own settings.
     authority: &'static str,
@@ -340,6 +343,7 @@ impl Client {
             has_others: false,
             panes: Panes::default(),
             before: Place::default(),
+            trial: reopening::Trial::default(),
             authority,
             spots: BTreeMap::new(),
             finding: BTreeMap::new(),
@@ -440,6 +444,7 @@ impl Client {
                 self.follow(told);
             }
         }
+        self.follow_trial(now);
         self.check_rest();
         self.check_call();
         self.check_arriving();
@@ -527,6 +532,7 @@ impl Client {
             self.emojis.wake(),
             self.ringing_wake(),
             self.notices_wake(),
+            self.trial_wake(),
         ];
         wakes.into_iter().flatten().min()
     }
@@ -620,6 +626,7 @@ impl Client {
         match told {
             Told::Ready { lost } => {
                 self.return_there();
+                self.begin_trial();
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
                 if let Some(rules) = resumed {
@@ -685,7 +692,8 @@ impl Client {
         }
     }
 
-    /// The last run left this. Call it before anything has happened.
+    /// The last run left this. Call it before anything has happened. An app uses
+    /// [`reopening::Note`] for it.
     pub fn resume(&mut self, before: Place) {
         self.before = before;
     }
@@ -787,6 +795,7 @@ impl Client {
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.is_shown = shown;
         if !shown {
+            self.leave_trial();
             self.unsee();
             self.close_camera();
         }

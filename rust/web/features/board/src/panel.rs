@@ -3,19 +3,15 @@ use crate::{
     card::Whole,
     checklist::Checklist,
     comments::{History, Talk},
-    facts::{Clock, Facts, Labels, Links, People},
+    facts::{Clock, Facts, Files, Labels, Links, People},
+    menu::{AskToDelete, archive, delete, share},
     model::Open,
-    words::{Description, LineForm},
+    tools::{Tool, form},
+    words::Description,
 };
-use aulora_api::{
-    Id,
-    board::{ArchiveCard, DeleteCard},
-};
-use aulora_client_board::Change;
-use aulora_web_identity::run;
+use aulora_api::Id;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Show, fresh_id};
-use aulora_web_workspace::copy;
+use aulora_web_ui::{Show, fresh_id};
 use leptos::{html, prelude::*};
 
 /// What a card gets from its board, through the context.
@@ -105,13 +101,14 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
             </Show>
             <Show when=move || here.get()>
                 <Show when=move || naming.get() && may.get()>
-                    <LineForm
-                        whole
-                        label="Title"
-                        now=title
-                        change=Callback::new(Change::Title)
-                        close=Callback::new(move |()| naming.set(false))
-                    />
+                    {form(
+                        open,
+                        Tool::Title {
+                            whole,
+                            now: title,
+                            close: Callback::new(move |()| naming.set(false)),
+                        },
+                    )}
                 </Show>
                 <Standing whole moving />
                 <Description whole />
@@ -119,6 +116,7 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
                 <People whole />
                 <Labels whole />
                 <Checklist whole />
+                <Files whole />
                 <Links whole />
                 <Clock whole />
                 <Talk whole />
@@ -185,34 +183,19 @@ fn Ending(whole: Whole, board: StoredValue<Id>) -> impl IntoView {
     let arranges = Memo::new(move |_| whole.open.may(|rights| rights.arrange().is_ok()));
     let deletes = Memo::new(move |_| whole.open.may(|rights| rights.manage().is_ok()));
     let asking = RwSignal::new(false);
-    let share = move |_| {
-        let route = Route::Card {
-            board: board.get_value(),
-            card: whole.id.get_value(),
-        };
-        if let Ok(origin) = window().location().origin() {
-            copy(shell, format!("{origin}{route}"));
-        }
-    };
     let archive = move |_| {
-        let command = ArchiveCard {
-            card: whole.id.get_value(),
-            archived: !archived.get_untracked(),
-        };
-        run(shell, command, |()| {});
+        archive(shell, whole.id.get_value(), !archived.get_untracked());
     };
-    let delete = Callback::new(move |()| {
-        let card = whole.id.get_value();
-        let from = shell.route().get_untracked();
-        run(shell, DeleteCard { card }, move |()| {
-            if let Some(board) = board.try_get_value() {
-                shell.follow(from.as_ref(), &Route::Board(board));
-            }
-        });
+    let on_yes = Callback::new(move |()| {
+        delete(shell, board.get_value(), whole.id.get_value());
     });
     view! {
         <div class="actions">
-            <button class="button" type="button" on:click=share>
+            <button
+                class="button"
+                type="button"
+                on:click=move |_| share(shell, board.get_value(), whole.id.get_value())
+            >
                 "Copy link"
             </button>
             <Show when=move || arranges.get()>
@@ -226,12 +209,6 @@ fn Ending(whole: Whole, board: StoredValue<Id>) -> impl IntoView {
                 </button>
             </Show>
         </div>
-        <Confirm
-            open=asking
-            title="Delete this card?"
-            text="Its comments and files go with it. It can't be brought back."
-            action="Delete the card"
-            on_yes=delete
-        />
+        <AskToDelete open=asking on_yes />
     }
 }

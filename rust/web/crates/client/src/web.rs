@@ -10,19 +10,21 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     rc::{Rc, Weak},
 };
 use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortSignal, Document, Headers, MessageEvent, RequestCache, RequestCredentials, RequestInit,
-    RequestRedirect, Response, VisibilityState, WebSocket, Window,
+    AbortSignal, Blob, Document, Headers, MessageEvent, RequestCache, RequestCredentials,
+    RequestInit, RequestRedirect, Response, VisibilityState, WebSocket, Window,
 };
 
 const REQUEST_LIMIT: u32 = 20_000;
 /// The server tries a mail relay for up to 45 seconds, for example.
 const CALL_LIMIT: u32 = 60_000;
+/// Four megabytes over a slow connection.
+const PART_LIMIT: u32 = 600_000;
 
 fn window() -> Window {
     web_sys::window().expect("the client runs in a page")
@@ -56,25 +58,48 @@ impl Http {
         body: Option<&str>,
         limit: u32,
     ) -> Option<Reply> {
-        let options = RequestInit::new();
-        options.set_method(method);
-        options.set_credentials(self.credentials);
-        options.set_redirect(RequestRedirect::Error);
-        options.set_cache(RequestCache::NoStore);
-        options.set_signal(Some(&AbortSignal::timeout_with_u32(limit)));
+        let options = self.options(method, limit);
         if let Some(body) = body {
             let headers = Headers::new().ok()?;
             headers.set("content-type", "application/json").ok()?;
             options.set_headers_headers(&headers);
             options.set_body_opt_str(Some(body));
         }
-        let asked = window().fetch_with_str_and_init(path, &options);
+        Self::fetch(path, &options).await
+    }
+
+    fn options(&self, method: &str, limit: u32) -> RequestInit {
+        let options = RequestInit::new();
+        options.set_method(method);
+        options.set_credentials(self.credentials);
+        options.set_redirect(RequestRedirect::Error);
+        options.set_cache(RequestCache::NoStore);
+        options.set_signal(Some(&AbortSignal::timeout_with_u32(limit)));
+        options
+    }
+
+    async fn fetch(path: &str, options: &RequestInit) -> Option<Reply> {
+        let asked = window().fetch_with_str_and_init(path, options);
         let response: Response = JsFuture::from(asked).await.ok()?.dyn_into().ok()?;
         let text = JsFuture::from(response.text().ok()?).await.ok()?;
         Some(Reply {
             status: response.status(),
             body: text.as_string()?,
         })
+    }
+
+    /// Sends one part of a file as it is. `Err(None)` means that nothing
+    /// answered.
+    pub async fn put(&self, path: &str, body: &Blob) -> Result<(), Option<Failure>> {
+        let options = self.options("PUT", PART_LIMIT);
+        options.set_body_opt_blob(Some(body));
+        match Self::fetch(path, &options).await {
+            Some(reply) if (200..300).contains(&reply.status) => Ok(()),
+            Some(reply) => Err(Some(
+                decode(reply.body.as_bytes()).unwrap_or_else(unreadable),
+            )),
+            None => Err(None),
+        }
     }
 
     pub async fn post(&self, path: &str, body: &str) -> Option<Reply> {
@@ -121,6 +146,13 @@ impl Http {
     ) -> Result<T, Failure> {
         let body = serde_json::to_string(body).map_err(|_| unreadable())?;
         answered(self.send("POST", path, Some(&body), CALL_LIMIT).await)
+    }
+
+    /// What is at an address that the server gave out, as text. `None` if it
+    /// can't be had now.
+    pub async fn text(&self, address: &str) -> Option<String> {
+        let reply = self.send("GET", address, None, CALL_LIMIT).await?;
+        (reply.status == 200).then_some(reply.body)
     }
 
     /// Public facts, such as how one can sign in here.
@@ -239,9 +271,10 @@ struct Inner {
     running: Cell<bool>,
     socket: RefCell<Option<Socket>>,
     timer: RefCell<Option<Timer>>,
-    listeners: RefCell<BTreeMap<String, Vec<(u64, Listener)>>>,
+    /// The stream of each one, and its number.
+    listeners: RefCell<Vec<(String, u64, Listener)>>,
     watchers: RefCell<Vec<Watcher>>,
-    answers: RefCell<BTreeMap<Id, Answer>>,
+    answers: RefCell<Vec<(Id, Answer)>>,
     next: Cell<u64>,
     epoch: Cell<Option<i64>>,
 }
@@ -254,7 +287,6 @@ pub struct Live(Rc<Inner>);
 #[must_use = "dropping this ends the subscription"]
 pub struct Subscription {
     live: Weak<Inner>,
-    stream: String,
     id: u64,
     reader: Option<Reader>,
 }
@@ -374,7 +406,11 @@ impl Live {
 
     /// Whether some view follows this stream now.
     pub fn follows(&self, stream: &str) -> bool {
-        self.0.listeners.borrow().contains_key(stream)
+        self.0
+            .listeners
+            .borrow()
+            .iter()
+            .any(|(of, ..)| of == stream)
     }
 
     /// Follows a stream from its state now. Views of the same stream share one
@@ -400,9 +436,7 @@ impl Live {
         self.0
             .listeners
             .borrow_mut()
-            .entry(stream.into())
-            .or_default()
-            .push((id, Rc::new(listener)));
+            .push((stream.into(), id, Rc::new(listener)));
         let mut reader = None;
         self.act(|c, _| {
             let (new, effects) = c.subscribe(stream, from);
@@ -411,7 +445,6 @@ impl Live {
         });
         Subscription {
             live: Rc::downgrade(&self.0),
-            stream: stream.into(),
             id,
             reader,
         }
@@ -443,7 +476,9 @@ impl Live {
         large: bool,
     ) -> Result<Value, Failure> {
         let (answer, answered) = oneshot::channel();
-        self.0.answers.borrow_mut().insert(op.clone(), answer);
+        // Only the last one who asks about an operation waits for its answer.
+        drop(self.waiting(&op));
+        self.0.answers.borrow_mut().push((op.clone(), answer));
         self.act(|c, now| {
             if large {
                 c.large_command(op, name, args, now)
@@ -604,15 +639,25 @@ impl Live {
     }
 
     fn answer(&self, op: &Id, result: Result<Value, Failure>) {
-        let waiting = self.0.answers.borrow_mut().remove(op);
-        if let Some(waiting) = waiting {
+        if let Some(waiting) = self.waiting(op) {
             let _ = waiting.send(result);
         }
     }
 
+    fn waiting(&self, op: &Id) -> Option<Answer> {
+        let mut answers = self.0.answers.borrow_mut();
+        let at = answers.iter().position(|(of, _)| of == op)?;
+        Some(answers.swap_remove(at).1)
+    }
+
     fn update(&self, stream: &str, update: &StreamUpdate) {
-        let listeners = self.0.listeners.borrow().get(stream).cloned();
-        for (_, listener) in listeners.unwrap_or_default() {
+        // One of them can begin or end others.
+        let listeners: Vec<Listener> = {
+            let all = self.0.listeners.borrow();
+            let own = all.iter().filter(|(of, ..)| of == stream);
+            own.map(|(.., listener)| listener.clone()).collect()
+        };
+        for listener in listeners {
             listener(update);
         }
     }
@@ -635,15 +680,13 @@ impl Drop for Subscription {
             return;
         };
         let live = Live(inner);
-        {
+        let own = {
             let mut listeners = live.0.listeners.borrow_mut();
-            if let Some(of_stream) = listeners.get_mut(&self.stream) {
-                of_stream.retain(|(id, _)| *id != self.id);
-                if of_stream.is_empty() {
-                    listeners.remove(&self.stream);
-                }
-            }
-        }
+            let at = listeners.iter().position(|(_, id, _)| *id == self.id);
+            at.map(|at| listeners.remove(at))
+        };
+        // It can hold other subscriptions, which end here too.
+        drop(own);
         if let Some(reader) = self.reader.take() {
             live.act(|c, now| c.unsubscribe(reader, now));
         }

@@ -25,6 +25,7 @@ wasm-bindgen-futures = "0.4"
 workspace = true
 features = [
     "AbortSignal",
+    "Blob",
     "CloseEvent",
     "Crypto",
     "Document",

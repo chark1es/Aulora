@@ -688,6 +688,28 @@ mod tests {
     }
 
     #[test]
+    fn signing_out_takes_the_copies_for_messages_and_those_for_drive() {
+        let phone = Phone::new("both");
+        let helper = phone.helper();
+        let kinds = [(2, &helper.copies), (1 << 62, &helper.originals)];
+        let source = "01".repeat(16);
+        for (file, copies) in kinds {
+            let text = Source::Stream(Box::new(&b"a letter"[..]));
+            helper.take((1, file), MIRA.into(), text, None, [1; 16]);
+            assert!(matches!(wait(&helper), Done::Taken { copy: Ok(_), .. }));
+            assert!(copies.read(MIRA, &source, false, 0..8).is_some());
+        }
+        helper.carry_out(Chore::Clear { owner: MIRA.into() });
+        // Answered in order, so it is done by then.
+        helper.collect((1, 5), MIRA.into(), Goal::Memory);
+        helper.carry_out(part(0, b"", true));
+        wait(&helper);
+        for (_, copies) in kinds {
+            assert_eq!(copies.read(MIRA, &source, false, 0..8), None);
+        }
+    }
+
+    #[test]
     fn a_copy_that_is_done_after_signing_out_goes_too() {
         /// Another app that takes its time.
         struct Slow(Receiver<()>);
@@ -876,7 +898,7 @@ mod tests {
     fn what_is_loaded_comes_together_from_its_parts() {
         let phone = Phone::new("load");
         let helper = phone.helper();
-        for goal in [Goal::Memory, Goal::File] {
+        for goal in [Goal::Memory, Goal::File, Goal::Hand] {
             helper.collect((1, 5), MIRA.into(), goal);
             helper.carry_out(part(0, b"one ", false));
             assert_eq!(wait(&helper), WROTE);
@@ -885,7 +907,7 @@ mod tests {
                 (Goal::Memory, done) => {
                     assert_eq!(done, loaded(Ok(Loaded::Memory(b"one two".to_vec()))));
                 }
-                (Goal::File, done) => {
+                (Goal::File | Goal::Hand, done) => {
                     let Done::Loaded {
                         what: Ok(Loaded::File(path)),
                         ..

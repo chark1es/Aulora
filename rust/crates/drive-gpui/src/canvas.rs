@@ -473,6 +473,15 @@ pub trait Slides: Shows {
         held.map_or((1, 1), |held| rules::size(&held.content))
     }
 
+    /// Where a shape is in words, also while somebody moves it: whoever doesn't see it hears each
+    /// step.
+    fn place_of(&self, shape: &Shape) -> Option<String> {
+        let pull = self.paper().stage.pull;
+        let pull = pull.filter(|pull| pull.shape == shape.id);
+        let place = pull.map(|pull| pull.now).or(shape.geometry)?;
+        Some(rules::place(&place))
+    }
+
     fn choose(&mut self, shape: Option<u32>, cx: &mut Context<Self>) {
         self.let_go(cx);
         self.paper_mut().stage.chosen = shape;
@@ -878,8 +887,7 @@ pub trait Slides: Shows {
                 ..Row::default()
             };
             let (id, name) = (shape.id, rules::name(shape));
-            let place = shape.geometry.as_ref().map(rules::place);
-            let spoken = match &place {
+            let spoken = match self.place_of(shape) {
                 Some(place) => format!("{name}. {place}"),
                 None => name.clone(),
             };
@@ -917,8 +925,9 @@ pub trait Slides: Shows {
     fn about(&self, shape: &Shape, may: bool, cx: &Context<Self>) -> Div {
         let colors = self.at().colors(cx);
         let can = rules::can(shape);
-        let place = shape.geometry.as_ref().map(rules::place);
-        let words = [Some(rules::name(shape)), place].into_iter().flatten();
+        let words = [Some(rules::name(shape)), self.place_of(shape)]
+            .into_iter()
+            .flatten();
         let words = words.collect::<Vec<_>>().join(". ");
         let steps = nudges().into_iter().filter(|(_, _, by)| match by {
             Nudge::Move(..) => can.moves,

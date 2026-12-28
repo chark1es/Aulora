@@ -225,6 +225,33 @@ fn a_decision_that_cannot_be_stored_blocks_the_next_send() -> Result<()> {
 }
 
 #[test]
+fn why_an_operation_failed_survives_a_restart() -> Result<()> {
+    let device = Device::new();
+    let mut store = queue(&device, &["a", "b"])?;
+    due(&mut store, 1);
+    assert_eq!(store.fail("a", 7), FAILED);
+    // The first reason stays, and nobody else has one.
+    assert_eq!(store.fail("a", 8), None);
+    assert_eq!(store.fail("unknown", 7), None);
+    drop(store);
+    let mut store = device.open()?;
+    let reasons = |store: &Store| -> Vec<u8> {
+        let all = store.operations().unwrap().into_iter();
+        all.map(|operation| operation.reason).collect()
+    };
+    assert_eq!(reasons(&store), [7, 0]);
+    // Whoever tries it again begins without one.
+    let again = Submission {
+        payload: b"a",
+        replaces: Some("a"),
+        ..submission("again", "design")
+    };
+    store.enqueue(&again)?;
+    assert_eq!(reasons(&store), [0, 0]);
+    Ok(())
+}
+
+#[test]
 fn what_follows_an_operation_takes_its_place_in_one_step() -> Result<()> {
     let device = Device::new();
     let mut store = queue(&device, &["reply", "later"])?;

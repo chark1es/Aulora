@@ -8,7 +8,7 @@ use aulora_api::{
     Code, Id,
     calls::{Granted, Relay, SeatState, Silence, VideoCodec},
     guests::*,
-    meetings::{CancelMeeting, JoinMeeting, MeetingEntry, Meetings},
+    meetings::{CancelMeeting, JoinMeeting, LockMeeting, MeetingEntry, Meetings},
 };
 use aulora_backend::Env;
 use aulora_crypto::{Context, scope};
@@ -650,6 +650,10 @@ async fn a_visitor_of_the_channel_is_no_guest_of_the_meeting() {
     let admit = AdmitGuest { guest: waiting };
     assert_eq!(code(hall.run(&owner, &admit).await), Code::Conflict);
     assert_eq!(visitor.look(&hall).await.status, GuestStatus::Admitted);
+    let late = Guest::new("Kim");
+    assert_eq!(late.knock(&hall, &open).await.0, 200);
+    let mut lobby = hall.lobby(&owner, &call).await.into_iter();
+    let late_one = lobby.find(|one| one.name == late.name).unwrap().guest;
 
     let MeetingEntry::InUse {
         claim,
@@ -672,8 +676,54 @@ async fn a_visitor_of_the_channel_is_no_guest_of_the_meeting() {
     assert_eq!(visitor.look(&hall).await.status, GuestStatus::Displaced);
     hall.jobs().await;
     assert!(!hall.livekit.connect(&token));
+    // The link of the channel doesn't lead back, not even for whoever waits already.
+    let again = Guest::new("Sam");
+    assert_eq!(again.knock(&hall, &open).await.0, 409);
+    let admit_late = AdmitGuest { guest: late_one };
+    for host in [&mira, &owner] {
+        assert_eq!(code(hall.run(host, &admit_late).await), Code::Conflict);
+    }
+    assert_eq!(late.look(&hall).await.status, GuestStatus::Pending);
     // Now there is nobody to put out.
     hall.run(&owner, &admit).await.unwrap();
     assert_eq!(invited.look(&hall).await.status, GuestStatus::Admitted);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn behind_a_closed_door_only_hosts_let_guests_in() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    // Theo may plan and make links now, and hosts only what is his own.
+    hall.sql("INSERT INTO member_roles VALUES ('theo', 'planners')")
+        .await;
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let meeting = hall.plan(&mira, |plan| plan.starts_at -= 6 * MINUTE).await;
+    hall.server.advance(MINUTE);
+    hall.jobs().await;
+    let (call, generation) = hall.enter(&theo, &meeting).await;
+    hall.connect(&theo, &call.id, generation).await;
+    let link = hall.link(&theo, |_| {}).await;
+    let (first, second) = (Guest::new("Sam"), Guest::new("Mo"));
+    hall.receive(&theo, &call.id, &link, &first).await;
+
+    let lock = LockMeeting {
+        meeting,
+        locked: true,
+    };
+    hall.run(&mira, &lock).await.unwrap();
+    assert_eq!(second.knock(&hall, &link).await.0, 200);
+    let guest = hall.lobby(&theo, &call.id).await.pop().unwrap().guest;
+    let admit = AdmitGuest { guest };
+    assert_eq!(code(hall.run(&theo, &admit).await), Code::Conflict);
+    assert_eq!(second.look(&hall).await.status, GuestStatus::Pending);
+    // Whoever is in already stays.
+    assert_eq!(first.look(&hall).await.status, GuestStatus::Admitted);
+    let (_, generation) = hall.enter(&mira, &lock.meeting).await;
+    hall.connect(&mira, &call.id, generation).await;
+    hall.link(&mira, |_| {}).await;
+    hall.run(&mira, &admit).await.unwrap();
+    assert_eq!(second.look(&hall).await.status, GuestStatus::Admitted);
     hall.close().await;
 }

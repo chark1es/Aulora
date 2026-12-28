@@ -410,8 +410,15 @@ pub struct GetSent {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Sent {
     Sending,
-    Sent { url: String },
-    Failed { message: String },
+    Sent {
+        url: String,
+    },
+    Failed {
+        message: String,
+    },
+    /// GitHub didn't answer, and nobody could find out whether the comment arrived.
+    /// The person looks there, and sends it again or not.
+    Unsure,
 }
 impl Query for GetSent {
     const NAME: &'static str = "github.sent";

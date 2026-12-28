@@ -271,6 +271,8 @@ fn symbol(format: Format) -> &'static str {
         Format::Ticks => "checklist",
         Format::Quote => "text.quote",
         Format::Code => "chevron.left.forwardslash.chevron.right",
+        Format::Numbers => "list.number",
+        Format::Link => "link",
     }
 }
 

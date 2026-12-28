@@ -125,6 +125,7 @@ name = "aulora-media"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aulora-person",
  "block2",
  "cpal",
  "dispatch2",
@@ -162,6 +163,10 @@ dependencies = [
  "windows-core 0.101.0",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "aulora-person"
+version = "0.1.0"
 
 [[package]]
 name = "autocfg"

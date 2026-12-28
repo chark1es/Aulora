@@ -26,6 +26,19 @@ const withBoard = test.extend({
     await use({ id, cards });
     await owner.run("board.delete", { board: id });
   },
+  /** Takes the right with this bit from every member until the test ends. */
+  forbid: async ({ owner }, use) => {
+    const change = (permissions) =>
+      owner.run("access.set_role_permissions", { role: "everyone", permissions });
+    let before;
+    await use(async (bit, member) => {
+      // Someone without a role of their own has what everyone has.
+      const scope = { type: "workspace" };
+      before = (await member.ask("access.explain", { scope })).permissions;
+      await change(String(BigInt(before) & ~(1n << bit)));
+    });
+    if (before) await change(before);
+  },
 });
 
 /** Someone who may see boards and change cards. */
@@ -436,4 +449,57 @@ withBoard("cards are found on every board, also archived ones", async ({ owner, 
   // On a phone the card takes the place of the board.
   await press(own, "Close card");
   await expect(card(page, "Paint the signs")).toBeVisible();
+});
+
+withBoard("links on a card have the titles that the reader may see", async ({
+  owner,
+  member,
+  trail,
+  forbid,
+}) => {
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  const note = await owner.run("notes.create", { title: "Tar and brushes", body: "" });
+  const board = await owner.run("board.create", { name: "Roofs" });
+  const cellar = await owner.run("board.create", { name: "Cellar", private: true });
+  const make = (board, title) =>
+    owner.run("board.create_card", { board, column: "todo", title });
+  const id = trail.cards["Buy tar"];
+  const links = [
+    { kind: "note", id: note },
+    { kind: "card", id: await make(board, "Order shingles") },
+    { kind: "card", id: await make(cellar, "Prop up the beam") },
+  ];
+  await owner.run("board.update_card", { card: id, revision: 0, links });
+  const theo = await member("Theo Park");
+  // Every member may see notes in a new workspace. Bit 34 is `ViewNotes`.
+  await forbid(34n, theo);
+  const answers = [];
+  theo.context.on("response", (one) => {
+    if (/\/v2\/query\/(notes\.note|board\.card)$/.test(one.url())) answers.push(one);
+  });
+  const [page, theirs] = [
+    await owner.open(`/board/${trail.id}/card/${id}`),
+    await theo.open(`/board/${trail.id}/card/${id}`),
+  ];
+  const [own, theos] = [page, theirs].map((page) => sheet(page, "Buy tar"));
+  for (const name of ["Tar and brushes", "Order shingles", "Prop up the beam"]) {
+    await expect(own.getByRole("link", { name })).toBeVisible();
+    await expect(own.getByRole("button", { name: `Remove the link to ${name}` })).toBeVisible();
+  }
+  // Theo may not see the note, nor the board of the third link.
+  await expect(theos.getByRole("link", { name: "Order shingles" })).toBeVisible();
+  await expect.poll(() => answers.filter((one) => !one.ok()).length).toBeGreaterThanOrEqual(2);
+  await expect(theos.getByRole("link", { name: "A note" })).toBeVisible();
+  await expect(theos.getByText("Another card", { exact: true })).toBeVisible();
+  await expect(theos.getByRole("link", { name: "Another card" })).toHaveCount(0);
+  // Their titles never reached this browser, and so nothing hides them there either.
+  const got = await Promise.all(answers.map((one) => one.text()));
+  for (const text of [...got, await theirs.content()]) {
+    expect(text).not.toMatch(/Tar and brushes|Prop up the beam/);
+  }
+  await own.getByRole("link", { name: "Order shingles" }).click();
+  await expect(sheet(page, "Order shingles")).toBeVisible();
+  await expect(heading(page)).toHaveText("Roofs");
+  for (const one of [board, cellar]) await owner.run("board.delete", { board: one });
+  await owner.run("notes.delete", { note });
 });

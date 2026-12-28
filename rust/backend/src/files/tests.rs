@@ -20,8 +20,9 @@ use aulora_api::{
     attachments::Place,
     documents::{Content, Edits, Mark, Point, TextKind},
     files::{
-        Action, Create, Decision, Edit, Edited, File, FilePlace, Format, History, List, Move, Once,
-        Open, Opened, Person, Rename, Resolve, Restore, Save, Saved, Share, Shelf, Side, View, Way,
+        Action, Create, Decision, Delete, Edit, Edited, File, FilePlace, Format, History, List,
+        Move, Once, Open, Opened, Person, Readable, Rename, Resolve, Restore, Save, Saved, Share,
+        Shelf, Side, View, Way,
     },
 };
 
@@ -507,6 +508,52 @@ async fn the_place_and_the_people_decide_who_may_do_what() {
     world.server.close().await;
 }
 
+/// A device asks this about the files that it keeps, each time that it has a connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_learns_with_one_question_what_it_has_to_forget() {
+    let Some(world) = world().await else { return };
+    let shared = vec![person("theo", false)];
+    world.make("mira", 1, open_channel(), vec![]).await;
+    world.make("mira", 2, FilePlace::Private, shared).await;
+    world.make("mira", 3, FilePlace::Private, vec![]).await;
+    let ask = async |user: &str| {
+        let files = [4, 3, 2, 1].map(file).to_vec();
+        let left = world.question(user, Readable { files }).await;
+        left.map_err(Error::into_failure)
+    };
+    assert_eq!(ask("mira").await.unwrap(), [3, 2, 1].map(file));
+    // One that is somebody else's and one that was never there are the same.
+    assert_eq!(ask("theo").await.unwrap(), [2, 1].map(file));
+    // It says the same as opening each of them, also for a channel that not everybody is in.
+    world.make("mira", 4, secret(), vec![]).await;
+    for user in ["mira", "theo", "vera", "owner"] {
+        let mut open = vec![];
+        for n in [4, 3, 2, 1] {
+            if world.open(user, n).await.is_ok() {
+                open.push(file(n));
+            }
+        }
+        assert_eq!(ask(user).await.unwrap(), open, "{user}");
+    }
+    assert_eq!(ask("theo").await.unwrap(), [4, 2, 1].map(file));
+    let share = Share {
+        file: file(2),
+        people: vec![],
+    };
+    world.run("mira", share).await.unwrap();
+    assert_eq!(ask("theo").await.unwrap(), [4, 1].map(file));
+    let gone = Delete { file: file(1) };
+    world.run("mira", gone).await.unwrap();
+    assert_eq!(ask("theo").await.unwrap(), [file(4)]);
+    assert_eq!(ask("stranger").await.unwrap_err().code, Code::Denied);
+    let many = Readable {
+        files: vec![file(1); 201],
+    };
+    let refused = world.question("mira", many).await.unwrap_err();
+    assert_eq!(refused.into_failure().code, Code::Invalid);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lost_access_ends_the_stream_the_address_and_the_save() {
     let Some(world) = world().await else { return };
@@ -547,9 +594,10 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
 async fn a_version_made_of_both_ends_the_conflict() {
     let Some(world) = world().await else { return };
     let made = world.make("mira", 1, open_channel(), vec![]).await;
-    let first = world.save_as("mira", 1, "a", made.head, &pdf("mira's"));
+    let (hers, theirs) = (pdf("mira's"), pdf("theo's"));
+    let first = world.save_as("mira", 1, "a", made.head, &hers);
     let first = first.await.unwrap();
-    let stale = world.save_as("theo", 1, "b", made.head, &pdf("theo's"));
+    let stale = world.save_as("theo", 1, "b", made.head, &theirs);
     let stale = stale.await.unwrap();
     let merge = async |save: &str, head: i64| Resolve {
         file: file(1),

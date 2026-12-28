@@ -5,6 +5,7 @@ use aulora_api::attachments::Variant;
 
 use super::*;
 use crate::{
+    drive::Copying,
     files::{Chore, Fetched, Kind as Of, Lost, Picked, Read, WARNING},
     pictures::What,
 };
@@ -363,7 +364,13 @@ fn copies_go_when_someone_signs_out_and_stay_when_the_server_says_so() {
         owner: owner.clone(),
         sources: BTreeSet::new(),
     };
-    assert_eq!(phone.client.chores(), [keep]);
+    // Those for messages, and those for Drive.
+    let drives = Chore::Copy {
+        owner: owner.clone(),
+        what: Copying::KeepOnly(BTreeSet::new()),
+    };
+    assert_eq!(phone.client.chores(), [keep, drives]);
+    // This one takes both.
     phone.act(&Action::SignOut(account));
     assert_eq!(phone.client.chores(), [Chore::Clear { owner }]);
 

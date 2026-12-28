@@ -202,6 +202,17 @@ impl Texts {
         Some(&self.all[from..self.ends[own]])
     }
 
+    fn each(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
+        let row = move |row: usize| {
+            let first = row.checked_sub(1).map_or(0, |before| self.rows[before]);
+            (first..self.rows[row]).map(move |own| {
+                let from = own.checked_sub(1).map_or(0, |before| self.ends[before]);
+                ((row, own - first), &self.all[from..self.ends[own]])
+            })
+        };
+        (0..self.rows.len()).flat_map(row)
+    }
+
     /// The rows in which anything stands.
     fn filled(&self) -> impl Iterator<Item = usize> {
         let end = |cells: usize| cells.checked_sub(1).map_or(0, |last| self.ends[last]);
@@ -363,6 +374,15 @@ impl Table {
                 }
             }
         }
+    }
+
+    /// Each cell that shows something, with its row and column, in no order.
+    pub fn shown(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
+        let cells = self.cells.iter();
+        let cells = cells.map(|(at, cell)| (*at, cell.shown.as_str()));
+        let texts = self.texts.each();
+        let texts = texts.filter(move |(at, _)| !self.cells.contains_key(at));
+        cells.chain(texts).filter(|(_, text)| !text.is_empty())
     }
 
     /// The first `most` rows that show anything, in order. Only what is there is looked at: a sheet

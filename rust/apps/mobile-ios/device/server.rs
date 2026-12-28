@@ -18,7 +18,7 @@ use std::{
 use crate::{
     check::{ADDRESS, given, open, words},
     drive::OWN,
-    phone::{App, Element, Kind, PATIENCE, PAUSE},
+    phone::{App, Element, Kind, PATIENCE, PAUSE, until},
 };
 
 const THEO: &str = "theo@example.test";
@@ -220,6 +220,28 @@ pub fn returns() {
     app.shows(CHANNEL);
     go_back(&app);
     app.begins(Kind::Row, LAKE).wait();
+}
+
+/// The app ends right after it has opened a conversation again, as it would with one that it can't
+/// show. The start after that opens the lists and says why.
+pub fn gives_up() {
+    let app = lists();
+    app.begins(Kind::Row, CHANNEL).tap();
+    app.element(Kind::Area, "Message").wait();
+    let mut app = open();
+    if !leaves_out("end") {
+        // At once: a page that was there for ten seconds counts as a good one.
+        app = open();
+    }
+    // The line stands in a row above the lists.
+    until("the app says why the page is closed", || {
+        let kinds = [Kind::Text, Kind::Row].into_iter();
+        let mut lines = kinds.map(|kind| app.contains(kind, "The last page was closed"));
+        lines.any(|line| line.is_there())
+    });
+    app.begins(Kind::Row, CHANNEL).tap();
+    app.element(Kind::Area, "Message").wait();
+    go_back(&app);
 }
 
 /// Somebody writes while the app shows the channel.

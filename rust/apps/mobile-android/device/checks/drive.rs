@@ -159,7 +159,10 @@ pub fn manages(phone: &Phone) -> Outcome {
     let offline = network(phone, false).and_then(|()| {
         phone.shell(&format!("am force-stop {APP}"))?;
         open(phone)?;
-        // It opens where it was, from what the phone has.
+        // All of it comes from what the phone has.
+        phone.press("Drive")?;
+        phone.press("My files")?;
+        press_row(phone, FILE)?;
         phone.find("Two ropes")?;
         phone.find(OFFLINE)?;
         phone.picture("drive-offline")

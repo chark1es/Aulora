@@ -128,7 +128,9 @@ is a format's number. A colour from the theme isn't told as a colour.
 
 **When cells move, so does everything that names them:** formulas on every
 sheet, defined names, charts, pictures, merged cells, conditional formats,
-validations, links, filters and page breaks. A reference to what was taken out
+validations, links, filters and page breaks. On the other sheets that includes
+lists to choose from, sparklines and newer conditional formats, which Excel keeps
+apart, columns of tables, and shapes that show a cell. A reference to what was taken out
 becomes `#REF!`. Shared formulas in the sheet are written out one by one.
 
 A stored result is kept if its formula reads the same cells as before. It is
@@ -151,6 +153,8 @@ listed in `stale_caches`.
 - Merging over a table, or cells of which any but the first holds something.
 - Changing the order of sheets while a formula reads a span of them.
 - Removing a sheet that anything else names, or the only one in sight.
+- Renaming a sheet, or moving its rows or columns, while a button or a list box
+  on any sheet uses its cells.
 
 ## What names something that isn't there
 
@@ -184,6 +188,10 @@ As for [the other edits](../README.md#independent-checks), in the same run.
 `compare.py` also checks that every relationship leads somewhere and every new
 part has a type, and reads the paragraphs against a list written by hand.
 `looks.py` asks LibreOffice how the text, paragraphs and tables look.
+
+If LibreOffice goes away while it reads a file, a fresh one gets the same file
+once more. A second failure counts as the file's. If the second reading works,
+the case passes, and the run has a warning with its name.
 
 **The acceptance corpus** is whole synthetic files: a letter with styles, a
 header, a table in a table, a comment, a note, a picture, a field and an unknown

@@ -24,6 +24,7 @@ use aulora_screens::{
     paper::{At, Format, Page, Paper, Typing},
     pictures::{Key, What},
     reacting::{self, Cell as Emoji, Support, Tone},
+    reopening::Note,
     stores::Stores,
     view::{Action, Face, Kind, Open, Row, Typed, Wide},
 };
@@ -109,6 +110,8 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    /// Lies on the disk while a page of the last run may still end the app.
+    note: RefCell<Note>,
     /// What someone chose for calls.
     tuning: File,
     notices: Notices,
@@ -286,9 +289,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     client.use_notices(notices.kept().as_deref(), shared::zone());
     client.use_zone(shared::zone_name(), shared::offset);
     let file = File::new(folder.join("open"));
-    if let Some(place) = file.read() {
-        client.resume(place);
-    }
+    let note = Note::begin(folder.join("reopening"), file.read(), &mut client);
     let tuning = File::new(folder.join("calls"));
     // One that can't be read isn't the same as none.
     let kept = tuning.path().exists().then(|| tuning.read::<String>());
@@ -321,6 +322,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        note: RefCell::new(note),
         tuning,
         notices,
         _network: Network::watch(network),
@@ -1211,6 +1213,7 @@ impl App {
         self.carry_out(todo);
         self.draw();
         self.write_place();
+        self.note.borrow_mut().follow(&self.client.borrow());
     }
 
     /// iOS can end the app at any time and doesn't say so.

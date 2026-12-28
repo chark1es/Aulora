@@ -867,7 +867,8 @@ fn a_file_is_taken_back_from_one_and_stays_with_the_other() {
     ];
     assert!(phone.answer(DIRECTORY, json!({"items": people, "next": null})));
     phone.answer("/v2/query/people.by_id", json!(people));
-    // The same again changes nothing.
+    // The same again changes nothing, whoever is first in the list.
+    phone.lets("Theo Parker", "Can read", "Can read");
     phone.lets("Theo Park", "Can edit", "Can edit");
     assert!(phone.left("files.share").is_empty());
     phone.lets("Theo Park", "Can edit", "No access by name");
