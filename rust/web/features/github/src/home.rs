@@ -8,7 +8,7 @@ use aulora_client_connections::{
 use aulora_web_connections::offset;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{For, Show, TextField};
+use aulora_web_ui::{For, Show, TextField, empty, icon, icons};
 use leptos::prelude::*;
 
 /// The reader's repositories, by whom they belong to. It stands beside every page of
@@ -148,7 +148,7 @@ pub fn list(shell: Shell) -> AnyView {
                     .map(|url| {
                         view! {
                             <a href=url target="_blank" rel="noreferrer">
-                                "Choose repositories at GitHub"
+                                {icon(icons::EXTERNAL)} " Choose repositories at GitHub"
                             </a>
                         }
                     })
@@ -176,7 +176,7 @@ pub fn home(shell: Shell) -> AnyView {
         if groups.is_empty() {
             let none =
                 "Nothing waits for you. Reviews, changes and issues that need you show up here.";
-            return Some(view! { <p>{none}</p> }.into_any());
+            return Some(empty(icons::CHECK, none));
         }
         let group = |(why, items): (_, Vec<&aulora_api::github::Item>)| {
             let rows = items.into_iter().map(|one| {
@@ -206,7 +206,7 @@ pub fn home(shell: Shell) -> AnyView {
                         run(shell, RefreshQueue {}, move |()| shell.say("Asking GitHub…"));
                     }
                 >
-                    "Ask GitHub now"
+                    {icon(icons::REFRESH)} "Ask GitHub now"
                 </button>
             </header>
             <p class="hint" role="status">

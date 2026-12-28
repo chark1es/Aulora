@@ -23,7 +23,7 @@ use aulora_web_client::Name;
 use aulora_web_connections::offset;
 use aulora_web_identity::act;
 use aulora_web_shell::{Draft, Place, Shell};
-use aulora_web_ui::{For, Show, TextArea};
+use aulora_web_ui::{For, Show, TextArea, icon, icons};
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -612,7 +612,7 @@ pub fn thread(
                     disabled=move || thread.busy.get()
                     on:click=move |_| thread.load()
                 >
-                    "Refresh"
+                    {icon(icons::REFRESH)} "Refresh"
                 </button>
             </header>
             <p class="hint" role="status">

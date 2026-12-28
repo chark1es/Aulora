@@ -4,7 +4,11 @@
 //! A feature implements [`Feature`] and [`View`] in a crate of its own. The
 //! client registers it with one line: see `apps/web/src/lib.rs`.
 mod kept;
+pub mod servers;
 pub use kept::{KEPT_VIEWS, Kept};
+#[cfg(target_family = "wasm")]
+pub use servers::Servers;
+pub use servers::{Server, host, initials};
 
 #[cfg(target_family = "wasm")]
 mod draft;
@@ -22,6 +26,8 @@ mod shared;
 mod shell;
 #[cfg(target_family = "wasm")]
 mod theme;
+#[cfg(target_family = "wasm")]
+mod tips;
 #[cfg(target_family = "wasm")]
 mod worker;
 #[cfg(target_family = "wasm")]

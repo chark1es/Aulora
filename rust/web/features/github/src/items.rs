@@ -12,7 +12,7 @@ use aulora_client_connections::{
 use aulora_web_client::Name;
 use aulora_web_connections::offset;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{For, Show};
+use aulora_web_ui::{For, Show, empty, icon, icons};
 use leptos::prelude::*;
 
 /// One of them in a list. `whole` names its repository too.
@@ -131,7 +131,7 @@ pub fn items(shell: Shell, owner: &Name, name: &Name) -> AnyView {
                     disabled=move || list.busy.get()
                     on:click=move |_| load(1)
                 >
-                    "Refresh"
+                    {icon(icons::REFRESH)} "Refresh"
                 </button>
             </header>
             <div class="actions">{kinds.collect_view()} {filters.collect_view()}</div>
@@ -139,7 +139,7 @@ pub fn items(shell: Shell, owner: &Name, name: &Name) -> AnyView {
                 {move || list.busy.get().then_some("Loading…")}
             </p>
             <Show when=empty>
-                <p>"There is nothing like that here."</p>
+                {empty(icons::GITHUB, "There is nothing like that here.")}
             </Show>
             <ul role="list" class="note-list" aria-label=label>
                 <For
