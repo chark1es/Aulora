@@ -50,6 +50,20 @@ pub(super) fn name(raw: &str) -> Result<String> {
     Ok(name)
 }
 
+/// Changes the name that others see. A bot has no account and no name here.
+pub(crate) async fn rename(ctx: &mut Ctx, user: &Id, raw: &str) -> Result<()> {
+    let name = name(raw)?;
+    let done = sqlx::query("UPDATE accounts SET name = $2 WHERE user_id = $1")
+        .bind(user.as_str())
+        .bind(name)
+        .execute(ctx.db())
+        .await?;
+    match done.rows_affected() {
+        0 => Err(Error::not_found()),
+        _ => Ok(()),
+    }
+}
+
 /// One sign-up or link at a time for each address.
 pub(super) async fn lock_email(ctx: &mut Ctx, email: &str) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 101))")

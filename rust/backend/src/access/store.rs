@@ -371,7 +371,7 @@ async fn locate(db: &mut PgConnection, scope: &Scope, user: &Id) -> Result<Optio
 
 /// Refuses an outsider and anything hidden, and says nothing yet about what
 /// the member may do there.
-pub(super) async fn look(
+pub(crate) async fn look(
     db: &mut PgConnection,
     user: &Id,
     scope: &Scope,
@@ -403,7 +403,7 @@ pub(super) async fn look(
 }
 
 /// [`look`] inside a command, for what needs no permission.
-pub(super) async fn enter(
+pub(crate) async fn enter(
     db: &mut PgConnection,
     user: &Id,
     scope: &Scope,
@@ -463,14 +463,6 @@ pub(crate) async fn require(
 ) -> Result<Member> {
     hold(db).await?;
     allowed(db, user, permission, scope, now).await
-}
-
-/// A member who isn't in a timeout, for what depends on more than a permission.
-/// Keeps the answer true until the command commits.
-pub(crate) async fn present(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
-    let member = enter(db, user, &Scope::Workspace, now).await?;
-    participates(&member, now)?;
-    Ok(member)
 }
 
 /// For what only owners may do.

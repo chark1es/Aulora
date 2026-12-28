@@ -1,0 +1,75 @@
+# What every client does with a server
+
+`aulora-api-client` holds the rules that are the same in the browser, on the desktop and on a
+phone. It has no network code, no views and no storage, and it never reads a clock.
+
+| Part | What it decides |
+| --- | --- |
+| [`check`](src/gate.rs) | Whether this client can use this server. Nothing else runs before it says `Gate::Open` |
+| [`Connection`](src/connection.rs) | What to say on the socket: when to connect again, when a quiet connection counts as lost, which streams to ask for again, and sending an operation again under the same ID |
+
+The browser client drives it in [`web.rs`](../../web/crates/client/src/web.rs).
+
+## Driving a connection
+
+Tell the `Connection` what happened and what time it is, in milliseconds from any fixed start.
+Each call returns a list of `Effect`s. Carry them out in order.
+
+```rust
+use aulora_api::{Client, Id, Server};
+use aulora_api_client::{Connection, Effect, News};
+
+/// A real client has a socket, an HTTP client and a timer here.
+#[derive(Default)]
+struct App {
+    sent: Vec<Client>,
+    news: Vec<News>,
+}
+
+impl App {
+    fn run(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                // Open a socket to `aulora_api::SYNC`. Pass its frames to `received`,
+                // and call `closed` when it ends or never opens.
+                Effect::Open => {}
+                // Drop the socket. Don't call `closed` for it.
+                Effect::Close => {}
+                Effect::Send(frame) => self.sent.push(frame),
+                // Ask over HTTP who is signed in, then call `probed`.
+                Effect::Probe => {}
+                // Set the one timer, which calls `tick`.
+                Effect::Wake(_after) => {}
+                // For the views and the storage.
+                Effect::Tell(news) => self.news.push(news),
+            }
+        }
+    }
+}
+
+let id = |text: &str| Id::new(text).unwrap();
+let mut app = App::default();
+// Use a real random number from 0 to 1, so that clients don't all return together.
+let mut connection = Connection::new(|| 0.5);
+
+app.run(connection.start());
+app.run(connection.probed(Some(true), 0));
+app.run(connection.subscribe("channel:general"));
+app.run(connection.received(
+    Server::Welcome { epoch: 1_800_000_000_000, user: id("mira"), session: id("laptop") },
+    40,
+));
+
+// Whatever was asked for before the connection was up goes out now.
+assert_eq!(app.sent, [Client::Subscribe { stream: "channel:general".into(), cursor: None }]);
+assert!(matches!(app.news.last(), Some(News::Welcome { .. })));
+```
+
+Call `offline` and `nudge` when the system says that the network went away or came back, and
+`signed_in` after a sign-in. Each `Connection` stands alone, so a client with several servers or
+accounts keeps one for each.
+
+## Checks
+
+`cargo test -p aulora-api-client` runs the tests and the example above. CI does so in the
+`Rust web client` workflow.

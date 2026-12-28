@@ -1,6 +1,6 @@
 # Android spike (M7)
 
-This debug app uses Rust and native Android views. The directory shows each
+This app uses Rust and native Android views. The directory shows each
 conversation’s draft or latest message. Search matches conversation titles,
 senders, messages and drafts, and each result shows the text that matched. Opening
 a result goes to the newest matching message and highlights it until you send
@@ -27,9 +27,76 @@ Drafts, pending replies, recent messages and the open conversation come back the
 time you open the app. They are stored on the device and the app doesn't encrypt them, so don't
 enter real data. Uninstalling the app or clearing its storage deletes them.
 
+**Audio** opens a check of the microphone and speaker. Start asks for the microphone and
+for notifications, then records and plays a quiet test tone until you press Stop, here or
+on the notification. It keeps going when you leave the app, and pauses while another app
+uses the audio. Nothing is saved or sent. This is not a call: the call engine is separate.
+
 Colors follow the system's light or dark setting.
 
 It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+
+## Decision note
+
+**Rust with generated JNI can carry the Android app.** The device checks below show every
+M7 criterion that an emulator can show, on the signed and shrunk release APK that CI
+builds. No criterion needs the fallback. The milestone still needs two phones, for what is
+[listed below](#what-the-two-phones-still-have-to-show).
+
+CI runs the checks on an emulator with Android 16 whenever this code changes. They drive
+the app from an APK of their own, in another process, so nothing in the app is built
+differently for them.
+
+| Criterion | Evidence |
+| --- | --- |
+| Generated JNI for the activity, adapter, service and listeners | One table for each APK in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
+| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
+| Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
+| Lifecycle | [lifecycle](device/checks/lifecycle.rs): rotation, process death, themes, and Back previewed, cancelled and finished |
+| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching the output, and stopping from the notification |
+| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references. A deliberate leak is noticed |
+| Room for M8 | One module for each screen, over models without Android types that run in host tests |
+
+### What the two phones still have to show
+
+Use a Pixel 8 and a second phone from another maker, if possible with Android 13. That is
+the oldest version the app supports, and CI only runs Android 16.
+
+- TalkBack, by ear: reading order, announcements and its gestures.
+- Real keyboards, such as Gboard in Japanese and a floating or one-handed one.
+- Real sound. The emulator's microphone never heard the test tone, so CI only shows that
+  samples flow both ways. Also the earpiece, a headset and Bluetooth, plugged in and removed
+  while audio is on, and a phone call that comes in.
+- How smooth scrolling and Back feel. CI doesn't measure frame times.
+- The four lists of checks by hand below.
+
+### What the reopen check counts
+
+It opens the app 50 times to warm up, counts, opens it 100 more times, and counts again.
+The second count may be at most 9 higher, over all classes. Before each count, every process
+on the device collects its garbage, because Android's own processes hold on to objects that
+an activity shared with them until they do.
+
+An earlier version failed, and it was measuring the wrong thing. It read `globals=` from the
+VM's stack dump. That is the size of the VM's table and
+[includes empty places](https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/indirect_reference_table.h),
+so it shows the most references there ever were at once, not how many there are. A heap dump
+lists each one that exists. This run had both, at 0, 50 and 100 opens, and again at 100
+after everyone had collected:
+
+| Activity | Size of the table | Live references that changed in the end |
+| --- | --- | --- |
+| The app | 653, 698, 692, 687 | `ViewRootImpl$W` 3 to 8 |
+| A blank activity | 441, 612, 612, 611 | `ViewRootImpl$W` 3 to 9 |
+| One plain text field | 499, 790, 808, 793 | `ViewRootImpl$W` 3 to 7 |
+
+`ViewRootImpl$W` is Android's own link between a window and the system, and the blank
+activity keeps as many. The limit is the same as before. What changed is that the check
+counts references instead of the table's size, and starts after the warm-up. To show that it
+still finds a leak, the tests open an activity that keeps one reference each time, and the
+same count has to find all 20.
 
 ## Run it
 
@@ -50,21 +117,44 @@ The last line printed is the path of the APK. Install and open it:
 ~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.SpikeActivity
 ```
 
-The build uses the SDK's tools directly, without Gradle. It signs with a debug key
-that it creates under `target/android-spike`, so never distribute the APK.
+This is a release build: optimized, shrunk by R8, and not debuggable. The build uses the
+SDK's tools directly, without Gradle. It downloads AndroidX RecyclerView and what that
+needs, pinned by checksum in [androidx.lock](androidx.lock). It signs with a test key that
+it creates under `target/android-spike`, so never distribute the APK.
+
+CI runs the [device tests](device/checks/mod.rs) on an emulator for every change here. Each
+run keeps its report and both APKs as artifacts. The tests replace the phone's keyboard and
+clear the app's data, so don't run them on a phone you use. On a spare one:
+
+```sh
+apps/mobile-android/build.sh arm64-v8a --device-tests
+out=target/android-spike/arm64-v8a
+apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk target/device
+```
+
+The two reopen checks need root to collect garbage in Android's own processes, so they fail
+on an ordinary phone.
 
 ## How it works
 
 | Part | Does |
 | --- | --- |
-| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table |
-| `src/android.rs` | Typed bindings for the Android classes in use |
-| `src/callbacks.rs` | Handles each Android callback and owns the sessions |
-| `src/edit.rs` | Holds an unfinished edit and saves it only to the message it started from |
-| `src/screen.rs` | Builds the views from Ember Loam tokens |
-| `src/search.rs` | Maps rows in the filtered list to conversations, and steps through the matching messages in the open one |
+| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table for each APK |
+| `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
+| `src/android` | Typed bindings for the Android classes in use |
+| `src/callbacks` | Finds out who each Android callback is for, and passes it on |
+| `src/registry.rs`, `src/session.rs` | One session for each activity, and which screen it shows |
+| `src/model` | What the app knows and what each action does to it, without any Android types |
+| `src/screens` | One module for each screen |
+| `src/widgets` | Ember Loam controls, the list, and Back |
+| `src/voice` | The foreground audio service and its audio thread |
+| `src/diagnostics.rs` | Counters that `adb shell dumpsys activity` prints, without any message text |
+| `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
-| `src/saved.rs` | Keeps drafts, pending replies and added messages through rotation, process death and cold launches |
+
+To add a screen, add its file to `src/screens` and its model to `src/model`, then name both
+in `Route` and in `screens::show`. To add a callback, add it to the generator's table and
+write the function that the build then asks for.
 
 - The `jni` crate's wrappers turn a Rust error or panic into a Java exception.
   Nothing passes a pointer to Java.
@@ -81,17 +171,28 @@ that it creates under `target/android-spike`, so never distribute the APK.
   saved-state history budget. If the file has more messages and its newest
   messages match the saved state, the older messages are restored too.
   A cold launch reads the file directly.
-- The session file is written when the app pauses and again when it stops, including
-  the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
+- The session file is written when you send or change a message, when the app pauses, and
+  again when it stops. The last two include the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
   private to the app and left out of backups. A failed write leaves the app running,
   and the next pause or stop tries again. If the file can't be read, the app starts
   fresh and replaces the file only once there is a new draft, reply or message.
 - Files from earlier versions still open, without replies. An earlier version of the
   app can't read the current format.
 - A search stays when you open a conversation and come back. Back in the list
-  ends the search first, then leaves the app. Rotation and process death also end
-  the search and remove the highlight. Neither the session file nor Android's saved
-  state includes the search or the match.
+  ends the search first, then leaves the app. Rotation keeps the search and the match.
+  Process death ends both, because neither the session file nor Android's saved state
+  includes them.
+- Rows have ids that stay theirs. Older messages go in above without moving the page. If a
+  row with keyboard focus scrolls away, the list holds the focus and gives it back when the
+  row returns.
+- The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
+  claim any height, so 120 dp always stay for the message field and the reply above it.
+  When the keyboard leaves less than 160 dp, the title makes room until it closes.
+- Autofill ignores the search and message fields, and is never shown what is around them.
+  A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
+- Back is only registered while the app has somewhere to go back to, so that Android can
+  preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
+  gesture.
 - A conversation normally goes to its newest message whenever the list changes size.
   Opening the keyboard keeps a search result in view until you scroll by touch or
   with TalkBack. Scrolling leaves the highlight in place without pulling you back
@@ -265,39 +366,28 @@ On a device or emulator:
 
 ## Limits
 
-- This does not pass M7. That also needs signed release builds on two devices, and
-  tests of TalkBack, text composition, audio, process recreation and 100 reopens.
-- Lists use the platform's `ListView`. The plan names RecyclerView, which would add
-  AndroidX. Row recycling works, but this says nothing about RecyclerView.
-- The saved-state tests cover restoring drafts, replies and recent messages and when the
-  session file is replaced, and the search tests cover which conversation and message
-  a row opens and how stepping moves between matches. Scrolling to a match and its
-  highlight, the match controls, opening a chat, searching, sending, keeping drafts
-  across Back, rotation, process recreation and cold launches still need verification
-  on physical Android devices. On an x86_64 emulator, the selected chat, draft
-  and pending reply survived process death and a cold launch.
-- The file keeps up to 256 recent sends per conversation within 64 KiB.
-  Android's saved state has a separate size limit. Older messages can be
-  missing after process death or a cold launch. A crash loses whatever changed
-  since the app was last paused.
-- Opening a conversation goes to the newest message unless a search matched an
-  earlier one, and rotating always goes to the newest. The last scroll position
-  isn't kept.
 - The list has one result per conversation. If the draft matches, the result is the
   draft, and matching messages can't be stepped through until it is sent or changed.
 - The matches are the ones found when the conversation was opened. The whole message
   is highlighted, not the matching words. TalkBack's focus doesn't move to it.
-- Replying hasn't been tried on a device. The quote is plain text at the start of the
-  message: it doesn't link to the original, and it is part of what search, copying and
-  the directory's preview see. The limit of 4,000 UTF-16 units applies to what you
-  type, so a reply can be slightly longer than the server would accept.
-- Editing hasn't been tried on a device. A hardware keyboard can't reach the Edit button
-  in a message, but can use the editor. An edited message isn't marked as edited, and
-  there is no undo.
-- Copying hasn't been tried on a device. It takes the whole message, with no way to
-  select part of one, and only touch, a mouse or an accessibility service can start
-  it, not a hardware keyboard. Android's preview can cover part of the message field
-  for a few seconds, and a keyboard or the system may keep a clipboard history. If
-  Android refuses to copy, only TalkBack says so.
-- There is no theme setting in the app, and no server, account, notification, audio
-  or image.
+- The file keeps up to 256 recent sends per conversation within 64 KiB.
+  Android's saved state has a separate size limit. Older messages can be
+  missing after process death or a cold launch. Messages are in the file
+  once they are sent or changed. A crash loses what was typed since the app was last
+  paused.
+- Opening a conversation goes to the newest message unless a search matched an
+  earlier one. Rotation keeps the place, but leaving the conversation and process death
+  don't.
+- A quote is plain text at the start of the message: it doesn't link to the original, and it
+  is part of what search, copying and the directory's preview see. The limit of 4,000 UTF-16
+  units applies to what you type, so a reply can be slightly longer than the server would
+  accept.
+- An edited message isn't marked as edited, and there is no undo.
+- Copying takes the whole message, with no way to select part of one, and only touch, a
+  mouse or an accessibility service can start it, not a hardware keyboard. Android's preview
+  can cover part of the message field for a few seconds, and a keyboard or the system may
+  keep a clipboard history. If Android refuses to copy, only TalkBack says so.
+- The long history is synthetic: `am start` with `--ei archive 10000` loads it into
+  #design-review, with 500 older messages that arrive in pages. Its messages can be replied
+  to and copied, but not searched.
+- There is no theme setting in the app, and no server, account or image.

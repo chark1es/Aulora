@@ -2,7 +2,7 @@
 //!
 //! **Locks.** The call, then the transcript, then a speaker. What a call tells
 //! arrives with the call locked, so nothing here that answers it locks a call.
-use super::{Reader, changed, settings, summary};
+use super::{Reader, changed, present, settings, summary};
 use crate::{
     Ctx, Error, Handle, Job, Result, Run, State,
     access::{self, Permission, Scope},
@@ -194,8 +194,8 @@ impl Handle for StartTranscript {
 impl Handle for StopTranscript {
     /// Works with the addon switched off too, so that nothing is left running.
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        let (user, now) = (ctx.user()?, ctx.now);
-        let member = access::present(ctx.db(), &user, now).await?;
+        let user = ctx.user()?;
+        let member = present(ctx).await?;
         let found = find(ctx.db(), &self.transcript).await?;
         let found = found.ok_or_else(Error::not_found)?;
         let reader = Reader::new(&member);
