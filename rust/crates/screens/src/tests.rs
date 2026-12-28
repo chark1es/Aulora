@@ -363,11 +363,12 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
         unix: NOW.unix + 86_400_000,
         ..NOW
     };
-    assert!(
-        client
-            .handle(Event::Recalled(Ok(saved)), tomorrow)
-            .is_empty()
-    );
+    // It is only forgotten: no page opens, and no request goes out.
+    let out = client.handle(Event::Recalled(Ok(saved)), tomorrow);
+    let [Do::Keep { saved, .. }] = &out[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(*saved, Saved::default());
     assert_eq!(view(&mut client).shape.fields, [Kind::Address]);
 }
 
