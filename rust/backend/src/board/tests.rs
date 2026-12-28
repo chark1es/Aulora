@@ -268,3 +268,49 @@ async fn a_deleted_account_leaves_its_cards_and_loses_its_place() {
     drop(db);
     server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_upload_goes_only_while_no_card_shows_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let new = CreateBoard {
+        name: "x".into(),
+        private: false,
+        members: vec![],
+    };
+    let board = run(&server, "owner", new).await.unwrap();
+    let new = CreateCard {
+        board: board.clone(),
+        column: "todo".into(),
+        title: "x".into(),
+        github_link: None,
+    };
+    let card = run(&server, "mira", new).await.unwrap();
+    for file in ["used", "unused"] {
+        upload(&server, "mira", &board, file).await.unwrap();
+    }
+    let attach = |file: &str| AttachFile {
+        card: card.clone(),
+        file: id(file),
+    };
+    run(&server, "mira", attach("used")).await.unwrap();
+    let mut job = Ctx::begin(&server.state, None).await.unwrap();
+    assert!(is_shown(job.db(), &id("used")).await.unwrap());
+    assert!(!is_shown(job.db(), &id("elsewhere")).await.unwrap());
+    assert!(!is_shown(job.db(), &id("unused")).await.unwrap());
+    // Someone attaches it just now. They wait, and then it is gone.
+    let late = run(&server, "mira", attach("unused"));
+    let clean = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        upload_deleted(job.db(), &id("unused")).await.unwrap();
+        job.commit().await.unwrap();
+    };
+    let (late, ()) = tokio::join!(late, clean);
+    assert_eq!(code(late), Code::NotFound);
+    assert!(!readable(&server, "mira", "unused").await.unwrap());
+    assert!(readable(&server, "mira", "used").await.unwrap());
+    // The files feature deleted the bytes itself, so they aren't offered again.
+    assert!(released(&server).await.is_empty());
+    server.close().await;
+}

@@ -799,3 +799,62 @@ async fn a_deleted_note_goes_once_and_its_history_survives_a_dead_worker() {
     assert_eq!(count(&server, logged).await, 1);
     server.close().await;
 }
+
+/// Only a command that carries a note may be large, on both ways in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_frame_must_begin_as_a_note() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (_, token) = server.sign_in("mira").await;
+    let mut socket = server.connect(&token).await;
+    let http = reqwest::Client::new();
+    let post = async |body: String| {
+        http.post(format!("http://{}{}", server.address, aulora_api::COMMAND))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let long = "x".repeat(300_000);
+    let epoch = socket.epoch;
+    let frame = |op: &str, name: &str| {
+        format!(r#"{{"op":"{op}","epoch":{epoch},"name":"{name}","args":{{"title":"{long}"}}}}"#)
+    };
+    let command = |frame: &str| format!(r#"{{"type":"command",{}"#, &frame[1..]);
+    let raw = async |socket: &mut Socket, text: String| {
+        socket.send_text(text).await;
+        socket.next().await
+    };
+    // It names the operation that failed, so that nobody waits for an answer.
+    let other = frame("other", "notes.create_folder");
+    let Some(Server::Failed { op, error }) = raw(&mut socket, command(&other)).await else {
+        panic!()
+    };
+    assert_eq!((op, error.code), (id("other"), Code::Invalid));
+    assert_eq!(post(other).await, 413);
+    // With the arguments first, nobody knows yet what it is.
+    let hidden = format!(r#"{{"args":{{"title":"{long}"}},"name":"notes.create"}}"#);
+    let answer = raw(&mut socket, command(&hidden)).await;
+    assert_eq!(answer, Some(Server::Invalid));
+    assert_eq!(post(hidden).await, 413);
+    // A second name after the arguments makes the whole frame invalid.
+    let start = frame("two", "notes.create");
+    let two = format!(
+        r#"{},"name":"notes.create_folder"}}"#,
+        &start[..start.len() - 1]
+    );
+    let answer = raw(&mut socket, command(&two)).await;
+    assert_eq!(answer, Some(Server::Invalid));
+    // The same length is fine for a note.
+    let note = call("long", epoch, &new("Long", &"é".repeat(100_000)));
+    let mut note = serde_json::to_string(&note).unwrap();
+    note.push_str(&" ".repeat(100_000));
+    assert_eq!(post(note).await, 200);
+    assert_eq!(count(&server, "SELECT count(*) FROM notes").await, 1);
+    server.close().await;
+}

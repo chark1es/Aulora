@@ -206,6 +206,8 @@ async fn save(ctx: &mut Ctx, note: &Id, text: &NoteText, tags: &[String]) -> Res
 }
 
 impl Handle for CreateNote {
+    const LARGE: bool = true;
+
     async fn run(self, ctx: &mut Ctx) -> Result<Id> {
         enter(ctx, Permission::CreateNotes).await?;
         let title = text(&self.title, "The title", MAX_TITLE, false)?;
@@ -287,6 +289,8 @@ fn action(before: &NoteText, after: &NoteText) -> Option<RevisionAction> {
 }
 
 impl Handle for UpdateNote {
+    const LARGE: bool = true;
+
     async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         enter(ctx, Permission::EditNotes).await?;
         hold(ctx, false).await?;

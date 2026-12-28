@@ -17,7 +17,10 @@ mod timer;
 
 // The files feature will call them.
 #[allow(unused_imports)]
-pub(crate) use files::{file_uploaded, forget_released, may_download, may_upload, released_files};
+pub(crate) use files::{
+    file_uploaded, forget_released, is_shown, may_download, may_upload, released_files,
+    upload_deleted,
+};
 
 use crate::{
     Ctx, Error, Module, Result,

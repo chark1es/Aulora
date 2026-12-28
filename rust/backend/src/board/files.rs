@@ -68,6 +68,35 @@ pub(crate) async fn may_download(
     Ok(true)
 }
 
+/// Whether any card shows this file. The files feature asks before it deletes an
+/// upload that was never used, in the transaction that deletes it. If the answer
+/// is no, it stays true until that transaction ends: attaching the file waits.
+#[allow(dead_code)] // The files feature calls it.
+pub(crate) async fn is_shown(db: &mut PgConnection, file: &Id) -> Result<bool> {
+    // The lock first. The answer has to be read after the wait for it.
+    sqlx::query("SELECT 1 FROM board_files WHERE file_id = $1 FOR UPDATE")
+        .bind(file.as_str())
+        .execute(&mut *db)
+        .await?;
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM card_files WHERE file_id = $1)")
+            .bind(file.as_str())
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+/// The upload is being deleted because nothing shows it. Call it in the same
+/// transaction as [`is_shown`]. Nobody can attach or read the file afterwards.
+#[allow(dead_code)] // The files feature calls it.
+pub(crate) async fn upload_deleted(db: &mut PgConnection, file: &Id) -> Result<()> {
+    sqlx::query("DELETE FROM board_files WHERE file_id = $1")
+        .bind(file.as_str())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Files whose bytes can be deleted, longest waiting first.
 #[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn released_files(db: &mut PgConnection, max: i64) -> Result<Vec<Id>> {
@@ -112,7 +141,8 @@ impl Handle for AttachFile {
         let (member, board, card) = cards::edit(ctx, &self.card).await?;
         demand(ctx, Permission::AttachFiles).await?;
         sqlx::query(
-            "SELECT 1 FROM board_files WHERE file_id = $1 AND board_id = $2 AND uploader = $3",
+            "SELECT 1 FROM board_files WHERE file_id = $1 AND board_id = $2 AND uploader = $3
+             FOR KEY SHARE",
         )
         .bind(self.file.as_str())
         .bind(board.id.as_str())

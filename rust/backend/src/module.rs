@@ -17,6 +17,9 @@ pub trait Handle: aulora_api::Command {
     /// For a command that takes access away. Its answer waits until nothing
     /// that was allowed before the change can still be written to a socket.
     const REVOKES: bool = false;
+    /// For a command that carries a whole document. Its frame may have
+    /// `MAX_LARGE_FRAME` bytes instead of `MAX_CLIENT_FRAME`.
+    const LARGE: bool = false;
 
     fn run(self, ctx: &mut Ctx) -> impl Future<Output = Result<Self::Output>> + Send;
 }
@@ -183,6 +186,7 @@ fn end_access<'a, C: Cleanup>(ctx: &'a mut Ctx, user: Option<&'a Id>) -> Boxed<'
 pub(crate) struct CommandEntry {
     pub run: CommandFn,
     pub revokes: bool,
+    pub large: bool,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct StreamEntry {
@@ -248,6 +252,7 @@ impl Module {
         let entry = CommandEntry {
             run: command::<C>,
             revokes: C::REVOKES,
+            large: C::LARGE,
         };
         self.commands.push((C::NAME, entry));
         self

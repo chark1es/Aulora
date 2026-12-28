@@ -126,7 +126,7 @@ Nobody loses a board, card or comment that they could read.
 | A running timer stopped only when the addon was turned off, when its card or board was archived, or when its owner was removed from a private board. After a kick or a lost role it ran on. | It stops as soon as its owner couldn't start it any more, also during a timeout. The time until then counts. | People with a running timer who lose a role or get a timeout. They start it again afterwards. | Nothing. |
 | Moving a card, archiving it or commenting on it made an open editor refuse to save. | Only a change of the card's own fields does. | Editors, who see fewer conflicts. | Nothing. |
 | A card couldn't be moved inside a column that was over its limit. | It can. The limit counts only cards that come in. | People who sort a full column. | Nothing. |
-| A removed attachment stayed stored until its board was deleted. | It is deleted when no card shows it any more. | People who kept a download address. | Nothing. |
+| A removed attachment, or an upload that no card ever showed, stayed stored until its board was deleted. | It is deleted when no card shows it. | People who kept a download address. | Nothing. |
 | Nobody was told about assignments or comments. | The person who is assigned or mentioned is told, and so are the author and the people of a card when someone comments. Only if they can see the board. | Members of boards. | Nothing. |
 | The audit log held names of boards and titles of cards in readable form. | It holds IDs. Imported entries stay as they are. | Readers of the audit log. | Nothing. |
 | Saving a board failed if anyone on its list had left the workspace. | Only newly added people are checked. | Managers of private boards. | Nothing. |
@@ -147,5 +147,5 @@ A search still finds whole words and the start of words only, and all bodies sta
 ## Limits
 
 Board and note limits are those of 1.x. They count characters where 1.x counted UTF-16 units, so a text
-with emoji can be longer. The server takes requests of up to 1 MB, so that a note of
-100,000 characters fits in every script.
+with emoji can be longer. A request that saves a note may have 1 MB, so that 100,000 characters fit in
+every script. All others keep the limit of 256 KB.

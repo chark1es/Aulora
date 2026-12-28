@@ -23,9 +23,12 @@ pub const SYNC: &str = "/v2/sync";
 /// `POST /v2/command` with a [`Call`] and `POST /v2/query/<name>` with its arguments.
 pub const COMMAND: &str = "/v2/command";
 pub const QUERY: &str = "/v2/query";
-/// The largest frame that a client may send. A note of 100,000 characters fits,
-/// in any script.
-pub const MAX_CLIENT_FRAME: usize = 1024 * 1024;
+/// The largest frame that a client may send.
+pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
+/// The largest frame with a command that carries a whole note, so that 100,000
+/// characters fit in any script. The server decides by the start of the frame:
+/// `args` has to come last, and once, as [`Call`] writes it.
+pub const MAX_LARGE_FRAME: usize = 1024 * 1024;
 /// The largest frame that the server sends.
 pub const MAX_SERVER_FRAME: usize = 4 * 1024 * 1024;
 /// How long an epoch accepts new operations. Receipts outlive it.
