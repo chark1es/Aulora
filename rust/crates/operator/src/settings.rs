@@ -67,12 +67,16 @@ const SERVER: &[To] = &[To::Server];
 const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
 const SAVES: &[To] = &[To::Backup, To::Owner];
+/// The import from 1.x compares how people signed in there and will here.
+const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
 const WORKSPACE: &str = "Workspace and first owner";
 const NETWORK: &str = "Addresses and TLS";
 const MAIL: &str = "Mail";
 const SIGN_IN: &str = "Sign-in";
+const CHAT: &str = "Chat";
+const MOVE: &str = "Moving from 1.x";
 const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
 const OBJECTS: &str = "File storage";
@@ -252,162 +256,176 @@ pub const SETTINGS: &[Setting] = &[
         SIGN_IN,
         "AUTH_LOCAL_ENABLED",
         "true",
-        SERVER,
+        PEOPLE,
         "Whether people can sign in with a password.",
     ),
     set(
         SIGN_IN,
         "AUTH_LOCAL_SIGNUP",
         "true",
-        SERVER,
+        PEOPLE,
         "Whether people can register with a password. Invitations and allowed domains still decide who may join.",
     ),
     set(
         SIGN_IN,
         "AUTH_MIN_PASSWORD_LENGTH",
         "the server's own",
-        SERVER,
+        PEOPLE,
         "The shortest password for new accounts.",
     ),
     set(
         SIGN_IN,
         "AUTH_RATE_LIMIT_MAX",
         "120",
-        SERVER,
+        PEOPLE,
         "Sign-in requests in a minute from one address.",
     ),
     set(
         SIGN_IN,
         "AULORA_ALLOW_UI_ENV_OVERRIDES",
         "true",
-        SERVER,
+        PEOPLE,
         "`false` stops owners from replacing the settings of this section in the app.",
     ),
     set(
         SIGN_IN,
         "GITHUB_CLIENT_ID",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with GitHub.",
     ),
     secret(
         SIGN_IN,
         "GITHUB_CLIENT_SECRET",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with GitHub.",
     ),
     set(
         SIGN_IN,
         "GOOGLE_CLIENT_ID",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with Google.",
     ),
     secret(
         SIGN_IN,
         "GOOGLE_CLIENT_SECRET",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with Google.",
     ),
     set(
         SIGN_IN,
         "MICROSOFT_CLIENT_ID",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with Microsoft.",
     ),
     secret(
         SIGN_IN,
         "MICROSOFT_CLIENT_SECRET",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with Microsoft.",
     ),
     set(
         SIGN_IN,
         "MICROSOFT_TENANT_ID",
         "any tenant",
-        SERVER,
+        PEOPLE,
         "Limits sign-in with Microsoft to one tenant.",
     ),
     set(
         SIGN_IN,
         "APPLE_CLIENT_ID",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with Apple.",
     ),
     secret(
         SIGN_IN,
         "APPLE_CLIENT_SECRET",
         "",
-        SERVER,
+        PEOPLE,
         "Sign-in with Apple.",
     ),
     set(
         SIGN_IN,
         "OIDC_DISPLAY_NAME",
         "SSO",
-        SERVER,
+        PEOPLE,
         "What the button of your own provider says.",
     ),
     set(
         SIGN_IN,
         "OIDC_ISSUER",
         "",
-        SERVER,
+        PEOPLE,
         "The issuer of your own OpenID Connect provider.",
     ),
     set(
         SIGN_IN,
         "OIDC_DISCOVERY_URL",
         "from the issuer",
-        SERVER,
+        PEOPLE,
         "Its discovery document, if it isn't in the usual place.",
     ),
     set(
         SIGN_IN,
         "OIDC_CLIENT_ID",
         "",
-        SERVER,
+        PEOPLE,
         "The client ID there.",
     ),
     secret(
         SIGN_IN,
         "OIDC_CLIENT_SECRET",
         "",
-        SERVER,
+        PEOPLE,
         "The client secret there.",
     ),
     set(
         SIGN_IN,
         "OIDC_SCOPES",
         "openid profile email",
-        SERVER,
+        PEOPLE,
         "What to ask for.",
     ),
     set(
         SIGN_IN,
         "OIDC_TRUST_EMAIL",
         "false",
-        SERVER,
+        PEOPLE,
         "`true` if your provider's addresses are always verified.",
     ),
     set(
         SIGN_IN,
         "OIDC_GROUP_CLAIM",
         "",
-        SERVER,
+        PEOPLE,
         "The claim that lists someone's groups.",
     ),
     set(
         SIGN_IN,
         "OIDC_GROUP_ROLE_MAP",
         "",
-        SERVER,
+        PEOPLE,
         "Which group gets which role, as a JSON object.",
+    ),
+    set(
+        CHAT,
+        "SEND_RATE_LIMIT",
+        "30",
+        SERVER,
+        "How many messages somebody can send in a burst.",
+    ),
+    set(
+        CHAT,
+        "SEND_RATE_WINDOW_MS",
+        "10000",
+        SERVER,
+        "In how many milliseconds that many can be sent again.",
     ),
     set(
         ENCRYPTION,
@@ -422,6 +440,13 @@ pub const SETTINGS: &[Setting] = &[
         MADE,
         KEYS,
         "The root key of `local`: 32 bytes in base64. **Without it no backup can be read.** Keep a copy away from this machine.",
+    ),
+    secret(
+        ENCRYPTION,
+        "INSTANCE_SECRET",
+        "",
+        KEYS,
+        "Only for a server from 1.x that had no `AULORA_ENCRYPTION_KEY`: its root key. **Without it no backup can be read.**",
     ),
     set(
         ENCRYPTION,
@@ -867,6 +892,27 @@ pub const SETTINGS: &[Setting] = &[
         "",
         SERVER,
         "A token that may change and deploy it.",
+    ),
+    secret(
+        MOVE,
+        "BETTER_AUTH_SECRET",
+        "",
+        &[To::Owner],
+        "The old server's. It opens the second factors for the import. Remove it after the move.",
+    ),
+    set(
+        MOVE,
+        "AUDIT_LOG_RETENTION_DAYS",
+        "",
+        &[To::Owner],
+        "For how many days the imported workspace keeps its audit log. 1.x kept it for 180 without this.",
+    ),
+    set(
+        MOVE,
+        "AULORA_OPEN_REHEARSAL",
+        "",
+        PEOPLE,
+        "`1` starts a server on a rehearsal of the move, to look at it. It runs no jobs and reaches nobody.",
     ),
 ];
 

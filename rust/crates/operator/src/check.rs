@@ -3,7 +3,7 @@
 use crate::{
     env_file::{EnvFile, check_private},
     host::{Folder, Machine},
-    settings,
+    import, settings,
 };
 use anyhow::{Context, bail, ensure};
 use std::path::Path;
@@ -65,6 +65,14 @@ pub fn email(text: &str) -> anyhow::Result<String> {
     Ok(text.to_owned())
 }
 
+/// The setting with the root key of `local`. A server from 1.x can have the
+/// older one, and gets no other, because its data is sealed with it.
+pub fn root_key(env: &EnvFile) -> Option<&'static str> {
+    ["AULORA_ENCRYPTION_KEY", "INSTANCE_SECRET"]
+        .into_iter()
+        .find(|name| env.get(name).is_some())
+}
+
 /// Every problem of the settings at once, in plain words.
 pub fn problems(env: &EnvFile) -> Vec<String> {
     let mut problems = Vec::new();
@@ -92,7 +100,7 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         );
     }
     let local = get("AULORA_EKM_PROVIDER").is_none_or(|provider| provider == "local");
-    if local && get("AULORA_ENCRYPTION_KEY").is_none() {
+    if local && root_key(env).is_none() {
         problems
             .push("AULORA_ENCRYPTION_KEY is missing. If data exists, put the old key back".into());
     }
@@ -249,7 +257,12 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
     tell("names", list(unknown(&env), "nothing reads these: "), false);
     tell("backup disk", backups(machine, &env), false);
     tell("public address", reached(machine, &env), true);
-    let inside = machine.show(&["compose", "exec", "-T", "server", "/aulora", "doctor"]);
+    let mut inside = machine.show(&["compose", "exec", "-T", "server", "/aulora", "doctor"]);
+    if inside.is_err()
+        && let Some(why) = import::refusal(machine)
+    {
+        inside = Err(anyhow::anyhow!(why));
+    }
     tell("server", inside, true);
     Ok(good)
 }
