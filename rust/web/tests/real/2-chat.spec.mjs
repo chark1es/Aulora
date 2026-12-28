@@ -326,34 +326,70 @@ test("a draft survives a reload, and an unsent message survives an outage", asyn
   expect(held.map((m) => m.body)).toEqual(["written without a connection", "and a second one"]);
 });
 
-test("many messages at once arrive once and in order", async ({ owner, newChannel }) => {
-  const id = await newChannel("many");
+/** Writes many messages in one channel, and checks what the server has then. */
+async function flood(owner, id) {
   const page = await owner.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   const waiting = view(page).getByRole("list", { name: "Not sent yet" });
   const all = [];
-  const twenty = async (what) => {
-    for (let n = 1; n <= 20; n++) {
-      all.push(`${what} ${n}`);
-      await write(page, all.at(-1));
-    }
+  return {
+    page,
+    waiting,
+    async send(count, what) {
+      for (let n = 1; n <= count; n++) {
+        all.push(`${what} ${n}`);
+        await write(page, all.at(-1));
+      }
+    },
+    async arrived() {
+      await expect(waiting).toHaveCount(0, { timeout: 60_000 });
+      const question = { channel: id, from: { type: "newest" }, limit: 100 };
+      const { messages: held } = await owner.ask("chat.history", question);
+      expect(held.map((message) => message.body)).toEqual(all);
+      await expect(row(page, all.at(-1))).toHaveCount(1);
+    },
   };
-  const arrived = async () => {
-    await expect(waiting).toHaveCount(0, { timeout: 30_000 });
-    const from = { type: "newest" };
-    const { messages: held } = await owner.ask("chat.history", { channel: id, from, limit: 100 });
-    expect(held.map((message) => message.body)).toEqual(all);
-    await expect(row(page, all.at(-1))).toHaveCount(1);
-  };
-  await twenty("quickly");
+}
+
+test("many messages at once arrive once and in order", async ({ owner, newChannel }) => {
+  const { page, waiting, send, arrived } = await flood(owner, await newChannel("many"));
+  await send(20, "quickly");
   await arrived();
-  // More than may be on their way at once are due together after this.
+  // These are all due together once the server is back.
   await stage(owner.context, "outage", { on: true });
   await expect(page.getByText(/^Reconnecting/)).toBeVisible();
-  await twenty("offline");
+  await send(20, "offline");
   await expect(waiting.getByRole("listitem")).toHaveCount(20);
   await stage(owner.context, "outage", { on: false });
   await arrived();
+});
+
+test("a message that the server refuses for its limit keeps its place", async ({
+  owner,
+  newChannel,
+}) => {
+  test.slow();
+  const id = await newChannel("limit");
+  // As released: thirty at once, and then three a second.
+  await stage(owner.context, "limit", { on: true });
+  let refused = 0;
+  owner.context.on("page", (page) =>
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        if (String(payload).includes('"rate_limited"')) refused++;
+      }),
+    ),
+  );
+  const { page, send, arrived } = await flood(owner, id);
+  await send(20, "quickly");
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await send(12, "offline");
+  await stage(owner.context, "outage", { on: false });
+  await send(18, "after that");
+  await arrived();
+  // Otherwise this has shown nothing.
+  expect(refused).toBeGreaterThan(0);
 });
 
 test("a busy server costs nobody a draft or an unsent message", async ({ owner, newChannel }) => {

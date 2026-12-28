@@ -1,19 +1,13 @@
 //! Writing: the composer with its draft, names to choose from, the message
 //! that is quoted, and what is still on its way.
-use crate::{
-    actions::Actions,
-    draft::Draft,
-    outbox::{Unsent, outbox},
-    room::Room,
-    when,
-};
+use crate::{actions::Actions, draft::Draft, outbox::outbox, room::Room, when};
 use aulora_api::{
     Id,
     access::{EVERYONE, Readers},
     chat::SendMessage,
 };
 use aulora_client_chat::{
-    Announcer, Names, Refusal, Token,
+    Announcer, Names, Refusal, Token, Unsent,
     mentions::{complete, suggest, token},
     text::{Unsendable, check, from_utf16, to_utf16},
     typing::line,
