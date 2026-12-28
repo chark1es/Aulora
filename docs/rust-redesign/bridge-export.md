@@ -48,7 +48,8 @@ file, see [If a backup fails](../../apps/docs/content/backups.md#if-a-backup-fai
 
 **A 1.x server restored from `convex.zip` starts frozen,** because the snapshot contains the
 freeze. Run `bridge unfreeze` on it before `setup` or any sign-in. The
-[rehearsal](bridge-rehearsal.md) shows the whole path.
+[rehearsal](bridge-rehearsal.md) shows the whole path, and [the first real move](first-move.md) is a
+checklist for a server that people use.
 
 To go back before traffic has switched, run `bridge gate off`, `bridge unfreeze` and
 `docker compose up -d`. Writes reopen and held jobs return with their original time. A job
