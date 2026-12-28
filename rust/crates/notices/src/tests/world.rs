@@ -405,6 +405,19 @@ pub(crate) fn connection(state: &str) -> Value {
         "lost": null, "connectedAt": null, "restingUntil": null})
 }
 
+fn empty(origin: &str, time: &Time) -> Store {
+    let mut store = Store::open_with_clock(
+        MemoryBackend::default(),
+        VaultKeys(Vault::default()),
+        Owner::new(origin, "mira").unwrap(),
+        Options::default(),
+        time.clone(),
+    )
+    .unwrap();
+    store.authorize().unwrap();
+    store
+}
+
 /// Mira's app and the server.
 pub(crate) struct App {
     pub accounts: Accounts,
@@ -422,7 +435,7 @@ pub(crate) struct App {
     pub online: bool,
     /// Queries whose answers are held back.
     pub slow: BTreeSet<&'static str>,
-    held: Vec<(u64, String, Value)>,
+    held: Vec<(u64, Option<Reply>)>,
     /// Every question so far.
     pub asked: Vec<String>,
     /// Changes that wait for an answer: operation, name and arguments.
@@ -454,18 +467,7 @@ impl App {
 
     fn with(world: World, settings: Settings, origins: &[&str]) -> Self {
         let time = Time::default();
-        let store = |origin: &&str| {
-            let mut store = Store::open_with_clock(
-                MemoryBackend::default(),
-                VaultKeys(Vault::default()),
-                Owner::new(origin, "mira").unwrap(),
-                Options::default(),
-                time.clone(),
-            )
-            .unwrap();
-            store.authorize().unwrap();
-            ((*origin).to_owned(), store)
-        };
+        let store = |origin: &&str| ((*origin).to_owned(), empty(origin, &time));
         let stores = origins.iter().map(store).collect();
         let (accounts, _) = Accounts::new(Device::default(), chance());
         let mut this = Self {
@@ -522,6 +524,13 @@ impl App {
         self.wake = None;
         self.accounts = Accounts::new(Device::default(), chance()).0;
         self.notices = Notices::new(self.notices.settings().clone(), 0);
+    }
+
+    /// Everything that this device has is gone, as on another one.
+    pub fn wipe(&mut self) {
+        for (origin, store) in &mut self.stores {
+            *store = empty(origin, &self.time);
+        }
     }
 
     /// The app starts again on the same device.
@@ -596,10 +605,6 @@ impl App {
     }
 
     fn question(&mut self, ticket: u64, query: String, args: Value) {
-        if self.slow.contains(query.as_str()) {
-            self.held.push((ticket, query, args));
-            return;
-        }
         let reply = self.online.then(|| match self.world.answer(&query, &args) {
             Ok(answer) => Reply {
                 status: 200,
@@ -610,6 +615,14 @@ impl App {
                 body: serde_json::to_string(&failure).unwrap(),
             },
         });
+        if self.slow.contains(query.as_str()) {
+            self.held.push((ticket, reply));
+        } else {
+            self.reply(ticket, reply);
+        }
+    }
+
+    fn reply(&mut self, ticket: u64, reply: Option<Reply>) {
         let refused = None;
         self.events.push_back(Event::Replied {
             ticket,
@@ -618,11 +631,11 @@ impl App {
         });
     }
 
-    /// The server answers what was held back, with what it has now.
+    /// What was held back arrives, as it was when it was asked.
     pub fn answer_all(&mut self) {
         self.slow.clear();
-        for (ticket, query, args) in std::mem::take(&mut self.held) {
-            self.question(ticket, query, args);
+        for (ticket, reply) in std::mem::take(&mut self.held) {
+            self.reply(ticket, reply);
         }
         self.settle();
     }
@@ -630,18 +643,13 @@ impl App {
     /// The server is too busy for what was held back.
     pub fn too_busy(&mut self) {
         self.slow.clear();
-        for (ticket, ..) in std::mem::take(&mut self.held) {
+        for (ticket, _) in std::mem::take(&mut self.held) {
             let failure = no(Code::Unavailable, "Try again.");
             let reply = Some(Reply {
                 status: 503,
                 body: serde_json::to_string(&failure).unwrap(),
             });
-            let refused = None;
-            self.events.push_back(Event::Replied {
-                ticket,
-                reply,
-                refused,
-            });
+            self.reply(ticket, reply);
         }
         self.settle();
     }

@@ -32,7 +32,7 @@ fn asleep() -> App {
 #[test]
 fn a_push_becomes_a_notice_without_a_live_connection() {
     let mut app = asleep();
-    let own = app.add("general", "theo", "hello", |_| {});
+    let own = app.say("general", "theo", "hello");
     let at = app.server_now();
     app.world
         .wakes
@@ -104,7 +104,9 @@ fn a_late_push_for_a_call_doesnt_ring() {
     app.world.calls.insert("k".into(), ring);
     let at = app.server_now();
     app.world.wakes.insert("w1".into(), woken("ring", "k", at));
+    app.online = false;
     app.pass(2 * MINUTE);
+    app.online = true;
     assert_eq!(push(&mut app), Outcome::Nothing);
     assert!(app.shown.is_empty());
 }

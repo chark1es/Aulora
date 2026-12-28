@@ -362,13 +362,17 @@ impl One {
         cx.step.changed = true;
         let server = cx.server(self.number);
         let old = self.meetings.remove(id);
-        let open = new
-            .as_ref()
-            .is_some_and(|m| m.status == MeetingStatus::Open);
-        if !open {
-            let id = format!("meeting:{id}:open");
-            self.hide(cx, |one| one.id == id);
-        }
+        // What was said about it before doesn't hold any more.
+        let still = new.as_ref().and_then(|new| match new.status {
+            MeetingStatus::Open => Some(format!("meeting:{id}:open")),
+            MeetingStatus::Scheduled => Some(format!("meeting:{id}:{}", new.starts_at)),
+            MeetingStatus::Cancelled => Some(format!("meeting:{id}:cancelled")),
+            MeetingStatus::Ended => None,
+        });
+        let start = format!("meeting:{id}:");
+        self.hide(cx, |one| {
+            one.id.starts_with(&start) && Some(&one.id) != still.as_ref()
+        });
         let Some(new) = new else { return };
         let by_others = new.invited && new.created_by != self.me;
         let (key, what, at) = match new.status {

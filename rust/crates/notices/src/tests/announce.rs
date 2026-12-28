@@ -1,10 +1,9 @@
 //! What is announced, and that it is announced once.
 
 use aulora_account::fixtures::id;
-use aulora_api::Code;
 use serde_json::json;
 
-use super::world::{App, MINUTE, START, at, no};
+use super::world::{App, MINUTE, at};
 use crate::*;
 
 #[test]
@@ -50,15 +49,17 @@ fn a_conversation_needs_no_place_and_ones_own_words_no_notice() {
 
 #[test]
 fn what_was_there_before_the_first_sign_in_is_only_unread() {
-    let mut app = App::world(|_| {});
+    let mut app = App::start();
     app.quit();
-    // Another device, on which nobody has signed in yet.
-    let mut fresh = App::world(|world| {
-        world.messages = std::mem::take(&mut app.world.messages);
-    });
-    fresh.add("general", "theo", "before", |_| {});
-    let first = fresh.shown.len();
-    assert_eq!(first, 0);
+    app.wipe();
+    app.pass(1_000);
+    app.add("general", "theo", "before", |_| {});
+    app.pass(1_000);
+    app.launch();
+    assert!(app.shown.is_empty());
+    assert_eq!(app.badge(), (0, true));
+    app.say("general", "theo", "after");
+    assert_eq!(app.sees(), [("Theo Park in #general", "after")]);
 }
 
 #[test]
@@ -108,8 +109,7 @@ fn many_at_once_are_one_notice() {
     let mut app = App::start();
     app.cut();
     for text in ["a", "b", "c", "d", "e"] {
-        app.pass(10);
-        app.add("general", "theo", text, |_| {});
+        app.say("general", "theo", text);
     }
     app.reconnect();
     assert_eq!(app.sees(), [("#general", "5 new messages")]);
@@ -125,8 +125,7 @@ fn offline_nothing_is_lost_and_nothing_comes_twice() {
     let mut app = App::start();
     app.say("general", "theo", "one");
     app.cut();
-    app.pass(10);
-    app.add("general", "nina", "two", |_| {});
+    app.say("general", "nina", "two");
     app.reconnect();
     assert_eq!(app.shown.len(), 2);
     app.cut();
@@ -184,8 +183,7 @@ fn nothing_is_announced_after_access_was_lost() {
     app.lose("general");
     // What was shown before goes too.
     assert!(app.screen.is_empty());
-    // The answers were on their way.
-    app.world.lost.clear();
+    // The answers were on their way, with all of it.
     app.answer_all();
     app.pass(MINUTE);
     assert_eq!(app.shown.len(), 1);
@@ -207,24 +205,24 @@ fn a_busy_server_is_asked_again() {
 fn a_notice_waits_for_the_name_but_not_for_long() {
     let mut app = App::start();
     app.slow.insert("people.by_id");
-    app.say("general", "theo", "one");
+    app.say("general", "nina", "one");
     assert!(app.shown.is_empty());
     app.pass(5_000);
     assert_eq!(app.sees(), [("Someone in #general", "one")]);
     app.answer_all();
-    app.say("general", "theo", "two");
-    assert_eq!(app.sees()[1].0, "Theo Park in #general");
+    app.say("general", "nina", "two");
+    assert_eq!(app.sees()[1].0, "Nina Finch in #general");
 }
 
 #[test]
 fn a_reply_that_names_someone_leads_into_its_thread() {
     let mut app = App::start();
     let root = app.say("general", "mira", "who comes?");
+    app.world.threads.insert(root.clone(), 0);
     app.write("general", "theo", "@Mira me", |message| {
         message.thread = Some(id("m1"));
         message.mentions_me = true;
     });
-    app.world.threads.insert(root.clone(), 0);
     app.pass(3_000);
     assert_eq!(
         app.sees(),
@@ -408,15 +406,11 @@ fn reviews_and_lost_connections_are_announced_when_they_are_new() {
 }
 
 #[test]
-fn a_question_that_is_refused_for_good_isnt_asked_forever() {
+fn a_quiet_day_asks_the_server_nothing() {
     let mut app = App::start();
-    app.world.status = "dnd";
-    app.emit("user:mira", "status", json!({}));
+    app.say("general", "theo", "one");
+    app.pass(MINUTE);
     let asked = app.asked.len();
-    app.pass(10 * MINUTE);
-    // Nothing is due, so nothing is asked.
-    let own = app.asked[asked..].iter();
-    assert_eq!(own.filter(|query| *query == "people.status").count(), 0);
-    assert_eq!(no(Code::Denied, "").code, Code::Denied);
-    assert!(app.server_now() > START);
+    app.pass(60 * MINUTE);
+    assert_eq!(app.asked[asked..], [""; 0]);
 }

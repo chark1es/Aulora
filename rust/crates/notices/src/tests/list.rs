@@ -162,13 +162,9 @@ fn a_lost_workspace_leaves_nothing() {
     let mut app = busy();
     app.list();
     assert!(!app.screen.is_empty());
-    let user = aulora_account::fixtures::user(false, &[], false);
-    // The next connection says that Mira isn't in it any more.
-    app.world.directs.clear();
     let access = json!({"me": null, "channels": [], "more": false});
     app.emit("workspace", "access", access);
     app.pass(1_000);
-    assert_eq!(user["member"], false);
     assert!(app.screen.is_empty());
     assert!(app.rows().is_empty());
     assert_eq!(app.badge(), (0, false));

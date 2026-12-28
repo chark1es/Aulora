@@ -90,10 +90,11 @@ fn a_meeting_is_announced_when_it_is_planned_moved_and_open() {
     assert_eq!(app.shown[1].title, "Trail plan has another time");
     app.meet(meeting("t", starts + 1, "open"));
     assert_eq!(app.shown[2].title, "Trail plan is open");
+    // Only the newest still holds.
+    assert_eq!(app.sees(), [("Trail plan is open", "You can join now.")]);
     // It is over, and nobody can join any more.
     app.meet(meeting("t", starts + 1, "ended"));
-    let titles: Vec<&str> = app.sees().into_iter().map(|(title, _)| title).collect();
-    assert!(!titles.contains(&"Trail plan is open"));
+    assert!(app.screen.is_empty());
 }
 
 #[test]

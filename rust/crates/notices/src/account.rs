@@ -30,6 +30,7 @@ use aulora_api::{
     people::{Choice, GetStatus},
 };
 use aulora_api_client::{News, Reader};
+use aulora_client_chat::unread::Total;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -229,6 +230,8 @@ pub(crate) struct One {
     /// Marks on their way to the server.
     marks: BTreeSet<Id>,
     pub(crate) listed: bool,
+    /// The numbers that the app has drawn.
+    drawn: Total,
     /// When the server was last heard.
     pub(crate) heard: Option<i64>,
 }
@@ -313,6 +316,7 @@ impl One {
             sayings: vec![],
             marks: BTreeSet::new(),
             listed: false,
+            drawn: Total::default(),
             heard: None,
         };
         this.open(step);
@@ -628,6 +632,17 @@ impl One {
         }
         self.pump(cx);
         self.save(cx);
+        self.count(cx);
+    }
+
+    /// Whether something has to be drawn again. A mute that ends changes the numbers too.
+    fn count(&mut self, cx: &mut Cx<'_>) {
+        let server = cx.server(self.number);
+        let account = cx.accounts.account(self.number);
+        let waiting = account.map(|account| self.waiting(account, server));
+        let waiting = waiting.unwrap_or_default();
+        cx.step.changed |= self.listed || waiting != self.drawn;
+        self.drawn = waiting;
     }
 
     /// A new device begins now, by the server's clock: this device's can be wrong.
