@@ -392,7 +392,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
 | Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
 | Later: settings of a board | 20 kB (now 16 kB) |
-| Later: the library of notes | 46.7 kB (now 46 kB) |
+| Later: the library of notes | 47.7 kB (now 47 kB) |
 | Later: one note | 50 kB (now 39 kB) |
 | Later: calls | 63.2 kB (now 62 kB) |
 | Later: choosing devices | 28 kB (now 28 kB) |
@@ -408,8 +408,8 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one transcript | 38 kB (now 34 kB) |
 | Later: the list of transcripts | 20.5 kB (now 18 kB) |
 | Later: settings for transcripts | 17 kB (now 14 kB) |
-| Later: what the parts of meetings share | 40 kB (now 36 kB) |
-| Later: what calls, their stage and meetings share | 28 kB (now 25 kB) |
+| Later: what the parts of meetings share | 40 kB (now 28 kB) |
+| Later: what calls, their stage and meetings share | 35 kB (now 34 kB) |
 | Later: showing attachments | 30 kB (now 21 kB) |
 | Later: uploading | 20 kB (now 19 kB) |
 | Later: a whole folder | 22.5 kB (now 22 kB) |

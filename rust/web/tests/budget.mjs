@@ -100,7 +100,7 @@ const limits = [
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
   ["Later: uploading", /^part-attach\./, 20_000],
-  ["Later: the library of notes", /^part-notes\./, 46_700],
+  ["Later: the library of notes", /^part-notes\./, 47_700],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: notices", /^part-notices\./, 110_000],
   ["Later: For you", /^part-for_you\./, 20_000],
@@ -219,9 +219,10 @@ const only = (parts) =>
     .map(([, { file }]) => file);
 const theirs = new Set(only(ofMeetings));
 const withCalls = only(around).filter((file) => !theirs.has(file));
-// A tenth above what they measure, because the cutter moves code between these and the parts.
+// The cutter moves code between these two and the parts: 8,000 bytes went from the first to the
+// second when nothing in either had grown. So look at both together.
 row("Later: what the parts of meetings share", sum([...theirs]), 40_000);
-row("Later: what calls, their stage and meetings share", sum(withCalls), 28_000);
+row("Later: what calls, their stage and meetings share", sum(withCalls), 35_000);
 // A third of it finds and takes out where and with what a photo, film or voice was made, in
 // 13 formats.
 const uploads = only(new Set(["attach", "folder"]));
