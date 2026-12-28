@@ -103,3 +103,11 @@ condition = "AND"
 paths = ['rust/crates/ui-gpui/src/diagnostics/redact\.rs$']
 regexTarget = "line"
 regexes = ['"key sk_live_51H8xYzAbCdEfGh gone"']
+
+[[allowlists]]
+description = "Made-up password for accounts on a throwaway test server, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/web/tests/real/people\.mjs$']
+regexTarget = "line"
+regexes = ['export const PASSWORD = "a-long-Fixture-passphrase-1";']
