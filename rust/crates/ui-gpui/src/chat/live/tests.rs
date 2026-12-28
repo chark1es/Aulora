@@ -111,6 +111,24 @@ fn optimistic_row_reconciles_with_its_confirmed_copy() {
 }
 
 #[test]
+fn the_reader_diagnosis_adds_nothing_to_a_live_conversation() {
+    let mut rig = Rig::new();
+    rig.send("Trail map ready");
+    // The keys belong to the composer, so they mean nothing elsewhere.
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.reader = true;
+        w.focus(&s.input.focus_handle(cx), cx);
+    });
+    rig.cx.run_until_parked();
+    let composer = rig.read(|s| s.input.clone());
+    let focused = |w: &mut Window, cx: &mut App| composer.focus_handle(cx).is_focused(w);
+    assert!(rig.cx.update(focused));
+    rig.cx.simulate_keystrokes("f8 f9");
+    rig.paint();
+    assert_eq!(rig.read(|s| s.messages.len()), 1);
+}
+
+#[test]
 fn failed_send_offers_a_retry_under_a_new_operation() {
     let mut rig = Rig::new();
     rig.push(Update::Online(true));

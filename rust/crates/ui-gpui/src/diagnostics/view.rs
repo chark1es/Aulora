@@ -1,12 +1,9 @@
-//! The Diagnostics screen: the log, with Copy, Export and Clear. It shows the
-//! same text that a report contains, so nothing leaves unseen.
+//! The Diagnostics screen: the log, with Copy, Export and Clear. They give out
+//! what the screen shows and nothing newer, so nothing leaves unseen.
 use super::*;
 use crate::features::{Feature, Host, Manifest, Screen};
 use aulora_workspace::Route;
 use std::rc::Rc;
-
-/// Rows drawn at once. The report has every entry.
-const SHOWN: usize = 200;
 
 pub struct DiagnosticsFeature;
 
@@ -29,7 +26,7 @@ impl Feature for DiagnosticsFeature {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let seen = this.update(cx, |this, cx| {
-                        if this.version != log(|log| log.version) {
+                        if this.shown.version != log(|log| log.version) {
                             cx.notify();
                         }
                     });
@@ -43,7 +40,8 @@ impl Feature for DiagnosticsFeature {
                 host,
                 focus: cx.focus_handle().tab_stop(true),
                 scroll: ScrollHandle::new(),
-                version: 0,
+                state: String::new(),
+                shown: Log::new(),
             }
         })))
     }
@@ -51,6 +49,9 @@ impl Feature for DiagnosticsFeature {
 
 struct DiagnosticsScreen(Entity<DiagnosticsView>);
 impl Screen for DiagnosticsScreen {
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }
@@ -59,11 +60,13 @@ impl Screen for DiagnosticsScreen {
     }
 }
 
-struct DiagnosticsView {
+pub(super) struct DiagnosticsView {
     host: Host,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    version: u64,
+    /// Both as they were last drawn. Another entry can come at any time.
+    state: String,
+    shown: Log,
 }
 
 fn tool(host: &Host, colors: Colors, id: &'static str, name: &'static str) -> Control {
@@ -77,15 +80,19 @@ fn tool(host: &Host, colors: Colors, id: &'static str, name: &'static str) -> Co
 }
 
 impl DiagnosticsView {
-    fn copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let report = self.host.report(w, cx);
+    fn report(&self) -> String {
+        self.shown.report(&self.state)
+    }
+
+    pub(super) fn copy(&mut self, cx: &mut Context<Self>) {
+        let report = self.report();
         cx.write_to_clipboard(ClipboardItem::new_string(report));
         self.host.announce("Diagnostics copied", cx);
     }
 
-    fn export(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        // Take it now, so the file has what is on screen.
-        let report = self.host.report(w, cx);
+    fn export(&mut self, cx: &mut Context<Self>) {
+        // Take it now. The screen can change while the dialog is open.
+        let report = self.report();
         let chosen = cx.prompt_for_new_path(&std::env::temp_dir(), Some("aulora-diagnostics.txt"));
         let host = self.host.clone();
         cx.spawn(async move |_, cx| {
@@ -127,11 +134,11 @@ impl DiagnosticsView {
             .border_color(c(colors.border))
             .child(
                 tool(&self.host, colors, "copy", "Copy report")
-                    .on_click(cx.listener(|this, _, w, cx| this.copy(w, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
             )
             .child(
                 tool(&self.host, colors, "export", "Export report…")
-                    .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
             )
             .child(
                 tool(&self.host, colors, "clear", "Clear log")
@@ -144,8 +151,9 @@ impl DiagnosticsView {
                     .text_size(fs(FontSize::Tiny))
                     .text_color(c(colors.text_muted))
                     .child(
-                        "Kept in memory on this device. Message text, names, addresses, \
-                         links, file paths, IDs and keys are removed.",
+                        "Kept in memory on this device. Aulora doesn’t log message text or \
+                         names, and removes the addresses, links, file paths, IDs and keys \
+                         it recognizes. Read the report before you share it.",
                     ),
             )
     }
@@ -154,14 +162,10 @@ impl DiagnosticsView {
 impl Render for DiagnosticsView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.host.colors(cx);
-        let state = self.host.state(w, cx);
-        let (version, entries) = log(|log| {
-            let skip = log.entries.len().saturating_sub(SHOWN);
-            let lines: Vec<_> = log.entries.iter().skip(skip).cloned().collect();
-            (log.version, lines)
-        });
-        self.version = version;
-        let empty = entries.is_empty();
+        self.state = self.host.state(w, cx);
+        self.shown = log(|log| log.clone());
+        let dropped = self.shown.dropped;
+        let empty = self.shown.entries.is_empty();
         col()
             .size_full()
             .bg(c(colors.chat))
@@ -181,15 +185,18 @@ impl Render for DiagnosticsView {
                     .p_4()
                     .gap_1()
                     .text_size(fs(FontSize::Tiny))
-                    .children(state.lines().map(|line| {
+                    .children(self.state.lines().map(|line| {
                         div()
                             .text_color(c(colors.text_muted))
                             .child(line.to_owned())
                     }))
+                    .when(dropped > 0, |x| {
+                        x.child(format!("{dropped} older entries dropped"))
+                    })
                     .when(empty, |x| {
                         x.child("Nothing has gone wrong since Aulora started.")
                     })
-                    .children(entries.into_iter().enumerate().map(|(i, entry)| {
+                    .children(self.shown.entries.iter().enumerate().map(|(i, entry)| {
                         let line = entry.line();
                         div()
                             .id(("entry", i))
@@ -208,10 +215,6 @@ impl Render for DiagnosticsView {
 impl Host {
     fn state(&self, w: &Window, cx: &App) -> String {
         self.read(cx, |shell| shell.diagnostic_state(w, cx))
-            .unwrap_or_default()
-    }
-    fn report(&self, w: &Window, cx: &App) -> String {
-        self.read(cx, |shell| shell.diagnostic_report(w, cx))
             .unwrap_or_default()
     }
 }

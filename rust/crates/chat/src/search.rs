@@ -22,6 +22,9 @@ impl Matches {
         })
     }
 
+    pub fn rows(&self) -> &[usize] {
+        &self.rows
+    }
     pub fn current(&self) -> usize {
         self.rows[self.cursor]
     }
