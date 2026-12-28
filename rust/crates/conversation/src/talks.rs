@@ -7,7 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Accounts, Bytes, Do, Now as Clock, Told};
-use aulora_api::{Command, Failure, Id, Query, attachments::Variant, chat::Message};
+use aulora_api::{
+    Command, Failure, Id, Query,
+    attachments::Variant,
+    chat::{Heads, Message},
+};
 use aulora_api_client::{Link, News, Reader};
 use aulora_client_chat::{
     Unsent,
@@ -132,6 +136,7 @@ struct Talk {
 /// Whose answer it is.
 enum Asked {
     Talk(Id, u64),
+    Heads,
     Index,
     Search(u64),
 }
@@ -448,6 +453,10 @@ impl Talks {
                     let out = talk.talk.answered(ask, answer, clock);
                     self.apply(accounts, &channel, out, now, step);
                 }
+            }
+            Some(Asked::Heads) => {
+                let (fills, wake) = self.index.headed(answer, clock);
+                self.fill(accounts, fills, wake, now, step);
             }
             Some(Asked::Index) => {
                 let (fills, wake) = self.index.answered(answer, clock);
@@ -1231,6 +1240,13 @@ impl Talks {
         self.index_wake = wake.map(|after| now.ticks + after);
         for fill in fills {
             match fill {
+                // Without an account nothing goes on here anyway.
+                Fill::Heads => {
+                    if let Some((ticket, dos)) = accounts.ask(self.number, &Heads {}) {
+                        self.asks.insert(ticket, Asked::Heads);
+                        step.dos.extend(dos);
+                    }
+                }
                 Fill::Follow(channel) => step.jobs.push(Job(Work::Cursor(channel))),
                 Fill::Unfollow(channel) => {
                     let own = |(of, _): &mut (Id, Reader)| *of == channel;

@@ -607,6 +607,7 @@ fn the_index_takes_its_time_until_someone_searches() {
     let mut app = App::online();
     let channels = || vec![(id("c"), Some(60))];
     app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), true, now));
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 100}]));
     app.has("c", 100, window(50..=60, true, false));
     app.pass(2_900);
     assert!(!app.is_asked("chat.archive"));
@@ -627,6 +628,7 @@ fn the_search_finds_what_nobody_has_opened() {
     app.call(|talks, accounts, now| {
         talks.read_ahead(accounts, vec![(id("c"), Some(60))], false, now)
     });
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 100}]));
     let follows = |app: &App| {
         let mut frames = app.frames.iter();
         frames.any(|frame| frame["type"] == "subscribe" && frame["stream"] == "chat:c")
@@ -810,6 +812,7 @@ impl App {
     /// Mira answers in the thread of `m1`, and wants it in the channel too.
     fn reply(&mut self, own: &str, copy: &str) {
         let slot = Slot::Thread(id("m1"));
+        self.with("c", |talk, now| talk.open_thread(id("m1"), now));
         self.with("c", |talk, now| {
             talk.typed(slot.clone(), "both".into(), now)
         });
