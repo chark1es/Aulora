@@ -205,12 +205,7 @@ fn what_somebody_chose_is_offered_once() {
     let mut past = room.open();
     assert_eq!(past.theme(), Some(Theme::Light));
     let voice: Value = serde_json::from_str(past.voice().unwrap()).unwrap();
-    assert_eq!(voice["voice"], chose["voice"]);
-    assert_eq!(
-        (&voice["format"], &voice["version"]),
-        (&chose["format"], &json!(1))
-    );
-    assert!(voice.get("theme").is_none() && voice.get("sounds").is_none());
+    assert_eq!(voice, chose["voice"]);
     assert_eq!(past.sounds(), Some(&chose["sounds"]));
     // Taken over, one part is over, and the others wait for whoever has them.
     past.chosen(Part::Theme).unwrap();
@@ -241,9 +236,14 @@ fn what_somebody_chose_is_offered_once() {
     assert_eq!(room.open().voice(), Some(""));
     room.leave(
         "choices.json",
-        r#"{"format": "aulora-choices-handoff", "version": 2}"#,
+        r#"{"format": "aulora-choices-handoff", "version": 2, "voice": null}"#,
     );
     assert_eq!(room.open().voice(), Some(""));
+    room.leave(
+        "choices.json",
+        r#"{"format": "aulora-choices-handoff", "version": 1}"#,
+    );
+    assert_eq!(room.open().voice(), Some(""), "1.x always says it");
     chose["voice"] = json!("quiet");
     room.leave("choices.json", chose.to_string());
     assert_eq!(room.open().voice(), Some(""));

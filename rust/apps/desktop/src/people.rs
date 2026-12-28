@@ -561,17 +561,23 @@ impl People {
     }
 
     /// Takes over a part of what somebody chose in 1.x, once. Whoever has a choice of 2.0
-    /// already calls it too, and leaves what it returns.
+    /// already calls it too, and leaves what it returns. If it must not be lost to a full disk,
+    /// read it from [`Self::past`], save it, and only then call [`Self::past_chosen`].
     pub fn take_past<T>(&mut self, part: Part, what: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
-        let past = self.past.as_mut()?;
-        let found = what(past);
+        let found = what(self.past.as_ref()?);
         // Without anything there, a later 1.x can still leave something.
-        if found.is_some()
-            && let Err(error) = past.chosen(part)
-        {
-            record(Level::Warning, "from 1.x", error.kind().to_string());
+        if found.is_some() {
+            self.past_chosen(part);
         }
         found
+    }
+
+    /// This part is saved in 2.0, or somebody has a choice of 2.0 already.
+    pub fn past_chosen(&mut self, part: Part) {
+        let chosen = self.past.as_mut().map(|past| past.chosen(part));
+        if let Some(Err(error)) = chosen {
+            record(Level::Warning, "from 1.x", error.kind().to_string());
+        }
     }
 
     /// How 1.x looked, if nobody has chosen anything here yet.

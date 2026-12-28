@@ -1,7 +1,7 @@
 //! What somebody chose for this device in 1.x. Each part goes to the part of 2.0 that has it.
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::read::{Found, file, is};
 
@@ -41,16 +41,14 @@ pub(crate) struct Choices {
     pub sounds: Option<Value>,
 }
 
-/// A file like that of 1.x with nothing else in it, because that is what reads it. Empty if it
-/// isn't what 1.x writes.
+/// 1.x writes null if nobody changed anything about calls. Everything else that isn't an object
+/// is not what 1.x writes, also if there is nothing at all, and then this is empty.
 fn voice(value: &Value) -> Option<String> {
-    let voice = match &value["voice"] {
-        Value::Null => return None,
-        Value::Object(voice) => voice,
-        _ => return Some(String::new()),
-    };
-    let file = json!({"format": value["format"], "version": value["version"], "voice": voice});
-    Some(file.to_string())
+    match value.get("voice") {
+        Some(Value::Null) => None,
+        Some(voice @ Value::Object(_)) => Some(voice.to_string()),
+        _ => Some(String::new()),
+    }
 }
 
 /// Without the file nobody chose anything. One that can't be read says at least that somebody
