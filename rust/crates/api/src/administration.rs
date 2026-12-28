@@ -68,6 +68,16 @@ pub struct Storage {
     pub max_upload_bytes: i64,
 }
 
+impl Storage {
+    /// No server takes a larger file, whatever its setting says.
+    pub const LARGEST_UPLOAD: i64 = 16 << 30;
+
+    /// The largest file that someone can really upload.
+    pub fn largest_upload(&self) -> i64 {
+        self.max_upload_bytes.min(Self::LARGEST_UPLOAD)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastBackup {
@@ -287,4 +297,20 @@ pub struct ChangeOverrides {
     pub set: Vec<(String, String)>,
     /// Goes back to the deployment's value.
     pub clear: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_is_promised_a_larger_upload_than_there_is() {
+        let of = |bytes: i64| {
+            let wire = serde_json::json!({"quotaBytes": 0, "maxUploadBytes": bytes});
+            let storage: Storage = serde_json::from_value(wire).unwrap();
+            storage.largest_upload()
+        };
+        assert_eq!(of(25 << 20), 25 << 20);
+        assert_eq!(of(i64::MAX), 16 << 30);
+    }
 }

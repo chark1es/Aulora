@@ -89,12 +89,18 @@ async function plays(page, routes) {
   return asked;
 }
 
-/** The service, which sends whoever comes straight back with this result. */
-async function service(page, result) {
+/** What a service puts into the address when it sends somebody back. */
+const back = (result, tx) => `/#${result}&server=${encodeURIComponent(SITE)}&tx=${tx}`;
+
+/**
+ * The service, which sends whoever comes straight back with this result. With `other`, it
+ * names that visit and not the one that began.
+ */
+async function service(page, result, other) {
   let tx = "";
   await page.route("**/v2/connections/go?*", (route) => {
-    const back = `/#${result}&server=${encodeURIComponent(SITE)}&tx=${tx}`;
-    const body = `<!doctype html><script>location.replace(${JSON.stringify(back)})</script>`;
+    const to = JSON.stringify(back(result, other ?? tx));
+    const body = `<!doctype html><script>location.replace(${to})</script>`;
     return route.fulfill({ contentType: "text/html", body });
   });
   return (body) => {
@@ -147,11 +153,35 @@ test("an account is connected, and nothing is used before the answer", async ({ 
   await expect(section(page, "GitHub")).toContainText("Connected as mira");
   await expect(question).toHaveCount(0);
 
-  // The same address again does nothing.
-  await page.goto(`/#code=abc&server=${encodeURIComponent(SITE)}&tx=${begun.body.tx}`);
-  await page.reload();
-  await expect(heading(page)).toHaveText("Chat");
+  // The same address again counts for nothing. The page only goes back to where they were.
+  await page.goto(back("code=abc", begun.body.tx));
+  await expect(section(page, "GitHub")).toContainText("Connected as mira");
+  await expect(page).toHaveURL(`${SITE}/settings/connections`);
+  await expect(question).toHaveCount(0);
   expect(asked).toHaveLength(2);
+});
+
+test("only the visit that began here can bring an account", async ({ page, server }) => {
+  await opens(server, false);
+  await server("answer", {
+    name: "connections.list",
+    output: [connection("github", "notConnected")],
+  });
+  const go = await service(page, "code=abc", "someone-elses-visit");
+  const asked = await plays(page, { start: go, collect: () => pending("mallory") });
+  await start(page, "/settings/connections");
+  await button(page, "Connect: GitHub").click();
+  const refused = view(page).getByRole("alert").filter({ hasText: "didn't work. Try again." });
+  await expect(refused).toBeVisible();
+  await expect(section(page, "GitHub")).toContainText("Not connected");
+  expect(asked.map(({ path }) => path)).toEqual(["start"]);
+
+  // That ended the visit, so its own address is too late as well.
+  await page.goto(back("code=abc", asked[0].body.tx));
+  await expect(section(page, "GitHub")).toContainText("Not connected");
+  await expect(page).toHaveURL(`${SITE}/settings/connections`);
+  await expect(view(page).getByRole("heading", { name: /^Connect GitHub as/ })).toHaveCount(0);
+  expect(asked).toHaveLength(1);
 });
 
 test("it says why an account wasn't connected", async ({ page, server }) => {
