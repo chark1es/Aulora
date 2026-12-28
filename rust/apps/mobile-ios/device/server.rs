@@ -17,6 +17,7 @@ use std::{
 
 use crate::{
     check::{ADDRESS, given, open, words},
+    drive::OWN,
     phone::{App, Element, Kind, PATIENCE, PAUSE},
 };
 
@@ -58,6 +59,13 @@ pub fn asks(who: &str, query: &str, args: &str) -> String {
 /// The bytes that somebody else gets of a file in a message.
 pub fn fetches(who: &str, file: &str) -> Vec<u8> {
     act(&format!(r#"{{"who": "{who}", "file": "{file}"}}"#))
+}
+
+/// The bytes that somebody else gets of the first version of a file in Drive.
+pub fn reads(who: &str, file: &str) -> Vec<u8> {
+    act(&format!(
+        r#"{{"who": "{who}", "content": {{"file": "{file}", "revision": 1}}}}"#
+    ))
 }
 
 fn text(said: Vec<u8>) -> String {
@@ -139,9 +147,11 @@ pub fn way_back(app: &App) -> Element {
 
 pub fn go_back(app: &App) {
     let list = app.begins(Kind::Row, CHANNEL);
+    // Drive lists the channels too.
+    let drive = app.element(Kind::Row, OWN);
     let back = way_back(app);
     let start = Instant::now();
-    while !list.is_there() {
+    while !list.is_there() || drive.is_there() {
         assert!(
             start.elapsed().as_secs_f64() < PATIENCE,
             "the app doesn't show “{CHANNEL}”, and there is no way back to it"

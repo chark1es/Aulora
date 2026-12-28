@@ -1,6 +1,7 @@
 // Puts files into the workspace of the device checks, after people.mjs has made it: a table of
 // Mira's in a channel, and a text of Theo's own. All of it is made up. checks/drive.rs looks for
-// the same words. Files need a storage, which only start.sh gives the server.
+// the same words, and so does drive.rs of the iPhone's checks. Files need a storage, which start.sh
+// here and server.sh there give the server.
 //
 // usage: files.mjs <the file that people.mjs has written>
 // Needs NODE_EXTRA_CA_CERTS with the authority of the server.

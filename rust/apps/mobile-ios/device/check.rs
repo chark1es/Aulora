@@ -14,7 +14,7 @@ use objc2::{
 use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
-    boards, notes,
+    boards, drive, notes,
     phone::{App, Held, Kind, hold},
     server, talk,
 };
@@ -73,6 +73,8 @@ extern "C" fn register() {
         testBoardMove: boards::makes_and_moves,
         testBoardTwoWrite: boards::two_write,
         testBoardLost: boards::loses_it,
+        testDriveAdds: drive::adds_a_photo,
+        testDriveReads: drive::finds_and_reads,
         testNoteWrite: notes::writes,
         testNoteTwoWrite: notes::two_write,
         testNoteStays: notes::stays,

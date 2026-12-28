@@ -342,10 +342,18 @@ check_server() {
     step "no photo is sent that nobody picked" "${run[@]}" testTalkPhoto 0/1 photo || true
     step "a photo that still says its place is noticed" \
       "${run[@]}" testTalkPhoto 0/1 cleaning || true
-    photos=(testTalkPhoto passed "a photo is sent without its place, and opened")
+    step "no photo is added without an answer" "${run[@]}" testDriveAdds 0/1 answer || true
+    step "a photo in Drive that still says its place is noticed" \
+      "${run[@]}" testDriveAdds 0/1 cleaning || true
+    photos=(
+      testDriveAdds passed "a photo goes to a channel's files after the answer, without its place"
+      testTalkPhoto passed "a photo is sent without its place, and opened"
+    )
   else
     said+=("iOS $version: no photo was sent, because the phone has none")
   fi
+  step "no other columns of a table come by themselves" \
+    "${run[@]}" testDriveReads 0/1 columns || true
   step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true
   step "no change of somebody else is made up" \
     "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
@@ -362,6 +370,7 @@ check_server() {
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \
     testServerStays passed "they are still signed in after a restart" \
+    testDriveReads passed "a table is found by its name, and read" \
     testNoteWrite passed "a note is written, marked and read" \
     testNoteTwoWrite passed "two write in a note, and the cursor stays" \
     testNoteStays passed "a draft is there after the app was ended" \
