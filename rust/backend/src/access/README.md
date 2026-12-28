@@ -26,7 +26,8 @@ Who may do what in the workspace. The rules are those of 1.x
 
 Identity calls `may_register`, `account_created`, `email_changed`, `claim_owner` and
 `account_deleted`. Bots call `save_bot` and `remove_bot`. Attachments call `set_logo` after
-checking the file.
+checking the file. A command that calls `account_deleted`, `save_bot` or `remove_bot` takes access
+away, so it must set `REVOKES`.
 
 **Events.** `workspace` has a snapshot for each reader and the events `workspace`, `roles`,
 `categories`, `access`, `channel` and `member`. `user:<id>` is for one account and has `access`,

@@ -176,6 +176,9 @@ fn changes(before: &Value, after: &Value) -> Value {
 }
 
 impl Handle for SetAddon {
+    // Switching off closes the feature for everyone who has it open.
+    const REVOKES: bool = true;
+
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         manage(ctx, Permission::ManageWorkspace, &Scope::Workspace).await?;
         let mut settings = load(ctx.db()).await?;
