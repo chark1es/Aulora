@@ -36,6 +36,7 @@ backups don't contain it.
 | `backup` | Makes the nightly backup and those that owners ask for |
 | `livekit`, `coturn`, `vault` | Optional: `--calls`, `--relay` and `auloractl vault setup` |
 | `transcriber` | Optional: `auloractl transcriber on` |
+| `push-relay` | Optional: `auloractl push-relay on` |
 
 Images are pinned by digest. A signed release names those of our own.
 
@@ -110,6 +111,23 @@ The addresses that it gives to apps, 49152 to 65535, stay in its container. Open
 **Codecs.** Cameras use VP8, and shares may use VP9 or AV1. H.264 is left out, because not every app can
 show it. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` changes the list, and `aulora doctor` asks
 LiveKit what it really allows, also one of your own.
+
+## Notifications on phones
+
+A sleeping phone can only be woken by Apple or Google, and they take that only from whoever published the
+app. So the server asks a **push relay**, which holds those keys. It gets no content and no names. Without a
+relay, phones get no notifications while they sleep, and `auloractl check` says so.
+
+| Whose app | What to do |
+| --- | --- |
+| Someone else's, such as ours from a store | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` to the relay of whoever published it |
+| Your own | Set `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` and `APNS_TOPIC` for iPhones, `FCM_PROJECT_ID` and `FCM_SERVICE_ACCOUNT_JSON` for Android, or only one of the two. Then run `auloractl push-relay on` |
+
+- The bundled relay is the program of 1.9.1. Only the server reaches it, inside the deployment.
+- **It doesn't serve UnifiedPush.** That version would send a wake to any address that a member's app names,
+  also into your network. The next version checks the address first, and then it comes back.
+- `auloractl push-relay off` removes it. The keys stay in `.env`.
+- On Coolify, `AULORA_PUSH_RELAY=1` starts it, with `PUSH_RELAY_URL=http://push-relay:8790` and a token.
 
 ## Transcripts of calls
 
@@ -295,6 +313,7 @@ a setting for each.
 | `proxy`, `coturn` | 256 MB | They pass everything on as it comes |
 | `vault` | 512 MB | |
 | `transcriber` | 2 GB | Its model takes up to 1.5 GB |
+| `push-relay` | 256 MB | Node, and 64 wakes at once |
 
 **Processors** are shared by weight, and only when there aren't enough: calls first (2048), then people
 (1024), storage (512), transcripts (256) and backups (128). A fixed limit would leave processors idle, so
@@ -335,21 +354,27 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   `state.held()`.
 - **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
   Otherwise visitors get the client's page there. A test compares it with every route of the server.
-- **The web client** is the output of `rust/web/crates/bundle`. It replaces `index.html` and `guest.html` in
-  `/srv/aulora` of the proxy's image and puts its
-  files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
-  in any cache. If `headers.json` of the bundle changes, change `page.conf`, `files.conf` or `site.conf` too:
-  `test/web.py` compares them with the real bundler, also after a change of that alone.
+- **The web client** is built by the Dockerfile with `rust/web/build.sh aulora-web web parts`, as in
+  `rust-web.yml`: change the tools in both. It is in `/srv/aulora` of the proxy's image, with a copy of each
+  asset in Brotli and one in gzip, and its licences are in `/licenses/web-client.txt`. A client that isn't
+  whole, isn't cut into parts or is over its budget stops the build. `/call/guest` always shows `guest.html`,
+  with a stricter policy, no referrer and no copy in any cache. If `headers.json` of the bundle changes, change
+  `page.conf`, `files.conf` or `site.conf` too: `test/web.py` compares them, also after a change of the bundler
+  alone.
 - **After an update**, files with a digest in their name are other files. An open tab has its own ones from the
-  service worker until somebody switches to the new version. Without one it gets a 404 that nothing
-  remembers, and the client then says that the page has to be reloaded.
+  service worker until somebody switches to the new version. A first visit or a private window has no worker, so
+  the proxy keeps the files of the three versions before in the volume `web`. It holds nothing else, needs no
+  backup and can be lost. A tab that is older still gets a 404 that nothing remembers, and the client then
+  offers to reload the page.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 
 ## Tests
 
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
-signs them with a key that ends with that job. Then three jobs run `test/` on the real stack, each
+signs them with a key that ends with that job. Then four jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
 interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; an owner with
-an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls and the transcriber.
+an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls, the transcriber and the
+push relay; the web client in Chromium, with a guest's link and an update while a page is open. The second
+version has a client with next to nothing in it, so that all files of the first are gone from it.

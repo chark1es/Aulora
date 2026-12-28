@@ -369,6 +369,14 @@ requests! { Command:
         #[serde(default)]
         sharing: Option<bool>,
     }
+    /// Replaces what the caller's client can show, as [`StartCall::decodes`] said it.
+    /// For a client that can show less than it said, once that matters: a phone that
+    /// opens a shared screen.
+    SetDecodes("calls.set_decodes") -> SeatState {
+        call: Id,
+        generation: i64,
+        decodes: Vec<VideoCodec>,
+    }
     /// Takes someone's microphone away for the rest of the call, or gives it back.
     /// Needs `ModerateAudio`. Nobody can turn on another person's microphone.
     Silence("calls.silence") -> () {
@@ -389,6 +397,13 @@ requests! { Query:
     /// One call, for example after a push. It is there for five minutes after its
     /// end.
     GetCall("calls.get") -> Call {
+        call: Id,
+    }
+    /// The accounts that were put out of this call and not let in again. Whoever may use
+    /// [`RemoveFromCall`] there may ask, and gets the same refusals. Someone in it can have
+    /// a role that is too high for the asker. Guests aren't in it, because they knock
+    /// again. Empty once the call has ended. Ask again after each change of the call.
+    GetRemoved("calls.removed") -> Vec<Id> {
         call: Id,
     }
     /// A query and not a command, because the server keeps the answers of commands.

@@ -113,10 +113,23 @@ async fn whoever_was_removed_stays_out_of_this_call() {
     assert!(!world.livekit.connect(&token));
     let refused = world.run(&mira, &enter(&mira, &call.id)).await;
     assert_eq!(code(refused), Code::Denied);
+    // Whoever could let her in again learns who is out, and nobody else.
+    let question = GetRemoved {
+        call: call.id.clone(),
+    };
+    assert_eq!(world.ask(&chair, &question).await.unwrap(), [id("mira")]);
+    for person in [&sam, &mira, &theo] {
+        assert_eq!(code(world.ask(person, &question).await), Code::Denied);
+    }
+    let out = world.see(&chair, &call.id).await;
     world
         .run(&chair, &remove(&call, "mira", false))
         .await
         .unwrap();
+    // Nobody's seat has changed, and the others still have to ask again.
+    let back = world.see(&chair, &call.id).await;
+    assert!(back.version > out.version && users(&back) == users(&out));
+    assert!(world.ask(&chair, &question).await.unwrap().is_empty());
     world.join(&mira, &call.id).await;
     let audited = "SELECT count(*) FROM audit_log WHERE action = 'call.remove'";
     assert_eq!(world.count(audited).await, 2);
@@ -133,6 +146,8 @@ async fn whoever_was_removed_stays_out_of_this_call() {
         .unwrap();
     let ended = world.see(&theo, &other.id).await;
     assert_eq!(ended.ended_because, Some(EndedBecause::Finished));
+    let question = GetRemoved { call: other.id };
+    assert!(world.ask(&chair, &question).await.unwrap().is_empty());
     world.close().await;
 }
 
@@ -147,6 +162,10 @@ async fn conversations_have_no_moderators() {
         .await;
     let (call, _) = world.start(&mira, "dm").await;
     world.join(&theo, &call.id).await;
+    let question = GetRemoved {
+        call: call.id.clone(),
+    };
+    assert_eq!(code(world.ask(&mira, &question).await), Code::Invalid);
     let refused = world.run(&mira, &silence(&call, "theo", true)).await;
     assert_eq!(code(refused), Code::Invalid);
     let refused = world.run(&mira, &remove(&call, "theo", true)).await;

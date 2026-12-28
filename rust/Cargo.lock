@@ -643,6 +643,7 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-bot",
+ "aulora-client-clean",
  "aulora-client-emoji",
  "aulora-crypto",
  "aulora-documents",
@@ -828,6 +829,15 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-client-settings"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1234,6 +1244,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-bridge-generator",
  "aulora-chat",
+ "aulora-client-notices",
  "aulora-screens",
  "aulora-storage",
  "aulora-tokens",
@@ -1254,6 +1265,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-calls",
  "aulora-chat",
+ "aulora-client-notices",
  "aulora-media",
  "aulora-screens",
  "aulora-storage",
@@ -1271,6 +1283,7 @@ dependencies = [
  "objc2-security",
  "objc2-ui-kit",
  "objc2-uniform-type-identifiers",
+ "objc2-user-notifications",
  "rustls",
  "serde_json",
  "zeroize",
@@ -1423,6 +1436,7 @@ dependencies = [
  "aulora-client-clean",
  "aulora-client-emoji",
  "aulora-client-files",
+ "aulora-client-notices",
  "aulora-conversation",
  "aulora-media",
  "aulora-notices",

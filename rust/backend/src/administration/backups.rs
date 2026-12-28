@@ -1,6 +1,6 @@
 //! Whether there is a backup to go back to. In 1.x they failed for months and
 //! nobody noticed, so this says it in plain words and also sends mail.
-use crate::{Env, Result};
+use crate::{Env, Result, operations};
 use aulora_api::{
     administration::{Backups, Check, LastBackup, Level},
     operations::BackupState,
@@ -26,7 +26,10 @@ struct Run {
 /// What the runner's history says.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Facts {
-    nightly: bool,
+    /// `false` if the deployment wants none. An owner can't change that.
+    allowed: bool,
+    /// An owner has turned them off.
+    off: bool,
     /// The last one that ended, and the last one that can be restored.
     last: Option<Run>,
     good: Option<Run>,
@@ -72,13 +75,23 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     )
     .fetch_one(&mut *db)
     .await?;
+    let off = sqlx::query_scalar("SELECT nights_off_since IS NOT NULL FROM installation")
+        .fetch_one(&mut *db)
+        .await?;
     Ok(Facts {
-        nightly: env.get("BACKUP_ENABLED") != Some("false"),
+        allowed: operations::nights_allowed(env),
+        off,
         last: newest(&mut *db, &["succeeded", "incomplete", "failed"]).await?,
         good: newest(db, &good).await?,
         checked_at,
         ignored_since,
     })
+}
+
+impl Facts {
+    fn nightly(&self) -> bool {
+        self.allowed && !self.off
+    }
 }
 
 pub(super) fn ago(ms: i64) -> String {
@@ -117,14 +130,19 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
             "A backup was asked for and nothing makes it. Start the backup service.".into(),
         );
     }
-    if !facts.nightly {
+    if !facts.nightly() {
+        let why = if facts.allowed {
+            "an owner has turned that off"
+        } else {
+            "BACKUP_ENABLED is false"
+        };
         say(
             Level::Warning,
-            "No backup is made at night, because BACKUP_ENABLED is false.".into(),
+            format!("No backup is made at night, because {why}."),
         );
     }
     match &facts.good {
-        None if facts.nightly && now - first_at >= OLD_MS => say(
+        None if facts.nightly() && now - first_at >= OLD_MS => say(
             Level::Broken,
             "There is no backup. If the disk fails, everything is lost. Check that the backup \
              service runs."
@@ -132,7 +150,7 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
         ),
         None => say(Level::Warning, "There is no backup yet.".into()),
         Some(good) => {
-            if facts.nightly && now - good.at >= OLD_MS {
+            if facts.nightly() && now - good.at >= OLD_MS {
                 say(
                     Level::Broken,
                     format!(
@@ -187,7 +205,8 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
 
 pub(super) fn summary(facts: &Facts) -> Backups {
     Backups {
-        nightly: facts.nightly,
+        nightly: facts.nightly(),
+        can_switch: facts.allowed,
         last: facts.last.as_ref().map(|last| LastBackup {
             state: last.state,
             at: last.at,
@@ -219,7 +238,8 @@ mod tests {
     fn healthy() -> Facts {
         let good = run(BackupState::Succeeded, NOW - HOUR_MS);
         Facts {
-            nightly: true,
+            allowed: true,
+            off: false,
             last: Some(good.clone()),
             good: Some(good),
             checked_at: Some(1),
@@ -264,7 +284,7 @@ mod tests {
     #[test]
     fn a_new_server_has_two_days_for_its_first_backup() {
         let none = Facts {
-            nightly: true,
+            allowed: true,
             ..Facts::default()
         };
         assert_eq!(levels(&none, NOW - OLD_MS + 1), [Level::Warning]);
@@ -273,12 +293,27 @@ mod tests {
 
     #[test]
     fn whoever_switched_them_off_is_reminded_and_not_alarmed() {
-        let off = Facts {
-            nightly: false,
+        let old = Facts {
             good: Some(run(BackupState::Succeeded, 0)),
             ..healthy()
         };
-        assert_eq!(levels(&off, 0), [Level::Warning]);
+        for (allowed, off, who) in [
+            (false, false, "BACKUP_ENABLED"),
+            (false, true, "BACKUP_ENABLED"),
+            (true, true, "an owner"),
+        ] {
+            let facts = Facts {
+                allowed,
+                off,
+                ..old.clone()
+            };
+            let checks = judge(&facts, 0, NOW);
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(checks[0].level, Level::Warning);
+            assert!(checks[0].detail.contains(who), "{checks:?}");
+            assert!(!summary(&facts).nightly);
+            assert_eq!(summary(&facts).can_switch, allowed);
+        }
         let none = Facts::default();
         assert_eq!(levels(&none, 0), [Level::Warning, Level::Warning]);
     }

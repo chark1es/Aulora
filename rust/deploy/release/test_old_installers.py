@@ -132,10 +132,10 @@ class Installers(unittest.TestCase):
 
 class Names(unittest.TestCase):
     def test_nothing_of_ours_uses_a_tag_or_an_address_of_1x(self):
-        """The scripts, the workflow and the page that send people somewhere."""
+        """The scripts and the workflows that send people somewhere."""
         root = release.ROOT
         files = [root / f".github/workflows/rust-{name}.yml" for name in ("release", "deploy")]
-        files += [root / f"rust/deploy/{name}" for name in ("install.sh", "install.ps1", "proxy/index.html")]
+        files += [root / f"rust/deploy/{name}" for name in ("install.sh", "install.ps1")]
         for path in files:
             text = path.read_text()
             # The workflow may ask GitHub which one is the latest, to see that it is 1.x.
@@ -152,7 +152,8 @@ class Names(unittest.TestCase):
         self.assertEqual(places, sorted(places))
         # These two addresses are built into 1.9.2.
         self.assertIn("download/apps-stable/latest.json", text)
-        self.assertIn("releases/tag/apps-stable", (release.ROOT / "rust/deploy/proxy/index.html").read_text())
+        self.assertIn('at=https://github.com/$GH_REPO/releases\n', text)
+        self.assertIn('"$at/tag/apps-stable"', text)
 
 
 if __name__ == "__main__":
