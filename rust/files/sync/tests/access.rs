@@ -395,3 +395,42 @@ both!(a_copy_deleted_meanwhile_stops_nothing_else, |shared| {
     assert_eq!(world.status().await.state, LinkState::Active);
     assert_eq!(world.fake.head_bytes(&world.drive_file), pdf("synthetic-A"));
 });
+
+// Whoever reads the file reads the copy, so nobody is asked twice, whichever link they look at.
+both!(one_yes_is_for_the_conflicted_copy_too, |shared| {
+    let (world, copy) = copied(shared, |_| {}).await;
+    let of_copy = world.copy().await;
+    let mut readers = ["vera", "sam"].into_iter();
+    for link in [&world.link, &of_copy.link] {
+        let reader = readers.next().unwrap();
+        sqlx::query("INSERT INTO members(name,workspace) VALUES ($1,'w') ON CONFLICT DO NOTHING")
+            .bind(reader)
+            .execute(&world.base.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO file_grants(file_id,member,editor) VALUES ($1,$2,false)")
+            .bind(&world.file)
+            .bind(reader)
+            .execute(&world.base.pool)
+            .await
+            .unwrap();
+        let before = world.fake.head_bytes(&copy);
+        let text = format!("synthetic-for-{reader}");
+        assert!(!reaches_copy(&world, &copy, &text).await);
+        assert_eq!(world.fake.head_bytes(&copy), before);
+        stopped(&of_copy, "audience").await;
+        let reviewed = world.status().await.audience.unwrap();
+        let done = world.engine.approve_audience(&world.mira, link, &reviewed);
+        done.await.unwrap();
+        world.sync().await;
+        assert_eq!(world.fake.head_bytes(&copy), pdf(&text));
+        for one in [&world, &of_copy] {
+            let reasons = one.status().await.reasons;
+            assert!(
+                !reasons.iter().any(|why| why.contains("audience")),
+                "{reasons:?}"
+            );
+        }
+    }
+    world.check().await;
+});

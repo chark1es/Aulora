@@ -32,7 +32,7 @@ pub use connect::{Affected, Repicked, end_grants, grants_stop};
 pub use link::Pick;
 pub use notice::{Delivery, Inbox, Notice, Unreached};
 pub use planted::Planted;
-pub use status::{Capture, CopyStatus, GapNote, LinkStatus, Pins};
+pub use status::{Capture, CopyStatus, GapNote, LinkStatus, Pins, links_of};
 pub use worker::Outcome;
 
 use crate::{

@@ -189,6 +189,11 @@ a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
   captures, so D16 holds for it without a rule of its own. Its ID comes from Drive
   and is journalled before the file is made, so there is never a second one. A later
   conflict takes the same file up again.
+- **People see both links** while the conflict is open, since each can wait for somebody. The
+  copy's says so (`is_copy`). Once somebody has decided, `links_of` leaves it out: it is
+  stopped until the next conflict, and nobody can do anything about that.
+- **One yes to new readers** counts for both, whichever link it is given on. Whoever reads
+  the file reads the copy.
 - **An edit of the copy** goes beside the head and stops the copy until a person has
   resolved it. The original's delivery waits for that too.
 - **A delivery** checks under the link's lock, before each send, that the resolved

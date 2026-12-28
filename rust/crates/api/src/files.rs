@@ -1141,6 +1141,10 @@ pub struct DriveLink {
     #[serde(default)]
     pub history: DriveHistory,
     pub copy: Option<ConflictCopy>,
+    /// This is the link of the copy that Drive has while both versions wait for a decision. It
+    /// only sends, and it isn't among [`Opened::links`] any more once somebody has decided.
+    #[serde(default)]
+    pub is_copy: bool,
     /// Only for those who may end the link: whoever linked the file, whoever's Google account it
     /// uses, and whoever manages the file. For [`LinkStep::End`].
     #[serde(default)]

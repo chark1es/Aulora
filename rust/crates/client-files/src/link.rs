@@ -27,6 +27,36 @@ pub enum Standing {
     Stopped,
 }
 
+/// The same as a sentence, and whether somebody should look at it.
+pub fn stands(link: &DriveLink) -> (&'static str, bool) {
+    match (standing(link), link.is_copy) {
+        (Standing::Synced, false) => ("Linked to Google Drive. Both are kept the same.", false),
+        (Standing::Gaps, false) => (
+            "Linked to Google Drive. Some versions are missing or in doubt.",
+            true,
+        ),
+        (Standing::Waiting, false) => (
+            "The link to Google Drive has stopped until somebody looks at it.",
+            true,
+        ),
+        (Standing::Synced, true) => (
+            "Google Drive also has a copy with your version. It is kept up to date until somebody \
+             decides between the two.",
+            false,
+        ),
+        (Standing::Gaps, true) => (
+            "Google Drive also has a copy with your version. Some versions of it are missing or in \
+             doubt.",
+            true,
+        ),
+        (Standing::Waiting, true) => (
+            "Google Drive also has a copy with your version. Nothing goes to it for now.",
+            true,
+        ),
+        (Standing::Stopped, _) => ("The link to Google Drive has ended.", false),
+    }
+}
+
 fn because(link: &DriveLink, why: &str) -> bool {
     link.reasons.iter().any(|reason| reason == why)
 }
@@ -321,7 +351,26 @@ mod tests {
             gaps: Vec::new(),
             history: DriveHistory::default(),
             copy: None,
+            is_copy: false,
             ending: None,
+        }
+    }
+
+    #[test]
+    fn a_copy_isn_t_taken_for_the_link_of_the_file() {
+        for (state, reasons) in [
+            (LinkState::Active, &[][..]),
+            (LinkState::Blocked, &["diverged"][..]),
+        ] {
+            let mut own = link(state, reasons);
+            let of_file = stands(&own);
+            own.is_copy = true;
+            let of_copy = stands(&own);
+            assert!(
+                of_copy.0.contains("a copy with your version"),
+                "{of_copy:?}"
+            );
+            assert!(!of_file.0.contains("copy") && of_file.1 == of_copy.1);
         }
     }
 
