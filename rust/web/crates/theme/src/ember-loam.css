@@ -103,11 +103,12 @@ dialog::backdrop { background: var(--scrim); }
 .starting { min-height: 100%; display: grid; place-content: center; gap: 0.5rem; padding: 1rem; text-align: center; }
 
 .sign-in { min-height: 100%; display: grid; place-items: center; padding: 1rem; }
-.sign-in form {
+.sign-in form, .panel {
   width: min(24rem, 100%); display: grid; gap: 1rem; padding: 1.5rem;
   background: var(--chat); border: 1px solid var(--border); border-radius: 0.5rem;
 }
-.sign-in h1 { font-size: 1.25rem; line-height: 1.75rem; }
+.panel form { width: auto; padding: 0; border: 0; background: none; }
+.sign-in h1, .panel h1 { font-size: 1.25rem; line-height: 1.75rem; }
 
 .shell {
   /* The shell sets this while an on-screen keyboard covers part of the page. */
@@ -206,6 +207,7 @@ dialog::backdrop { background: var(--scrim); }
   background: var(--surface-2); color: var(--text-muted); cursor: pointer;
 }
 .more:hover { border-color: var(--control); color: var(--text); }
+.bio { white-space: pre-wrap; }
 .text { display: grid; gap: 0.25rem; }
 .text p { white-space: pre-wrap; }
 .text pre {

@@ -14,7 +14,7 @@ pub use admin::Admin;
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, pause, workspace};
-pub use people::People;
+pub use people::{People, Presence};
 pub use picker::{NewConversation, PeoplePicker};
 
 use aulora_web_shell::Shell;

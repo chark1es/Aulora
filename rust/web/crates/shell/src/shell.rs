@@ -4,9 +4,9 @@ use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
 use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent};
+use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent, VisibilityState};
 
 /// The version that a server's minimum is compared with.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -16,6 +16,10 @@ const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const OPENING_LIMIT: Duration = Duration::from_secs(15);
 /// This client's one saved window, and the format of its text.
 const WINDOW: &str = "web";
+/// Nobody is at the device after this long without a touch. The server wants
+/// to know, for presence and for whether a phone rings.
+const AWAY: f64 = 5. * 60. * 1000.;
+const LOOK_ROUND: Duration = Duration::from_secs(15);
 const FORMAT: &str = "web:1 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +70,9 @@ pub struct Shell {
 }
 
 fn here() -> Option<Route> {
-    Route::parse(&window().location().pathname().unwrap_or_default())
+    let place = window().location();
+    let (path, query) = (place.pathname().ok()?, place.search().ok()?);
+    Route::parse(&format!("{path}{query}"))
 }
 
 impl Shell {
@@ -232,6 +238,8 @@ impl Shell {
         };
         let revoked = revoke.await;
         self.close();
+        // The next person begins at the start, and not where this one was.
+        self.replace(&Route::Home);
         self.phase.set(Phase::SignedOut);
         (cleared, revoked)
     }
@@ -502,7 +510,29 @@ impl Shell {
         }
     }
 
+    /// Tells the server when nobody is here, and when someone is back.
+    fn notice_presence(&self) {
+        let live = self.live();
+        let touched = Rc::new(Cell::new(js_sys::Date::now()));
+        let last = touched.clone();
+        let look = Rc::new(move || {
+            let shown = document().visibility_state() == VisibilityState::Visible;
+            live.activity(shown && js_sys::Date::now() - last.get() < AWAY);
+        });
+        for event in ["pointerdown", "pointermove", "keydown", "wheel", "focus"] {
+            let (touched, look) = (touched.clone(), look.clone());
+            let _ = window_event_listener_untyped(event, move |_| {
+                touched.set(js_sys::Date::now());
+                look();
+            });
+        }
+        let shown = look.clone();
+        let _ = window_event_listener_untyped("visibilitychange", move |_| shown());
+        set_interval(move || look(), LOOK_ROUND);
+    }
+
     fn listen(&self) {
+        self.notice_presence();
         let shell = *self;
         // The shell lives as long as the page, and so do these.
         let _ = window_event_listener_untyped("popstate", move |_| {
@@ -567,7 +597,7 @@ fn followed(event: &MouseEvent) -> Option<Route> {
         // A link to a place in the present page.
         && link.hash().is_empty();
     (plain && ours)
-        .then(|| Route::parse(&link.pathname()))
+        .then(|| Route::parse(&format!("{}{}", link.pathname(), link.search())))
         .flatten()
 }
 

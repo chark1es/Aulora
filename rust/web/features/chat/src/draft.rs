@@ -50,6 +50,6 @@ impl Draft {
     /// Names the saved text for the outbox, which clears it when it takes over.
     pub fn with_source<T>(&self, work: impl FnOnce((&str, u64)) -> T) -> T {
         self.slot
-            .with_value(|slot| work((slot, self.revision.get_value())))
+            .with_value(|slot| work((slot.as_str(), self.revision.get_value())))
     }
 }

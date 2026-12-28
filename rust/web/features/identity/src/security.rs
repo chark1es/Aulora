@@ -135,8 +135,7 @@ pub(crate) fn SecondFactor(shell: Shell) -> impl IntoView {
     let begin = move |_| {
         attempt(problem, async move {
             let http = shell.http();
-            let found: Enrollment =
-                with_proof(|| http.call(path::FACTOR_ENROLL, &NOTHING)).await?;
+            let found: Enrollment = with_proof(|| http.call(path::FACTOR_ENROLL, &NOTHING)).await?;
             enrollment.try_set_value(Some(found));
             enrolling.try_set(true);
             Ok(())

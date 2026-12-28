@@ -1,9 +1,13 @@
 //! Carries out what [`Connection`] decides, in a page.
 use crate::{Connection, Effect, Fetch, Link, News, Reply};
 use aulora_api::{
-    Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
+    Call, Client, Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server,
+    identity::GetMe,
 };
-use aulora_api_client::Reader;
+use aulora_api_client::{
+    Reader,
+    sign_in::{Method, Request},
+};
 use futures_channel::oneshot;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -87,6 +91,23 @@ impl Http {
         answered(self.post(&path, &body).await)
     }
 
+    /// Carries out a request of the shared sign-in rules.
+    pub async fn carry(&self, request: &Request) -> Option<Reply> {
+        match (&request.method, &request.body) {
+            (Method::Get, _) => self.send("GET", request.path, None, REQUEST_LIMIT).await,
+            (Method::Post, body) => {
+                let body = body.as_ref().map_or("{}", |body| body.expose());
+                self.send("POST", request.path, Some(body), CALL_LIMIT)
+                    .await
+            }
+        }
+    }
+
+    /// The same for a caller that only wants to know why it failed.
+    pub async fn finish(&self, request: &Request) -> Result<(), Failure> {
+        answered(self.carry(request).await)
+    }
+
     /// For routes that carry a password, a code or a token. None of these is a
     /// command, because the server keeps a receipt of each command.
     pub async fn call<T: DeserializeOwned>(
@@ -146,8 +167,11 @@ pub fn new_id() -> Id {
 /// What a stream's subscriber gets, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Update {
-    /// Replaces everything held.
-    Snapshot(Value),
+    /// Replaces everything held, up to and with event `head`.
+    Snapshot {
+        head: i64,
+        data: Value,
+    },
     /// `data` is missing when this account may not see the event.
     Event {
         seq: i64,
@@ -216,6 +240,7 @@ struct Inner {
     watchers: RefCell<Vec<Watcher>>,
     answers: RefCell<BTreeMap<Id, Answer>>,
     next: Cell<u64>,
+    epoch: Cell<Option<i64>>,
 }
 
 /// The page's one connection. A clone is the same connection.
@@ -253,6 +278,7 @@ impl Live {
             watchers: RefCell::default(),
             answers: RefCell::default(),
             next: Cell::new(0),
+            epoch: Cell::new(None),
         }));
         // The page has one of these for its whole life, so its listeners stay.
         let returned = live.clone();
@@ -298,8 +324,42 @@ impl Live {
         self.0.watchers.borrow_mut().push(Rc::new(watcher));
     }
 
-    /// Follows a stream. Views of the same stream share one subscription.
+    /// Which epoch to bind stored operations to. Nothing unless online.
+    pub fn epoch(&self) -> Option<i64> {
+        self.0.epoch.get().filter(|_| self.link() == Link::Online)
+    }
+
+    /// The server's time in Unix milliseconds, for what the server dates.
+    pub fn server_time(&self) -> i64 {
+        let now = now();
+        let time = self.0.connection.borrow().server_time(now);
+        time.unwrap_or(now as i64)
+    }
+
+    /// Whether someone is at this page. Only a change is sent.
+    pub fn activity(&self, active: bool) {
+        self.act(|c, _| c.activity(active));
+    }
+
+    /// Whether some view follows this stream now.
+    pub fn follows(&self, stream: &str) -> bool {
+        self.0.listeners.borrow().contains_key(stream)
+    }
+
+    /// Follows a stream from its state now. Views of the same stream share one
+    /// subscription.
     pub fn subscribe(&self, stream: &str, listener: impl Fn(&Update) + 'static) -> Subscription {
+        self.subscribe_from(stream, None, listener)
+    }
+
+    /// Follows a stream from the last event that the caller has. An event can
+    /// come again if another view follows the same stream.
+    pub fn subscribe_from(
+        &self,
+        stream: &str,
+        from: Option<i64>,
+        listener: impl Fn(&Update) + 'static,
+    ) -> Subscription {
         let id = self.0.next.get();
         self.0.next.set(id + 1);
         self.0
@@ -310,7 +370,7 @@ impl Live {
             .push((id, Rc::new(listener)));
         let mut reader = None;
         self.act(|c, _| {
-            let (new, effects) = c.subscribe(stream, None);
+            let (new, effects) = c.subscribe(stream, from);
             reader = Some(new);
             effects
         });
@@ -337,13 +397,36 @@ impl Live {
 
     /// For the outbox, which has its own IDs.
     pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
-        if args.to_string().len() > MAX_CLIENT_FRAME / 2 {
+        let frame = Client::Command(Call {
+            op: op.clone(),
+            epoch: i64::MAX,
+            name: name.into(),
+            args: args.clone(),
+        });
+        let fits = serde_json::to_string(&frame).is_ok_and(|f| f.len() <= MAX_CLIENT_FRAME);
+        if !fits {
             return Err(failure(Code::Invalid, "This is too large to send."));
         }
         let (answer, answered) = oneshot::channel();
         self.0.answers.borrow_mut().insert(op.clone(), answer);
         self.act(|c, now| c.command(op, name, args, now));
         answered.await.unwrap_or_else(|_| Err(unreadable()))
+    }
+
+    /// Sends a stored operation once and as it is, or asks what became of it.
+    /// The answer comes to [`Live::watch`]. Returns whether it left.
+    pub fn transmit(&self, call: Call, check: bool) -> bool {
+        if self.link() != Link::Online {
+            return false;
+        }
+        self.act(|c, now| {
+            if check {
+                c.check(call, now)
+            } else {
+                c.transmit(call, now)
+            }
+        });
+        true
     }
 
     /// Lets the connection decide, then does what it says. What a listener
@@ -444,8 +527,9 @@ impl Live {
         match &news {
             News::Done { op, output } => self.answer(op, Ok(output.clone())),
             News::Failed { op, error } => self.answer(op, Err(error.clone())),
-            News::Snapshot { stream, data, .. } => {
-                self.update(stream, &Update::Snapshot(data.clone()));
+            News::Snapshot { stream, head, data } => {
+                let (head, data) = (*head, data.clone());
+                self.update(stream, &Update::Snapshot { head, data });
             }
             News::Event {
                 stream,
@@ -466,7 +550,8 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
-            News::Link(_) | News::Welcome { .. } => {}
+            News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
+            News::Link(_) => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {

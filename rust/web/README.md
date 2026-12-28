@@ -121,6 +121,19 @@ The server's rights decide what is offered. When it takes a channel away, the op
 messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
 the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
+## Signing in
+
+[`aulora-api-client`](../crates/api-client/README.md) decides each step.
+[`features/identity`](features/identity/src/sign_in.rs) draws it. A browser adds this:
+
+- The session is in a cookie that no script can read, so no code here has a token.
+- A visit to a provider ends the page. What it needs afterwards waits in `sessionStorage`: see
+  [`visits.rs`](features/identity/src/visits.rs).
+- The way back from a provider and the link in a password mail have a secret in the fragment. `arrive()`
+  takes it out of the address before anything else runs.
+- Signing out deletes what this browser stored, says so if it can't confirm that, and starts the next
+  person at the beginning.
+
 ## Chat
 
 [`aulora-client-chat`](../crates/client-chat/README.md) has the rules that every client shares.

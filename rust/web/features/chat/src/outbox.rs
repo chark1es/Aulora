@@ -3,11 +3,11 @@
 //! shows what became of them.
 use crate::when;
 use aulora_api::{
-    Call, Code, Command, Id,
+    Call, Code, Command, Failure, Id,
     chat::{SendMessage, Sent},
 };
 use aulora_storage::{Error, Operation, OperationState, Reply, Submission, Transmission};
-use aulora_web_client::{Link, News, Verdict, new_id};
+use aulora_web_client::{Link, News, new_id};
 use aulora_web_shell::Shell;
 use aulora_web_storage::Saving;
 use leptos::{prelude::*, task::spawn_local};
@@ -23,6 +23,13 @@ const TICK: Duration = Duration::from_millis(700);
 struct Saved {
     name: String,
     args: Value,
+}
+
+/// The server's answer to one operation.
+enum Verdict<'a> {
+    Done(&'a Value),
+    Failed(&'a Failure),
+    Absent,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +90,9 @@ pub(crate) fn begin(shell: Shell) {
     });
     shell.live().watch(move |news| match news {
         News::Closed { .. } => outbox.list(),
-        News::Verdict { op, verdict } => outbox.decide(op, verdict),
+        News::Done { op, output } => outbox.decide(op, Verdict::Done(output)),
+        News::Failed { op, error } => outbox.decide(op, Verdict::Failed(error)),
+        News::Absent { op } => outbox.decide(op, Verdict::Absent),
         _ => {}
     });
 }
@@ -265,7 +274,12 @@ impl Outbox {
         );
     }
 
-    fn decide(&self, op: &Id, verdict: &Verdict) {
+    fn decide(&self, op: &Id, verdict: Verdict<'_>) {
+        // Other commands of the page have answers too.
+        let own = |list: &Vec<Unsent>| list.iter().any(|unsent| unsent.id == *op);
+        if !self.unsent.with_untracked(own) {
+            return;
+        }
         let Some(local) = self.shell.local() else {
             return;
         };

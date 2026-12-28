@@ -2,7 +2,8 @@
 use crate::workspace;
 use aulora_api::{
     Id,
-    access::{Cursor, MAX_GROUP, Members, OpenDirect},
+    access::{MAX_GROUP, OpenDirect},
+    people::{After, Directory, Section},
 };
 use aulora_web_identity::act;
 use aulora_web_shell::Route;
@@ -10,74 +11,117 @@ use aulora_web_ui::{Dialog, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
 
-/// The members of the workspace as checkboxes, a page at a time.
-#[component]
-pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
-    let shell = workspace().shell();
-    let people = RwSignal::new(Vec::<Id>::new());
-    let next = RwSignal::new(None::<Cursor>);
-    let problem = RwSignal::new(None::<String>);
-    let load = move |after: Option<Cursor>| {
+/// People by name, a page at a time, as the server finds them.
+#[derive(Clone, Copy)]
+pub(crate) struct Finder {
+    pub people: RwSignal<Vec<Id>>,
+    pub next: RwSignal<Option<After>>,
+    pub problem: RwSignal<Option<String>>,
+    pub search: RwSignal<String>,
+    round: StoredValue<u32>,
+}
+
+impl Finder {
+    pub fn new() -> Self {
+        let finder = Self {
+            people: RwSignal::new(vec![]),
+            next: RwSignal::new(None),
+            problem: RwSignal::new(None),
+            search: RwSignal::new(String::new()),
+            round: StoredValue::new(0),
+        };
+        Effect::new(move |_| {
+            finder.search.track();
+            finder.load(None);
+        });
+        finder
+    }
+
+    pub fn more(&self) {
+        self.load(self.next.get_untracked());
+    }
+
+    fn load(&self, after: Option<After>) {
+        let finder = *self;
+        self.round.update_value(|round| *round += 1);
+        let own = self.round.get_value();
+        let first = after.is_none();
+        let search = self.search.get_untracked().trim().to_owned();
+        let question = Directory {
+            section: Section::All,
+            search: (!search.is_empty()).then_some(search),
+            after,
+        };
         spawn_local(async move {
-            match shell.http().ask(&Members { after }).await {
+            let found = workspace().shell().http().ask(&question).await;
+            // Something else was typed, or the view is gone.
+            if finder.round.try_get_value() != Some(own) {
+                return;
+            }
+            match found {
                 Ok(page) => {
-                    workspace().learn(&page.items);
-                    let own = shell.user().get_untracked();
-                    let found = page.items.into_iter().filter(|m| !m.bot).map(|m| m.user);
-                    let found: Vec<Id> = found.filter(|id| Some(id) != own.as_ref()).collect();
-                    people.try_update(|people| people.extend(found));
-                    next.try_set(page.next);
+                    let found: Vec<Id> = page.items.iter().map(|p| p.user.clone()).collect();
+                    workspace().meet(page.items);
+                    finder.people.update(|people| {
+                        if first {
+                            people.clear();
+                        }
+                        people.extend(found);
+                    });
+                    finder.next.set(page.next);
+                    finder.problem.set(None);
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => finder.problem.set(Some(failure.message)),
             }
         });
-    };
-    load(None);
-    let filter = RwSignal::new(String::new());
+    }
+}
+
+/// The members of the workspace as checkboxes, without oneself.
+#[component]
+pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
+    let finder = Finder::new();
+    let own = workspace().shell().user();
     let shown = move || {
-        let filter = filter.get().to_lowercase();
-        let mut shown: Vec<(String, Id)> = people.with(|people| {
-            let named = people.iter().map(|id| (workspace().name(id), id.clone()));
-            named
-                .filter(|(name, _)| name.to_lowercase().contains(filter.trim()))
-                .collect()
-        });
-        shown.sort();
+        let own = own.get();
+        let mut shown = finder.people.get();
+        shown.retain(|id| Some(id) != own.as_ref());
         shown
     };
     view! {
-        <TextField label="Filter by name" value=filter required=false />
-        <p class="problem">{move || problem.get()}</p>
+        <TextField label="Find by name" value=finder.search required=false />
+        <p class="problem">{move || finder.problem.get()}</p>
         <ul role="list" class="choices-list" aria-label="People">
-            {move || {
-                shown()
-                    .into_iter()
-                    .map(|(name, id)| {
-                        let own = id.clone();
-                        let checked = Signal::derive(move || chosen.with(|c| c.contains(&own)));
-                        let change = Callback::new(move |on: bool| {
-                            chosen
-                                .update(|chosen| {
-                                    if on {
-                                        chosen.insert(id.clone());
-                                    } else {
-                                        chosen.remove(&id);
-                                    }
-                                });
-                        });
-                        view! {
-                            <li>
-                                <Toggle label=name checked on_change=change />
-                            </li>
-                        }
-                    })
-                    .collect_view()
-            }}
+            <For
+                each=shown
+                key=Clone::clone
+                children=move |id: Id| {
+                    let (own, named) = (id.clone(), id.clone());
+                    let checked = Signal::derive(move || chosen.with(|c| c.contains(&own)));
+                    let change = Callback::new(move |on: bool| {
+                        chosen
+                            .update(|chosen| {
+                                if on {
+                                    chosen.insert(id.clone());
+                                } else {
+                                    chosen.remove(&id);
+                                }
+                            });
+                    });
+                    view! {
+                        <li>
+                            <Toggle
+                                label=Signal::derive(move || workspace().name(&named))
+                                checked
+                                on_change=change
+                            />
+                        </li>
+                    }
+                }
+            />
         </ul>
-        <Show when=move || next.with(Option::is_some)>
-            <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+        <Show when=move || finder.next.with(Option::is_some)>
+            <button class="button" type="button" on:click=move |_| finder.more()>
                 "Show more people"
             </button>
         </Show>

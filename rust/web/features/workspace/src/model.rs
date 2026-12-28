@@ -5,9 +5,10 @@
 use aulora_api::{
     Code, Id, Query,
     access::{
-        self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, MembersById,
-        Permission, Preference, Role, UserSnapshot, WorkspaceSnapshot,
+        self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, Permission,
+        Preference, Role, UserSnapshot, WorkspaceSnapshot,
     },
+    people::{MAX_LOOKUP, PeopleById, Person, Presence},
 };
 use aulora_web_client::{Link, Subscription, Update};
 use aulora_web_identity::account;
@@ -22,8 +23,6 @@ use std::{
     time::Duration,
 };
 
-/// The most that [`MembersById`] answers for.
-const LOOKUP: usize = 300;
 /// Names that are asked for within this time share one question.
 const GATHER: Duration = Duration::from_millis(20);
 const AGAIN: Duration = Duration::from_secs(5);
@@ -56,12 +55,16 @@ pub struct Workspace {
     preferences: RwSignal<BTreeMap<Id, Preference>>,
     /// `None` for someone who isn't a member any more.
     members: RwSignal<BTreeMap<Id, Option<MemberView>>>,
+    /// Names, pictures and presence. Whoever was asked for in vain is here
+    /// with `None`.
+    people: RwSignal<BTreeMap<Id, Option<Person>>>,
     wanted: StoredValue<BTreeSet<Id>>,
     asking: StoredValue<bool>,
     /// Changes with the account, so that a late answer isn't used for another.
     round: StoredValue<u32>,
     personal: StoredValue<Option<Subscription>, LocalStorage>,
     shared: StoredValue<Option<Subscription>, LocalStorage>,
+    profiles: StoredValue<Option<Subscription>, LocalStorage>,
     /// Which of the two lists of channels are here in full.
     whole: StoredValue<(bool, bool)>,
     listeners: StoredValue<Vec<Listener>, LocalStorage>,
@@ -87,11 +90,13 @@ pub(crate) fn begin(shell: Shell) {
         channels: RwSignal::new(BTreeMap::new()),
         preferences: RwSignal::new(BTreeMap::new()),
         members: RwSignal::new(BTreeMap::new()),
+        people: RwSignal::new(BTreeMap::new()),
         wanted: StoredValue::new(BTreeSet::new()),
         asking: StoredValue::new(false),
         round: StoredValue::new(0),
         personal: StoredValue::new_local(None),
         shared: StoredValue::new_local(None),
+        profiles: StoredValue::new_local(None),
         whole: StoredValue::new((false, false)),
         listeners: StoredValue::new_local(vec![]),
     };
@@ -212,15 +217,17 @@ impl Workspace {
         }
     }
 
-    /// The nickname. The server doesn't tell anyone's own name yet, except to
-    /// themselves. The people package fills that in here.
+    /// The nickname, or else the account's own name.
     pub fn name(&self, user: &Id) -> String {
-        let known = self.members.with(|members| {
-            members
+        let nickname = self
+            .members
+            .with(|members| members.get(user)?.as_ref()?.nickname.clone());
+        let person = self.people.with(|people| {
+            people
                 .get(user)
-                .map(|m| m.as_ref().and_then(|m| m.nickname.clone()))
+                .map(|person| person.as_ref().and_then(|person| person.name.clone()))
         });
-        if known.is_none() {
+        if person.is_none() {
             self.want(user);
         }
         let own = || {
@@ -229,10 +236,33 @@ impl Workspace {
                 Some(me.name.clone())
             })
         };
-        known.flatten().or_else(own).unwrap_or_else(|| {
-            let id = user.as_str();
-            format!("Member {}", &id[id.len().saturating_sub(4)..])
-        })
+        let known = person.is_some();
+        nickname
+            .or(person.flatten())
+            .or_else(own)
+            .unwrap_or_else(|| if known { "Former member" } else { "…" }.to_owned())
+    }
+
+    /// The name for something that is said once and can't be corrected. It
+    /// waits a moment if the server has to be asked.
+    pub async fn name_soon(&self, user: &Id) -> String {
+        for _ in 0..20 {
+            let name = self.name(user);
+            if self
+                .people
+                .with_untracked(|people| people.contains_key(user))
+            {
+                return name;
+            }
+            pause(Duration::from_millis(100)).await;
+        }
+        self.name(user)
+    }
+
+    /// Whether someone is here now. Tracks it.
+    pub fn presence(&self, user: &Id) -> Option<Presence> {
+        self.people
+            .with(|people| Some(people.get(user)?.as_ref()?.presence.clone()))
     }
 
     /// The color of their highest role that has one.
@@ -254,21 +284,13 @@ impl Workspace {
         self.listeners.update_value(|l| l.push(Rc::new(listener)));
     }
 
-    /// Adds members that a page of the directory brought.
-    pub fn learn(&self, found: &[MemberView]) {
-        self.members.update(|members| {
-            for member in found {
-                members.insert(member.user.clone(), Some(member.clone()));
-            }
-        });
-    }
-
     // Keeping it current.
 
     fn clear(&self) {
         self.round.update_value(|round| *round += 1);
         self.personal.set_value(None);
         self.shared.set_value(None);
+        self.profiles.set_value(None);
         self.whole.set_value((false, false));
         self.wanted.update_value(BTreeSet::clear);
         self.standing.set(Standing::Unknown);
@@ -279,6 +301,7 @@ impl Workspace {
         self.channels.set(BTreeMap::new());
         self.preferences.set(BTreeMap::new());
         self.members.set(BTreeMap::new());
+        self.people.set(BTreeMap::new());
     }
 
     fn start(&self, user: &Id) {
@@ -301,6 +324,12 @@ impl Workspace {
             .live()
             .subscribe("workspace", move |update| workspace.shared(update));
         self.shared.set_value(Some(subscription));
+        // Before anyone is asked for, so that no change falls in between.
+        let subscription = self
+            .shell
+            .live()
+            .subscribe("people", move |update| workspace.profiles(update));
+        self.profiles.set_value(Some(subscription));
     }
 
     fn personal(&self, update: &Update) {
@@ -368,6 +397,9 @@ impl Workspace {
                 self.roles.set(found.roles);
                 self.categories.set(found.categories);
                 self.set_access(found.access);
+                // Who changed meanwhile is unknown.
+                self.members.set(BTreeMap::new());
+                self.ask_everyone_again();
             }
             Update::Event {
                 kind,
@@ -389,6 +421,14 @@ impl Workspace {
                 }
                 "member" => {
                     if let Some(MemberChange { user, member }) = read(data) {
+                        // Someone who is back has a name again.
+                        let back = member.is_some()
+                            && self.people.with_untracked(|p| p.get(&user) == Some(&None));
+                        if back {
+                            self.people.update(|people| {
+                                people.remove(&user);
+                            });
+                        }
                         self.members.update(|members| {
                             members.insert(user, member);
                         });
@@ -404,14 +444,80 @@ impl Workspace {
         }
     }
 
+    fn profiles(&self, update: &Update) {
+        match update {
+            // What changed before it is unknown, so ask for everyone again.
+            Update::Snapshot { .. } => self.ask_everyone_again(),
+            Update::Event {
+                kind,
+                data: Some(data),
+                ..
+            } => match kind.as_str() {
+                "profile" => {
+                    if let Some(person) = read::<Person>(data) {
+                        self.meet(vec![person]);
+                    }
+                }
+                "presence" => {
+                    let changed = read::<Vec<Presence>>(data).unwrap_or_default();
+                    self.people.update(|people| {
+                        for presence in changed {
+                            if let Some(Some(person)) = people.get_mut(&presence.user)
+                                && person.presence.version < presence.version
+                            {
+                                person.presence = presence;
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn ask_everyone_again(&self) {
+        let known: Vec<Id> = self
+            .people
+            .with_untracked(|people| people.keys().cloned().collect());
+        if !known.is_empty() {
+            self.wanted.update_value(|wanted| wanted.extend(known));
+            self.ask_soon(GATHER);
+        }
+    }
+
+    /// Takes people from an answer or an event.
+    pub fn meet(&self, found: Vec<Person>) {
+        self.members.update(|members| {
+            for person in &found {
+                // An answer can be older than an event about the membership.
+                members
+                    .entry(person.user.clone())
+                    .or_insert_with(|| person.member.clone());
+            }
+        });
+        self.people.update(|people| {
+            for mut person in found {
+                if let Some(Some(known)) = people.get(&person.user)
+                    && known.presence.version > person.presence.version
+                {
+                    person.presence = known.presence.clone();
+                }
+                people.insert(person.user.clone(), Some(person));
+            }
+        });
+    }
+
     fn outside(&self) {
         // Dropped later, because this can run inside its listener.
-        let old = self.shared.try_update_value(Option::take).flatten();
+        let old =
+            [self.shared, self.profiles].map(|held| held.try_update_value(Option::take).flatten());
         spawn_local(async move { drop(old) });
         self.standing.set(Standing::Outside);
         self.me.set(None);
         self.about.set(None);
         self.members.set(BTreeMap::new());
+        self.people.set(BTreeMap::new());
         self.whole.set_value((true, true));
         let gone: Vec<Id> = self
             .channels
@@ -574,10 +680,10 @@ impl Workspace {
         let round = self.round.get_value();
         let users: Vec<Id> = self
             .wanted
-            .with_value(|wanted| wanted.iter().take(LOOKUP).cloned().collect());
+            .with_value(|wanted| wanted.iter().take(MAX_LOOKUP).cloned().collect());
         // Nobody may look someone up before being a member.
         let ready = !users.is_empty() && self.standing.get_untracked() == Standing::Member;
-        let question = MembersById {
+        let question = PeopleById {
             users: users.clone(),
         };
         let answer = if ready {
@@ -597,12 +703,19 @@ impl Workspace {
         };
         self.wanted
             .update_value(|wanted| wanted.retain(|user| !users.contains(user)));
+        let missing: Vec<Id> = users
+            .into_iter()
+            .filter(|user| found.iter().all(|person| person.user != *user))
+            .collect();
+        self.meet(found);
         self.members.update(|members| {
-            for user in users {
-                members.entry(user).or_insert(None);
+            for user in &missing {
+                members.entry(user.clone()).or_insert(None);
             }
-            for member in found {
-                members.insert(member.user.clone(), Some(member));
+        });
+        self.people.update(|people| {
+            for user in missing {
+                people.insert(user, None);
             }
         });
         if self.wanted.with_value(|wanted| !wanted.is_empty()) {

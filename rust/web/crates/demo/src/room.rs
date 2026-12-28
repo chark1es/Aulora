@@ -76,7 +76,7 @@ fn room(shell: Shell, place: Place) -> impl IntoView {
     subscription.set_value(Some(shell.live().subscribe(
         STREAM,
         move |update| match update {
-            Update::Snapshot(data) => {
+            Update::Snapshot { data, .. } => {
                 let Ok(page) = serde_json::from_value::<Messages>(data.clone()) else {
                     return;
                 };

@@ -236,7 +236,11 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         done.set(None);
         spawn_local(async move {
             let name = provider.clone();
-            match shell.http().call::<()>(path::PROBE, &Probe { provider }).await {
+            match shell
+                .http()
+                .call::<()>(path::PROBE, &Probe { provider })
+                .await
+            {
                 Ok(()) => {
                     problem.try_set(None);
                     done.try_set(Some(format!("{name} answers.")));

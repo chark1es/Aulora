@@ -121,7 +121,6 @@ export const test = base.extend({
       const code = await mailed(context, email, CODE);
       const found = await person.post("/v2/auth/verify", { proof, code });
       Object.assign(person, { user: found.user, email });
-      await owner.run("access.set_nickname", { user: person.user, nickname: name });
       return person;
     });
     for (const context of open) await context.close();

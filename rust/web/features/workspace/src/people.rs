@@ -1,15 +1,20 @@
 //! Who is in the workspace, and what can be done about each.
-use crate::{for_members, picker::talk_to, workspace};
+use crate::{
+    for_members,
+    picker::{Finder, talk_to},
+    workspace,
+};
 use aulora_api::{
     Id,
     access::{
-        AssignRole, BanUser, Cursor, Demote, EVERYONE, Kick, MemberView, Members, Permission,
-        Promote, SetNickname, TimeOut, UnassignRole,
+        AssignRole, BanUser, Demote, EVERYONE, Kick, MemberView, Permission, Promote, SetNickname,
+        TimeOut, UnassignRole,
     },
+    people::{GetNote, GetProfile, Status, WriteNote},
 };
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Choice, Confirm, TextField, Toggle};
+use aulora_web_ui::{Choice, Confirm, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 const HOUR: i64 = 60 * 60 * 1000;
@@ -32,70 +37,79 @@ impl View for People {
     fn view(&self, shell: Shell, place: Place) -> AnyView {
         match place.route.get_untracked() {
             Route::Person(id) => for_members(shell, move || person(shell, id.clone())),
-            _ => for_members(shell, move || directory(shell)),
+            _ => for_members(shell, directory),
         }
     }
 }
 
-fn directory(shell: Shell) -> AnyView {
-    let people = RwSignal::new(Vec::<Id>::new());
-    let next = RwSignal::new(None::<Cursor>);
-    let problem = RwSignal::new(None::<String>);
-    let load = move |after: Option<Cursor>| {
-        spawn_local(async move {
-            match shell.http().ask(&Members { after }).await {
-                Ok(page) => {
-                    workspace().learn(&page.items);
-                    let found = page.items.into_iter().map(|m| m.user);
-                    people.try_update(|people| people.extend(found));
-                    next.try_set(page.next);
-                }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
-            }
-        });
-    };
-    load(None);
+fn directory() -> AnyView {
+    let finder = Finder::new();
     let member = |id: &Id| {
         workspace()
             .members()
             .with(|members| members.get(id).cloned().flatten())
     };
     let row = move |id: Id| {
-        let (named, shown) = (id.clone(), id.clone());
+        let (named, shown, seen) = (id.clone(), id.clone(), id.clone());
         view! {
             <li class="row">
-                <a href=Route::Person(id).to_string()>{move || workspace().name(&named)}</a>
+                <span>
+                    <a href=Route::Person(id).to_string()>{move || workspace().name(&named)}</a> " "
+                    <Presence user=seen />
+                </span>
                 <span class="hint">{move || member(&shown).map(|member| standing(&member))}</span>
             </li>
         }
     };
     // Someone who has left, or was removed just now, isn't listed any more.
     let present = move || {
-        let mut present = people.get();
+        let mut present = finder.people.get();
         workspace().members().with(|members| {
-            present.retain(|id| members.get(id).is_some_and(Option::is_some));
+            present.retain(|id| members.get(id).is_none_or(Option::is_some));
         });
         present
     };
     view! {
         <div class="page">
             <h1>"People"</h1>
+            <TextField label="Find by name" value=finder.search required=false />
             <p class="problem" role="alert">
-                {move || problem.get()}
+                {move || finder.problem.get()}
             </p>
-            <ul role="list" class="rows">
-                {move || present().into_iter().map(row).collect_view()}
+            <ul role="list" class="rows" aria-label="People">
+                <For each=present key=Clone::clone children=row />
             </ul>
-            <Show when=move || next.with(Option::is_some)>
-                <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+            <Show when=move || finder.next.with(Option::is_some)>
+                <button class="button" type="button" on:click=move |_| finder.more()>
                     "Show more"
                 </button>
             </Show>
         </div>
     }
     .into_any()
+}
+
+/// Whether someone is there, in words and with what they say about it.
+#[component]
+pub fn Presence(user: Id) -> impl IntoView {
+    let shown = move || {
+        let presence = workspace().presence(&user)?;
+        let status = match presence.status {
+            Status::Online => "Online",
+            Status::Idle => "Away",
+            Status::Dnd => "Do not disturb",
+            Status::Offline => "Offline",
+        };
+        let now = js_sys::Date::now() as i64;
+        let text = presence
+            .text
+            .filter(|t| t.until.is_none_or(|until| until > now));
+        Some(match text {
+            Some(text) => format!("{status} · {}", text.text),
+            None => status.to_owned(),
+        })
+    };
+    view! { <span class="hint">{shown}</span> }
 }
 
 /// What someone is here, in a few words. Tracks the roles.
@@ -131,6 +145,26 @@ fn person(shell: Shell, id: Id) -> AnyView {
         })
     });
     let name = move || own.with_value(|id| workspace().name(id));
+    let (bio, note) = (RwSignal::new(None::<String>), RwSignal::new(String::new()));
+    let about = user();
+    spawn_local(async move {
+        let http = shell.http();
+        let user = about.clone();
+        if let Ok(profile) = http.ask(&GetProfile { user }).await {
+            bio.try_set(profile.bio);
+        }
+        if let Ok(Some(found)) = http.ask(&GetNote { about }).await {
+            note.try_set(found.body.unwrap_or_default());
+        }
+    });
+    let save_note = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = WriteNote {
+            about: user(),
+            body: note.get_untracked(),
+        };
+        run(shell, command, move |()| shell.say("Saved"));
+    };
     let own_page = move || shell.user().get() == Some(user());
     let can = move |permission| workspace().can(permission);
     let nickname = RwSignal::new(String::new());
@@ -215,6 +249,9 @@ fn person(shell: Shell, id: Id) -> AnyView {
                 <a href=Route::People.to_string()>"All people"</a>
             </p>
             <h1>{name}</h1>
+            <p>
+                <Presence user=user() />
+            </p>
             <Show when=move || member.with(|m| matches!(m, Some(None)))>
                 <p>"This person isn't in the workspace any more."</p>
             </Show>
@@ -230,6 +267,9 @@ fn person(shell: Shell, id: Id) -> AnyView {
                                 Some(format!("Here since {}", moment(joined)))
                             })
                     }}
+                </p>
+                <p class="bio" dir="auto">
+                    {move || bio.get()}
                 </p>
                 <Show when=move || !own_page()>
                     <button
@@ -303,6 +343,14 @@ fn person(shell: Shell, id: Id) -> AnyView {
                             </button>
                         </Show>
                     </section>
+                </Show>
+                <Show when=move || !own_page()>
+                    <form on:submit=save_note>
+                        <TextArea label="Your private note" value=note />
+                        <button class="button" type="submit">
+                            "Save the note"
+                        </button>
+                    </form>
                 </Show>
                 <div class="actions">
                     <Show when=move || workspace().is_owner() && !own_page()>

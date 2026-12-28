@@ -94,7 +94,7 @@ pub fn TextArea(
 /// the box shows `checked` again if nothing does.
 #[component]
 pub fn Toggle(
-    #[prop(into)] label: String,
+    #[prop(into)] label: Signal<String>,
     #[prop(into)] checked: Signal<bool>,
     #[prop(into)] on_change: Callback<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
@@ -107,7 +107,7 @@ pub fn Toggle(
                 disabled=move || disabled.get()
                 on:change=move |event| on_change.run(event_target_checked(&event))
             />
-            <span>{label}</span>
+            <span>{move || label.get()}</span>
         </label>
     }
 }

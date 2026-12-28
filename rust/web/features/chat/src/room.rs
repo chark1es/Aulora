@@ -230,9 +230,12 @@ impl Room {
         self.typists.update(|t| t.wrote(&message.author));
         let own = self.shell.user().get_untracked().as_ref() == Some(&message.author);
         if new && !own && self.looking() && message.system.is_none() {
-            let name = workspace().name(&message.author);
-            let text = message.body.as_deref().unwrap_or_default();
-            self.shell.say(format!("{name}: {text}"));
+            let (shell, author) = (self.shell, message.author.clone());
+            let text = message.body.clone().unwrap_or_default();
+            spawn_local(async move {
+                let name = workspace().name_soon(&author).await;
+                shell.say(format!("{name}: {text}"));
+            });
         }
     }
 

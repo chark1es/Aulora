@@ -415,6 +415,9 @@ dependencies = [
  "js-sys",
  "leptos",
  "qrcodegen",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

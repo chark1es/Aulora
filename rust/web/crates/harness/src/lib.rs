@@ -266,7 +266,7 @@ pub fn follow() {
     let subscription = live().subscribe(STREAM, move |update| {
         let mut followed = followed.borrow_mut();
         let kind = match update {
-            Update::Snapshot(data) => {
+            Update::Snapshot { data, .. } => {
                 let messages = data["messages"].as_array().cloned().unwrap_or_default();
                 followed.messages = messages.iter().map(seq).collect();
                 "snapshot"
