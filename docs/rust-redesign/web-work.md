@@ -1,6 +1,7 @@
 # Board, notes and files on the web: plan
 
-Written 28 December 2026, against `rust/web-split` and the server on `rust/server-packages` (#222). No code yet.
+Written 28 December 2026, against `rust/web-split` and the server on `rust/server-packages` (#222).
+What is built is described in [the web client](../../rust/web/README.md).
 Where this disagrees with [the architecture](architecture.md), the architecture wins. Calls and meetings have a
 plan of their own.
 
