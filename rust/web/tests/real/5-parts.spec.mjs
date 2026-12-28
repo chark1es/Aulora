@@ -51,6 +51,21 @@ test.describe("without a service worker", () => {
     await expect(heading(page)).toBeFocused();
   });
 
+  test("a part that was cut off while it was loaded ahead comes when it is needed", async ({
+    owner,
+  }) => {
+    const { context } = owner;
+    await stage(context, "lose", { file: "part-settings", cut: true });
+    const gone = context.waitForEvent("requestfailed", (one) => one.url().includes("part-settings"));
+    const page = await owner.open("/chat");
+    await gone;
+    await stage(context, "lose");
+    await rail(page).getByRole("link", { name: "Settings" }).click();
+    // Nobody has to try again by hand.
+    await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
+    await expect(failed(page)).toHaveCount(0);
+  });
+
   // As while a server is replaced: the page arrives, and its files don't. Each
   // in a new browser, because one that has the files doesn't ask for them.
   for (const [file, text] of [
@@ -70,6 +85,22 @@ test.describe("without a service worker", () => {
       await expect(again).toHaveCount(0);
     });
   }
+
+  test("a card that can't be loaded leaves its board alone", async ({ owner }) => {
+    await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+    const board = await owner.run("board.create", { name: "Parts" });
+    await owner.run("board.create_card", { board, column: "todo", title: "Oil the hinges" });
+    await stage(owner.context, "lose", { file: "part-card" });
+    const page = await owner.open(`/board/${board}`);
+    const card = view(page).getByRole("link", { name: "Oil the hinges" });
+    await card.click();
+    await expect(failed(page)).toBeVisible();
+    await expect(heading(page)).toHaveText("Parts");
+    await stage(owner.context, "lose");
+    await view(page).getByRole("button", { name: "Try again" }).click();
+    await expect(view(page).getByRole("region", { name: "Oil the hinges" })).toBeVisible();
+    await owner.run("board.delete", { board });
+  });
 
   test("the page for signing in is a part too", async ({ owner, page }) => {
     await stage(owner.context, "lose", { file: "part-sign_in" });
