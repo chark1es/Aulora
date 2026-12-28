@@ -5,13 +5,22 @@ use aulora_api::{
         FolderChange, GetNote, Library, ListNotes, NoteChange, NoteSummary, TagChange, UpdateNote,
     },
 };
-use aulora_client_notes::{Rights, Shelves};
+use aulora_client_notes::{Order, Rights, Shelves};
 use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_shell::Shell;
 use aulora_web_ui::set_back;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
+
+/// The name of the setting that says what comes first in every list.
+const ORDER: &str = "notes.order";
+/// The choices, by what stands for them in the page and in the store.
+pub const ORDERS: [(Order, &str, &str); 3] = [
+    (Order::Updated, "updated", "Recently updated"),
+    (Order::Created, "created", "Recently created"),
+    (Order::Title, "title", "Title (A–Z)"),
+];
 
 /// How often others may be quicker before someone is told so.
 pub const TRIES: usize = 5;
@@ -131,6 +140,25 @@ impl Shelf {
     /// Reads the library. Tracks it. `None` until it is here.
     pub fn read<T>(&self, read: impl FnOnce(&Shelves) -> T) -> Option<T> {
         self.shelves.with(|shelves| shelves.as_ref().map(read))
+    }
+
+    /// What this account chose in this browser.
+    pub fn order(&self) -> Order {
+        let kept = self.shell.local().and_then(|local| {
+            let text = local.with(|store| store.setting(ORDER));
+            text.ok().flatten()
+        });
+        let mut all = ORDERS.into_iter();
+        let found = all.find(|(_, name, _)| kept.as_deref() == Some(*name));
+        found.map(|(order, ..)| order).unwrap_or_default()
+    }
+
+    pub fn keep_order(&self, name: &str) {
+        if let Some(local) = self.shell.local() {
+            // Without it, the next visit begins with the usual one. The shell says when nothing
+            // can be stored.
+            let _ = local.with(|store| store.save_setting(ORDER, name));
+        }
     }
 
     pub fn note(&self, id: &Id) -> Option<NoteSummary> {

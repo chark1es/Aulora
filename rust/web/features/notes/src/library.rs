@@ -4,16 +4,16 @@ use crate::{
         FolderDialog, NewFolder, NewNote, NewTag, NoteDialog, TagDialog, folder_name, note_title,
     },
     search::Search,
-    shelf::Shelf,
+    shelf::{ORDERS, Shelf},
 };
 use aulora_api::{
     Id,
     notes::{Folder, NoteSummary, Tag},
 };
-use aulora_client_notes::{Branch, Which};
+use aulora_client_notes::{Branch, Order, Which};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{For, Show, empty, fresh_id, icon, icons};
+use aulora_web_ui::{Choice, For, Show, empty, fresh_id, icon, icons};
 use aulora_web_workspace::workspace;
 use leptos::{ev::DragEvent, prelude::*};
 
@@ -24,6 +24,7 @@ const STEP: usize = 100;
 pub fn library(shell: Shell) -> AnyView {
     let shelf = Shelf::new(shell);
     let which = RwSignal::new(Which::All);
+    let order = RwSignal::new(shelf.order());
     // A note on its way to a folder.
     let dragged = RwSignal::new(None::<Id>);
     let (new_note, new_folder, new_tag, searching) = (
@@ -66,17 +67,22 @@ pub fn library(shell: Shell) -> AnyView {
         named.flatten().unwrap_or_default()
     };
     let notes = Memo::new(move |_| {
-        let found = which
-            .with(|which| shelf.read(|s| s.notes(which).into_iter().cloned().collect::<Vec<_>>()));
+        let order = order.get();
+        let found = which.with(|which| {
+            shelf.read(|s| {
+                let notes = s.sorted(which, order).into_iter();
+                notes.cloned().collect::<Vec<_>>()
+            })
+        });
         found.unwrap_or_default()
     });
-    // Of which place, and how many.
-    let drawn = RwSignal::new((Which::All, STEP));
-    let most = move || {
-        which.with(|which| drawn.with(|(of, count)| if of == which { *count } else { STEP }))
-    };
+    // Of which list, and how many.
+    let list = Memo::new(move |_| (which.get(), order.get()));
+    let drawn = RwSignal::new((list.get_untracked(), STEP));
+    let most =
+        move || list.with(|list| drawn.with(|(of, count)| if of == list { *count } else { STEP }));
     Effect::new(move |_| {
-        let (place, count) = (which.get(), most());
+        let (place, count) = (list.get(), most());
         if count < notes.with(Vec::len) {
             request_animation_frame(move || {
                 drawn.try_set((place, count + STEP));
@@ -92,11 +98,28 @@ pub fn library(shell: Shell) -> AnyView {
         let all = shelf.read(|s| s.tags().into_iter().cloned().collect::<Vec<Tag>>());
         all.unwrap_or_default()
     });
+    let orders = Signal::stored(
+        ORDERS
+            .map(|(_, name, words)| (name.to_owned(), words.to_owned()))
+            .to_vec(),
+    );
+    let sorted = Signal::derive(move || {
+        let now = order.get();
+        let found = ORDERS.into_iter().find(|(own, ..)| *own == now);
+        found.map_or("", |(_, name, _)| name).to_owned()
+    });
+    let sort = Callback::new(move |chosen: String| {
+        let found = ORDERS.into_iter().find(|(_, name, _)| *name == chosen);
+        if let Some((own, name, _)) = found {
+            order.set(own);
+            shelf.keep_order(name);
+        }
+    });
     let loading = move || shelf.read(|_| ()).is_none() && !shelf.closed.get();
     let coming = move || shelf.read(|shelves| shelves.next().is_some()) == Some(true);
     let heading = fresh_id("notes");
     let row = move |note: NoteSummary| {
-        view! { <Row note tags edits=edits chosen dragged /> }
+        view! { <Row note order tags edits=edits chosen dragged /> }
     };
     view! {
         <div class="library">
@@ -136,6 +159,10 @@ pub fn library(shell: Shell) -> AnyView {
                     <Places shelf which dragged folder tag edits />
                     <section aria-labelledby=heading.clone()>
                         <h2 id=heading.clone()>{here_name}</h2>
+                        // One note has no order.
+                        <Show when=move || notes.with(|notes| notes.len() > 1)>
+                            <Choice label="Sort by" options=orders value=sorted on_change=sort />
+                        </Show>
                         <Show when=move || notes.with(Vec::is_empty) && !coming()>
                             {empty(icons::NOTES, "There is no note here.")}
                         </Show>
@@ -171,6 +198,7 @@ pub fn library(shell: Shell) -> AnyView {
 #[component]
 fn Row(
     note: NoteSummary,
+    order: RwSignal<Order>,
     /// All that there are.
     #[prop(into)]
     tags: Signal<Vec<Tag>>,
@@ -197,6 +225,12 @@ fn Row(
         };
         found.into_iter().map(label).collect_view()
     };
+    let (created, updated) = (note.created_at, note.updated_at);
+    // It is the time that the list goes by.
+    let time = move || match order.get() {
+        Order::Created => format!("Created {}", moment(created)),
+        Order::Updated | Order::Title => moment(updated),
+    };
     let begin = move |event: DragEvent| {
         if !edits.get_untracked() {
             return;
@@ -215,7 +249,7 @@ fn Row(
                 {tags}
             </ul>
             <p class="hint">
-                {move || workspace().name(&editor)} " · " {moment(note.updated_at)}
+                {move || workspace().name(&editor)} " · " {time}
             </p>
             <button
                 class="more"
