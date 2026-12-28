@@ -108,8 +108,11 @@ itself. Leaving the page during an upload asks first.
 A new version of any format can be uploaded over the old one. Changing a file in the browser comes after 2.0, as the
 [release matrix](feature-audit.md#platform-release-matrix) has it.
 
-**Pages.** The viewer for PDFs asks for a page by number and size, and gets a picture with the places of its text. It
-doesn't know who draws it. It is being checked whether the server can, for every client that isn't the desktop.
+**Pages.** The server draws the pages of a PDF, in a process of its own (`rust/page-previews`). `GetPages` gives their
+sizes and an address, and `{url}/{page}/{width}` is one picture. The address ends after five minutes. `GetPageText` gives
+the text with a box for each letter, for selecting, searching and screen readers. The viewer asks for what is in view, in
+the width that it has, and draws the space of the others from their sizes. An operator can turn this off. Then the page
+says why, and offers history and saving to disk.
 
 **4. History and conflicts.** Versions, latest first. Any that is kept can be opened, saved to disk, or made the
 current one again. A conflict shows both versions with author and time, and points to the desktop app, which
@@ -163,7 +166,8 @@ dialogs of phones, and screen readers in the board.
 
 ## Decided on 28 December 2026
 
-1. **PDF:** no PDFium and no `pdf.js` in the browser. History and saving to disk come first, pages after that.
+1. **PDF:** no PDFium and no `pdf.js` in the browser. History and saving to disk come first, then pages that the server
+   draws.
 2. **Word, Excel and PowerPoint:** to read, with history and new versions by upload. Editing them, cropping pictures
    and editing text files come after 2.0.
 3. **`client-files`** is written here first, without anything of a browser in it. The rules come from the plan of the
