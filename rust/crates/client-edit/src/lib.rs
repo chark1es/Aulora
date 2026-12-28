@@ -3,6 +3,7 @@
 //! nothing, and sends nothing. See the README.
 
 pub mod canvas;
+pub mod compare;
 pub mod find;
 pub mod format;
 pub mod grid;

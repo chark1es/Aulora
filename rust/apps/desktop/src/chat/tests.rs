@@ -325,6 +325,36 @@ impl Stage {
         }
     }
 
+    /// The same if each question of this kind gets an answer of its own.
+    pub(crate) fn answer_each(
+        &mut self,
+        query: &str,
+        answer: impl Fn(&Value) -> Value,
+        cx: &mut TestAppContext,
+    ) {
+        let end = format!("/{query}");
+        self.wait(query, cx, |this, _| {
+            this.asked.iter().any(|(_, to)| to.ends_with(&end))
+        });
+        for one in std::mem::take(&mut self.asked) {
+            if !one.1.ends_with(&end) {
+                self.asked.push(one);
+                continue;
+            }
+            let (ticket, _) = one;
+            let reply = Reply {
+                status: 200,
+                body: answer(&self.questions[&ticket]).to_string(),
+            };
+            let event = Event::Replied {
+                ticket,
+                reply: Some(reply),
+                refused: None,
+            };
+            self.happens(event, cx);
+        }
+    }
+
     pub(crate) fn name_everyone(&mut self, cx: &mut TestAppContext) {
         let all = json!([fixtures::person("theo", "Theo Park", None)]);
         self.answer("people.by_id", &all, cx);
