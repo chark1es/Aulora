@@ -1,0 +1,176 @@
+use super::*;
+use crate::tests::{press, shell, tree};
+use core::prelude::v1::test;
+
+fn open_settings(v: &mut VisualTestContext, s: &Entity<Shell>) -> Tab {
+    let route = "settings".parse().unwrap();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.visit(
+                features::resolve(&route).unwrap(),
+                false,
+                false,
+                false,
+                w,
+                cx,
+            );
+            s.workspace.current().active()
+        })
+    })
+}
+
+#[test]
+fn every_text_size_keeps_the_layout_inside_the_window() {
+    let (mut v, s) = shell();
+    for scheme in [Theme::Dark, Theme::Light] {
+        for percent in TEXT_SIZES {
+            v.update(|_, cx| {
+                s.update(cx, |s, cx| s.restore_theme(scheme, cx));
+                Settings::load(
+                    &Saved {
+                        text_size: percent,
+                        ..Saved::default()
+                    },
+                    cx,
+                );
+            });
+            v.run_until_parked();
+            v.update(|w, cx| {
+                assert_eq!(w.rem_size(), px(16. * f32::from(percent) / 100.));
+                let s = s.read(cx);
+                // Folding follows the space that is left for the design.
+                let width = 1440. / (f32::from(percent) / 100.) - t::RAIL_WIDTH;
+                assert!((s.width(w) - width).abs() < 0.01, "{percent}%");
+            });
+            let bounds = v.debug_bounds("tab.0").unwrap();
+            assert!(bounds.size.height >= d(28.), "{percent}%: {bounds:?}");
+            assert!(bounds.right() <= px(1440.), "{percent}%: {bounds:?}");
+        }
+    }
+}
+
+#[test]
+fn text_size_keys_step_and_reset_everywhere_at_once() {
+    let (mut v, s) = shell();
+    let key = |name: &str| {
+        let held = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        format!("{held}-{name}")
+    };
+    let size = |v: &mut VisualTestContext| v.update(|_, cx| Settings::get(cx).text_size);
+    press(&mut v, &key("="));
+    press(&mut v, &key("="));
+    assert_eq!(size(&mut v), 125);
+    v.update(|_, cx| assert_eq!(s.read(cx).feedback.announcement, "Text size 125%"));
+    press(&mut v, &key("-"));
+    assert_eq!(size(&mut v), 110);
+    press(&mut v, &key("0"));
+    assert_eq!(size(&mut v), 100);
+}
+
+#[test]
+fn damaged_preferences_become_the_nearest_usable_ones() {
+    let (mut v, _) = shell();
+    v.update(|_, cx| {
+        for (saved, used) in [(0, 80), (104, 100), (u16::MAX, 250)] {
+            Settings::load(
+                &Saved {
+                    text_size: saved,
+                    keys: "jump none\nnonsense\n".into(),
+                    ..Saved::default()
+                },
+                cx,
+            );
+            let now = Settings::get(cx).saved();
+            assert_eq!((now.text_size, now.keys.as_str()), (used, "jump none\n"));
+        }
+    });
+}
+
+#[test]
+fn motion_follows_the_system_and_the_reader() {
+    let (mut v, _) = shell();
+    v.update(|_, cx| {
+        let reduce = |reduce_motion, cx: &mut App| {
+            Settings::load(
+                &Saved {
+                    reduce_motion,
+                    ..Saved::default()
+                },
+                cx,
+            )
+        };
+        let system = |reduce_motion, cx: &mut App| {
+            Settings::set_system(
+                System {
+                    reduce_motion,
+                    tray: false,
+                },
+                cx,
+            )
+        };
+        assert!(!cx.reduce_motion());
+        reduce(true, cx);
+        assert!(cx.reduce_motion());
+        system(true, cx);
+        reduce(false, cx);
+        assert!(cx.reduce_motion(), "the system still asks for it");
+        system(false, cx);
+        assert!(!cx.reduce_motion());
+    });
+}
+
+#[test]
+fn closing_keeps_running_only_where_a_tray_can_bring_it_back() {
+    let (mut v, _) = shell();
+    v.update(|_, cx| {
+        let quits = |tray, quit_on_close, cx: &mut App| {
+            Settings::set_system(
+                System {
+                    reduce_motion: false,
+                    tray,
+                },
+                cx,
+            );
+            Settings::load(
+                &Saved {
+                    quit_on_close,
+                    ..Saved::default()
+                },
+                cx,
+            );
+            Settings::get(cx).quits_on_close()
+        };
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(quits(false, false, cx), !mac);
+        assert_eq!(quits(true, true, cx), !mac);
+        assert!(!quits(true, false, cx));
+    });
+}
+
+#[test]
+fn the_screen_is_reached_and_changed_from_the_keyboard() {
+    let (mut v, s) = shell();
+    let tab = open_settings(&mut v, &s);
+    v.run_until_parked();
+    assert_eq!(crate::tests::focused(&mut v), "settings");
+    // Nine sizes, then the switches.
+    for _ in 0..5 {
+        press(&mut v, "tab");
+    }
+    assert_eq!(crate::tests::focused(&mut v), "settings.text.125");
+    press(&mut v, "space");
+    v.update(|_, cx| assert_eq!(Settings::get(cx).text_size, 125));
+    let page = tree(&mut v);
+    let nodes = crate::tests::manifest::controls(&page);
+    assert_eq!(nodes["settings.text.125"]["toggled"], "True");
+    assert_eq!(nodes["settings.text.100"]["toggled"], "False");
+    assert_eq!(nodes["settings.motion"]["role"], "Switch");
+    assert_eq!(
+        nodes[format!("screen.{}", tab.0).as_str()]["label"],
+        "Settings"
+    );
+}

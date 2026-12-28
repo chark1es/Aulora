@@ -200,6 +200,48 @@ impl Shell {
         cx.notify();
     }
 
+    /// Mod+F, for whatever the focused tab shows (I-16).
+    pub(crate) fn start_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.detached {
+            return;
+        }
+        let tab = self.workspace.current().active();
+        if let Some(screen) = self.views.screens.get(&tab).cloned() {
+            screen.find(w, cx);
+            return;
+        }
+        let filter = match self.views.routes[&tab] {
+            BOARD => Some(self.views.boards[&tab].fields()[0]),
+            MEETINGS => Some(self.views.schedules[&tab].fields()[0]),
+            _ => None,
+        };
+        if let Some(field) = filter {
+            w.focus(&field.focus_handle(cx), cx);
+            field.update(cx, |f, cx| f.select_all(&input::SelectAll, w, cx));
+        } else {
+            self.open_find(None, w, cx);
+        }
+    }
+
+    /// Find next and previous work while the find bar is open.
+    pub(crate) fn repeat_find(
+        &mut self,
+        next: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab = self.workspace.current().active();
+        let open = self
+            .views
+            .finds
+            .get(&tab)
+            .is_some_and(|find| find.origin.is_some());
+        if open {
+            self.step_find(tab, next, w, cx);
+        }
+        open
+    }
+
     pub(super) fn find_key(
         &mut self,
         key: &str,
@@ -207,36 +249,13 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if key == "f" && commands::modified(m, false) {
-            if self.detached {
-                return true;
-            }
-            let tab = self.workspace.current().active();
-            let filter = match self.views.routes[&tab] {
-                BOARD => Some(self.views.boards[&tab].fields()[0]),
-                MEETINGS => Some(self.views.schedules[&tab].fields()[0]),
-                _ => None,
-            };
-            if let Some(field) = filter {
-                w.focus(&field.focus_handle(cx), cx);
-                field.update(cx, |f, cx| f.select_all(&input::SelectAll, w, cx));
-            } else {
-                self.open_find(None, w, cx);
-            }
-            return true;
-        }
         let tab = self.workspace.current().active();
         let Some(find) = self.views.finds.get(&tab).filter(|f| f.origin.is_some()) else {
             return false;
         };
         let in_field = find.field.focus_handle(cx).is_focused(w);
         let plain = m == Modifiers::default();
-        let shortcut = if cfg!(target_os = "macos") {
-            key == "g" && commands::modified(m, m.shift)
-        } else {
-            key == "f3" && (plain || m == Modifiers::shift())
-        };
-        if shortcut || (in_field && key == "enter" && (plain || m == Modifiers::shift())) {
+        if in_field && key == "enter" && (plain || m == Modifiers::shift()) {
             self.step_find(tab, !m.shift, w, cx);
         } else if in_field && key == "escape" && plain {
             self.close_find(tab, w, cx);

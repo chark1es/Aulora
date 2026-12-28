@@ -66,7 +66,7 @@ impl Shell {
         let mut bar = self
             .divider_control(split, cx)
             .absolute()
-            .left(px(split.x + split.left - 12.))
+            .left(d(split.x + split.left - 12.))
             .top_0()
             .w(s(6))
             .h_full()
@@ -127,7 +127,7 @@ impl Shell {
             } else {
                 ["Left pane", "Right pane", "Pane 3", "Pane 4"][id.0 as usize]
             })
-            .w(px(width))
+            .w(d(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
@@ -157,6 +157,12 @@ impl Shell {
                     .child("Open a conversation or document")
                     .on_click(cx.listener(|this, _, w, cx| this.palette(true, w, cx))),
             );
+        }
+        if let Some(screen) = self.views.screens.get(&tab) {
+            return col()
+                .flex_1()
+                .min_h_0()
+                .child(self.landmark(tab, route, screen.view()));
         }
         match route {
             ROADMAP => return self.document(tab, w, cx),
@@ -193,6 +199,16 @@ impl Shell {
                 });
         }
         self.preview(tab, cx)
+    }
+    /// Names a feature's view for readers, as the sample views name theirs.
+    fn landmark(&self, tab: Tab, route: Tab, view: AnyView) -> Control {
+        col()
+            .id(("screen", tab.0 as usize))
+            .stable(format!("screen.{}", tab.0))
+            .role(Role::Group)
+            .aria_label(features::title_of(route))
+            .size_full()
+            .child(view)
     }
     pub(super) fn pane_width(&self, p: Pane, w: &Window) -> f32 {
         let width = self.width(w);
@@ -262,13 +278,13 @@ impl Shell {
             .text_color(c(colors.text))
             .font_family(t::BODY)
             .text_size(fs(FontSize::Ui))
-            .line_height(px(20.))
+            .line_height(d(20.))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if let Some(split) = this.resizing
                     && e.dragging()
                 {
-                    let left = e.position.x.as_f32() - this.offset() - split.x;
+                    let left = e.position.x.as_f32() / zoom() - this.offset() - split.x;
                     split.resize(&mut this.workspace, left);
                     cx.notify();
                     this.record("move", e.position, w, cx);
@@ -277,6 +293,7 @@ impl Shell {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_click))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
             // First, so its listener runs before any row's.
             .child(Self::alt_press_watch(cx))
@@ -305,6 +322,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        w.set_rem_size(scale::rem());
+        #[cfg(test)]
+        {
+            self.frames += 1;
+        }
         let start = self.trace.as_ref().map(|_| std::time::Instant::now());
         let width = self.width(w);
         let sample = self.trace.as_mut().and_then(|trace| {

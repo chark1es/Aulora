@@ -204,6 +204,12 @@ impl Shell {
             live.link = before;
             return;
         }
+        let level = match link {
+            Link::Connecting | Link::Online => diagnostics::Level::Info,
+            Link::Offline => diagnostics::Level::Warning,
+            Link::Denied | Link::PurgeFailed | Link::SignInRequired => diagnostics::Level::Error,
+        };
+        diagnostics::record(level, "sync", format!("{before:?} to {link:?}"));
         live.stalled = false;
         live.blocked = false;
         live.stall_epoch += 1;

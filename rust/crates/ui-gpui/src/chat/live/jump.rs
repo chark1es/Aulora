@@ -37,7 +37,7 @@ pub(super) struct Jump {
 /// The previous row's bottom padding and one line of its text, so the
 /// reader can read where they left off.
 fn context() -> Pixels {
-    ROW_PADDING + px(t::COPY_LINE)
+    row_padding() + d(t::COPY_LINE)
 }
 
 impl Timeline {

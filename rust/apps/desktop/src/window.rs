@@ -242,13 +242,13 @@ struct Entry<V: 'static> {
 pub struct Windows<V: 'static> {
     entries: RefCell<Vec<Entry<V>>>,
     file: Option<WindowFile>,
-    snapshot: fn(&V) -> Option<String>,
+    snapshot: fn(&V, &App) -> Option<String>,
     /// One for each window the platform is still creating.
     opening: RefCell<Vec<Option<SavedPlace>>>,
 }
 
 impl<V: 'static> Windows<V> {
-    pub fn new(file: Option<WindowFile>, snapshot: fn(&V) -> Option<String>, cx: &App) -> Rc<Self> {
+    pub fn new(file: Option<WindowFile>, snapshot: fn(&V, &App) -> Option<String>, cx: &App) -> Rc<Self> {
         let windows = Rc::new(Self {
             entries: RefCell::default(),
             file,
@@ -365,7 +365,7 @@ impl<V: 'static> Windows<V> {
                     width: size.width.as_f32().round() as u32,
                     height: size.height.as_f32().round() as u32,
                     place,
-                    layout: (self.snapshot)(view.read(cx)),
+                    layout: (self.snapshot)(view.read(cx), cx),
                 })
             })
             .collect();
@@ -424,7 +424,7 @@ mod tests {
             WindowFile::in_dir(self.0.clone())
         }
         fn windows(&self, cx: &mut TestAppContext) -> Rc<Windows<View>> {
-            cx.update(|cx| Windows::new(Some(self.file()), |view: &View| Some(view.0.into()), cx))
+            cx.update(|cx| Windows::new(Some(self.file()), |view: &View, _| Some(view.0.into()), cx))
         }
     }
     impl Drop for Scratch {

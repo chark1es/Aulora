@@ -3,8 +3,10 @@ mod assets;
 mod board;
 mod chat;
 mod commands;
+pub mod diagnostics;
 mod document;
 mod drafts;
+pub mod features;
 mod fixture;
 mod input;
 mod layout;
@@ -13,11 +15,18 @@ mod navigation;
 mod notes;
 mod overlay;
 mod schedule;
+pub mod settings;
+pub use commands::QuitRequested;
 use overlay::{Menu, Opener, Popup};
 mod preview;
 mod replay;
 mod restore;
 pub use restore::MoveToWindow;
+mod rows;
+use rows::{ListState, list};
+mod scale;
+pub use scale::{MAX_TEXT, MIN_TEXT, TEXT_SIZES, set_text_size};
+use scale::{d, zoom};
 mod splits;
 #[cfg(test)]
 mod tests;
@@ -48,10 +57,10 @@ fn ca(color: Translucent) -> Rgba {
     rgba(color.0)
 }
 fn s(units: u16) -> Pixels {
-    px(t::space(units))
+    d(t::space(units))
 }
 fn fs(size: FontSize) -> Pixels {
-    px(size as u8 as f32)
+    d(size as u8 as f32)
 }
 fn weight(weight: Weight) -> FontWeight {
     FontWeight(weight as u16 as f32)
@@ -166,9 +175,11 @@ fn ink_button(colors: Colors, id: &'static str, glyph: &str, hover: Color, ink: 
 fn avatar(name: &str, units: u16) -> Img {
     art(name).size(s(units)).rounded_full()
 }
+/// Call once, before opening a window or registering features.
 pub fn init(cx: &mut App) {
     assets::fonts(cx);
     input::bind(cx);
+    settings::init(cx);
 }
 struct Session {
     workspace: Workspace,
@@ -185,6 +196,7 @@ struct Views {
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
+    screens: HashMap<Tab, std::rc::Rc<dyn features::Screen>>,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,
     replies: HashMap<drafts::DraftKey, SharedString>,
@@ -229,7 +241,11 @@ pub struct Shell {
     notes: Entity<[aulora_notes::Notes; SERVERS.len()]>,
     schedules: Entity<[aulora_schedule::Schedule; SERVERS.len()]>,
     move_pending: bool,
+    /// The pane command came from an arrow key, which stops at the edge.
+    arrow_pane: bool,
     openers: HashMap<Menu, Opener>,
+    /// Where a right click opened a menu, and the element it returns to.
+    context: Opener,
     server: usize,
     sessions: HashMap<usize, Session>,
     directory_overlay: Option<Tab>,
@@ -254,6 +270,8 @@ pub struct Shell {
     system: Scheme,
     resizing: Option<splits::Split>,
     nested: [FocusHandle; 6],
+    #[cfg(test)]
+    frames: usize,
     trace: Option<trace::Trace>,
     observer: Option<replay::Observer>,
 }
@@ -341,7 +359,9 @@ impl Shell {
             notes: cx.new(|_| Default::default()),
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
+            arrow_pane: false,
             openers: Self::menu_handles(cx),
+            context: Opener::new(cx),
             server: 0,
             sessions: HashMap::new(),
             directory_overlay: None,
@@ -364,6 +384,8 @@ impl Shell {
             system: Self::observe_system(window, cx),
             resizing: None,
             nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            #[cfg(test)]
+            frames: 0,
             trace: trace::Trace::from_env(),
             observer: None,
         };
@@ -394,6 +416,8 @@ impl Shell {
         cx.notify();
     }
 
+    // Panes are laid out in design units, which `d` turns into pixels, so that
+    // larger text folds panes the way a narrower window does.
     fn offset(&self) -> f32 {
         t::RAIL_WIDTH
             + if self.server_list {
@@ -403,7 +427,7 @@ impl Shell {
             }
     }
     fn width(&self, w: &Window) -> f32 {
-        (w.viewport_size().width.as_f32() - self.offset()).max(1.)
+        (w.viewport_size().width.as_f32() / zoom() - self.offset()).max(1.)
     }
     #[cfg(test)]
     fn resize(&mut self, left: f32, w: &Window, cx: &mut Context<Self>) {

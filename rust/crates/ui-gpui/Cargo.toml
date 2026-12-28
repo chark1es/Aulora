@@ -11,6 +11,8 @@ aulora-schedule = { path = "../schedule" }
 aulora-chat = { path = "../chat" }
 aulora-sync = { path = "../sync" }
 gpui.workspace = true
+# The tree behind the message list. GPUI itself uses this release.
+sum_tree = { package = "gpui_sum_tree", version = "=0.3.0" }
 aulora-workspace = { path = "../workspace" }
 aulora-text-layout = { path = "../text-layout" }
 aulora-tokens = { path = "../tokens" }

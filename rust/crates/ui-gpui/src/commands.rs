@@ -42,6 +42,10 @@ impl Shell {
             .previews
             .insert(tab, cx.focus_handle().tab_stop(true));
         self.views.routes.insert(tab, route);
+        if let Some(screen) = features::open(route, tab, self.server, cx) {
+            self.views.screens.insert(tab, screen);
+            return tab;
+        }
         if feature(route) == DESIGN {
             self.openers.insert(Menu::Compose(tab), Opener::new(cx));
             let filter = input::field(cx, "filter", "Filter conversations");
@@ -75,6 +79,9 @@ impl Shell {
     pub(super) fn target(&self, tab: Tab, cx: &App) -> FocusHandle {
         if self.detached {
             return self.open_button.clone();
+        }
+        if let Some(screen) = self.views.screens.get(&tab) {
+            return screen.focus_handle(cx);
         }
         match self.views.routes[&tab] {
             r if feature(r) == DESIGN && r != INBOX => self.editor(tab).focus_handle(cx),
@@ -111,6 +118,7 @@ impl Shell {
         self.views.schedules.remove(&tab);
         self.views.previews.remove(&tab);
         self.views.reviews.remove(&tab);
+        self.views.screens.remove(&tab);
         if tab.0 > 10 {
             self.views.tabs.remove(&tab);
             self.views.closes.remove(&tab);
@@ -128,7 +136,7 @@ impl Shell {
         }
         if remember {
             let scroll = if self.live.is_none() {
-                self.scroll_of(tab)
+                self.scroll_of(tab, cx)
             } else {
                 None
             };
@@ -193,7 +201,7 @@ impl Shell {
             self.views.history.insert(tab, history);
         }
         if let Some(scroll) = closed.scroll {
-            self.scroll_like(tab, scroll);
+            self.scroll_like(tab, scroll, cx);
         }
         let pane = closed.pane.unwrap_or_else(|| self.workspace.focused());
         self.place_tab(tab, pane, closed.index, w, cx);
@@ -220,7 +228,15 @@ impl Shell {
                 self.workspace.move_tab(tab, pane, at);
                 self.views.tabs[&tab].clone()
             }
-            Command::Close(tab) => self.close_tab(tab, true, w, cx),
+            Command::Close(tab) => {
+                let screen = self.views.screens.get(&tab).cloned();
+                if screen.is_some_and(|screen| !screen.may_close(w, cx)) {
+                    // It is asking about unsaved work, so bring it into view.
+                    return self.command(Command::Activate(tab), w, cx);
+                }
+                self.close_tab(tab, true, w, cx)
+            }
+            Command::Discard(tab) => self.close_tab(tab, true, w, cx),
             Command::MovedOut(tab) => self.close_tab(tab, false, w, cx),
             Command::Activate(tab) | Command::SelectTab(tab) => {
                 let p = self
@@ -301,6 +317,7 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let route = features::current(route);
         let from = self.workspace.focused();
         let origin = self.workspace.current().active();
         let columns = self.columns(self.width(w));
@@ -422,7 +439,7 @@ impl Shell {
         w.focus(&self.restore(cx), cx);
         cx.notify();
     }
-    fn focused_tab(&self, w: &Window) -> Option<Tab> {
+    pub(super) fn focused_tab(&self, w: &Window) -> Option<Tab> {
         self.workspace
             .current()
             .tabs()
@@ -444,3 +461,4 @@ impl Shell {
 }
 
 mod keys;
+pub use keys::QuitRequested;

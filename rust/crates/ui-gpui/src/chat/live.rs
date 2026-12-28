@@ -19,12 +19,20 @@ mod tests;
 pub(super) use delivery::Link;
 pub(crate) use mark::CANNOT_MARK;
 
+/// How many updates one turn applies. Each turn leads to at most one frame, so
+/// messages that arrive together are drawn together, and a long backlog can't
+/// keep the window from drawing.
+pub(super) const BATCH: usize = 256;
+
 pub(crate) struct Connection {
     client: Live,
     entries: Vec<reconcile::Entry>,
     /// Operation IDs this device saved, including retries and drafts the
     /// journal restored. Their Ack and echo never advance the read watermark.
     ours_from_this_device: HashSet<String>,
+    /// Every operation ID in `entries`, and perhaps some no longer there, so
+    /// that a new one needs no search through the whole conversation.
+    known: HashSet<String>,
     next_id: usize,
     head: Option<i64>,
     reads: HashMap<drafts::DraftKey, reading::Reading>,
@@ -62,12 +70,16 @@ impl Connection {
         if diagnostic {
             std::thread::spawn(read_screen);
         }
-        cx.spawn(async move |this, cx| {
+        // Ahead of other work on this thread, because a message that waits
+        // here is a message the reader doesn't see (BACKLOG, receiver
+        // rendering).
+        let shell = cx.weak_entity();
+        cx.spawn_with_priority(Priority::High, async move |cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(8))
                     .await;
-                if this.update(cx, |this, cx| this.poll_live(cx)).is_err() {
+                if shell.update(cx, |this, cx| this.poll_live(cx)).is_err() {
                     break;
                 }
             }
@@ -77,6 +89,7 @@ impl Connection {
             client,
             entries: vec![],
             ours_from_this_device: HashSet::new(),
+            known: HashSet::new(),
             next_id: 2000,
             head: None,
             reads: HashMap::new(),
@@ -174,10 +187,27 @@ fn read_screen() {
 }
 
 impl Shell {
+    /// The connection, for a diagnostics report.
+    pub(crate) fn sync_state(&self) -> String {
+        let Some(live) = &self.live else {
+            return "sample data, not connected".into();
+        };
+        format!(
+            "{:?}, {} messages loaded, {} waiting, storage {}",
+            live.link,
+            live.entries.len(),
+            live.waiting().count(),
+            if live.stalled { "stalled" } else { "ready" },
+        )
+    }
+
     fn poll_live(&mut self, cx: &mut Context<Self>) {
         trace::poll_live();
         self.read_tail(cx);
-        while let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) {
+        for _ in 0..BATCH {
+            let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) else {
+                break;
+            };
             match update {
                 Update::Saved(row, old) => self.saved(row, old, cx),
                 Update::SaveUncertain => {
@@ -219,6 +249,13 @@ impl Shell {
         live.blocked = false;
         live.stall_epoch += 1;
         let epoch = live.stall_epoch;
+        let level = if stalled {
+            diagnostics::Level::Warning
+        } else {
+            diagnostics::Level::Info
+        };
+        let state = if stalled { "stalled" } else { "recovered" };
+        diagnostics::record(level, "storage", state);
         let pending: Vec<_> = live
             .waiting()
             .filter_map(|(index, state)| (state != State::Failed).then_some(index))
@@ -258,6 +295,7 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         live.entries.clear();
         live.ours_from_this_device.clear();
+        live.known.clear();
         live.head = None;
         live.reads.clear();
         live.arrivals = Default::default();

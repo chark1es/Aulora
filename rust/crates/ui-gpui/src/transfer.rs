@@ -88,6 +88,8 @@ pub(super) enum Scroll {
     Message(usize, Pixels),
     Row(ListOffset),
     Page(Point<Pixels>),
+    /// A place in a registered feature's screen.
+    Anchor(String),
 }
 
 /// The other windows with a shell, in a stable order.
@@ -435,13 +437,16 @@ impl Shell {
                 .map(|(_, group)| *group)
                 .collect(),
             history: views.history.get(&tab).cloned(),
-            scroll: self.scroll_of(tab),
+            scroll: self.scroll_of(tab, cx),
         }
     }
 
     /// `None` at the newest message, so that the tab keeps following it.
-    pub(super) fn scroll_of(&self, tab: Tab) -> Option<Scroll> {
+    pub(super) fn scroll_of(&self, tab: Tab, cx: &App) -> Option<Scroll> {
         let views = &self.views;
+        if views.screens.contains_key(&tab) {
+            return self.screen_anchor(tab, cx).map(Scroll::Anchor);
+        }
         match views.routes[&tab] {
             DESIGN => {
                 let top = views.timelines.get(&tab)?.list.logical_scroll_top();
@@ -458,8 +463,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn scroll_like(&self, tab: Tab, scroll: Scroll) {
+    pub(super) fn scroll_like(&self, tab: Tab, scroll: Scroll, cx: &mut App) {
         match scroll {
+            Scroll::Anchor(anchor) => {
+                if let Some(screen) = self.views.screens.get(&tab) {
+                    screen.show(&anchor, cx);
+                }
+            }
             Scroll::Message(id, offset_in_item) => {
                 let index = self
                     .messages
@@ -543,7 +553,7 @@ impl Shell {
             self.views.history.insert(tab, history);
         }
         if let Some(scroll) = cargo.scroll {
-            self.scroll_like(tab, scroll);
+            self.scroll_like(tab, scroll, cx);
         }
         // As in one window, a dropped tab gets the focus itself.
         let select = match landing {

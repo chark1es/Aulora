@@ -177,7 +177,7 @@ impl Shell {
             .aria_label("Conversations")
             .flex_none()
             .h_full()
-            .w(px(t::DIRECTORY_WIDTH))
+            .w(d(t::DIRECTORY_WIDTH))
             .bg(c(colors.surface_1))
             .text_color(c(colors.rail_text))
             .child(self.directory_filter(tab, w, cx))

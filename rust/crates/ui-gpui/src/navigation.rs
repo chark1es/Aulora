@@ -2,6 +2,7 @@ use super::*;
 use aulora_workspace::Leaf;
 pub(super) mod tabs;
 
+/// The title of a sample destination.
 pub fn title(tab: Tab) -> &'static str {
     match tab {
         DESIGN => "design-review",
@@ -22,10 +23,14 @@ pub fn title(tab: Tab) -> &'static str {
         Tab(15) => "Mira Solen",
         Tab(16) => "Nina Vale",
         Tab(17) => "Liv Chen",
-        _ => unreachable!(),
+        // Registered features name their own routes. See `features::title_of`.
+        _ => "",
     }
 }
 pub fn glyph(tab: Tab) -> &'static str {
+    if let Some(glyph) = features::glyph_of(tab) {
+        return glyph;
+    }
     match feature(tab) {
         BOARD => "board",
         MEETINGS => "video",
@@ -40,7 +45,7 @@ struct Drag(Tab, Colors);
 impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let colors = self.1;
-        label(title(self.0))
+        label(features::title_of(self.0))
             .p_2()
             .rounded_md()
             .bg(c(colors.accent))
@@ -65,7 +70,7 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
         .size(s(3))
         .when(units == 4, |x| x.size(s(2)).right(-s(1)))
         .rounded_full()
-        .border(px(t::STATUS_BORDER))
+        .border(d(t::STATUS_BORDER))
         .border_color(c(colors.surface_1));
     div()
         .relative()
@@ -83,8 +88,8 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16) -> Div {
             "liv" => dot.bg(c(colors.away)).child(
                 div()
                     .absolute()
-                    .left(px(3.))
-                    .top(-px(2.))
+                    .left(d(3.))
+                    .top(-d(2.))
                     .size(s(2))
                     .rounded_full()
                     .bg(c(colors.surface_1)),
@@ -127,17 +132,21 @@ fn notch(colors: Colors) -> Div {
         .bg(c(colors.text))
         .rounded_full()
 }
-const SEARCH_WIDTH: Pixels = px(440.);
+fn search_width() -> Pixels {
+    d(440.)
+}
 
 // Server name, disclosure, history buttons and space to drag the window.
-const HISTORY_WIDTH: Pixels = px(260.);
+fn history_width() -> Pixels {
+    d(260.)
+}
 
 /// Mirror the title bar's two flexible sides. On the narrowest windows
 /// keep enough room for a result title and its count.
 pub(super) fn search_bounds(width: Pixels) -> (Pixels, Pixels) {
-    let start = s(4) + HISTORY_WIDTH;
-    let left = ((width - SEARCH_WIDTH + s(4)) / 2.).max(start);
-    let available = (width - left - s(36)).min(SEARCH_WIDTH);
+    let start = s(4) + history_width();
+    let left = ((width - search_width() + s(4)) / 2.).max(start);
+    let available = (width - left - s(36)).min(search_width());
     let panel = available.max(s(72));
     (left.min(width - panel - s(1)).max(s(1)), panel)
 }
@@ -145,7 +154,7 @@ pub(super) fn search_bounds(width: Pixels) -> (Pixels, Pixels) {
 fn search(colors: Colors, field: &Entity<input::TextInput>, cx: &Context<Shell>) -> Div {
     let handle = field.focus_handle(cx);
     row()
-        .w(SEARCH_WIDTH)
+        .w(search_width())
         .min_w(s(12))
         .h(s(8))
         .rounded(s(1))
@@ -218,7 +227,7 @@ impl Shell {
             .child(
                 row()
                     .flex_1()
-                    .min_w(HISTORY_WIDTH)
+                    .min_w(history_width())
                     .overflow_hidden()
                     .gap_1()
                     .child(self.server_switch(cx).text_color(c(colors.text)))
@@ -292,7 +301,7 @@ impl Shell {
     pub(super) fn servers(&self, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         tab_group("servers", "Servers")
-            .w(px(t::SERVER_WIDTH))
+            .w(d(t::SERVER_WIDTH))
             .h_full()
             .flex_none()
             .pt_3()
@@ -344,7 +353,7 @@ impl Shell {
     fn tile(&self, i: usize, route: Tab, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         let current = !self.detached
-            && feature(self.views.routes[&self.workspace.current().active()]) == route;
+            && feature(self.views.routes[&self.workspace.current().active()]) == feature(route);
         Self::feature_button(colors, i, route)
             .role(Role::Tab)
             .aria_selected(current)
@@ -394,7 +403,7 @@ impl Shell {
     pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         col()
-            .w(px(t::RAIL_WIDTH))
+            .w(d(t::RAIL_WIDTH))
             .h_full()
             .flex_none()
             .items_center()

@@ -43,7 +43,6 @@ pub(crate) struct Row {
     pub label: SharedString,
     pub timestamp: SharedString,
     pub base: SharedString,
-    ids: HashMap<&'static str, SharedString>,
 }
 
 impl Row {
@@ -54,19 +53,6 @@ impl Row {
             format!("view.{}.", tab.0)
         };
         let base = format!("{prefix}row.{}", msg.id);
-        let mut ids = HashMap::with_capacity(if msg.attachment || msg.reactions {
-            9
-        } else {
-            4
-        });
-        for name in ["React", "Reply", "More actions", "Copy message"] {
-            ids.insert(name, format!("{base}.{name}").into());
-        }
-        if msg.attachment || msg.reactions {
-            for name in ["heart", "flame", "eyes", "guide", "replies"] {
-                ids.insert(name, format!("{base}.{name}").into());
-            }
-        }
         let timestamp = if (996..=1000).contains(&msg.id) {
             &msg.time[..5]
         } else {
@@ -78,7 +64,6 @@ impl Row {
             label: Self::label(msg),
             timestamp: timestamp.into(),
             base: base.into(),
-            ids,
         }
     }
 
@@ -86,8 +71,9 @@ impl Row {
         format!("{}, {}. {}", PEOPLE[msg.author].1, msg.time, msg.body).into()
     }
 
+    /// Made when drawn, since only the rows in view need them.
     pub(super) fn id(&self, name: &str) -> SharedString {
-        self.ids[name].clone()
+        format!("{}.{name}", self.base).into()
     }
 }
 
@@ -104,8 +90,12 @@ impl Timeline {
             .chain(tail)
             .map(|m| Row::new(tab, m, cx))
             .collect();
-        let list = ListState::new(0, ListAlignment::Bottom, px(120.));
-        list.splice_focusable(0..0, rows.iter().map(|r| Some(r.focus.clone())));
+        let list = ListState::new(0, px(120.));
+        let keys = messages.iter().chain(tail).map(Message::key);
+        list.splice_rows(
+            0..0,
+            keys.zip(rows.iter().map(|row| Some(row.focus.clone()))),
+        );
         Self {
             server,
             thread: None,
@@ -125,13 +115,13 @@ impl Timeline {
     pub(super) fn insert(&mut self, tab: Tab, index: usize, msg: &Message, cx: &App) {
         let row = Row::new(tab, msg, cx);
         self.list
-            .splice_focusable(index..index, [Some(row.focus.clone())]);
+            .splice_rows(index..index, [(msg.key(), Some(row.focus.clone()))]);
         self.rows.insert(index, row);
     }
     /// Follow an edited message. Its row keeps its focus and place.
     pub(super) fn update(&mut self, index: usize, msg: &Message) {
         self.rows[index].label = Row::label(msg);
-        self.list.remeasure_items(index..index + 1);
+        self.list.revise(index);
     }
 }
 

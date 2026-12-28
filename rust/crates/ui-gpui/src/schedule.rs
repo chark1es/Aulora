@@ -178,7 +178,7 @@ fn toggle(colors: Colors, id: &'static str, on: bool) -> Control {
 fn dot(colors: Colors, kind: Kind) -> Div {
     div()
         .flex_none()
-        .size(px(6.))
+        .size(d(6.))
         .rounded_full()
         .bg(c(match kind {
             Kind::Meeting => colors.secondary,
@@ -525,7 +525,7 @@ impl Frame<'_> {
             .id(("entry", id.0))
             .flex_none()
             .w_full()
-            .max_w(px(AGENDA_MAX))
+            .max_w(d(AGENDA_MAX))
             .child(
                 control(colors, "entry", name)
                     .stable(stable(tab, format_args!("entry.{}", id.0)))
@@ -860,7 +860,7 @@ impl Frame<'_> {
             .child(
                 agenda
                     .flex_none()
-                    .w(px(SIDE))
+                    .w(d(SIDE))
                     .border_l_1()
                     .border_color(c(colors.border)),
             )
