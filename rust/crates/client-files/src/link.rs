@@ -82,6 +82,14 @@ pub fn waits_for_holder(link: &DriveLink) -> bool {
     link.audience.is_none() && because(link, AUDIENCE)
 }
 
+/// For [`DriveLink::waiting_since`], with that time in words.
+pub fn turn(when: &str) -> String {
+    format!(
+        "A version of this file has waited since {when} for its turn. It goes on by itself, and \
+         nothing is lost."
+    )
+}
+
 /// What Drive's history of a file holds, in words. Show it before a file is linked and afterwards.
 pub fn depth(history: &DriveHistory) -> String {
     let versions = match history.versions {
@@ -176,11 +184,11 @@ mod tests {
             state,
             reasons: reasons.iter().map(|it| (*it).into()).collect(),
             notices: Vec::new(),
+            waiting_since: None,
             audience: Some("a1".into()),
             revision: 1,
             gaps: Vec::new(),
             history: DriveHistory::default(),
-            early_purge: false,
             copy: None,
         }
     }

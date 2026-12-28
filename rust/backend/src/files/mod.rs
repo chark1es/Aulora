@@ -23,7 +23,7 @@ mod tells;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use drive::told;
+pub(crate) use drive::{behind, told};
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub(crate) use grants::{

@@ -219,6 +219,43 @@ async fn a_linked_file_is_the_same_here_and_in_drive() {
     world.server.close().await;
 }
 
+/// While no worker comes, the link says since when it waits, and so does the overview for owners.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_waits_for_its_turn_is_seen_and_goes_by_itself() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    settle(&world).await;
+    let head = world.open("mira", 1).await.unwrap().file.revision;
+    let two = pdf("two");
+    world.save_as("mira", 1, "a", head, &two).await.unwrap();
+    let engine = sync(&world.server.state).await.unwrap();
+    engine.schedule().await.unwrap();
+    let since = world.server.now();
+    let late = async || {
+        let state = &world.server.state;
+        let mut db = state.pool().acquire().await.unwrap();
+        let queue = crate::operations::Queue::read(state, &mut db).await;
+        let late = queue.unwrap().late.into_iter();
+        late.filter(|(lane, _)| *lane == crate::Lane::Outside)
+            .map(|(_, at)| at)
+            .min()
+    };
+    // The server's own jobs of that lane aren't what this is about.
+    world.sql("DELETE FROM jobs").await;
+    assert_eq!(late().await, None);
+    world.server.advance(15 * 60 * 1000);
+    assert_eq!(status(&world, &link).await.waiting_since, Some(since));
+    assert_eq!(late().await, Some(since));
+    settle(&world).await;
+    assert_eq!(google.head("drive-file"), two);
+    assert_eq!(status(&world, &link).await.waiting_since, None);
+    world.sql("DELETE FROM jobs").await;
+    assert_eq!(late().await, None);
+    world.server.close().await;
+}
+
 /// Whoever may use a linked file writes to Drive in Mira's name. So somebody new in a private
 /// channel stops the link, and nobody but Mira lets it go on.
 #[tokio::test(flavor = "multi_thread")]

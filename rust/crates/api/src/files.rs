@@ -1039,6 +1039,10 @@ pub struct DriveLink {
     pub state: LinkState,
     pub reasons: Vec<String>,
     pub notices: Vec<String>,
+    /// Since when a version waits for its turn, once that has taken ten minutes. Nobody has to do
+    /// anything about it.
+    #[serde(default)]
+    pub waiting_since: Option<i64>,
     /// Who reads and edits the file now, for [`LinkStep::Approve`]. Only for editors.
     pub audience: Option<String>,
     /// The version that both sides have.

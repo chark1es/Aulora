@@ -549,9 +549,12 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 
 - **Retry split.** “2 are reserved” is read strictly: at most 3 before the final
   chunk and 2 after it.
-- **Deadlines before the pre-check.** A push job has 10 minutes from creation,
-  checked before every payload send; the push deadline starts at the final
-  pre-check. The largest file the log takes, 100 MiB, needs under three minutes
+- **Deadlines before the pre-check.** A push job has 10 minutes from when a worker
+  takes it, checked before every payload send; the push deadline starts at the final
+  pre-check. Whenever a job was due for a minute or longer and nobody had it, because the
+  server was off or others were before it, that time is given back. What it goes by is
+  read anew when it begins: the grant, the holder, the readers and Drive's head. After ten
+  minutes in the queue the link says since when it waits, and so does the overview for owners. The largest file the log takes, 100 MiB, needs under three minutes
   of payload at the gate's 1 MiB/s.
 - **A failed non-final chunk** ends that session and pauses. Only R5 resumes.
 - **Interval not inspected** blocks pushes but not pulls, so that fixture (d)'s

@@ -84,10 +84,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .await?;
         // As it is now, not as it was found: another worker may have run it.
         let job = store::load_job(&mut db, job.id).await?;
-        let Some(job) = job.filter(|j| j.not_before <= now && taken.1 <= now) else {
+        let Some(mut job) = job.filter(|j| j.not_before <= now && taken.1 <= now) else {
             db.rollback().await?;
             return Ok(None);
         };
+        store::give_back_wait(&mut db, &mut job, taken.1, now).await?;
         if taken.0.is_some() {
             takeover(&mut db, link, taken.1).await?;
         }
@@ -188,7 +189,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.commit(db, "finish the job").await
     }
 
-    async fn run_drain(&self, job: Job) -> Result<Outcome, Error> {
+    async fn run_drain(&self, mut job: Job) -> Result<Outcome, Error> {
+        let mut db = self.pool.acquire().await?;
+        store::give_back_wait(&mut db, &mut job, 0, self.now()).await?;
+        drop(db);
         let (grant, name) = job
             .grant
             .clone()

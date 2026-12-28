@@ -3,7 +3,7 @@
 
 use aulora_api::files::{DriveLink, Gap, LinkStep};
 use aulora_client_files::link::{
-    Offer, Standing, depth, gap_offers, offers, standing, waits_for_holder,
+    Offer, Standing, depth, gap_offers, offers, standing, turn, waits_for_holder,
 };
 use aulora_feature::UploadState;
 use aulora_workspace::Route;
@@ -120,6 +120,9 @@ impl FileView {
         let holder = waits_for_holder(link).then_some(HOLDER);
         // An ended link says nothing true about Drive any more.
         let history = (standing(link) != Standing::Stopped).then(|| depth(&link.history));
+        let now = self.files.read(cx).server_time(cx);
+        let waits = link.waiting_since;
+        let waits = waits.map(|since| turn(&moment(since, now, &self.zone)));
         let copy = link.copy.as_ref().map(|copy| {
             format!(
                 "Your version is in Google Drive as “{}”, beside the other one.",
@@ -139,6 +142,7 @@ impl FileView {
                 words,
                 problem,
             ))
+            .children(waits.map(|it| kit::note(colors, self.id(&format!("link.{at}.waits")), it)))
             .children(link.reasons.iter().enumerate().map(|(nth, words)| {
                 kit::paragraph(self.id(&format!("link.{at}.reason.{nth}")), words.clone())
             }))

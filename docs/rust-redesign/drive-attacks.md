@@ -20,6 +20,7 @@ covers it. "By reading" means that no test shows it. ◦ marks a test that is wr
 | --- | --- | --- |
 | **One person's limit at Google held everybody up.** While a request waited for the end of the limit, up to 16 seconds, it kept one of the 64 places that all people share. Eight people at their limit took all of them | A member with a busy Drive, also without meaning to | A request takes a shared place only once its own wait is over. `quota`, `whoever_waits_for_their_limit_takes_no_place_from_others` ◦ |
 | **A history without an end.** Before linking, the server read page after page of Drive's list of versions, with no limit | Google's answers | 100 pages of up to 1,000 versions, then it says no. `link`, `a_history_without_an_end_is_not_read_for_ever` ◦ |
+| **Saves that waited in the queue for ten minutes were given up**, and the link stood until somebody pressed "Try again" | A member who links hundreds of files, and a server that is off for ten minutes | The time in the queue doesn't count. The link and the overview say since when it waits. `link`, `a_push_that_waited_for_its_turn_says_so_and_is_sent` ◦ |
 | **An error that said too much.** `Link` answered differently if a file that you can't read was linked to the Drive file that you name. You need both IDs for that | A member without rights | Both answers are the same. `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day` ◦ |
 
 Found shortly before, and fixed too: a decision between two versions counted for one that nobody had seen, and a send that
@@ -29,8 +30,8 @@ failed was recorded as answered.
 
 | What | Who could use it | What to do |
 | --- | --- | --- |
-| **Saves that wait in the queue for ten minutes are given up**, and the link waits for "Try again". The jobs of all links are in one queue, first come first served, and nothing limits how many files one person links | A member who links hundreds of files can make the saves of others give up. A server that is off for ten minutes does the same | Count the ten minutes from when the job starts. **Proposed to the lead**, since [the gate](drive-sync-gate.md) says otherwise |
-| **No limit to the links of one person.** Only 30 requests a minute are allowed | The same | A number for each person, and taking turns between people. Not needed for a small workspace |
+| **No limit to the links of one person.** Only 30 requests a minute are allowed. The jobs of all links are in one queue, first come first served | A member who links hundreds of files can make the saves of others wait | A number for each person, and taking turns between people. Not needed for a small workspace |
+| **A send that the server's end cut off at its last bytes**, with the server off for more than ten minutes after that, can still wait for somebody to look at it | Nobody. It needs an accident | [The gate](drive-sync-gate.md) wants it so (R6): nobody can prove any more what arrived |
 | **An editor can let a link follow a file that was moved in Drive**, for example to a shared drive where more people read it. For new readers in Aulora, only the holder of the Google account can agree | An editor, together with whoever moved the file. The latter could share it in Drive anyway | It is [decided like that](../../rust/files/sync/src/engine/connect.rs), and `cases_sharing`, `a_moved_file_is_followed_only_when_asked` holds it. Worth another look by the owner |
 | **A file whose name in Drive has a line break, or more than 255 bytes, can't be linked.** Copying it works | Nobody. It is a nuisance | Clean the name, as for a copy |
 
