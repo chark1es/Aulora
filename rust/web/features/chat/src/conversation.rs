@@ -2,6 +2,8 @@
 use crate::{
     actions::{ActionDialogs, Actions},
     counts::counts,
+    here::Beside,
+    parts,
     room::Room,
     row::{card, row},
     search::Search,
@@ -14,8 +16,8 @@ use aulora_api::{
     chat::{Message, Pins},
 };
 use aulora_web_identity::run;
-use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{Dialog, IconButton, Show, Timeline, icons};
+use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_ui::{Dialog, IconButton, Show, Timeline, icon, icons};
 use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 
@@ -44,6 +46,7 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
     });
     let actions = Actions::new();
     let node = NodeRef::<Textarea>::new();
+    let here = RwSignal::new(false);
     // Closed by the server, or gone from the list of what one may see.
     let known = StoredValue::new(false);
     let gone = Memo::new(move |_| {
@@ -63,12 +66,24 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
             .into_any();
         }
         view! {
-            <div class="room" class:split=move || thread.get().is_some()>
+            <div
+                class="room"
+                class:split=move || thread.get().is_some()
+                class:peopled=move || here.get() && thread.get().is_none()
+            >
                 <div class="conversation">
-                    {header(room, title)} {timeline(room, actions)}
+                    {header(room, title, here)} {timeline(room, actions)}
                     <Writer room thread=None actions node />
                 </div>
                 {move || thread.get().map(|root| view! { <ThreadPanel room root /> })}
+                // A thread takes its place, and it comes back after that.
+                {move || {
+                    (here.get() && thread.get().is_none())
+                        .then(|| {
+                            provide_context(Beside { room, open: here });
+                            piece(room.shell, parts().here, "here")
+                        })
+                }}
             </div>
             <ActionDialogs
                 room
@@ -129,7 +144,7 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
     }
 }
 
-fn header(room: Room, title: Memo<String>) -> impl IntoView {
+fn header(room: Room, title: Memo<String>, here: RwSignal<bool>) -> impl IntoView {
     let shell = room.shell;
     let (menu, pins, people, settings, searching) = (
         RwSignal::new(false),
@@ -178,12 +193,16 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
                 on_click=Callback::new(move |()| searching.set(true))
                 dialog=true
             />
-            <IconButton
-                icon=icons::PEOPLE
-                label="Who is here"
-                on_click=Callback::new(move |()| people.set(true))
-                dialog=true
-            />
+            <button
+                class="icon-button"
+                type="button"
+                aria-label="Who is here"
+                data-tip="Who is here"
+                aria-pressed=move || here.get().to_string()
+                on:click=move |_| here.update(|here| *here = !*here)
+            >
+                {icon(icons::PEOPLE)}
+            </button>
             <IconButton
                 icon=icons::MORE
                 label="Channel menu"

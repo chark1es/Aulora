@@ -1,9 +1,9 @@
 //! Going somewhere by its name: a channel, a person, a section, or a search for
 //! messages. Ctrl+K opens it, or Cmd+K on a Mac.
-use crate::{counts::counts, search::Search};
+use crate::{counts::counts, parts, search::Search};
 use aulora_api::{Id, access::ChannelKind};
 use aulora_client_chat::mentions::suggest;
-use aulora_web_shell::{Part, Route, Section, Shell, piece};
+use aulora_web_shell::{Route, Section, Shell, piece};
 use aulora_web_ui::{Dialog, For, Icon, fresh_id, icon, icons};
 use aulora_web_workspace::{Finder, talk_to, workspace};
 use leptos::{ev::KeyboardEvent, prelude::*, task::spawn_local};
@@ -69,10 +69,10 @@ pub(crate) fn begin() {
 }
 
 /// Above every view. The dialog is a part, which is drawn once it is wanted.
-pub fn above(shell: Shell, part: Part) -> AnyView {
+pub fn above(shell: Shell) -> AnyView {
     let open = opened();
     let wanted = Memo::new(move |before: Option<&bool>| before == Some(&true) || open.get());
-    (move || wanted.get().then(|| piece(shell, part, "quiet"))).into_any()
+    (move || wanted.get().then(|| piece(shell, parts().jump, "quiet"))).into_any()
 }
 
 #[derive(Clone, PartialEq)]

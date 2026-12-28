@@ -346,6 +346,42 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
 });
 
+test("who is here stands beside the channel, by role", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const nora = await member("Nora Lind");
+  const crew = `Crew ${randomUUID().slice(0, 6)}`;
+  const role = await owner.run("access.create_role", { name: crew, permissions: "0", hoisted: true });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  const id = await newChannel("camp", [theo, nora]);
+  await theo.open("/chat");
+  const page = await owner.open(`/chat/${id}`);
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  const list = view(page).getByRole("complementary", { name: "Who is here" });
+  const group = (name) => list.getByRole("region", { name: new RegExp(`^${name}`) });
+  await expect(group(crew).getByRole("link", { name: "Theo Park, Online" })).toBeVisible();
+  await expect(group("Online").getByRole("link", { name: /, Online$/ })).toHaveCount(1);
+  // Those who are away are counted, and shown on request.
+  await expect(group("Offline")).toContainText("1");
+  await expect(list.getByText("Nora Lind")).toHaveCount(0);
+  await group("Offline").getByRole("button", { name: "Show who is offline" }).click();
+  await expect(group("Offline").getByRole("link", { name: "Nora Lind, Offline" })).toBeVisible();
+  // It follows who comes and goes.
+  await theo.run("people.set_status", { choice: "invisible" });
+  await expect(group("Offline").getByRole("link", { name: "Theo Park, Offline" })).toBeVisible();
+  await expect(group(crew)).toHaveCount(0);
+  await list.getByRole("button", { name: "Close the list" }).click();
+  await expect(composer(page)).toBeVisible();
+
+  // Everybody sees a public channel, so there the server makes the groups.
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await owner.run("access.assign_role", { user: owner.user, role });
+  await page.goto(`/chat/${await newChannel("square")}`);
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  await expect(group(crew).getByRole("link", { name: /^Mira Solen, / })).toBeVisible();
+  await expect(group("Offline")).toBeVisible();
+  await owner.run("access.delete_role", { role });
+});
+
 test("typing is shown and ends", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
   const id = await newChannel("typing");

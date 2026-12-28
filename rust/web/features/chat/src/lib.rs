@@ -5,6 +5,7 @@ mod actions;
 mod conversation;
 mod counts;
 mod directory;
+mod here;
 mod jump;
 mod line;
 mod outbox;
@@ -16,16 +17,36 @@ mod thread;
 mod when;
 mod write;
 
+pub use here::here;
 pub use jump::{above, jump};
 
-use aulora_web_shell::{Badge, Feature, Place, Route, Shell, View};
+use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View};
 use aulora_web_workspace::for_members;
 use directory::Directory;
 use leptos::prelude::*;
+use std::cell::Cell;
 use thread::ThreadList;
 
+/// What is loaded when somebody opens it.
+#[derive(Clone, Copy)]
+pub struct Parts {
+    /// Draws [`jump`](jump()).
+    pub jump: Part,
+    /// Draws [`here`](here()).
+    pub here: Part,
+}
+
+thread_local! {
+    static PARTS: Cell<Option<Parts>> = const { Cell::new(None) };
+}
+
+fn parts() -> Parts {
+    PARTS.get().expect("begin ran first")
+}
+
 /// Once, after the workspace's `begin`.
-pub fn begin(shell: Shell) {
+pub fn begin(shell: Shell, parts: Parts) {
+    PARTS.set(Some(parts));
     room::begin();
     jump::begin();
     counts::begin();

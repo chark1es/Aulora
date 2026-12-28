@@ -24,6 +24,7 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: going somewhere by name", /^part-jump\./, 40_000],
+  ["Later: who is here", /^part-here\./, 40_000],
   ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],

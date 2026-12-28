@@ -24,7 +24,7 @@ fn features() -> Vec<Box<dyn View>> {
 fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
-    aulora_web_chat::begin(shell);
+    aulora_web_chat::begin(shell, parts::CHAT);
 }
 
 fn sign_in(shell: Shell) -> AnyView {
@@ -35,7 +35,7 @@ fn above(shell: Shell) -> AnyView {
     view! {
         {aulora_web_identity::above(shell)}
         {aulora_web_workspace::above(shell)}
-        {aulora_web_chat::above(shell, parts::JUMP)}
+        {aulora_web_chat::above(shell)}
     }
     .into_any()
 }
@@ -53,6 +53,7 @@ pub fn start() {
             parts::ADMIN,
             parts::SIGN_IN,
             parts::PREFERENCES,
+            parts::HERE,
             parts::JUMP,
             parts::PEOPLE,
             parts::BOARD_SETTINGS,

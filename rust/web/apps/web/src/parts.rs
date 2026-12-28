@@ -62,6 +62,13 @@ part!(
 part!(jump, draw_jump, JUMP, |shell, _| {
     aulora_web_chat::jump(shell)
 });
+part!(here, draw_here, HERE, |shell, _| {
+    aulora_web_chat::here(shell)
+});
+pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
+    jump: JUMP,
+    here: HERE,
+};
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences =
     aulora_web_identity::Preferences { groups: &[] };
