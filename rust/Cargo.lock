@@ -1088,6 +1088,7 @@ dependencies = [
  "aulora-feature",
  "aulora-local-files",
  "aulora-pdf-view",
+ "aulora-player",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",

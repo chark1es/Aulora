@@ -3,7 +3,8 @@
 use crate::{chat::tests::Stage, desktop::tests::type_in, settings_tests::refuse};
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
-    Code, Server,
+    Code, Failure, Server,
+    attachments::PART,
     documents::{
         Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextFormat, TextKind,
         Word, WordEdit,
@@ -2591,4 +2592,110 @@ fn how_long_a_frame_takes_in_a_presentation() {
     }
     println!("frames: {what} | {}", taken.join(" "));
     assert!(stage.page(&mut cx).contains("Slide 20 with 100 shapes"));
+}
+
+/// One part of a film. The app asks for the next one only once this one is written.
+fn part_comes(stage: &mut Stage, bytes: &[u8], cx: &mut TestAppContext) {
+    stage.wait("the question for a part", cx, |this, _| {
+        !this.fetches.is_empty()
+    });
+    let fetched = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status: 206,
+        bytes: Some(Bytes(bytes.to_vec())),
+    };
+    stage.happens(fetched, cx);
+}
+
+/// It comes in three parts and describes itself at its end. The one between is loaded while it
+/// plays.
+#[gpui::test]
+fn a_film_plays_while_it_loads_until_its_file_is_out_of_reach(cx: &mut TestAppContext) {
+    use aulora_player::{Order, fixtures};
+    // From here on no player of this computer is asked.
+    assert!(fixtures::played().is_empty());
+    let part = usize::try_from(PART).unwrap();
+    let film = fixtures::samples::long_film(2 * part);
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!("lake.mp4"), json!("film"));
+    file["size"] = json!(film.len());
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    says(&mut stage, "Play lake.mp4", cx);
+    // Nobody has asked for it yet.
+    assert!(stage.question("files.content").is_none() && stage.fetches.is_empty());
+    press_on(&stage, "Play lake.mp4", cx);
+    assert_eq!(stage.focused(cx), "Stop loading lake.mp4");
+    stage.answer("files.content", &json!("/v2/files/content/a"), cx);
+    part_comes(&mut stage, &film[..part], cx);
+    assert!(fixtures::played().is_empty());
+    // Another part has another length, so it would be refused.
+    part_comes(&mut stage, &film[2 * part..], cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    assert_eq!(player.orders().last(), Some(&Order::Play));
+    assert!(stage.page(cx).contains("Loading, "));
+    assert_eq!(stage.focused(cx), "Pause lake.mp4");
+    part_comes(&mut stage, &film[part..2 * part], cx);
+    stage.wait("the rest of it", cx, |this, cx| {
+        !this.page(cx).contains("Loading, ")
+    });
+    // It goes on as if nothing had happened.
+    assert_eq!((fixtures::played().len(), player.is_open()), (1, true));
+    assert!(player.orders().is_empty());
+    let copy = player.path();
+    assert!(copy.exists());
+
+    stage.wait("the file's stream", cx, |this, _| {
+        let own = |frame: &Value| frame["stream"] == "file:lake";
+        this.frames.iter().any(own)
+    });
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "file:lake".into();
+    stage.hear(Server::Closed { stream, error }, cx);
+    stage.wait("the end of it", cx, |this, cx| {
+        this.page(cx);
+        !player.is_open()
+    });
+    assert!(!copy.exists(), "nothing of it stays on this computer");
+}
+
+/// Somebody closes the player, or stops the loading. The next Play begins anew.
+#[gpui::test]
+fn a_film_of_drive_is_stopped_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    use aulora_player::fixtures;
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!("lake.mp4"), json!("film"));
+    file["size"] = json!(film.len());
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    says(&mut stage, "Play lake.mp4", cx);
+    press_on(&stage, "Play lake.mp4", cx);
+    press_on(&stage, "Stop loading lake.mp4", cx);
+    // The keyboard stays where the button was.
+    assert_eq!(stage.focused(cx), "Play lake.mp4");
+    assert!(fixtures::played().is_empty());
+
+    stage.press("enter", cx);
+    stage.answer("files.content", &json!("/v2/files/content/a"), cx);
+    part_comes(&mut stage, &film, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    let copy = player.path();
+    press_on(&stage, "Close the player lake.mp4", cx);
+    assert_eq!(stage.focused(cx), "Play lake.mp4");
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
 }

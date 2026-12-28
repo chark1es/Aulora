@@ -34,7 +34,15 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::{both::Both, drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
+use self::{
+    both::Both,
+    drawn::Drawn,
+    frame::Frame,
+    link::Supplying,
+    marks::Sheets,
+    play::{Playing, is_media},
+    zoom::Zoom,
+};
 use crate::{
     adding::{Adding, LEFT},
     album::Album,
@@ -52,6 +60,7 @@ mod drawn;
 mod frame;
 mod link;
 mod marks;
+mod play;
 mod undo;
 mod zoom;
 
@@ -77,8 +86,6 @@ const MOST_NAMED: usize = 10;
 const MOVED: &str =
     "Somebody has saved since you opened this. Look at the versions again before you decide.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
-/// What stands in place of a film or a sound until this app plays it.
-const UNPLAYED: &str = "Save this file to play it in another app.";
 
 /// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
 /// can show its old words again, so they can be copied.
@@ -158,6 +165,10 @@ pub struct FileView {
     /// The pictures of a presentation.
     album: Option<(Entity<Album>, Subscription)>,
     zoom: Zoom,
+    /// A film or a sound that somebody plays.
+    play: Option<Playing>,
+    /// The button that begins it, and whatever takes its place.
+    play_focus: FocusHandle,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
     /// A new version that waits for an answer.
@@ -202,6 +213,7 @@ impl FileView {
             cx.on_release(|this, cx| {
                 this.forget_frame(cx);
                 this.close_both(cx);
+                this.end_play(cx);
                 this.give_up(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
@@ -233,6 +245,8 @@ impl FileView {
             picture: None,
             album: None,
             zoom: Zoom::default(),
+            play: None,
+            play_focus: cx.focus_handle(),
             pdf: None,
             asking: None,
             supplying: None,
@@ -336,6 +350,7 @@ impl FileView {
             self.forget_frame(cx);
             self.close_pdf(cx);
             self.close_both(cx);
+            self.end_play(cx);
             return;
         };
         if sheet.fresh().is_gone() {
@@ -351,6 +366,7 @@ impl FileView {
             self.album = None;
             self.forget_frame(cx);
             self.close_both(cx);
+            self.end_play(cx);
             if !typed.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(typed.join("\n")));
                 self.said = Some((RESCUED.into(), true));
@@ -405,6 +421,7 @@ impl FileView {
         self.look_at_slide(cx);
         self.follow_frame(cx);
         self.follow_pdf(cx);
+        self.follow_play(cx);
         self.follow_conflicts(cx);
         self.follow_links(cx);
         self.follow_both(cx);
@@ -628,12 +645,19 @@ impl FileView {
             return;
         }
         self.close_both(cx);
+        self.end_play(cx);
         self.looking = revision;
         // Of a picture and the like the bytes are loaded, as soon as another version is wanted.
         let can_read = self.sheet(cx).is_some_and(Sheet::can_read);
         if let Some(revision) = revision.filter(|_| can_read) {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.read_version(&id, revision, now));
+        }
+        let shown = self.sheet(cx).and_then(Sheet::shown);
+        if revision.is_some() && shown.is_some_and(|it| is_media(it.viewer)) {
+            // Only the history says how large an older one is.
+            let id = self.id.clone();
+            self.call(cx, |drive, now| drive.history(&id, now));
         }
         self.paper.clear();
         self.follow(cx);
@@ -1017,9 +1041,9 @@ impl FileView {
         };
         let now = self.files.read(cx).server_time(cx);
         let user = &account.kept.user;
-        let is_picture = sheet
-            .shown()
-            .is_some_and(|it| matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)));
+        let is_picture = sheet.shown().is_some_and(|it| {
+            matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)) || is_media(it.viewer)
+        });
         let has_content = is_picture || sheet.content().is_some() || self.paper.held.is_some();
         let row = |version: &aulora_api::files::Version| {
             let rights = Rights { file, user };
@@ -1193,7 +1217,7 @@ impl FileView {
                 None => self.drawn_picture(sheet, say, cx),
             },
             Viewer::Pages(Pdf::Server) => self.drawn_pdf(sheet, w, cx),
-            Viewer::Film | Viewer::Sound => say(UNPLAYED.into(), false),
+            Viewer::Film | Viewer::Sound => self.drawn_play(sheet, cx),
             Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
             Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
                 let Some(held) = &self.paper.held else {

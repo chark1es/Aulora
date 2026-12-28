@@ -370,6 +370,8 @@ impl People {
         earlier_runs: fn() -> Option<bool>,
         cx: &mut App,
     ) -> Entity<Self> {
+        // Films and sounds of Drive go there too, and what is left is cleared with the others.
+        aulora_player::keep_in(copies.clone(), cx);
         let (backs, came) = async_channel::unbounded();
         // One is enough, however often the engine calls.
         let (wake, woken) = async_channel::bounded(1);

@@ -1,7 +1,7 @@
 //! What someone sees and hears of a player: the picture of a film, Play, the position, the
 //! volume, and the speed of a recording. Only one plays at a time.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use aulora_ui_gpui::{
     features::Host,
@@ -31,6 +31,8 @@ struct Playing {
     /// Copies that another program shows, with the server that each is from. They stay until the
     /// app ends, or until nobody is signed in there. See [`keep_lent`].
     lent: Vec<(Option<SharedString>, LocalCopy)>,
+    /// The folder of the app for all copies.
+    place: Option<PathBuf>,
 }
 impl Global for Playing {}
 
@@ -40,9 +42,22 @@ fn playing(cx: &mut App) -> &mut Playing {
             now: None,
             volume: 1.,
             lent: vec![],
+            place: None,
         });
     }
     cx.global_mut::<Playing>()
+}
+
+/// The app keeps the copies that a player reads in this folder, and calls [`clear`](crate::clear)
+/// for it.
+pub fn keep_in(place: PathBuf, cx: &mut App) {
+    playing(cx).place = Some(place);
+}
+
+/// Where to begin a copy. Without [`keep_in`] it is the system's folder for such things.
+pub fn place(cx: &mut App) -> PathBuf {
+    let place = playing(cx).place.clone();
+    place.unwrap_or_else(std::env::temp_dir)
 }
 
 /// Whatever plays anywhere in the app pauses. For a call that begins.

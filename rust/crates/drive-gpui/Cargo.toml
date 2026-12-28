@@ -19,6 +19,7 @@ aulora-drive = { path = "../drive" }
 aulora-feature = { path = "../feature" }
 aulora-local-files = { path = "../local-files" }
 aulora-pdf-view = { path = "../pdf-view" }
+aulora-player = { path = "../player" }
 aulora-tokens = { path = "../tokens" }
 aulora-ui-gpui = { path = "../ui-gpui" }
 aulora-workspace = { path = "../workspace" }
