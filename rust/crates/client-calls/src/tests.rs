@@ -913,7 +913,8 @@ fn others_are_put_out_of_a_channel_only_after_a_question() {
     let more = Claim { seen: 5, ..claim };
     session.entered_meeting(2, in_use(&more), 0);
     session.dismiss();
-    assert_eq!((session.question(), session.agree()), (None, vec![]));
+    assert_eq!(session.question(), None);
+    assert_eq!(session.agree(), []);
     // On another device too. What was agreed to stays agreed.
     session.join(meeting());
     let elsewhere = Entry::Elsewhere {

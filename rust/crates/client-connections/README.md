@@ -1,7 +1,7 @@
 # Rules for GitHub, the calendar and meetings
 
 What every client has to decide in the same way: the desktop, the web, iOS and Android. Functions and
-small state over the wire types of [`aulora-api`](../api/src): no network, no storage, no views and no
+small state over the wire types of [`aulora-api`](../api/src/lib.rs): no network, no storage, no views and no
 clock. Times are Unix milliseconds. The caller says what time it is, and passes an
 [`Offset`](src/day.rs), which tells how far the reader's clocks are from UTC at a moment. An app asks its
 time zone database for that, and a page asks the browser.
