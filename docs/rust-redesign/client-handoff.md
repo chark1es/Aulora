@@ -27,11 +27,16 @@ The web client writes no file. 2.0 on the same origin reads `aulora.profiles.v1`
 
 **Reading.** Each file is written in full to `<name>.new` and then moved over `<name>`.
 Desktop and Android do that in one step. iOS removes the old file first, so if `<name>` is
-missing, read `<name>.new`. If neither parses, use the one-time reader for the older stores.
+missing, read `<name>.new`. If neither parses, say in words what the person can do.
+
+`recovery.json` is written at the start, when the window is hidden and before an update. What was sent or discarded
+since then can still be in it.
 
 **In 2.0** [`aulora-from-1x`](../../rust/crates/from-1x/README.md) reads both files, for all native apps, and changes
 neither. The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in
-also put into their conversation, where the person sends them. The one-time reader for older stores isn't written.
+also put into their conversation, where the person sends them. The desktop reads
+no older store: the updater of 1.x always goes through 1.9.2, and whoever installed 2.0 by hand is told to use the
+address that they open in a browser.
 
 ## `profiles.json`
 
