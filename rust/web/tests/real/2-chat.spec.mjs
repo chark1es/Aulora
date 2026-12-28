@@ -506,6 +506,43 @@ test.describe("a slow answer about people", () => {
     await expect(heading(page)).toHaveText(quentin);
     held[0]();
   });
+
+  test("showing more goes on from the words that stand there now", async ({ owner, member }) => {
+    const wanda = `Wanda ${randomUUID().slice(0, 6)}`;
+    const theirs = await member(wanda);
+    const path = "/v2/query/people.directory";
+    // As if there were more people than fit on the first page.
+    await owner.context.route(`**${path}`, async (route) => {
+      const response = await route.fetch();
+      const next = { label: "wanda", user: theirs.user };
+      await route.fulfill({ response, json: { ...(await response.json()), next } });
+    });
+    const page = await owner.open("/people");
+    const more = view(page).getByRole("button", { name: "Show more" });
+    await expect(more).toBeVisible();
+    await owner.context.unroute(`**${path}`);
+
+    const held = [];
+    await owner.context.route(`**${path}`, async (route) => {
+      const { search, after } = route.request().postDataJSON();
+      await new Promise((letThrough) => held.push({ search, after: after ?? null, letThrough }));
+      await route.continue();
+    });
+    await view(page).getByRole("textbox", { name: "Find by name" }).fill(wanda);
+    await expect.poll(() => held.length).toBe(1);
+    await more.click();
+    await expect.poll(() => held.length).toBe(2);
+    // The place in the list of everybody would skip some of those who are asked for now.
+    expect(held.map(({ search, after }) => [search, after])).toEqual([
+      [wanda, null],
+      [wanda, null],
+    ]);
+    for (const { letThrough } of held) letThrough();
+    await expect(more).toHaveCount(0);
+    const people = view(page).getByRole("list", { name: "People" }).getByRole("listitem");
+    await expect(people).toHaveCount(1);
+    await expect(people).toContainText(wanda);
+  });
 });
 
 test("who is here stands beside the channel, by role", async ({ owner, member, newChannel }) => {
