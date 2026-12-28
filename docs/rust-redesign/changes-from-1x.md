@@ -435,6 +435,8 @@ every script. The same goes for one that saves the files of a bot. All others ke
 A limit for one network means one IPv4 address. With IPv6 it means a /64, which is what one place gets. All of
 a /56 together may do twice as much, and all of a /48 four times as much. So somebody who has a whole /48 from their
 provider can use up at most 40 of the 200 tries for one account, and four times what one place may do of everything else.
+The same goes for large requests from people who haven't signed in: 4 at once from one place, 8 from a /56, and 12 from
+a /48, of 16 in all.
 
 ## Bots and webhooks
 

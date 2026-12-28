@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Ctx, Error, Handle, Job, Outbound, Result, Run, State, access,
     meetings::one_line,
-    seats::{Broken, collect},
+    seats::{Broken, Who, collect},
 };
 use aulora_api::{
     access::Addon,
@@ -79,7 +79,7 @@ async fn body<T: serde::de::DeserializeOwned>(
     if !runtime.sent(given) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let sent = collect(body, MAX_BODY, state.bodies(), "transcriber").await;
+    let sent = collect(body, MAX_BODY, state.bodies(), Who::One("transcriber")).await;
     let sent = sent.map_err(|broken| match broken {
         Broken::Busy => StatusCode::SERVICE_UNAVAILABLE,
         Broken::TooLarge | Broken::Gone => StatusCode::BAD_REQUEST,

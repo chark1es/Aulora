@@ -33,7 +33,9 @@ someone loses access.
 in all, and 6 for each person (`DOWNLOADS` in [`mod.rs`](mod.rs), and [`seats.rs`](../seats.rs), which Drive uses
 too). Whoever takes nothing for 30 seconds loses the place, and the connection ends. A player asks for the rest by
 itself. A request waits up to 30 seconds for a place, and then hears `unavailable` with a pause, after which every
-client tries again. The logo is in memory once for everybody, because visitors without an account load it.
+client tries again. The logo is in memory once for everybody, because visitors without an account load it. One from
+1.x that is too large for that needs a place. A visitor has as many as a person, and with IPv6 all of a /56 together
+have twice as many and all of a /48 four times as many, but never more than three quarters of all places.
 
 Parts that come in have places of their own, 24 in all and 6 for each person, so uploads and downloads never wait for
 each other. Nothing of a part is read before it has one. Whoever sends nothing for 30 seconds loses it.

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     Address, Answer, Caller, Error, Result, State, View,
-    seats::{PATIENCE, Seat, Tap, tap},
+    seats::{PATIENCE, Seat, Seats, Tap, tap},
 };
 use aulora_api::{
     Id,
@@ -209,11 +209,11 @@ enum Reader {
 }
 
 impl Reader {
-    /// Whose places it takes. Nobody can choose an account's ID that looks like an address.
-    fn who(&self) -> String {
+    /// A place among the downloads.
+    async fn place(&self, seats: &Seats) -> Result<Seat> {
         match self {
-            Self::Ticket(ticket) => format!("user:{}", ticket.user),
-            Self::Public(address) => format!("from:{}", address.as_str()),
+            Self::Ticket(ticket) => seats.take(&format!("user:{}", ticket.user)).await,
+            Self::Public(address) => seats.take_from(address).await,
         }
     }
 }
@@ -312,7 +312,7 @@ async fn send(
         return unsatisfiable(size);
     };
     // Before anything of it is in memory.
-    let seat = state.attachments().downloads.take(&reader.who()).await?;
+    let seat = reader.place(&state.attachments().downloads).await?;
     let first = match (variant, parts.first()) {
         (Variant::Thumbnail, Some(part)) => Some(load(&state, part).await?),
         _ => None,
@@ -424,6 +424,20 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::RANGE, value.parse().unwrap());
         range(&headers, size)
+    }
+
+    #[tokio::test]
+    async fn a_visitor_takes_the_places_of_all_their_networks() {
+        let seats = Seats::new(16, 1);
+        let mut taken = Vec::new();
+        for n in 0..6 {
+            let ip = format!("2001:db8:1:{n}00::1").parse().unwrap();
+            let reader = Reader::Public(Address::new(ip));
+            let soon = std::time::Duration::from_millis(50);
+            let place = timeout(soon, reader.place(&seats)).await;
+            taken.extend(place.ok().map(Result::unwrap));
+        }
+        assert_eq!(taken.len(), 4);
     }
 
     #[test]

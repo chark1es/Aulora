@@ -17,7 +17,7 @@ pub(crate) use manage::name;
 use crate::{
     Cleanup, Ctx, Error, Event, Job, Module, Result, Run, State, Stream, View,
     access::{Member, Permission, Scope, allowed, audit_as, change, effective, require},
-    seats::{Broken, Sent, collect},
+    seats::{Broken, Sent, Who, collect},
 };
 use aulora_api::{
     Id,
@@ -221,7 +221,7 @@ pub(crate) fn refusal(status: StatusCode, name: &str) -> Response {
 ///
 /// There was no place for it.
 pub(crate) async fn read(state: &State, who: &str, body: Body, max: usize) -> Result<Option<Sent>> {
-    match collect(body, max, state.bodies(), who).await {
+    match collect(body, max, state.bodies(), Who::One(who)).await {
         Ok(sent) => Ok(Some(sent)),
         Err(Broken::Busy) => Err(Error::busy()),
         Err(Broken::TooLarge | Broken::Gone) => Ok(None),

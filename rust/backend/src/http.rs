@@ -1,6 +1,6 @@
 use crate::{
     Address, Caller, Error, Result, State, command,
-    seats::{Broken, Seat, Sent, collect},
+    seats::{Broken, Seat, Sent, Who, collect},
     socket, view,
 };
 use aulora_api::{
@@ -33,7 +33,7 @@ pub const COOKIE: &str = "__Host-aulora";
 const MAX_TOKEN: usize = 256;
 
 /// How many requests that aren't small are taken in at once, and how many of them one person
-/// has, or one network while nobody has said who they are. The largest has 8 MB.
+/// has, or one address while nobody has said who they are. The largest has 8 MB.
 pub(crate) const BODIES: usize = 16;
 pub(crate) const BODIES_EACH: usize = 4;
 
@@ -64,7 +64,7 @@ fn token<'a>(headers: &'a HeaderMap, origin: &str) -> Option<&'a str> {
 
 /// Who sends a request, once [`Caller`] has proven it. Whatever comes after that can't ask again.
 #[derive(Clone)]
-struct Who(String);
+struct Proven(String);
 
 /// The JSON of a request. Every route takes it like this and not as `Json`, whose
 /// refusal quotes what was sent, and which waits for a sender forever.
@@ -92,23 +92,16 @@ impl<T: DeserializeOwned> FromRequest<State> for Kept<T> {
     async fn from_request(request: Request, state: &State) -> Result<Self> {
         // With the limit of the route.
         let (mut parts, body) = request.with_limited_body().into_parts();
-        let who = match parts.extensions.get::<Who>() {
-            Some(Who(who)) => who.clone(),
-            None => {
-                let Ok(address) = Address::from_request_parts(&mut parts, state).await;
-                network(&address)
-            }
+        let Ok(address) = Address::from_request_parts(&mut parts, state).await;
+        let who = match parts.extensions.get::<Proven>() {
+            Some(Proven(name)) => Who::One(name),
+            None => Who::From(&address),
         };
-        let sent = collect(body, usize::MAX, state.bodies(), &who).await?;
+        let sent = collect(body, usize::MAX, state.bodies(), who).await?;
         let value = parse(&parts.headers, &sent.bytes)?;
         let place = sent.place;
         Ok(Self { value, place })
     }
-}
-
-/// Whose places a visitor takes. No account has a name like this.
-fn network(address: &Address) -> String {
-    format!("from:{}", address.as_str())
 }
 
 fn parse<T: DeserializeOwned>(headers: &HeaderMap, bytes: &[u8]) -> Result<T> {
@@ -131,7 +124,7 @@ pub(crate) async fn taken(
     body: body::Body,
     most: usize,
 ) -> Result<Sent> {
-    let sent = collect(body, most, state.bodies(), &network(address)).await;
+    let sent = collect(body, most, state.bodies(), Who::From(address)).await;
     Ok(sent?)
 }
 
@@ -142,7 +135,7 @@ impl FromRequestParts<State> for Caller {
         let token = token(&parts.headers, &state.settings().origin).ok_or_else(Error::sign_in)?;
         let mut db = state.pool().acquire().await?;
         let caller = Caller::authenticate(&mut db, token, state.now()).await?;
-        parts.extensions.insert(Who(caller.places()));
+        parts.extensions.insert(Proven(caller.places()));
         Ok(caller)
     }
 }
@@ -150,7 +143,8 @@ impl FromRequestParts<State> for Caller {
 /// Reads the body, and parses it only if it isn't too large for its command.
 async fn run_command(Shared(state): Shared<State>, caller: Caller, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let sent = collect(body, MAX_LARGE_FRAME, state.bodies(), &caller.places()).await;
+    let name = caller.places();
+    let sent = collect(body, MAX_LARGE_FRAME, state.bodies(), Who::One(&name)).await;
     // It keeps its place until the command is done.
     let sent = match sent {
         Ok(sent) if command::fits(&state, &sent.bytes) => sent,
