@@ -17,7 +17,7 @@ M7](#the-trial-of-m7) showed. The preview installs as
 ### Before a release
 
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
+- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background and sharing the screen, with three videos.
 - Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
@@ -315,14 +315,19 @@ once calls are in the app,** because Google compares them with the app and with 
 1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
    mute, leave.
 2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
+3. Media projection: in a call, press **Share screen**. Android's own question has to be readable, with what someone
+   chooses in it. Go to another app, and show on a second device in the same picture that the others see it. Open the
+   notification, which says "Others see your screen.", and press **Stop sharing** there. The second device shows that
+   the screen is gone, and Android's own sign for recording goes too. Nothing private may be on the phone's home
+   screen or in its notifications.
 
 The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
-do. The camera has no type either: it pauses in the background.
+do. The camera has no type either: it goes off in the background, and stays on only while the call can be seen in the
+small window.
 
-**More comes with later parts of calls,** each with its own answers and video:
-
-- Sharing the phone's screen needs the type `mediaProjection`. Android asks the person before every start.
-- Picture-in-picture belongs to media playback, with the use case *Show Picture in Picture*.
+**The small window** belongs to media playback, which has a use case of its own for it: *Show Picture in Picture*. Choose
+that one as well, if the form allows several, and show the window in the second video: somebody else has their camera on,
+and it appears after going to the home screen.
 
 [play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
 
