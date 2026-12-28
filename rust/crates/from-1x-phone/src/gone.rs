@@ -175,10 +175,10 @@ struct Workspaces {
 /// Nothing if none of them is in 1.x's list, or if nobody can read that.
 fn workspaces(entries: &Entries, gone: &[Gone]) -> Option<Workspaces> {
     let list: Value = serde_json::from_str(value(entries, PROFILES)?).ok()?;
-    let origin = |one: &Value, name: &str| Origin::parse(one[name].as_str()?).ok();
+    let site = |one: &Value| Origin::parse(one["siteUrl"].as_str()?).ok();
     let (out, left): (Vec<&Value>, Vec<&Value>) = list.as_array()?.iter().partition(|one| {
-        let address = origin(one, "baseUrl");
-        address.is_some_and(|address| gone.iter().any(|gone| gone.is_address(address.as_str())))
+        let address = one["baseUrl"].as_str();
+        address.is_some_and(|typed| gone.iter().any(|gone| gone.is_workspace(typed)))
     });
     if out.is_empty() {
         return None;
@@ -191,7 +191,10 @@ fn workspaces(entries: &Entries, gone: &[Gone]) -> Option<Workspaces> {
     if value(entries, ACTIVE).is_some_and(|active| ids.contains(&active)) {
         all.keys.insert(ACTIVE.to_owned());
     }
-    let sites = out.iter().filter_map(|one| origin(one, "siteUrl"));
+    // Two workspaces on one host have one session, and the other one still needs it.
+    let needed: Vec<Origin> = left.iter().filter_map(|one| site(one)).collect();
+    let sites = out.iter().filter_map(|one| site(one));
+    let sites = sites.filter(|site| !needed.contains(site));
     all.keys.extend(sites.map(|site| format!("{TOKEN}{site}")));
     let unread = value(entries, UNREAD).and_then(|text| serde_json::from_str(text).ok());
     if let Some(Value::Object(mut unread)) = unread {

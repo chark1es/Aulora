@@ -848,12 +848,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-update"
+version = "0.1.0"
+dependencies = [
+ "aulora-api-client",
+ "base64 0.22.1",
+ "bytes",
+ "minisign-verify",
+ "reqwest",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-version",
+]
+
+[[package]]
 name = "aulora-connections"
 version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
  "aulora-storage",
@@ -917,6 +935,7 @@ dependencies = [
  "aulora-client-emoji",
  "aulora-client-files",
  "aulora-client-notices",
+ "aulora-client-update",
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
@@ -927,6 +946,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-pdf-view",
  "aulora-people",
  "aulora-player",
  "aulora-preferences",
@@ -1053,6 +1073,7 @@ dependencies = [
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1378,6 +1399,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-pdf-view"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-people"
 version = "0.1.0"
 dependencies = [
@@ -1573,8 +1609,10 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
+ "aulora-client-files",
  "aulora-connections",
  "aulora-feature",
  "aulora-storage",
@@ -5820,6 +5858,12 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

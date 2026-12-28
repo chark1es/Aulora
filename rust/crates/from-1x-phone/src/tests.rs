@@ -692,3 +692,42 @@ fn a_damaged_store_stays_and_a_missing_one_is_done() {
     assert_eq!(phone.forget(&store, "mira", "p1"), Removal::Later);
     assert!(phone.0.join("RKStorage").exists());
 }
+
+#[test]
+fn a_workspace_on_the_same_host_stays_after_a_deletion() {
+    let profile = |id: &str, address: &str| {
+        json!({"id": id, "name": id, "baseUrl": address, "siteUrl": address,
+            "convexUrl": "https://api.example.com"})
+    };
+    let profiles = json!([
+        profile("p1", "https://a.example.com"),
+        profile("p2", "https://a.example.com/team"),
+        profile("p3", "not an address")
+    ]);
+    let entries = [
+        (PROFILES, profiles.to_string()),
+        (ACTIVE, "p2".to_owned()),
+        ("aulora.auth.token:https://a.example.com", TOKEN.to_owned()),
+        ("aulora.auth.cookie", "for everybody".to_owned()),
+    ];
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(key, value)| (*key, &**value))
+        .collect();
+    let android = Phone::new("gone-host-android");
+    let (of_android, running) = android.android(&entries);
+    drop(running);
+    let iphone = Phone::new("gone-host-iphone");
+    let of_iphone = iphone.iphone(&entries);
+    for (phone, store) in [(&android, of_android), (&iphone, of_iphone)] {
+        assert_eq!(phone.forget(&store, "mira", "a"), Removal::Done);
+        let after = store.read(|_| true).ok().flatten().unwrap();
+        let list: Value = serde_json::from_str(value(&after, PROFILES).unwrap()).unwrap();
+        let left = list.as_array().unwrap().iter();
+        let left: Vec<&str> = left.map(|one| one["id"].as_str().unwrap()).collect();
+        assert_eq!(left, ["p2", "p3"]);
+        assert_eq!(value(&after, ACTIVE), Some("p2"));
+        // The other one has the same session, and nobody else has to sign in again.
+        assert!(phone.has(TOKEN) && phone.has("for everybody"));
+    }
+}

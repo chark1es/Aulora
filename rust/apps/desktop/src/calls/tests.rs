@@ -10,6 +10,7 @@ use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Limit, Room, call, hosts};
 use aulora_client_notices::Cue;
+use aulora_client_update::Phase as Update;
 use aulora_from_1x::{Past, Places};
 use aulora_media::{
     audio::device::{
@@ -1007,6 +1008,67 @@ fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
     stage.command("calls.leave", cx);
     stage.wait("the end", cx, |stage, cx| {
         !cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+}
+
+#[gpui::test]
+fn no_update_restarts_the_app_during_a_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    // Closing the window leaves the app running.
+    let tray = aulora_ui_gpui::settings::System {
+        tray: true,
+        ..Default::default()
+    };
+    cx.update(|cx| aulora_ui_gpui::settings::Settings::set_system(tray, cx));
+    let updating = cx.update(|cx| crate::update::tests::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let refused = |stage: &Stage, cx: &mut TestAppContext| {
+        assert!(cx.update(|cx| stage.calling.read(cx).is_busy()));
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(phase(cx), Update::Ready);
+    };
+
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.sees("Call in voice", cx);
+    stage.choose("Join", cx);
+    stage.wait("the way in", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+    // The server hasn't answered yet, so the menus know of no call.
+    assert!(cx.update(|cx| stage.calling.read(cx).shown(cx).is_none()));
+    refused(&stage, cx);
+
+    stage.let_in(None, cx);
+    refused(&stage, cx);
+
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).above.is_some())
+    });
+    let mut main = VisualTestContext::from_window(stage.window.into(), cx);
+    assert!(main.simulate_close(), "the call goes on without it");
+    let closed = stage.window.update(cx, |_, w, _| w.remove_window());
+    closed.unwrap();
+    cx.run_until_parked();
+    assert!(windows(&stage.desktop, cx).is_empty());
+    refused(&stage, cx);
+
+    let left = cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.leave_for_good(cx))
+    });
+    assert!(left.is_some());
+    stage.command("calls.leave", cx);
+    stage.wait("the end", cx, |stage, cx| {
+        !cx.update(|cx| stage.calling.read(cx).is_busy())
+    });
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    stage.wait("the new version", cx, |_, cx| {
+        phase(cx) == Update::Installing
     });
 }
 

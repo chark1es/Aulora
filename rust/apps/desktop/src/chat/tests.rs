@@ -10,6 +10,7 @@ use crate::{
         tests::{BUSY, start, type_in, windows},
     },
     people::id_of,
+    update::tests as update,
 };
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
@@ -20,6 +21,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
+use aulora_client_update::Phase;
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -974,6 +976,61 @@ fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_restart_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let restart = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        cx.run_until_parked();
+    };
+    let answer = |button: &str, cx: &mut TestAppContext| {
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    };
+    BUSY.set(Some("A card is still being moved."));
+    restart(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Restart Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    answer("Cancel", cx);
+    assert_eq!(phase(cx), Phase::Ready);
+
+    restart(cx);
+    answer("Restart anyway", cx);
+    assert_eq!(phase(cx), Phase::Installing);
+    let mut restarts = cx.expect_restart();
+    assert_eq!(restarts.try_recv(), Ok(None), "it isn't in its place yet");
+    // It says how far it is, and somebody has agreed to that already.
+    BUSY.set(Some("The card is almost there."));
+    cx.update(|cx| update::exchange(&updating, cx));
+    cx.run_until_parked();
+    assert!(restarts.try_recv().unwrap().is_some());
+}
+
+#[gpui::test]
+fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    // Nothing to ask about.
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        updating.read_with(cx, |it, _| it.phase()),
+        Phase::Installing
+    );
+    // The system can ask for a password meanwhile, and that can take long.
+    BUSY.set(Some("A card is still being moved."));
+    let mut restarts = cx.expect_restart();
+    cx.update(|cx| update::exchange(&updating, cx));
+    cx.run_until_parked();
+    assert_eq!(restarts.try_recv(), Ok(None));
+    assert!(!crate::session::has_agreed());
+}
+
+#[gpui::test]
 fn whoever_knows_more_says_what_waits(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let total = Total {
@@ -1565,6 +1622,111 @@ fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut Test
     };
     stage.event(11, &gone, cx);
     stage.page(cx);
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
+}
+
+#[gpui::test]
+fn a_pdf_is_read_with_the_keyboard_and_leads_back(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(1, "theo", "The plan")
+    };
+    stage.has(vec![theirs], 1, cx);
+    stage.name_everyone(cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": 5, "name": "plan.pdf",
+        "mime": "application/pdf", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.page(cx);
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Open plan.pdf", cx);
+    stage.press("enter", cx);
+    let sizes = json!({"sizes": [[595.0, 842.0], [595.0, 842.0]], "url": "/v2/p"});
+    stage.answer("files/pages", &sizes, cx);
+    stage.wait("the pictures of the pages", cx, |this, cx| {
+        this.page(cx);
+        !this.fetches.is_empty()
+    });
+    let text = json!({"text": "Tiles for the roof", "boxes": vec![[1., 1., 2., 2.]; 18],
+        "complete": true, "missing": true});
+    stage.answer("files/page-text", &text, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Page 1 of 2. Some characters"), "{page}");
+    assert!(page.contains("Tiles for the roof"), "{page}");
+    // The pages have the keyboard at once.
+    assert_eq!(stage.focused(cx), "PDF plan.pdf");
+    stage.press("end", cx);
+    stage.page(cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Page 2 of 2"), "{page}");
+    stage.answer("files/page-text", &text, cx);
+    stage.tab_to("Copy the text of this page", cx);
+    // Mod+F leads to the search, and Enter to each place, which is selected then.
+    stage.press(
+        if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        },
+        cx,
+    );
+    assert_eq!(stage.focused(cx), "Find in this PDF");
+    type_in(stage.window, "ROOF 0", cx);
+    assert!(!stage.page(cx).contains("places."));
+    stage.press("backspace", cx);
+    assert!(stage.page(cx).contains("2 places."), "{}", stage.page(cx));
+    stage.press("enter", cx);
+    // It begins at the page that somebody reads.
+    assert!(stage.page(cx).contains("2 of 2."), "{}", stage.page(cx));
+    stage.tab_to("Copy what is selected", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("roof"));
+    // The first Escape lets go of the selection.
+    stage.press("escape", cx);
+    assert!(!stage.focused(cx).contains("The plan"));
+    stage.press("escape", cx);
+    assert!(stage.focused(cx).contains("The plan"));
+}
+
+#[gpui::test]
+fn a_film_and_its_copy_go_with_the_account(cx: &mut TestAppContext) {
+    use aulora_player::fixtures;
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs], 1, cx);
+    let about = json!([{"id": "f1", "uploader": "theo", "size": film.len(), "name": "lake.mp4",
+        "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+        "url": "/v2/attachments/content/f1", "thumbnailUrl": null}]);
+    stage.answer("attachments.get", &about, cx);
+    stage.page(cx);
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+    let event = Event::Fetched {
+        ticket: stage.fetches.remove(0),
+        status: 206,
+        bytes: Some(Bytes(film)),
+    };
+    stage.happens(event, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    let copy = player.path();
+    assert!(player.is_open() && copy.exists());
+    stage.people.update(cx, |people, cx| {
+        let number = people.accounts().all()[0].number;
+        people.sign_out(number, cx);
+    });
     cx.run_until_parked();
     assert!(!player.is_open() && !copy.exists());
 }

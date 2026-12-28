@@ -41,6 +41,7 @@ and `forget_again` only after that.
 - Nobody else's message, draft or search is touched. What 1.x knew no owner of stays too.
 - The workspace goes from 1.x's list, with its unread count and its session. 1.x kept one session for each workspace,
   and one cookie for all of them. The cookie goes with the last workspace, or with `leave`.
+- An address with a path is another workspace on the same host, and stays with their common session.
 - Files that somebody opened have no owner in the cache, so all of them go. The server has them too. One that somebody
   else's unsent message names stays.
 - A damaged or locked store stays as it is, and `Removal::Later` says that something is left.

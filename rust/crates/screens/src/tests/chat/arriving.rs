@@ -629,3 +629,20 @@ fn the_choices_of_1x_count_and_stay_until_everyone_has_them() {
     // The app can end before any of that is on its disk.
     assert!(!is_done);
 }
+
+#[test]
+fn a_workspace_that_this_version_cannot_open_is_not_lost_without_a_word() {
+    let left = Left::new("elsewhere");
+    let profiles = json!({"format": "aulora-profile-handoff", "version": 1,
+        "activeAddress": null, "profiles": [
+            {"address": "https://tiles.example.com", "name": "Acme"},
+            {"address": "https://tiles.example.com/team", "name": "Boats"}]});
+    let file = left.0.join("theirs/migration/v1/profiles.json");
+    std::fs::write(file, profiles.to_string()).unwrap();
+    let (mut client, _) = started(Ok(Saved::default()));
+    client.found_past(left.open(), NOW);
+    assert!(text(&mut client).contains("Boats was at https://tiles.example.com/team."));
+    let buttons = labels(&mut client);
+    assert!(buttons.contains(&"Acme (tiles.example.com)".to_owned()));
+    assert!(!buttons.iter().any(|label| label.contains("Boats")));
+}

@@ -311,6 +311,9 @@ impl Arriving {
             } else if past.is_unlisted() {
                 add(UNLISTED);
             }
+            for one in past.elsewhere() {
+                add(&one.words());
+            }
             for one in past.workspaces() {
                 let sign_in = does(None, Does::SignIn(one.address.clone()));
                 let label = if one.name == one.address {

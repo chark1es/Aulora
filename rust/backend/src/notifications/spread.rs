@@ -3,7 +3,7 @@
 //! and goes to the back of the queue, so that a call to everyone in a large
 //! workspace doesn't hold up anybody else's message.
 use super::{
-    for_you,
+    for_you, hush,
     push::{self, Kind, Outcome, Push, Wake},
     wakes::{self, Candidate, Reached, Reason},
 };
@@ -149,6 +149,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
     match people {
         None => {
             for_you::forget(ctx, &subjects).await?;
+            hush::withdrawn(ctx, &subjects, None).await?;
             sqlx::query("DELETE FROM notices WHERE subject = ANY($1)")
                 .bind(subjects)
                 .execute(ctx.db())
@@ -156,6 +157,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
         }
         Some(people) => {
             let people: Vec<&str> = people.iter().map(Id::as_str).collect();
+            hush::withdrawn(ctx, &subjects, Some(&people)).await?;
             sqlx::query(
                 "UPDATE notices SET withdrawn = withdrawn || $2::text[] WHERE subject = ANY($1)",
             )
@@ -388,7 +390,7 @@ async fn claim(run: &Run, id: &Id) -> Result<Batch> {
     Ok(Batch { found, wakes, push })
 }
 
-fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
+pub(super) fn address(state: &State, device: &str, sealed: &str) -> Option<String> {
     let context = super::devices::context(device);
     match state.keys().open_string(&context, sealed) {
         Ok(address) => Some(address),
@@ -438,7 +440,7 @@ async fn record(state: &State, claimed: &Claimed, outcome: Outcome) -> Result<()
         Outcome::Done => {}
         Outcome::Later if claimed.attempts < MAX_ATTEMPTS => {
             sqlx::query(
-                "UPDATE wakes SET state = 'waiting', next_at = $4
+                "UPDATE wakes SET state = 'waiting', over = false, next_at = $4
                  WHERE notice_id = $1 AND device_id = $2 AND state = 'sent' AND attempts = $3",
             )
             .bind(notice)
@@ -574,6 +576,14 @@ impl Job for Sweep {
             "DELETE FROM notices WHERE ctid = ANY(ARRAY(
                 SELECT ctid FROM notices WHERE created_at <= $1 LIMIT $2))",
             over,
+        )
+        .await?
+        {}
+        while forget(
+            &run.state,
+            "DELETE FROM gone_notices WHERE ctid = ANY(ARRAY(
+                SELECT ctid FROM gone_notices WHERE at < $1 LIMIT $2))",
+            now - hush::KEEP_MS,
         )
         .await?
         {}
