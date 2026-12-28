@@ -19,34 +19,111 @@ fn open_settings(v: &mut VisualTestContext, s: &Entity<Shell>) -> Tab {
     })
 }
 
+fn set_text(v: &mut VisualTestContext, percent: u16) {
+    v.update(|_, cx| {
+        Settings::load(
+            &Saved {
+                text_size: percent,
+                ..Saved::default()
+            },
+            cx,
+        );
+    });
+    v.run_until_parked();
+}
+
+/// The controls that a window must never lose, at the default size and the
+/// smallest one, during a call.
 #[test]
-fn every_text_size_keeps_the_layout_inside_the_window() {
+fn every_text_size_keeps_the_essential_controls_inside_the_window() {
     let (mut v, s) = shell();
-    for scheme in [Theme::Dark, Theme::Light] {
-        for percent in TEXT_SIZES {
-            v.update(|_, cx| {
-                s.update(cx, |s, cx| s.restore_theme(scheme, cx));
-                Settings::load(
-                    &Saved {
-                        text_size: percent,
-                        ..Saved::default()
-                    },
-                    cx,
-                );
-            });
-            v.run_until_parked();
+    // Also what the largest size comes to once the system enlarges text.
+    let largest = (MAX_TEXT * 100.) as u16;
+    for (scheme, width, height) in [
+        (Theme::Dark, 1440., 900.),
+        (Theme::Light, 1440., 900.),
+        (Theme::Dark, 640., 676.),
+        (Theme::Light, 640., 676.),
+    ] {
+        v.simulate_resize(size(px(width), px(height)));
+        v.update(|_, cx| s.update(cx, |s, cx| s.restore_theme(scheme, cx)));
+        for percent in TEXT_SIZES.into_iter().chain([largest]) {
+            set_text(&mut v, percent.min(250));
+            if percent > 250 {
+                v.update(|_, cx| set_text_size(percent, cx));
+                v.run_until_parked();
+            }
             v.update(|w, cx| {
                 assert_eq!(w.rem_size(), px(16. * f32::from(percent) / 100.));
                 let s = s.read(cx);
                 // Folding follows the space that is left for the design.
-                let width = 1440. / (f32::from(percent) / 100.) - t::RAIL_WIDTH;
-                assert!((s.width(w) - width).abs() < 0.01, "{percent}%");
+                let room = width / (f32::from(percent) / 100.) - t::RAIL_WIDTH;
+                assert!((s.width(w) - room).abs() < 0.01, "{percent}%");
             });
-            let bounds = v.debug_bounds("tab.0").unwrap();
-            assert!(bounds.size.height >= d(28.), "{percent}%: {bounds:?}");
-            assert!(bounds.right() <= px(1440.), "{percent}%: {bounds:?}");
+            let state = format!("{percent}% at {width} x {height}");
+            let mut find = |id| {
+                v.debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{state}: {id}"))
+            };
+            for id in [
+                "server",
+                "close-window",
+                "Mute",
+                "Deafen",
+                "Leave call",
+                "account",
+                "tab.0",
+            ] {
+                let at = find(id);
+                assert!(
+                    at.left() >= px(0.) && at.right() <= px(width + 0.5),
+                    "{state}: {id} {at:?}"
+                );
+                assert!(
+                    at.top() >= px(0.) && at.bottom() <= px(height + 0.5),
+                    "{state}: {id} {at:?}"
+                );
+            }
+            assert!(find("close-window").size.width >= d(48.), "{state}");
+            assert!(find("Leave call").size.height >= d(36.), "{state}");
+            assert!(find("tab.0").size.height >= d(28.), "{state}");
+            // One below the other, with the features above them.
+            let (features, mute) = (find("features"), find("Mute"));
+            assert!(features.bottom() <= mute.top(), "{state}");
+            assert!(find("Leave call").bottom() <= find("account").top());
+            if percent <= 250 {
+                assert!(features.size.height >= d(44.), "{state}: {features:?}");
+            }
+            v.update(|_, cx| {
+                let tools = &s.read(cx).openers[&Menu::Tabs(CHAT)];
+                assert!(tools.outer().right() <= px(width + 0.5), "{state}");
+            });
         }
     }
+}
+
+#[test]
+fn a_feature_below_the_fold_scrolls_into_view_for_the_keyboard() {
+    let (mut v, s) = shell();
+    v.simulate_resize(size(px(640.), px(676.)));
+    set_text(&mut v, 200);
+    let inside = |v: &mut VisualTestContext, id| {
+        let (strip, tile) = (v.debug_bounds("features"), v.debug_bounds(id));
+        let (strip, tile) = (strip.unwrap(), tile.unwrap());
+        tile.top() >= strip.top() - px(1.) && tile.bottom() <= strip.bottom() + px(1.)
+    };
+    assert!(!inside(&mut v, "feature.6"));
+    v.update(|w, cx| w.focus(&s.read(cx).tiles[5].clone(), cx));
+    press(&mut v, "tab");
+    assert_eq!(crate::tests::focused(&mut v), "Drive");
+    v.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(inside(&mut v, "feature.6"));
+    // Then back to the first, past the ones between.
+    for _ in 0..6 {
+        press(&mut v, "shift-tab");
+    }
+    v.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(inside(&mut v, "feature.0"));
 }
 
 #[test]

@@ -1,5 +1,8 @@
 use super::*;
 
+/// New tab, the other pane and All tabs, at the end of each strip.
+const TOOLS: f32 = t::space(23);
+
 impl Shell {
     fn reorder_tab(
         &mut self,
@@ -161,7 +164,17 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, w, cx| this.command(Command::Close(tab), w, cx)))
     }
-    fn tab(&self, leaf: &Leaf, index: usize, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
+    /// `room` is what the strip has for tabs. Only the last one left can be
+    /// wider, and then it gives way to the buttons after it.
+    fn tab(
+        &self,
+        leaf: &Leaf,
+        index: usize,
+        tab: Tab,
+        room: f32,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Control {
         let colors = self.colors();
         let focused = leaf.id == self.workspace.focused();
         let pane = leaf.id;
@@ -172,7 +185,7 @@ impl Shell {
             .group("tab")
             .h_full()
             .flex_none()
-            .w(d(tab_width(self.views.routes[&tab])))
+            .w(d(tab_width(self.views.routes[&tab]).min(room)))
             // 01g .tab.current covers the strip's bottom rule, joining the pane.
             .when(active, |x| x.self_start().h(s(10)))
             .pr_1()
@@ -262,6 +275,7 @@ impl Shell {
         let pane = leaf.id;
         let end = leaf.tabs().len();
         let visible = self.capacity(leaf, width);
+        let room = (width - TOOLS).max(t::space(10));
         let focused = pane == self.workspace.focused();
         row()
             .id(("strip", pane.0 as usize))
@@ -288,7 +302,7 @@ impl Shell {
             .when(!self.detached, |x| {
                 x.children((0..visible).map(|slot| {
                     let i = visible_index(leaf, visible, slot);
-                    self.tab(leaf, i, leaf.tabs()[i], w, cx)
+                    self.tab(leaf, i, leaf.tabs()[i], room, w, cx)
                 }))
             })
             .child(self.new_tab_button(pane, end, cx))
@@ -320,7 +334,7 @@ impl Shell {
             })
     }
     pub(crate) fn capacity(&self, leaf: &Leaf, width: f32) -> usize {
-        let mut space = width - t::space(23);
+        let mut space = width - TOOLS;
         let mut n = 0;
         for tab in leaf.tabs() {
             let size = tab_width(self.views.routes[tab]);

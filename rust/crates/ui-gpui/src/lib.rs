@@ -282,6 +282,10 @@ pub struct Shell {
     incoming: bool,
     prepended: bool,
     server_list: bool,
+    tiles: [FocusHandle; FEATURES.len()],
+    rail_scroll: ScrollHandle,
+    /// The tile last scrolled to, and the room there was.
+    revealed_tile: std::cell::Cell<Option<(usize, i32)>>,
     theme: Theme,
     /// What the operating system uses, kept current for [`Theme::System`].
     system: Scheme,
@@ -405,6 +409,9 @@ impl Shell {
             incoming: false,
             prepended: false,
             server_list: false,
+            tiles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            rail_scroll: ScrollHandle::new(),
+            revealed_tile: Default::default(),
             theme: Theme::default(),
             system: Self::observe_system(window, cx),
             resizing: None,

@@ -261,7 +261,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .when(self.server_list, |x| x.child(self.servers(cx)))
-                    .child(self.rail(cx))
+                    .child(self.rail(w, cx))
                     .child(body),
             )
             .child(self.connector(w))
