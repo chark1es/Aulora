@@ -12,7 +12,22 @@ api=http://localhost:8080
 echo "The version before is $(cat "$share/previous-source")"
 version() { get "$api/v2/config" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])'; }
 client() { python3 -I "$here/client.py" $api "$@"; }
-schema() { sql 'SELECT max(version) FROM _sqlx_migrations'; }
+# As the program compares it: a migration can also be added below the newest.
+schema() { sql "SELECT max(version) || ':' || count(*) FROM _sqlx_migrations"; }
+# named_by <release>: whether the settings name exactly its version and images. An image can
+# be the same in two versions, byte for byte, and then its digest stays.
+named_by() {
+  local image name
+  python3 -I -c 'import json, sys
+release = json.load(open(sys.argv[1]))
+print("AULORA_VERSION", release["version"])
+for name, image in release["images"].items():
+    print(f"AULORA_{name.upper()}_IMAGE", image)' "$share/$1.json" > "$work/named"
+  [ "$(wc -l < "$work/named")" = 4 ]
+  while read -r name image; do
+    [ "$(setting "$name")" = "$image" ] || fail "$name is $(setting "$name") and not $image"
+  done < "$work/named"
+}
 
 step 'the version before, with its own program'
 ctl=$old
@@ -25,6 +40,7 @@ mail_join
 ctl install --yes | tee "$work/output"
 proxy_ready
 [ "$(version)" = "$from" ]
+named_by previous
 cp "$site/.env" "$work/env.before"
 
 step 'people use it'
@@ -44,42 +60,61 @@ announce first
 ctl update --yes
 proxy_ready
 [ "$(version)" = "$to" ]
+named_by first
 after=$(schema)
 echo "migrations: $before to $after"
-[ "$after" -ge "$before" ]
-[ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
-client alive "$token" | has -x owner@example.com || fail 'the update ended sessions'
-client new-codes "$token" || fail 'the second factor is unreadable'
-if [ "$files" = yes ]; then
-  client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file is another one now'
-fi
-# Only the version may have changed among the settings.
-grep -v '^#' "$work/env.before" | sort > "$work/settings.before"
-grep -v '^#' "$site/.env" | sort > "$work/settings.after"
-# 1 says that they differ, which they have to. 2 is a fault.
-diff "$work/settings.before" "$work/settings.after" > "$work/settings.changed" || [ $? = 1 ]
-changed=$(sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' "$work/settings.changed" | sort -u | tr '\n' ' ')
-[ "$changed" = 'AULORA_PROXY_IMAGE AULORA_SERVER_IMAGE AULORA_TOOLS_IMAGE AULORA_VERSION ' ] ||
-  fail "the update changed: $changed"
-aulora doctor || fail 'something is broken after the update'
+[ "${after%:*}" -ge "${before%:*}" ]
 
-step 'the new program understands what the old one left'
+everything_is_there() {
+  [ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
+  client alive "$token" | has -x owner@example.com || fail 'the update ended sessions'
+  client new-codes "$token" || fail 'the second factor is unreadable'
+  if [ "$files" = yes ]; then
+    client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file is another one now'
+  fi
+}
+part 'people find everything as it was' everything_is_there
+
+only_the_version() {
+  grep -v '^#' "$work/env.before" | sort > "$work/settings.before"
+  grep -v '^#' "$site/.env" | sort > "$work/settings.after"
+  # 1 says that they differ, which they have to. 2 is a fault.
+  diff "$work/settings.before" "$work/settings.after" > "$work/settings.changed" || [ $? = 1 ]
+  sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' "$work/settings.changed" | sort -u > "$work/changed"
+  grep -qx AULORA_VERSION "$work/changed"
+  # Which images they are was seen above, also of one that stayed the same.
+  if grep -vx 'AULORA_VERSION\|AULORA_\(PROXY\|SERVER\|TOOLS\)_IMAGE' "$work/changed"; then
+    fail 'the update changed another setting'
+  fi
+}
+part 'only the version changed among the settings' only_the_version
+
+part 'nothing is broken after the update' well '^ok '
+
+step 'the new program goes on with what the old one left'
 ctl=$new
-cp "$site/.env" "$work/env.after"
 ctl check
 ctl install --yes
 proxy_ready
-operator restore "$backup" > "$work/report" || { cat "$work/report"; fail 'this version cannot read the old backup'; }
+[ "$(version)" = "$to" ]
+named_by first
+
+old_backup() {
+  operator restore "$backup" > "$work/report" || { cat "$work/report"; fail 'this version cannot read it'; }
+}
+part 'a backup of the version before can be restored' old_backup
 
 step 'and there is a way back'
 if [ "$after" != "$before" ]; then
   if ctl rollback 2> "$work/errors"; then fail 'it threw data away without being told to'; fi
   ctl rollback --restore-backup
 else
+  # The database kept its shape, so nothing that people wrote is lost.
   ctl rollback
 fi
 proxy_ready
 [ "$(version)" = "$from" ]
+named_by previous
 [ "$(schema)" = "$before" ]
 [ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
 
