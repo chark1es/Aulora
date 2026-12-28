@@ -78,12 +78,15 @@ test("other servers are links, taken over from 1.x", async ({ owner }) => {
     { id: SITE, baseUrl: SITE, name: "Ridgeline" },
     { id: "https://north.example.test", baseUrl: "https://north.example.test", name: "North Bay" },
     { id: "bad", baseUrl: "javascript:alert(1)", name: "Trap" },
+    { id: "odd", baseUrl: "https://not an address", name: "Nowhere" },
   ];
-  await owner.context.addInitScript((saved) => {
+  await owner.context.addInitScript(({ saved, site }) => {
+    // A new tab begins with an empty page, which has no storage.
+    if (location.origin !== site) return;
     if (!localStorage.getItem("aulora.servers")) {
       localStorage.setItem("aulora.profiles.v1", JSON.stringify(saved));
     }
-  }, saved);
+  }, { saved, site: SITE });
   const page = await owner.open("/settings/servers");
   const asked = [];
   page.on("request", (one) => asked.push(new URL(one.url()).hostname));
@@ -96,9 +99,14 @@ test("other servers are links, taken over from 1.x", async ({ owner }) => {
   }
   const form = view(page).getByRole("region", { name: "Other servers" });
   const address = form.getByRole("textbox", { name: "Address of the server" });
-  await address.fill("not an address");
-  await form.getByRole("button", { name: "Add server" }).click();
-  await expect(form.getByRole("alert")).toContainText("isn't a server address");
+  for (const bad of ["not an address", "a b.example.org"]) {
+    await address.fill(bad);
+    await form.getByRole("button", { name: "Add server" }).click();
+    await expect(form.getByRole("alert")).toContainText("isn't a server address");
+    // Adding one empties the field.
+    await expect(address).toHaveValue(bad);
+    await expect(list.getByRole("link")).toHaveText(["North Bay"]);
+  }
   await address.fill("trail.example.test/chat");
   await form.getByRole("textbox", { name: "What you call it" }).fill("Open Trail");
   await form.getByRole("button", { name: "Add server" }).click();
