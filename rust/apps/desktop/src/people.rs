@@ -40,8 +40,12 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// What a server's minimum is compared with.
-const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 const LOST: &str = "This computer can’t open its saved sign-ins any more. Sign in again.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
