@@ -1,18 +1,18 @@
-//! Sound and video in a list of messages. A press on Play loads a copy, plays it, and shows
-//! its controls in the row, until someone closes them or the tab.
+//! Sound and video in a list of messages. A press on Play loads a copy, plays it as soon as
+//! enough of it is here, and shows its controls in the row, until someone closes them or the tab.
 use super::Lane;
 use crate::people::Play;
 use aulora_api::{Id, attachments::Attachment};
 use aulora_client_files::words::{clean, size};
 use aulora_conversation::About;
-use aulora_player::View;
+use aulora_player::{Source, View};
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{AnyElement, App, Context, Entity, FocusHandle, Window, div, prelude::*};
 
 /// Something that is open here.
 pub(super) struct Opened {
     message: Id,
-    /// Nothing until its copy is here.
+    /// Nothing until enough of its copy is here.
     view: Option<Entity<View>>,
 }
 
@@ -78,33 +78,58 @@ impl Lane {
             taken || matches!(people.file(self.number, file), About::Gone)
         };
         let (mut gone, mut here, mut known) = (vec![], vec![], vec![]);
+        let (mut whole, mut cut) = (vec![], vec![]);
         for (file, opened) in &self.plays {
             if is_gone(file, &opened.message) {
                 gone.push(file.clone());
-            } else if opened.view.is_none() {
-                match people.playing(self.number, file) {
-                    Some(Play::Here(copy, kind)) => {
-                        let About::Here(about) = people.file(self.number, file) else {
-                            continue;
-                        };
-                        let name = clean(about.name.as_deref().unwrap_or_default());
-                        here.push((file.clone(), name, copy.clone(), kind.clone()));
+                continue;
+            }
+            let (source, kind) = match people.playing(self.number, file) {
+                Some(Play::Coming { coming, kind, .. }) => (Source::from(coming.clone()), kind),
+                Some(Play::Here(copy, kind)) => {
+                    let view = opened.view.as_ref();
+                    if let Some(view) = view.filter(|view| view.read(cx).is_coming()) {
+                        whole.push((view.clone(), copy.clone()));
+                        known.push(file.clone());
                     }
-                    Some(Play::Failed(_)) => known.push(file.clone()),
-                    Some(Play::Loading { .. }) | None => {}
+                    (Source::from(copy.clone()), kind)
                 }
+                Some(Play::Failed(_)) => {
+                    known.push(file.clone());
+                    if opened.view.is_some() {
+                        cut.push(file.clone());
+                    }
+                    continue;
+                }
+                Some(Play::Loading { .. }) | None => continue,
+            };
+            let About::Here(about) = people.file(self.number, file) else {
+                continue;
+            };
+            if opened.view.is_none() {
+                let name = clean(about.name.as_deref().unwrap_or_default());
+                here.push((file.clone(), name, source, kind.clone()));
+            }
+        }
+        for (view, copy) in whole {
+            view.update(cx, |view, cx| view.arrived(copy, cx));
+        }
+        for file in cut {
+            // The row says why, and offers another try.
+            if let Some(opened) = self.plays.get_mut(&file) {
+                opened.view = None;
             }
         }
         for file in gone {
             self.close_play(&file, cx);
         }
-        for (file, name, copy, kind) in here {
+        for (file, name, source, kind) in here {
             let Some(focus) = self.play_keys.get(&file).cloned() else {
                 continue;
             };
             let host = self.host.clone();
             let id = self.id(&format!("play.{file}"));
-            let view = cx.new(|cx| View::new(host, focus, id, name, copy, kind, cx));
+            let view = cx.new(|cx| View::new(host, focus, id, name, source, kind, cx));
             let mut room = view.read(cx).room();
             let own = file.clone();
             // It ends with the view.
@@ -170,30 +195,34 @@ impl Lane {
             return Some(begins("Play", here).into_any_element());
         };
         let row = div().flex().flex_col().items_start().gap_2().w_full();
-        let row = match (
-            &opened.view,
-            self.people.read(cx).playing(self.number, &file),
-        ) {
-            (Some(view), _) => row.child(view.clone()).child(ends("Close the player")),
+        let play = self.people.read(cx).playing(self.number, &file);
+        let words = match play {
+            Some(Play::Loading { done, all } | Play::Coming { done, all, .. }) if *all > 0 => {
+                format!("Loading, {} of {}", size(*done), size(*all))
+            }
+            _ => "Loading…".into(),
+        };
+        let id = self.id(&format!("play.loading.{file}"));
+        let row = match (&opened.view, play) {
+            (Some(view), play) => {
+                let comes = matches!(play, Some(Play::Coming { .. }));
+                row.child(view.clone())
+                    // Without announcing it, since that would talk over what plays.
+                    .children(comes.then(|| kit::note(colors, id, words)))
+                    .child(ends("Close the player"))
+            }
             (None, Some(Play::Failed(why))) => {
                 let id = self.id(&format!("play.failed.{file}"));
                 row.child(kit::status(colors, id, why.clone(), true))
                     .child(begins("Try again", true))
             }
-            (None, loading) => {
-                let words = match loading {
-                    Some(Play::Loading { done, all }) if *all > 0 => {
-                        format!("Loading, {} of {}", size(*done), size(*all))
-                    }
-                    _ => "Loading…".into(),
-                };
-                let id = self.id(&format!("play.loading.{file}"));
+            (None, _) => {
                 let stop = ends("Stop loading");
-                row.child(kit::status(colors, id, words, false)).child(
-                    stop.when_some(focus, |x, focus: &FocusHandle| {
+                let loading = kit::status(colors, id, words, false);
+                row.child(loading)
+                    .child(stop.when_some(focus, |x, focus: &FocusHandle| {
                         x.track_focus(&focus.clone().tab_stop(true))
-                    }),
-                )
+                    }))
             }
         };
         Some(row.into_any_element())

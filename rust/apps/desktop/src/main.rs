@@ -29,6 +29,7 @@ mod spare;
 mod tray;
 mod trust;
 mod undrawn;
+mod unsaved;
 mod update;
 mod window;
 mod workspace;

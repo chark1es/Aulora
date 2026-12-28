@@ -18,8 +18,9 @@ The measurements above still decide whether it is enough.
 
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
-- **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
-  each system's player would need a source of its own that waits for the missing parts.
+- **A film that plays while it loads has only been tried in CI,** where each system's own reader gets a short sound in
+  parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
+  begin with the parts, it begins once all of it is here, as before.
 
 - **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
   its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
@@ -58,7 +59,10 @@ The measurements above still decide whether it is enough.
   work is lost there. Nobody has tried it on a real desktop yet, so check it at
   Checkpoint B. On macOS Aulora cancels the logout and asks. Windows waits for the
   answer and shows the reason.
-- **Focus** inside a pane isn't restored when a window returns from the tray.
+- **Nobody can change the shortcuts in Settings.** 1.x couldn't either. What is changed is stored already
+  (`Saved::keys`), and only the page for it is missing.
+- **Back from the tray,** conversations and notes go on in the same field, but not in the one over the list
+  of conversations. Boards, Drive, GitHub and Calendar begin where their pages do. Each needs `Screen::part` and `Screen::come_back`.
 - **A tab let go outside its window on Wayland** goes to the window that the
   pointer enters within 0.2 seconds, and otherwise gets a window of its own.
   Wayland says neither where windows are nor where a drag ended, and GPUI's raw
