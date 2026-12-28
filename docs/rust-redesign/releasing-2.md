@@ -13,8 +13,8 @@ only keeps the servers and apps that run it from getting 2.0 by accident.
 Begin with a preview, `aulora-2.0.0-rc.1`. It needs no store and no finished platform, and only servers that ask for
 previews hear of it.
 
-1. **A dry run.** `gh workflow run rust-release.yml --ref main`. It needs no setting and no key, and publishes nothing. It
-   says at its top what still stands against a release.
+1. **A dry run.** `gh workflow run rust-release.yml --ref main`. It needs no setting and no key, and publishes nothing. Its
+   summary says what still stands against a release. **None has run yet**, so expect to repair something here.
 2. **The key.** The artifact `release-files` of that run has `auloractl` for your computer.
    `auloractl release new-key` prints both halves. [Where they go](#what-only-the-owner-can-provide), with the other settings
    on GitHub: on 28 December 2026 there was no environment `rust-release`, no variable `AULORA_RELEASE_KEYS` and no rule for
@@ -48,8 +48,8 @@ previews hear of it.
 
 - [ ] Upload the phones' packages to the stores. Nothing here does that yet
 - [ ] Turn on [the guides for 2.0](../../apps/docs/README.md) on the website
-- [ ] Lead people to 2.0 from the README of the repository and from the website's page for downloads. Both follow
-      GitHub's "latest", which stays 1.x
+- [ ] Lead people to 2.0 from the README of the repository and from the website's page for downloads. Both offer only
+      1.x, and GitHub's "latest" stays 1.x too
 
 ## How it goes
 
@@ -68,7 +68,7 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
 | `assemble` | Both processors in one image, the manifest, the filled-in scripts, checksums |
 | `try` | Installs exactly these files on both processors |
-| `packages` | Installs [the desktop packages](desktop-packages.md) on each system, alone and over a real 1.x app |
+| `packages` | Installs [the desktop packages](desktop-packages.md) over the newest 1.x app, on each system. Only if `desktop` is ready |
 | `publish` | Waits for a person. Signs, pushes, says where it comes from, publishes |
 
 A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
@@ -212,8 +212,8 @@ owners read before they update.
 **On GitHub**
 
 - [ ] The environment `rust-release` with yourself as required reviewer, and tags `aulora-*` as the only refs
-- [ ] A key: `auloractl release new-key`, with the program from [a dry run](#the-first-release-step-by-step). The private half goes into that environment as the secret
-      `AULORA_RELEASE_PRIVATE_KEY`, and a copy somewhere offline. The public half goes into the repository
+- [ ] A key: `auloractl release new-key`, with the program from [a dry run](#the-first-release-step-by-step). The
+      private half goes into that environment as the secret `AULORA_RELEASE_PRIVATE_KEY`, and a copy somewhere offline. The public half goes into the repository
       variable `AULORA_RELEASE_KEYS`. **Whoever loses the private half can't update any server again** except by
       hand, so put a second public key there from the start, with its private half offline
 - [ ] After the first push: make the packages `aulora-server`, `aulora-tools` and `aulora-proxy` public.
@@ -235,7 +235,8 @@ owners read before they update.
 
 **Decisions**
 
-- [ ] The programs for transcripts and for bots, which are still open
+- [ ] The programs for transcripts and for bots, which are still open. The transcriber and the push relay of a 2.0 server
+      are the images of 1.9.1, and no release of 2.x builds them
 - [ ] The licences of what our images contain beside our own programs: BusyBox in `proxy` and Debian's
       packages in `tools` are under the GPL, which asks for an offer of their source. 1.x ships such images
       too, and nobody has reviewed it
