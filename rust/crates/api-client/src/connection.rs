@@ -353,7 +353,11 @@ impl Connection {
         self.user = Some(user.clone());
     }
 
-    fn sign_out(&mut self) -> Effects {
+    /// Someone signs out on this device. Call it before the stored data goes and
+    /// before the server is asked, whether or not that works: from here on
+    /// nothing is sent, tried again or taken in until [`Connection::signed_in`].
+    /// Everything that waits, also for other accounts, fails now.
+    pub fn sign_out(&mut self) -> Effects {
         // Another account may sign in next. Nothing of this one goes with it.
         self.user = None;
         self.streams.clear();
@@ -1507,6 +1511,44 @@ mod tests {
         c.probed(Some(true), 0);
         assert!(sent(&c.received(welcome_as("mira", 1), 1)).is_empty());
         assert_eq!(c.link(), Link::Suspended);
+    }
+
+    #[test]
+    fn a_local_sign_out_is_final_even_without_a_network() {
+        for connected in [true, false] {
+            let mut c = online();
+            follow(&mut c, None);
+            c.command(id("op-1"), "a.b", json!({}), 0);
+            if !connected {
+                c.closed(1);
+            }
+            let out = c.sign_out();
+            assert_eq!(out[0], Effect::Close);
+            assert!(matches!(
+                told(&out)[..],
+                [News::Failed { .. }, News::Link(Link::SignedOut)]
+            ));
+            // Whatever was on its way, and every reason to try again.
+            let late = [
+                c.tick(1_000_000),
+                c.nudge(1_000_000),
+                c.foreground(1_000_000),
+                c.probed(Some(true), 1_000_000),
+                c.closed(1_000_000),
+                c.received(welcome(2000), 1_000_000),
+                follow(&mut c, None),
+                c.sign_out(),
+            ];
+            for out in late {
+                assert!(out.iter().all(|e| *e == Effect::Close), "{out:?}");
+            }
+            assert_eq!(c.link(), Link::SignedOut);
+            // Only a new sign-in opens it, for whoever that is.
+            assert!(c.signed_in(2_000_000).contains(&Effect::Open));
+            let out = c.received(welcome_as("mira", 3000), 2_000_001);
+            assert_eq!(c.link(), Link::Online);
+            assert!(sent(&out).is_empty());
+        }
     }
 
     #[test]
