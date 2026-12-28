@@ -7,12 +7,12 @@
 use super::{
     livekit::LiveKit,
     moderate, room_name, rooms_prefix,
-    store::{self, Row},
+    store::{self, Leaving, Row},
 };
 use crate::{Ctx, Error, Job, Result, Run, State, stored_id};
 use aulora_api::{
     Id,
-    calls::{EndedBecause, Rights, identity, parse_identity},
+    calls::{EndedBecause, identity, parse_identity},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
@@ -20,8 +20,15 @@ use std::{collections::BTreeSet, time::Duration};
 /// How long a seat stays after LiveKit has lost it. Clients try to come back for
 /// a minute.
 const MISSING_MS: i64 = 75_000;
-/// A call ends if LiveKit hasn't answered for this long.
-const LOST_MS: i64 = 5 * 60 * 1000;
+/// If LiveKit hasn't answered for this long, the apps are asked.
+const ASK_MS: i64 = 60_000;
+/// The time in which at least one of them has to say that it is connected.
+const ANSWER_MS: i64 = 4 * 60 * 1000;
+/// An app says so every minute. Later than this, it counts as gone.
+const REPORTED_MS: i64 = 150_000;
+/// If LiveKit hasn't put someone out for this long who may no longer listen, the
+/// others go to a new room.
+const BARRED_MS: i64 = 30_000;
 /// Ended calls stay for clients that were away for a moment, as in 1.x.
 const KEEP_MS: i64 = 5 * 60 * 1000;
 /// By then every token of an evicted seat has run out.
@@ -44,13 +51,14 @@ impl Room {
         ctx.enqueue(&job, Some(room), at).await
     }
 
-    /// Looks now, unless a look at this room is planned for a moment from now:
-    /// people may just be moving out of it.
+    /// Looks now, unless this is an old room that people are just moving out of.
+    /// It closes when that is planned.
     pub async fn hint(ctx: &mut Ctx, room: &str) -> Result<()> {
         let now = ctx.now;
         let planned: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND key = $2 AND run_at > $3
-                AND state = 'queued' AND attempts = 0)",
+                AND state = 'queued' AND attempts = 0)
+             AND NOT EXISTS (SELECT 1 FROM calls WHERE room = $2 AND status <> 'ended')",
         )
         .bind(Self::KIND)
         .bind(room)
@@ -103,17 +111,6 @@ async fn tend(state: &State, id: &Id) -> Result<()> {
     } else {
         store::remind(&mut ctx, &call).await?;
     }
-    ctx.commit().await
-}
-
-async fn end_lost(state: &State, id: &Id) -> Result<()> {
-    let mut ctx = Ctx::begin(state, None).await?;
-    let call = store::lock(ctx.db(), id).await?;
-    let Some(mut call) = call.filter(|call| !call.over()) else {
-        return Ok(());
-    };
-    store::end(&mut ctx, &mut call, EndedBecause::Lost).await?;
-    store::save(&mut ctx, &mut call).await?;
     ctx.commit().await
 }
 
@@ -188,8 +185,9 @@ async fn check(state: &State, room: &str) -> Result<()> {
                 .find(|seat| seat.user == user && seat.generation == generation)
         });
         match seat {
-            Some(seat) if someone.has(seat.rights) => {}
-            Some(seat) => found.wrong.push((someone.identity.clone(), seat.rights)),
+            Some(seat)
+                if someone.has(seat.rights) && seat.renew_at.is_none_or(|renew| renew > at) => {}
+            Some(seat) => found.wrong.push(seat.clone()),
             None => found.strangers.push(someone.identity.clone()),
         }
     }
@@ -200,7 +198,7 @@ async fn check(state: &State, room: &str) -> Result<()> {
         let missing_since = match seat.missing_since {
             _ if here => None,
             Some(since) if at - since >= MISSING_MS => {
-                store::vacate(&mut ctx, &mut row, seat).await?;
+                store::vacate(&mut ctx, &mut row, seat, Leaving::Free).await?;
                 changed = true;
                 continue;
             }
@@ -223,13 +221,33 @@ async fn check(state: &State, room: &str) -> Result<()> {
         .bind(at)
         .execute(ctx.db())
         .await?;
+    // It answers again, so the apps don't have to.
+    changed |= row.asked.take().is_some();
     if changed {
         store::settle(&mut ctx, &mut row).await?;
         store::save(&mut ctx, &mut row).await?;
     }
+    let renewals = seats.iter().filter_map(|seat| seat.renew_at);
+    if let Some(next) = renewals.filter(|renew| *renew > at).min() {
+        let room = row.room.clone();
+        Room::look(&mut ctx, &room, next).await?;
+    }
     ctx.commit().await?;
-    for (identity, rights) in found.wrong {
-        livekit.permit(room, &identity, rights, state.now()).await?;
+    for seat in found.wrong {
+        let name = identity(&seat.user, seat.generation);
+        livekit
+            .permit(room, &name, seat.rights, state.now())
+            .await?;
+        // Only now, so that a failure is repeated.
+        sqlx::query(
+            "UPDATE call_seats SET renew_at = NULL
+             WHERE call_id = $1 AND generation = $2 AND renew_at <= $3",
+        )
+        .bind(call.as_str())
+        .bind(seat.generation)
+        .bind(at)
+        .execute(state.pool())
+        .await?;
     }
     if !found.strangers.is_empty() {
         put_out(state, &livekit, room).await?;
@@ -239,8 +257,9 @@ async fn check(state: &State, room: &str) -> Result<()> {
 
 #[derive(Default)]
 struct Found {
-    /// In the room, but LiveKit lets them send something else.
-    wrong: Vec<(String, Rights)>,
+    /// In the room, but LiveKit lets them send something else, or still takes
+    /// tokens that do.
+    wrong: Vec<store::Seat>,
     /// In the room without a seat.
     strangers: Vec<String>,
 }
@@ -263,15 +282,23 @@ async fn show_out(ctx: &mut Ctx, call: &mut Row, strangers: &[String], at: i64) 
     .await?;
     let old = call.room.clone();
     for identity in strangers {
-        store::note_eviction(ctx, &old, identity).await?;
+        store::note_eviction(ctx, &old, identity, Leaving::Barred).await?;
     }
-    let now = ctx.now;
     if !returned {
         // Look again whether that worked.
-        Room::look(ctx, &old, now + CONFIRMED_MS + 1_000).await?;
+        let soon = ctx.now + CONFIRMED_MS + 1_000;
+        Room::look(ctx, &old, soon).await?;
         return Ok(false);
     }
     eprintln!("LiveKit let someone back into a call with an old token; is token_revocation on?");
+    move_on(ctx, call).await?;
+    Ok(true)
+}
+
+/// Gives the call a new room. Everyone with a seat gets a grant for it, and
+/// nobody else ever had one. The old room closes a moment later.
+async fn move_on(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
+    let (now, old) = (ctx.now, call.room.clone());
     call.room_generation += 1;
     call.room = room_name(ctx.db(), &call.id, call.room_generation).await?;
     sqlx::query("UPDATE call_seats SET missing_since = $2 WHERE call_id = $1")
@@ -279,8 +306,7 @@ async fn show_out(ctx: &mut Ctx, call: &mut Row, strangers: &[String], at: i64) 
         .bind(now)
         .execute(ctx.db())
         .await?;
-    Room::look(ctx, &old, now + MOVE_MS).await?;
-    Ok(true)
+    Room::look(ctx, &old, now + MOVE_MS).await
 }
 
 /// Finds what got lost: a missed job, a room that nobody closed, a call whose
@@ -316,7 +342,12 @@ impl Job for Sweep {
                 if matches!(e, Error::Internal(_)) {
                     drop(e.into_failure());
                 }
-                end_unreachable(state).await
+                for call in live(state).await? {
+                    if let Err(e) = outlast(state, &call.id).await {
+                        drop(e.into_failure());
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -360,16 +391,56 @@ async fn look_at_all(state: &State, listed: Vec<String>) -> Result<()> {
     ctx.commit().await
 }
 
-/// Without LiveKit there is no call, whatever the database says.
-async fn end_unreachable(state: &State) -> Result<()> {
-    let before = state.now() - LOST_MS;
-    let lost: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM calls WHERE status <> 'ended' AND checked_at < $1")
-            .bind(before)
-            .fetch_all(state.pool())
-            .await?;
-    for id in lost {
-        end_lost(state, &stored_id(id)?).await?;
+/// Decides about a call while this server can't reach LiveKit. The apps have
+/// connections of their own, so they are asked whether media still flows. Whoever
+/// doesn't answer is gone, and if nobody does, so is the call.
+async fn outlast(state: &State, id: &Id) -> Result<()> {
+    let mut ctx = Ctx::begin(state, None).await?;
+    let call = store::lock(ctx.db(), id).await?;
+    let Some(mut call) = call.filter(|call| !call.over()) else {
+        return Ok(());
+    };
+    let now = ctx.now;
+    let (before, mut changed) = (call.clone(), false);
+    let checked_at: i64 = sqlx::query_scalar("SELECT checked_at FROM calls WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_one(ctx.db())
+        .await?;
+    match call.asked {
+        None if now - checked_at >= ASK_MS => call.asked = Some(now),
+        Some(since) if now - since >= ANSWER_MS => {
+            let seats = store::seats(ctx.db(), &[id]).await?;
+            // Whoever has just come had no time to say anything.
+            let (here, gone): (Vec<_>, Vec<_>) = seats.into_iter().partition(|seat| {
+                let heard = seat.reported_at.max(seat.missing_since);
+                heard.is_some_and(|heard| now - heard < REPORTED_MS)
+            });
+            if here.is_empty() {
+                store::end(&mut ctx, &mut call, EndedBecause::Lost).await?;
+            } else if !gone.is_empty() {
+                for seat in &gone {
+                    store::vacate(&mut ctx, &mut call, seat, Leaving::Free).await?;
+                }
+                store::settle(&mut ctx, &mut call).await?;
+                changed = true;
+            }
+        }
+        _ => {}
     }
-    Ok(())
+    // LiveKit can't put them out, but the others can leave them behind.
+    let listening: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM call_evictions
+         WHERE room = $1 AND barred AND done_at IS NULL AND at <= $2)",
+    )
+    .bind(&call.room)
+    .bind(now - BARRED_MS)
+    .fetch_one(ctx.db())
+    .await?;
+    if listening && !call.over() {
+        move_on(&mut ctx, &mut call).await?;
+    }
+    if changed || call != before {
+        store::save(&mut ctx, &mut call).await?;
+    }
+    ctx.commit().await
 }

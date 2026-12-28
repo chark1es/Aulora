@@ -51,7 +51,7 @@ pub enum EndedBecause {
     Alone,
     /// Everyone declined, nobody answered in time, or the caller gave up.
     Unanswered,
-    /// The media server was gone for too long.
+    /// The media server was gone for too long, for the server and for the apps.
     Lost,
 }
 
@@ -115,6 +115,9 @@ pub struct Call {
     pub alone_deadline: Option<i64>,
     pub alone_timeout_seconds: Option<i64>,
     pub ended_because: Option<EndedBecause>,
+    /// The server can't reach LiveKit. A client that is connected to it sends
+    /// [`ReportConnected`] now, and every minute for as long as this is true.
+    pub report: bool,
     /// The server's clock, to place its times on the client's own.
     pub server_now: i64,
 }
@@ -288,6 +291,12 @@ requests! { Command:
     }
     /// Restarts the countdown of a call that only the caller is in.
     StayInCall("calls.stay") -> SeatState {
+        call: Id,
+        generation: i64,
+    }
+    /// Says that the caller's connection to LiveKit works. Without any report the
+    /// call ends. Does nothing unless [`Call::report`] is set.
+    ReportConnected("calls.report") -> SeatState {
         call: Id,
         generation: i64,
     }

@@ -2,7 +2,7 @@
 //! access changes.
 use super::{
     CALLS,
-    store::{self, Row},
+    store::{self, Leaving, Row},
 };
 use crate::{
     Cleanup, Ctx, Error, Handle, Result,
@@ -110,7 +110,7 @@ impl Handle for RemoveFromCall {
         }
         note(ctx, &call, &self.user, silenced, self.removed).await?;
         if let Some(seat) = seat {
-            store::vacate(ctx, &mut call, &seat).await?;
+            store::vacate(ctx, &mut call, &seat, Leaving::Barred).await?;
             store::settle(ctx, &mut call).await?;
             store::save(ctx, &mut call).await?;
         }
@@ -134,7 +134,7 @@ pub(super) async fn recheck(ctx: &mut Ctx, call: &mut Row, only: Option<&Id>) ->
         match store::rights(&state, ctx.db(), call, &seat.user, now).await {
             Ok(rights) => changed |= store::limit(ctx, call, &seat, rights).await?,
             Err(Error::Failure(_)) => {
-                store::vacate(ctx, call, &seat).await?;
+                store::vacate(ctx, call, &seat, Leaving::Barred).await?;
                 changed = true;
             }
             Err(e) => return Err(e),
@@ -187,7 +187,7 @@ impl Cleanup for Endings {
             .iter()
             .any(|id| seat.session.as_deref() == Some(id.as_str()));
         if ended && seat.call == call.id {
-            store::vacate(ctx, &mut call, &seat).await?;
+            store::vacate(ctx, &mut call, &seat, Leaving::Barred).await?;
             store::settle(ctx, &mut call).await?;
             store::save(ctx, &mut call).await?;
         }

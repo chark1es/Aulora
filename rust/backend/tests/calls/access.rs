@@ -2,7 +2,7 @@
 use crate::{
     livekit::claims,
     support::ORIGIN,
-    world::{Person, World, code, enter, event, id, media, settings, users, voice},
+    world::{MINUTE, Person, SECOND, World, code, enter, event, id, media, settings, users, voice},
 };
 use aulora_api::{
     Code, Id,
@@ -14,6 +14,7 @@ use aulora_api::{
     calls::*,
     identity::RevokeSession,
 };
+use aulora_backend::{Silencer, Unheard, without_speak};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -307,7 +308,21 @@ async fn losing_the_camera_ends_only_the_camera() {
     let status = world.hook(&joined, crate::livekit::SECRET).await;
     assert_eq!(status, 200);
     world.jobs().await;
+    assert_eq!(world.livekit.sources(&seat), Some(left.clone()));
+    // A minute later no token from before the change works, and nobody was cut
+    // off for it.
+    let removals = world.livekit.count("RemoveParticipant");
+    world.server.advance(61 * SECOND);
+    world.jobs().await;
+    assert!(world.livekit.connect(&token));
+    world.server.advance(SECOND);
+    world.jobs().await;
+    assert!(!world.livekit.connect(&token));
     assert_eq!(world.livekit.sources(&seat), Some(left));
+    assert_eq!(world.livekit.count("RemoveParticipant"), removals);
+    let updates = world.livekit.count("UpdateParticipant");
+    world.pass(MINUTE).await;
+    assert_eq!(world.livekit.count("UpdateParticipant"), updates);
 
     // It comes back the same way, without a new connection.
     off.video_enabled = Some(true);
@@ -341,6 +356,71 @@ async fn a_change_and_an_entry_at_the_same_moment_leave_nobody_inside() {
         assert_eq!(users(&world.see(&boss, &call).await), ["boss"]);
         world.run(&owner, &time_out(None)).await.unwrap();
     }
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_learns_whom_the_missing_speak_silences() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let report = async || {
+        let mut db = world.state().pool().acquire().await.unwrap();
+        without_speak(&mut db, world.server.now()).await.unwrap()
+    };
+    // As 1.x sets up a workspace, it changes nothing.
+    assert!(report().await.is_empty());
+
+    let speak = Permissions::of(&[Permission::Speak]).bits();
+    let both = Permissions::of(&[Permission::Speak, Permission::Connect]).bits();
+    let sql = format!(
+        "INSERT INTO categories VALUES ('stage', 'stage', 0);
+         UPDATE channels SET category_id = 'stage' WHERE id = 'voice';
+         INSERT INTO overrides (category_id, channel_id, role_id, user_id, allow, deny) VALUES
+            ('stage', NULL, 'chairs', NULL, 0, {speak}), (NULL, 'den', NULL, 'theo', 0, {speak}),
+            (NULL, 'other', NULL, 'sam', 0, {both}), (NULL, 'voice', NULL, 'owner', 0, {speak}),
+            (NULL, 'text', NULL, 'mira', 0, {speak});"
+    );
+    world.sql(&sql).await;
+    let set = |names: &[&str]| names.iter().map(|name| id(name)).collect();
+    // Not Sam, who can't enter, not the owner, who may do everything, and not
+    // Mira, because there are no calls in a text channel.
+    let chairs = Unheard {
+        because: Silencer::Override {
+            scope: Scope::Category(id("stage")),
+            target: Target::Role(id("chairs")),
+        },
+        people: set(&["chair"]),
+        channels: set(&["voice"]),
+    };
+    let theo = Unheard {
+        because: Silencer::Override {
+            scope: Scope::Channel(id("den")),
+            target: Target::Member(id("theo")),
+        },
+        people: set(&["theo"]),
+        channels: set(&["den"]),
+    };
+    assert_eq!(report().await, [chairs, theo]);
+
+    // Without it for everyone, people are grouped by the roles that they hold.
+    let sql =
+        format!("UPDATE roles SET permissions = permissions & ~{speak} WHERE id = 'everyone'");
+    world.sql(&sql).await;
+    let found = report().await;
+    let groups: Vec<_> = found.iter().map(|entry| &entry.because).collect();
+    let roles = |names: &[&str]| Silencer::Roles(names.iter().map(|name| id(name)).collect());
+    let expected = [
+        &roles(&["chairs", "everyone"]),
+        &roles(&["ears", "everyone"]),
+        &roles(&["everyone"]),
+    ];
+    assert_eq!(groups, expected);
+    assert_eq!(found[2].people, set(&["mira", "sam", "theo"]));
+    // It says the same as a real call.
+    let theo = world.person("theo").await;
+    let (call, _) = world.start(&theo, "den").await;
+    assert!(!call.participants[0].rights.unwrap().speak);
     world.close().await;
 }
 

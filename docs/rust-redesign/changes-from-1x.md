@@ -64,7 +64,7 @@ These were checked because they may look like changes.
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | Two people were connected directly, and LiveKit was optional. | Every call goes through LiveKit. Without it calls are off. | Servers without LiveKit | Install with `--calls`, or run a LiveKit and set `LIVEKIT_*` |
-| Everyone in a call could speak. `Speak` was in the role editor and did nothing. | Without `Speak` one can only listen. | People to whom a role or an override denies it. New workspaces give it to everyone | Before the import, look for roles and overrides without `Speak` |
+| Everyone in a call could speak. `Speak` was in the role editor and did nothing. | Without `Speak` one can only listen. | People to whom a role or an override denies it. New workspaces give it to everyone | Nothing, if nobody was denied it. The server can list everyone it affects, by role and override |
 | A timeout, a kick or a lost channel didn't end a running call. | The person is out at once, and their token is refused. | People who lose access during a call | Nothing |
 | Calls went on after a channel was archived or calls were turned off. | They end. Without video, cameras go off. | People in such a call | Nothing |
 
@@ -78,7 +78,7 @@ These were checked because they may look like changes.
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
 | Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
-| A call could last without its media server. | It ends when LiveKit hasn't answered for five minutes. | People in a call during a long outage | Nothing |
+| A call could last without its media server. | It ends after five minutes, if neither the server nor any app in it reaches LiveKit. | People in a call during a long outage | Nothing |
 
 ### New
 

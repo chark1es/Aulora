@@ -66,6 +66,7 @@ async fn show(db: &mut PgConnection, rows: Vec<Row>, viewer: &Id, now: i64) -> R
             alone_deadline: row.alone.map(|(_, deadline)| deadline),
             alone_timeout_seconds: row.alone.map(|(since, deadline)| (deadline - since) / 1000),
             ended_because: row.ended.map(|(_, because)| because),
+            report: row.asked.is_some(),
             server_now: now,
         })
         .collect())

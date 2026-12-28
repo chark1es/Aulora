@@ -1,7 +1,7 @@
 //! Starting, answering and joining, which all end in one seat.
 use super::{
     room_name,
-    store::{self, Row, Seat},
+    store::{self, Leaving, Row, Seat},
     stream, watch,
     watch::CallMoment,
 };
@@ -82,7 +82,7 @@ async fn move_out(ctx: &mut Ctx, who: &Arriving, old: Option<Row>) -> Result<()>
     // Someone may have put them out since the first look.
     let seat = store::seat_of(ctx.db(), &who.user).await?;
     if let Some(seat) = seat.filter(|seat| seat.call == old.id) {
-        store::vacate(ctx, &mut old, &seat).await?;
+        store::vacate(ctx, &mut old, &seat, Leaving::Free).await?;
         store::settle(ctx, &mut old).await?;
         store::save(ctx, &mut old).await?;
     }
@@ -102,7 +102,8 @@ async fn sit(
     let mut media = Media::default();
     if let Some(here) = here {
         let room = call.room.clone();
-        store::evict(ctx, &room, &identity(&here.user, here.generation)).await?;
+        let old = identity(&here.user, here.generation);
+        store::evict(ctx, &room, &old, Leaving::Free).await?;
         if here.client == who.client {
             media = here.media;
         } else if call.sharer.as_ref() == Some(&who.user) {
@@ -121,6 +122,8 @@ async fn sit(
         rights,
         // Until LiveKit has seen it.
         missing_since: Some(ctx.now),
+        reported_at: None,
+        renew_at: None,
     };
     store::put_seat(ctx.db(), &seat).await?;
     if here.is_none() {

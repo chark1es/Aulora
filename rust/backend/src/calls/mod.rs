@@ -8,9 +8,11 @@ mod rooms;
 mod seat;
 mod store;
 mod stream;
+mod unheard;
 mod watch;
 mod webhook;
 
+pub use unheard::{Silencer, Unheard, without_speak};
 pub(crate) use watch::WatchEntry;
 pub use watch::{CallInfo, CallMoment, CallWatch};
 
@@ -44,6 +46,7 @@ pub fn module() -> Module {
         .command::<api::DeclineCall>()
         .command::<api::EndCall>()
         .command::<api::StayInCall>()
+        .command::<api::ReportConnected>()
         .command::<api::SetMedia>()
         .command::<api::Silence>()
         .command::<api::RemoveFromCall>()

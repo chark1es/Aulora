@@ -245,13 +245,17 @@ impl LiveKit {
                     .rooms
                     .get_mut(&room)
                     .and_then(|people| people.get_mut(&identity));
-                match found {
-                    Some(permission) => {
-                        *permission = body["permission"].clone();
-                        (200, json!({}))
-                    }
-                    None => missing,
+                let Some(permission) = found else {
+                    return Ok(missing);
+                };
+                *permission = body["permission"].clone();
+                if !state.forgetful {
+                    // Tokens from the last minute stay good.
+                    let before = self.now() - LEEWAY;
+                    let revoked = state.revoked.entry((room, identity)).or_insert(before);
+                    *revoked = before.max(*revoked);
                 }
+                (200, json!({}))
             }
             _ => (404, json!({"code": "bad_route"})),
         })

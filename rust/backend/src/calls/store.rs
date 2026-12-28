@@ -21,6 +21,9 @@ use aulora_api::{
 use serde_json::json;
 use sqlx::PgConnection;
 
+/// With each change of rights LiveKit revokes the tokens that are older than a
+/// minute. Told once more after this time, it refuses all from before a change.
+const RENEW_MS: i64 = 62_000;
 /// How long a person may be alone in a call, as in 1.x.
 const ALONE_SECONDS: i64 = 300;
 
@@ -40,6 +43,8 @@ pub(super) struct Row {
     /// Since when one person is alone in it, and when that ends the call.
     pub alone: Option<(i64, i64)>,
     pub ended: Option<(i64, EndedBecause)>,
+    /// Since when the apps are asked whether they are still connected.
+    pub asked: Option<i64>,
 }
 
 type RawRow = (
@@ -58,10 +63,12 @@ type RawRow = (
     Option<i64>,
     Option<i64>,
     Option<String>,
+    Option<i64>,
 );
 
 const ROW: &str = "SELECT id, channel_id, kind, status, initiator, started_at, version, room,
-    room_generation, last_seat, sharer, alone_since, alone_deadline, ended_at, ended_because
+    room_generation, last_seat, sharer, alone_since, alone_deadline, ended_at, ended_because,
+    asked_at
     FROM calls";
 
 fn unknown(what: &str) -> Error {
@@ -109,6 +116,7 @@ fn row(raw: RawRow) -> Result<Row> {
         alone_deadline,
         ended_at,
         ended_because,
+        asked,
     ) = raw;
     let because = match ended_because.as_deref() {
         None => None,
@@ -141,6 +149,7 @@ fn row(raw: RawRow) -> Result<Row> {
         sharer: sharer.map(stored_id).transpose()?,
         alone: alone_since.zip(alone_deadline),
         ended: ended_at.zip(because),
+        asked,
     })
 }
 
@@ -227,6 +236,8 @@ pub(super) struct Seat {
     pub media: Media,
     pub rights: Rights,
     pub missing_since: Option<i64>,
+    pub reported_at: Option<i64>,
+    pub renew_at: Option<i64>,
 }
 
 type RawSeat = (
@@ -244,11 +255,13 @@ type RawSeat = (
     bool,
     bool,
     Option<i64>,
+    Option<i64>,
+    Option<i64>,
 );
 
 const SEAT: &str = "SELECT call_id, user_id, client, session_id, generation, joined_at, muted,
-    deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since
-    FROM call_seats";
+    deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
+    reported_at, renew_at FROM call_seats";
 
 fn seat(raw: RawSeat) -> Result<Seat> {
     let (
@@ -266,6 +279,8 @@ fn seat(raw: RawSeat) -> Result<Seat> {
         may_use_camera,
         may_share,
         missing_since,
+        reported_at,
+        renew_at,
     ) = raw;
     Ok(Seat {
         call: stored_id(call)?,
@@ -286,6 +301,8 @@ fn seat(raw: RawSeat) -> Result<Seat> {
             share: may_share,
         },
         missing_since,
+        reported_at,
+        renew_at,
     })
 }
 
@@ -313,12 +330,13 @@ pub(super) async fn seats(db: &mut PgConnection, calls: &[&Id]) -> Result<Vec<Se
 pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     sqlx::query(
         "INSERT INTO call_seats (call_id, user_id, client, session_id, generation, joined_at,
-            muted, deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            muted, deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
+            reported_at, renew_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          ON CONFLICT (user_id) DO UPDATE SET call_id = $1, client = $3, session_id = $4,
             generation = $5, joined_at = $6, muted = $7, deafened = $8, camera = $9,
             sharing = $10, may_speak = $11, may_use_camera = $12, may_share = $13,
-            missing_since = $14",
+            missing_since = $14, reported_at = $15, renew_at = $16",
     )
     .bind(seat.call.as_str())
     .bind(seat.user.as_str())
@@ -334,6 +352,8 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     .bind(seat.rights.camera)
     .bind(seat.rights.share)
     .bind(seat.missing_since)
+    .bind(seat.reported_at)
+    .bind(seat.renew_at)
     .execute(db)
     .await?;
     Ok(())
@@ -437,38 +457,64 @@ pub(super) async fn rights(
     })
 }
 
+/// Why a seat ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leaving {
+    /// They left, moved, or lost their connection.
+    Free,
+    /// They may no longer hear this call.
+    Barred,
+}
+
 /// Has LiveKit put a seat out and refuse its tokens, soon after the commit and
 /// until it has confirmed it.
-pub(super) async fn evict(ctx: &mut Ctx, room: &str, identity: &str) -> Result<()> {
+pub(super) async fn evict(
+    ctx: &mut Ctx,
+    room: &str,
+    identity: &str,
+    leaving: Leaving,
+) -> Result<()> {
     let now = ctx.now;
-    note_eviction(ctx, room, identity).await?;
+    note_eviction(ctx, room, identity, leaving).await?;
     Room::look(ctx, room, now).await
 }
 
 /// The same for a job that puts them out itself.
-pub(super) async fn note_eviction(ctx: &mut Ctx, room: &str, identity: &str) -> Result<()> {
+pub(super) async fn note_eviction(
+    ctx: &mut Ctx,
+    room: &str,
+    identity: &str,
+    leaving: Leaving,
+) -> Result<()> {
     let now = ctx.now;
     sqlx::query(
-        "INSERT INTO call_evictions (room, identity, at) VALUES ($1, $2, $3)
-         ON CONFLICT (room, identity) DO UPDATE SET at = $3, done_at = NULL",
+        "INSERT INTO call_evictions AS e (room, identity, at, barred) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (room, identity) DO UPDATE SET at = $3, done_at = NULL,
+            barred = e.barred OR $4",
     )
     .bind(room)
     .bind(identity)
     .bind(now)
+    .bind(leaving == Leaving::Barred)
     .execute(ctx.db())
     .await?;
     Ok(())
 }
 
 /// Ends one seat. Then [`settle`] and [`save`] the call.
-pub(super) async fn vacate(ctx: &mut Ctx, call: &mut Row, seat: &Seat) -> Result<()> {
+pub(super) async fn vacate(
+    ctx: &mut Ctx,
+    call: &mut Row,
+    seat: &Seat,
+    leaving: Leaving,
+) -> Result<()> {
     sqlx::query("DELETE FROM call_seats WHERE user_id = $1 AND generation = $2")
         .bind(seat.user.as_str())
         .bind(seat.generation)
         .execute(ctx.db())
         .await?;
     let room = call.room.clone();
-    evict(ctx, &room, &identity(&seat.user, seat.generation)).await?;
+    evict(ctx, &room, &identity(&seat.user, seat.generation), leaving).await?;
     if call.sharer.as_ref() == Some(&seat.user) {
         call.sharer = None;
     }
@@ -495,13 +541,21 @@ pub(super) async fn limit(
     if !media.sharing && call.sharer.as_ref() == Some(&seat.user) {
         call.sharer = None;
     }
+    let (room, now) = (call.room.clone(), ctx.now);
+    let old = seat.rights;
+    let narrower = (old.speak && !rights.speak)
+        || (old.camera && !rights.camera)
+        || (old.share && !rights.share);
     let next = Seat {
         media,
         rights,
+        renew_at: match narrower {
+            true => Some(now + RENEW_MS),
+            false => seat.renew_at,
+        },
         ..seat.clone()
     };
     put_seat(ctx.db(), &next).await?;
-    let (room, now) = (call.room.clone(), ctx.now);
     Room::look(ctx, &room, now).await?;
     Ok(true)
 }
@@ -510,7 +564,7 @@ pub(super) async fn limit(
 pub(super) async fn end(ctx: &mut Ctx, call: &mut Row, because: EndedBecause) -> Result<()> {
     let now = ctx.now;
     for seat in seats(ctx.db(), &[&call.id]).await? {
-        vacate(ctx, call, &seat).await?;
+        vacate(ctx, call, &seat, Leaving::Free).await?;
     }
     let stopped: Vec<Id> = ringing(ctx.db(), &[&call.id])
         .await?
@@ -589,7 +643,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     sqlx::query(
         "UPDATE calls SET status = $2, version = $3, room = $4, room_generation = $5,
             last_seat = $6, sharer = $7, alone_since = $8, alone_deadline = $9, ended_at = $10,
-            ended_because = $11 WHERE id = $1",
+            ended_because = $11, asked_at = $12 WHERE id = $1",
     )
     .bind(call.id.as_str())
     .bind(status_name(call.status))
@@ -602,6 +656,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     .bind(call.alone.map(|(_, deadline)| deadline))
     .bind(call.ended.map(|(at, _)| at))
     .bind(call.ended.map(|(_, because)| reason_name(because)))
+    .bind(call.asked)
     .execute(ctx.db())
     .await?;
     ctx.emit(CALLS, "call", json!({"id": call.id}));

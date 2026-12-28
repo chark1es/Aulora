@@ -25,7 +25,7 @@ mod socket;
 mod view;
 
 pub use address::{Address, Proxies};
-pub use calls::{CallInfo, CallMoment, CallWatch};
+pub use calls::{CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};

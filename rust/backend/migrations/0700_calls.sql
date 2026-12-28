@@ -23,6 +23,8 @@ CREATE TABLE calls (
     alone_deadline bigint,
     -- When LiveKit last said who is in the room.
     checked_at bigint NOT NULL,
+    -- Since when the server can't reach LiveKit and asks the apps instead.
+    asked_at bigint,
     CHECK ((status = 'ended') = (ended_at IS NOT NULL)),
     CHECK ((ended_at IS NULL) = (ended_because IS NULL)),
     CHECK ((alone_since IS NULL) = (alone_deadline IS NULL))
@@ -51,6 +53,10 @@ CREATE TABLE call_seats (
     may_share boolean NOT NULL,
     -- Since when LiveKit doesn't have this seat in the room.
     missing_since bigint,
+    -- When its app last said that it is connected, while LiveKit didn't answer.
+    reported_at bigint,
+    -- When LiveKit has to be told its rights again. That revokes older tokens.
+    renew_at bigint,
     UNIQUE (call_id, generation)
 );
 
@@ -78,6 +84,8 @@ CREATE TABLE call_evictions (
     room text NOT NULL,
     identity text NOT NULL,
     at bigint NOT NULL,
+    -- Whoever had the seat may no longer hear the call.
+    barred boolean NOT NULL DEFAULT false,
     -- When LiveKit confirmed it. Null again if it has to be repeated.
     done_at bigint,
     -- When LiveKit confirmed it for the first time.

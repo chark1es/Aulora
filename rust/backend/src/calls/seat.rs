@@ -2,7 +2,7 @@
 //!
 //! Whoever holds a seat may use it. Nothing about access is asked again here,
 //! because a change that takes it away ends the seat in the same transaction.
-use super::store::{self, Row, Seat};
+use super::store::{self, Leaving, Row, Seat};
 use crate::{
     Ctx, Error, Handle, Result,
     access::{self, Permission},
@@ -11,14 +11,16 @@ use crate::{
 use aulora_api::{
     Id,
     calls::{
-        CallStatus, DeclineCall, EndCall, EndedBecause, LeaveCall, STAYS_PER_MINUTE, SeatState,
-        SetMedia, StayInCall,
+        CallStatus, DeclineCall, EndCall, EndedBecause, LeaveCall, ReportConnected,
+        STAYS_PER_MINUTE, SeatState, SetMedia, StayInCall,
     },
 };
 use serde_json::json;
 
 /// A Stay that moves the end by less than this does nothing, as in 1.x.
 const SMALLEST_STAY_MS: i64 = 3_000;
+/// Reports that come faster than this aren't written.
+const REPORT_MS: i64 = 20_000;
 
 /// Locks the call and finds the seat that the request speaks for, or says what
 /// became of it.
@@ -44,7 +46,7 @@ async fn hold(ctx: &mut Ctx, call: &Id, generation: i64) -> Result<Result<(Row, 
 impl Handle for LeaveCall {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         if let Ok((mut call, seat)) = hold(ctx, &self.call, self.generation).await? {
-            store::vacate(ctx, &mut call, &seat).await?;
+            store::vacate(ctx, &mut call, &seat, Leaving::Free).await?;
             store::settle(ctx, &mut call).await?;
             store::save(ctx, &mut call).await?;
         }
@@ -112,6 +114,24 @@ impl Handle for StayInCall {
         let (burst, rate) = (STAYS_PER_MINUTE, STAYS_PER_MINUTE);
         limit::take(ctx.db(), now, &key, burst, rate).await?;
         store::save(ctx, &mut call).await?;
+        Ok(SeatState::Held)
+    }
+}
+
+impl Handle for ReportConnected {
+    async fn run(self, ctx: &mut Ctx) -> Result<SeatState> {
+        let (call, seat) = match hold(ctx, &self.call, self.generation).await? {
+            Ok(held) => held,
+            Err(state) => return Ok(state),
+        };
+        let now = ctx.now;
+        if call.asked.is_some() && seat.reported_at.is_none_or(|at| now - at >= REPORT_MS) {
+            let seat = Seat {
+                reported_at: Some(now),
+                ..seat
+            };
+            store::put_seat(ctx.db(), &seat).await?;
+        }
         Ok(SeatState::Held)
     }
 }

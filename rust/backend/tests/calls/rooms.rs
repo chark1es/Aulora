@@ -3,7 +3,7 @@ use crate::{
     livekit::SECRET,
     world::{MINUTE, Person, SECOND, World, event, id, users},
 };
-use aulora_api::{Id, calls::*};
+use aulora_api::{Id, access::TimeOut, calls::*};
 use serde_json::json;
 
 fn room(call: &Id) -> String {
@@ -172,9 +172,12 @@ async fn without_livekit_calls_end_after_five_minutes_and_work_again_later() {
         return;
     };
     let (mira, _, call) = two(&world).await;
+    assert!(!world.see(&mira, &call).await.report);
     world.livekit.set_down(true);
     world.pass(4 * MINUTE).await;
-    assert_eq!(world.see(&mira, &call).await.status, CallStatus::Active);
+    // Their apps were asked, and none of them answered.
+    let seen = world.see(&mira, &call).await;
+    assert_eq!((seen.status, seen.report), (CallStatus::Active, true));
     world.pass(2 * MINUTE).await;
     let ended = world.see(&mira, &call).await;
     assert_eq!(ended.ended_because, Some(EndedBecause::Lost));
@@ -188,6 +191,91 @@ async fn without_livekit_calls_end_after_five_minutes_and_work_again_later() {
     let (call, _, _) = world.arrive(&mira, "voice").await;
     world.pass(MINUTE).await;
     assert_eq!(users(&world.see(&mira, &call).await), ["mira"]);
+    world.close().await;
+}
+
+/// Every connected app says so once a minute.
+async fn report_for(world: &World, minutes: i64, people: &[(&Person, i64)], call: &Id) {
+    for _ in 0..minutes {
+        for (person, generation) in people {
+            let report = ReportConnected {
+                call: call.clone(),
+                generation: *generation,
+            };
+            let state = world.run(person, &report).await.unwrap();
+            assert_eq!(state, SeatState::Held);
+        }
+        world.pass(MINUTE).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_goes_on_while_its_apps_still_reach_livekit() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo, call) = two(&world).await;
+    let sam = world.person("sam").await;
+    world.arrive(&sam, "voice").await;
+    // Nobody was asked, so nothing is written.
+    report_for(&world, 1, &[(&mira, 1)], &call).await;
+    let reported = "SELECT count(*) FROM call_seats WHERE reported_at IS NOT NULL";
+    assert_eq!(world.count(reported).await, 0);
+
+    // Only this server is cut off. Theo's app crashed as well.
+    world.livekit.set_down(true);
+    report_for(&world, 20, &[(&mira, 1), (&sam, 3)], &call).await;
+    let seen = world.see(&mira, &call).await;
+    assert_eq!((seen.status, seen.report), (CallStatus::Active, true));
+    assert_eq!(users(&seen), ["mira", "sam"]);
+    let late = ReportConnected {
+        call: call.clone(),
+        generation: 2,
+    };
+    assert_eq!(world.run(&theo, &late).await.unwrap(), SeatState::Gone);
+
+    world.livekit.set_down(false);
+    world.pass(MINUTE).await;
+    let seen = world.see(&mira, &call).await;
+    assert_eq!((users(&seen), seen.report), (vec!["mira", "sam"], false));
+    assert_eq!(world.livekit.people(), ["mira#1", "sam#3"]);
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn during_an_outage_the_others_leave_a_banned_person_behind() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo, call) = two(&world).await;
+    let (sam, owner) = (world.person("sam").await, world.person("owner").await);
+    world.arrive(&sam, "voice").await;
+    world.livekit.set_down(true);
+    // Someone who just leaves isn't a reason to move.
+    world.run(&sam, &leave(&call, 3)).await.unwrap();
+    world.pass(MINUTE).await;
+    assert_eq!(world.see(&mira, &call).await.room, 1);
+    let time_out = TimeOut {
+        user: id("theo"),
+        duration_ms: Some(60 * MINUTE),
+    };
+    world.join(&sam, &call).await;
+    world.run(&owner, &time_out).await.unwrap();
+    // LiveKit still has them in the old room.
+    world.pass(MINUTE).await;
+    assert!(world.livekit.people().contains(&"theo#2".to_owned()));
+    let seen = world.see(&mira, &call).await;
+    assert_eq!((users(&seen), seen.room), (vec!["mira", "sam"], 2));
+    // The others get in without the server's help, and only they.
+    world.connect(&mira, &call, 1).await;
+    world.connect(&sam, &call, 4).await;
+    let refused = world.grant(&theo, &call, 2).await.unwrap();
+    assert_eq!(refused, Granted::Gone);
+    world.livekit.set_down(false);
+    world.pass(MINUTE).await;
+    assert_eq!(world.livekit.rooms(), [format!("w_{call}_2")]);
+    assert_eq!(world.livekit.people(), ["mira#1", "sam#4"]);
+    assert_eq!(world.see(&mira, &call).await.room, 2);
     world.close().await;
 }
 

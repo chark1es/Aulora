@@ -28,9 +28,24 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | Ringing ends | after 60 seconds |
 | Someone alone is disconnected | after 5 minutes, or `AULORA_CALL_ALONE_TIMEOUT_SECONDS` |
 | A seat that LiveKit doesn't have is freed | after 75 seconds, at the next sweep |
-| A call ends because LiveKit doesn't answer | after 5 minutes |
+| A call ends because LiveKit doesn't answer | after 5 minutes, if no app is connected to it either |
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
+
+## When this server can't reach LiveKit
+
+Media can still flow, because the apps have connections of their own. So the server asks them:
+
+1. After a minute without an answer, `report` is set in each [`Call`](../../../crates/api/src/calls.rs).
+2. Each app that is connected to LiveKit sends `calls.report` now and once a minute. Only these reports are
+   written, and only during such an outage.
+3. After four more minutes, whoever hasn't reported for 150 seconds loses their seat. If nobody has,
+   the call ends as `lost`. Otherwise it goes on for as long as someone reports.
+4. **Someone who may no longer listen** can't be put out meanwhile. After 30 seconds the others get a new
+   room, for which that person has no token. This needs only the apps' own connections.
+
+An app that doesn't know `calls.report` counts as gone. Ending is the safer answer there: the server
+couldn't tell a call from an empty room, and nobody could be put out of it.
 
 ## What LiveKit needs
 
@@ -72,6 +87,10 @@ here changes.
 Your code runs inside the transaction of the change, so an error undoes it. Queue a job for anything
 slow. When something that `admit` looks at changes, call `ctx.access_changed`.
 
+**For the report of an import,** [`without_speak(db, now)`](unheard.rs) lists everyone who can enter calls
+and can't speak there, by the roles or the override that decide it. It only reads, and it is empty if the
+enforced `Speak` changes nothing. Call it once members, roles, overrides and channels are stored.
+
 **Left for meetings.** These parts are prepared, and nothing uses them yet:
 
 - `calls.channel_id` can be null, for a meeting with a room of its own. Such a call needs `Connect` in
@@ -88,9 +107,11 @@ slow. When something that `admit` looks at changes, call `ctx.access_changed`.
   is still muted, and only its owner turns it on. It lasts for the call, also if the person leaves and
   comes back.
 - **Conversations have no moderators.** Neither muting nor removing works there.
-- **Narrower rights** reach a running connection within about a second. A token from the last minute can
-  still bring the old rights back for a moment, because LiveKit refuses only older ones after
-  `UpdateParticipant`. The next look corrects it. Putting someone out has no such gap.
+- **Narrower rights** reach a running connection within about a second, and its sound isn't cut. Only
+  `RemoveParticipant` takes a time for the revocation, and it also disconnects. `UpdateParticipant` refuses
+  tokens that are older than a minute, so the server repeats it after 62 seconds. By then every token from
+  before the change is refused. Within that minute an old one can bring the old rights back until the next
+  look, which a webhook starts at once. Putting someone out has no such gap.
 - **Repeating a token request is safe,** because `calls.grant` is a query. The server keeps the answers of
   commands for a month, so a token must never be in one.
 
