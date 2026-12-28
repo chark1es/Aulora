@@ -465,7 +465,7 @@ impl Trip<'_> {
             Ok(false) => {
                 let (_, modified) = look(state, self.connection, self.drive_file).await?;
                 if modified.to_string() != asked {
-                    return Ok(moved("the document has changed since you opened it".into()));
+                    return Ok(moved("the document has changed since you opened it"));
                 }
             }
             Err(Refusal::Moved(why)) => return Ok(moved(why)),
@@ -520,7 +520,7 @@ impl Trip<'_> {
     }
 }
 
-fn moved(why: String) -> EditedGoogle {
+fn moved(why: impl std::fmt::Display) -> EditedGoogle {
     EditedGoogle::Moved {
         revision: None,
         why: format!("That doesn't fit any more: {why}."),
