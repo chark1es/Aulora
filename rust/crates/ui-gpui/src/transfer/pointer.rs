@@ -1,13 +1,14 @@
 //! Where the pointer is, seen from any window. GPUI gives a window's place
 //! only within its display on macOS and not how the displays are arranged, so
 //! AppKit has to say it.
-use gpui::{Pixels, Point, Window, point, px};
+use gpui::{DisplayId, Pixels, Point, Window, point, px};
 use objc2::{
     encode::{Encode, Encoding},
     msg_send,
     runtime::AnyObject,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::ffi::c_void;
 
 #[repr(C)]
 struct Place {
@@ -19,6 +20,33 @@ struct Place {
 // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe impl Encode for Place {
     const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventCreate(source: *const c_void) -> *const c_void;
+    fn CGEventGetLocation(event: *const c_void) -> Place;
+    fn CGGetDisplaysWithPoint(at: Place, room: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CFRelease(object: *const c_void);
+}
+
+/// The display that the pointer is on.
+pub(super) fn display() -> Option<DisplayId> {
+    let (mut display, mut count) = (0, 0);
+    // SAFETY: these are plain C calls. The event is ours and is released once,
+    // and the two results have room for one display.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let failed = unsafe {
+        let event = CGEventCreate(std::ptr::null());
+        if event.is_null() {
+            return None;
+        }
+        let at = CGEventGetLocation(event);
+        CFRelease(event);
+        CGGetDisplaysWithPoint(at, 1, &raw mut display, &raw mut count)
+    };
+    // The number that GPUI uses as well.
+    (failed == 0 && count == 1).then(|| DisplayId::new(u64::from(display)))
 }
 
 /// The pointer in the window's own coordinates, also when it is on another

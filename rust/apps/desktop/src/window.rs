@@ -428,18 +428,21 @@ impl<V: 'static> Windows<V> {
         cx.windows().is_empty() && self.opening.borrow().is_empty()
     }
 
-    /// Chooses where to open a window, `default` in size unless `saved`. Pass
-    /// the place to [`Self::finish_opening`] once the platform has answered.
+    /// Chooses where to open a window, `default` in size unless `saved`, and
+    /// on the display `on` rather than the primary one. Pass the place to [`Self::finish_opening`] once the platform has answered.
     pub fn start_opening(
         &self,
         saved: Option<&SavedWindow>,
         remaining: &[SavedWindow],
         default: Size<Pixels>,
+        on: Option<DisplayId>,
         cx: &App,
     ) -> Opening {
         let wanted = saved.map_or(default, |saved| {
             size(px(saved.width as f32), px(saved.height as f32)).max(&MIN_SIZE)
         });
+        // It can have been unplugged since.
+        let on = on.filter(|on| cx.displays().iter().any(|display| display.id() == *on));
         // Reserve later windows' saved corners too. A displaced window
         // must not cover one that can still open where it was left.
         let taken: Vec<_> = self
@@ -453,7 +456,7 @@ impl<V: 'static> Windows<V> {
             .collect();
         let opening = choose(
             &screens(cx),
-            cx.primary_display().map(|display| display.id()),
+            on.or_else(|| cx.primary_display().map(|display| display.id())),
             saved.and_then(|saved| saved.place),
             wanted,
             &taken,
@@ -799,7 +802,7 @@ mod tests {
 
         // A window that is still opening has to keep its place in the file.
         let default = size(px(1000.), px(700.));
-        let place = cx.update(|cx| windows.start_opening(None, &[], default, cx).place);
+        let place = cx.update(|cx| windows.start_opening(None, &[], default, None, cx).place);
         show("arranged", cx);
         assert_ne!(scratch.file().load().unwrap(), std::slice::from_ref(&saved));
         let second = open(&windows, cx);
@@ -853,7 +856,7 @@ mod tests {
         let windows = scratch.windows(cx);
         let default = size(px(1000.), px(700.));
         let start = |cx: &mut TestAppContext| {
-            cx.update(|cx| windows.start_opening(None, &[], default, cx).place)
+            cx.update(|cx| windows.start_opening(None, &[], default, None, cx).place)
         };
         let (first, second) = (start(cx), start(cx));
         let handle = open(&windows, cx);
@@ -887,7 +890,7 @@ mod tests {
             cx.update(|cx| {
                 let windows = Windows::<View>::new(None, |_, _| None, cx);
                 windows
-                    .start_opening(saved.as_ref(), &[], default, cx)
+                    .start_opening(saved.as_ref(), &[], default, None, cx)
                     .bounds
             })
         };
@@ -904,11 +907,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_new_window_opens_on_the_display_it_is_asked_for(cx: &mut TestAppContext) {
+        let second = DisplayId::new(7);
+        cx.simulate_display_added(second, None);
+        cx.update(|cx| {
+            let primary = cx.primary_display().unwrap().id();
+            assert_ne!(primary, second);
+            let windows = Windows::<View>::new(None, |_, _| None, cx);
+            // One that has gone since is no reason not to open.
+            for (on, expected) in [
+                (Some(second), second),
+                (None, primary),
+                (Some(DisplayId::new(99)), primary),
+            ] {
+                let opening = windows.start_opening(None, &[], MIN_SIZE, on, cx);
+                assert_eq!(opening.display, Some(expected));
+            }
+        });
+    }
+
+    #[gpui::test]
     fn new_windows_step_away_from_open_and_opening_ones(cx: &mut TestAppContext) {
         let windows = Scratch::new("cascade").windows(cx);
         cx.update(|cx| {
             let start = || {
-                let opening = windows.start_opening(None, &[], size(px(960.), px(760.)), cx);
+                let opening = windows.start_opening(None, &[], size(px(960.), px(760.)), None, cx);
                 opening.bounds.origin
             };
             let first = start();
@@ -931,9 +954,10 @@ mod tests {
                 Some(&displaced),
                 std::slice::from_ref(&original),
                 MIN_SIZE,
+                None,
                 cx,
             );
-            let second = windows.start_opening(Some(&original), &[], MIN_SIZE, cx);
+            let second = windows.start_opening(Some(&original), &[], MIN_SIZE, None, cx);
             assert_ne!(first.place, second.place);
             assert_eq!(second.place, original.place);
         });

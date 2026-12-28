@@ -5,6 +5,7 @@ mod session;
 mod tray;
 mod window;
 
+use async_channel::Sender;
 use aulora_preferences::{
     MAX_WINDOWS, SavedWindow, ThemeFile, WindowFile, diagnostic_run, is_link, run_dir,
     run_in_memory,
@@ -16,11 +17,16 @@ use aulora_ui_gpui::{
 };
 use desktop::Desktop;
 use gpui::{
-    AnyWindowHandle, App, Entity, Pixels, QuitMode, Size, WindowDecorations, WindowOptions, px,
-    size,
+    AnyWindowHandle, App, DisplayId, Entity, Pixels, QuitMode, Size, WindowDecorations,
+    WindowOptions, px, size,
 };
-use std::{cell::Cell, rc::Rc};
+use instance::Handed;
+use std::{cell::Cell, path::Path, rc::Rc};
 use window::Windows;
+
+/// Names the app to the system, as its desktop entry in `packaging` does.
+/// Wayland lets only a window with a name ask to come to the front.
+const APP_ID: &str = "dev.spwnd.aulora";
 
 const DEFAULT_SIZE: Size<Pixels> = size(px(1440.), px(900.));
 
@@ -80,6 +86,8 @@ fn remember_theme(
 }
 
 struct Moving {
+    /// Where the tab was dropped, or else that of the window it comes from.
+    display: Option<DisplayId>,
     window: AnyWindowHandle,
     source: Entity<Shell>,
     request: MoveToWindow,
@@ -94,7 +102,8 @@ fn open(
     cx: &mut App,
 ) {
     let windows = desktop.windows.clone();
-    let opening = windows.start_opening(saved.as_ref(), remaining, default, cx);
+    let on = moving.as_ref().and_then(|moving| moving.display);
+    let opening = windows.start_opening(saved.as_ref(), remaining, default, on, cx);
     let place = opening.place;
     let state = saved.as_ref().map(|it| it.state).unwrap_or_default();
     let opened_with = saved.as_ref().and_then(|it| it.layout.clone());
@@ -115,6 +124,7 @@ fn open(
             window_bounds: Some(window::bounds_for(state, opening.bounds)),
             display_id: opening.display,
             window_min_size: Some(window::MIN_SIZE),
+            app_id: Some(APP_ID.into()),
             titlebar: system_buttons().then(|| gpui::TitlebarOptions {
                 title: None,
                 appears_transparent: true,
@@ -172,6 +182,7 @@ fn open(
                             &[],
                             size(px(960.), px(760.)),
                             Some(Moving {
+                                display: request.display.or_else(|| Some(window.display(cx)?.id())),
                                 window: window.window_handle(),
                                 source: shell,
                                 request: request.clone(),
@@ -221,6 +232,15 @@ fn system_buttons() -> bool {
     cfg!(target_os = "macos") && !diagnostic_run()
 }
 
+/// The end of a source file's path, from its package on. What comes before says
+/// where the app was built, and would be removed together with the rest.
+fn in_source(path: &str) -> String {
+    let parts: Vec<_> = path.split(['/', '\\']).collect();
+    let source = parts.iter().rposition(|part| *part == "src");
+    let from = source.map_or(parts.len() - 1, |at| at.saturating_sub(1));
+    parts[from..].join("/")
+}
+
 /// Leaves a report of a crash where the next start finds it.
 fn keep_crashes() {
     let Some(file) = run_dir().map(|dir| dir.join("crash")) else {
@@ -238,12 +258,29 @@ fn keep_crashes() {
         // stays in memory, since nobody has seen what is in it.
         let place = panic
             .location()
-            .map(|it| format!("{}:{}", it.file(), it.line()));
+            .map(|it| format!("{}:{}", in_source(it.file()), it.line()));
         let crash = format!("panicked at {}", place.unwrap_or_default());
         let _ = std::fs::write(&file, diagnostics::redact(&crash));
         record(Level::Error, "crash", crash);
         before(panic);
     }));
+}
+
+/// Settles which app has the files. [`instance::Start::HandedOver`] means that
+/// this one has to end. `None` leaves it without files: another app that didn't
+/// answer still has them, and two would undo each other's changes.
+fn take_place(dir: &Path, link: Option<&str>, handing: Sender<Handed>) -> Option<instance::Start> {
+    match instance::start(dir, link, handing) {
+        Ok(start) => Some(start),
+        Err(error) => {
+            run_in_memory();
+            report(
+                "instance",
+                format!("Could not reach the running app, so this one saves nothing: {error}"),
+            );
+            None
+        }
+    }
 }
 
 /// What every window relies on. Call this before the first one opens.
@@ -262,27 +299,22 @@ fn main() {
         return;
     }
     let (events, received) = async_channel::unbounded();
+    let (handing, handed) = async_channel::unbounded();
     // Read only links, which `Event::Open` treats as untrusted.
     // nosemgrep: rust.lang.security.args.args
     let link = std::env::args().skip(1).find(|it| is_link(it.as_ref()));
     // Held until the app ends.
     let mut _instance = None;
+    let mut saves = true;
     if !cfg!(target_os = "macos")
         && let Some(dir) = run_dir()
     {
-        match instance::start(&dir, link.as_deref(), events.clone()) {
-            Ok(instance::Start::HandedOver) => return,
-            Ok(first) => _instance = Some(first),
-            // Better a second app than none, but the files belong to the one
-            // that has the lock.
-            Err(error) => {
-                run_in_memory();
-                report(
-                    "instance",
-                    format!("Could not reach the running app, so this one saves nothing: {error}"),
-                );
-            }
+        _instance = take_place(&dir, link.as_deref(), handing);
+        if matches!(_instance, Some(instance::Start::HandedOver)) {
+            return;
         }
+        // Better a second app than none.
+        saves = _instance.is_some();
     }
     keep_crashes();
     if let Some(link) = link {
@@ -324,6 +356,9 @@ fn main() {
             })
             .unwrap_or_default();
         let desktop = Desktop::new(Windows::new(file, Shell::snapshot, cx), events, cx);
+        if !saves {
+            desktop.warn_unsaved();
+        }
         if saved.is_empty() {
             open(desktop.clone(), None, &[], default, None, cx);
         }
@@ -339,10 +374,17 @@ fn main() {
             );
         }
         // A link that comes now has to start the next app instead.
-        let ending = received.clone();
+        let ending = handed.clone();
         cx.on_app_quit(move |_| {
-            ending.close();
+            instance::refuse(&ending);
             async {}
+        })
+        .detach();
+        let taking = desktop.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(handed) = handed.recv().await {
+                cx.update(|cx| taking.take(handed, cx));
+            }
         })
         .detach();
         cx.spawn(async move |cx| {
@@ -358,9 +400,57 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aulora_preferences::saves_nothing;
     use gpui::{
         Empty, KeyUpEvent, Keystroke, PromptButton, PromptLevel, TestAppContext, VisualTestContext,
     };
+
+    #[test]
+    fn the_app_is_named_as_in_its_desktop_entry() {
+        let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging");
+        // The file's own name is what Wayland compares with.
+        let entry = std::fs::read_to_string(packaging.join(format!("{APP_ID}.desktop"))).unwrap();
+        let named = format!("StartupWMClass={APP_ID}");
+        assert!(entry.lines().any(|line| line == named));
+    }
+
+    #[test]
+    fn a_crash_says_where_without_saying_who_built_it() {
+        let registry = "/home/eli/src/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
+        let dependency = format!("{registry}/gpui-0.3.0/src/platform/window.rs");
+        for (path, kept) in [
+            ("crates/ui-gpui/src/lib.rs", "ui-gpui/src/lib.rs"),
+            ("src/main.rs", "src/main.rs"),
+            (dependency.as_str(), "gpui-0.3.0/src/platform/window.rs"),
+            (
+                r"C:\Users\Eli Rowan\zbus-5.19.0\src\lib.rs",
+                "zbus-5.19.0/src/lib.rs",
+            ),
+            ("/home/eli/build.rs", "build.rs"),
+        ] {
+            let place = format!("{}:42", in_source(path));
+            assert_eq!(place, format!("{kept}:42"));
+            // Reports go through this as well.
+            assert_eq!(diagnostics::redact(&place), place);
+        }
+    }
+
+    #[test]
+    fn a_second_app_that_reaches_nobody_saves_nothing() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = || take_place(&dir, None, async_channel::unbounded().0);
+        // Another app has the files and doesn't answer.
+        let deaf = std::fs::File::create(dir.join("instance.lock")).unwrap();
+        deaf.lock().unwrap();
+        assert!(!saves_nothing());
+        assert!(start().is_none());
+        assert!(saves_nothing());
+        drop(deaf);
+        assert!(matches!(start(), Some(instance::Start::First(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[gpui::test]
     fn questions_start_at_the_safe_answer_on_every_system(cx: &mut TestAppContext) {

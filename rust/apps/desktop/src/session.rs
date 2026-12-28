@@ -88,7 +88,7 @@ pub fn reset() {
     });
 }
 
-#[cfg(test)]
+/// Whether the app is about to end.
 pub fn has_agreed() -> bool {
     SESSION.with(|session| session.agreed.get())
 }

@@ -6,7 +6,7 @@
 //! only this person can read, so other people on the computer and web pages
 //! can't send any. All a message can do is show the app or open a link.
 use crate::{Event, report};
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use aulora_workspace::MAX_LINK;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -14,6 +14,11 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,13 +27,73 @@ use std::{
 const MAX_MESSAGE: usize = MAX_LINK + 64;
 /// How long one message may take, however slowly it comes in.
 const PATIENCE: Duration = Duration::from_millis(500);
-/// How long to wait for the answer. A stuck sender can be before this one.
-const ANSWER: Duration = Duration::from_millis(1500);
-/// How long to look whether the app has handled a message. It can be busy, for
-/// instance with opening its first window, and handles it then.
-const HANDLED: Duration = Duration::from_millis(300);
+/// How long the app has to take a message. It can be busy, for instance with
+/// opening its first window.
+const BUSY: Duration = Duration::from_secs(5);
+/// How long to wait for the answer. Stuck senders can be before this one.
+const ANSWER: Duration = Duration::from_secs(7);
 /// How long to try before going on without the first app.
 const GIVE_UP: Duration = Duration::from_secs(3);
+
+/// What another start asks for. That start ends once this app has taken it, and
+/// otherwise does it itself, so exactly one of the two does.
+pub struct Handed {
+    event: Event,
+    /// Set by whichever side decides first.
+    decided: Arc<AtomicBool>,
+    taken: mpsc::SyncSender<()>,
+}
+
+/// The other side of [`Handed`].
+struct Waiting {
+    decided: Arc<AtomicBool>,
+    taken: mpsc::Receiver<()>,
+}
+
+fn handed(event: Event) -> (Handed, Waiting) {
+    let (taken, answer) = mpsc::sync_channel(1);
+    let decided = Arc::new(AtomicBool::new(false));
+    let handed = Handed {
+        event,
+        decided: decided.clone(),
+        taken,
+    };
+    let waiting = Waiting {
+        decided,
+        taken: answer,
+    };
+    (handed, waiting)
+}
+
+impl Handed {
+    /// Call this right before doing what it says. `None` if the other start has
+    /// given up and does it. Dropping it instead tells the other start so.
+    pub fn take(self) -> Option<Event> {
+        if self.decided.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let _ = self.taken.send(());
+        Some(self.event)
+    }
+}
+
+impl Waiting {
+    fn is_taken(self, patience: Duration) -> bool {
+        match self.taken.recv_timeout(patience) {
+            Ok(()) => true,
+            Err(mpsc::RecvTimeoutError::Disconnected) => false,
+            // The app can take it at this very moment.
+            Err(mpsc::RecvTimeoutError::Timeout) => self.decided.swap(true, Ordering::SeqCst),
+        }
+    }
+}
+
+/// Tells every start that still waits to go on by itself, because this app
+/// ends.
+pub fn refuse(handed: &Receiver<Handed>) {
+    handed.close();
+    while handed.try_recv().is_ok() {}
+}
 
 pub enum Start {
     /// This is the first app. Keep the lock until it ends.
@@ -50,7 +115,7 @@ impl Drop for Lock {
 
 /// Becomes the first app, or hands `link` to the one that is. After an error
 /// another app has the lock, so this one must not write any files.
-pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Result<Start> {
+pub fn start(dir: &Path, link: Option<&str>, events: Sender<Handed>) -> io::Result<Start> {
     fs::create_dir_all(dir)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -82,7 +147,7 @@ pub fn start(dir: &Path, link: Option<&str>, events: Sender<Event>) -> io::Resul
 
 /// The lock is what counts. Without a listener, a later start can't hand
 /// anything over, but it still leaves the files alone.
-fn first(lock: Lock, address: &Path, events: Sender<Event>) -> Start {
+fn first(lock: Lock, address: &Path, events: Sender<Handed>) -> Start {
     if let Err(error) = listen(address, events) {
         report("instance", format!("Could not listen for links: {error}"));
     }
@@ -100,7 +165,7 @@ fn token() -> String {
     format!("{:016x}{:016x}", word(), word())
 }
 
-fn listen(address: &Path, events: Sender<Event>) -> io::Result<()> {
+fn listen(address: &Path, events: Sender<Handed>) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let token = token();
     // Nobody may read an old, readable file before its mode changes.
@@ -153,10 +218,10 @@ fn read_line(mut stream: &TcpStream) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-/// Reads `token link\n` or `token\n`, passes the event on and answers `ok`. In
-/// this order, because the sender ends once it has the answer: an app that is
+/// Reads `token link\n` or `token\n`, passes the event on and answers `ok` once
+/// the app has taken it. The sender ends with that answer, so an app that is
 /// closing must not say `ok` to a link that it won't open.
-fn receive(mut stream: TcpStream, token: &str, events: &Sender<Event>) -> io::Result<()> {
+fn receive(mut stream: TcpStream, token: &str, events: &Sender<Handed>) -> io::Result<()> {
     stream.set_write_timeout(Some(PATIENCE))?;
     let Some(line) = read_line(&stream)? else {
         return Ok(());
@@ -170,18 +235,21 @@ fn receive(mut stream: TcpStream, token: &str, events: &Sender<Event>) -> io::Re
     } else {
         Event::Open(link.to_owned())
     };
-    let closing = || io::Error::from(io::ErrorKind::BrokenPipe);
-    events.send_blocking(event).map_err(|_| closing())?;
-    // The app closes the channel when it begins to end, and whatever is still
-    // in it then is lost.
-    let sent = Instant::now();
-    while !events.is_empty() && sent.elapsed() < HANDLED {
-        if events.is_closed() {
-            return Err(closing());
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    stream.write_all(b"ok\n")
+    let (handed, waiting) = handed(event);
+    events
+        .send_blocking(handed)
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    // The next message doesn't have to wait for the app. Only this person's own
+    // programs have the token, so there are few of these.
+    thread::Builder::new()
+        .name("instance-answer".into())
+        .spawn(move || {
+            if waiting.is_taken(BUSY) {
+                // The sender can have been stopped since.
+                let _ = stream.write_all(b"ok\n");
+            }
+        })?;
+    Ok(())
 }
 
 /// Takes as long for a wrong token as for the right one.
@@ -217,7 +285,24 @@ fn hand_over(address: &Path, link: Option<&str>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_channel::{Receiver, unbounded};
+    use async_channel::unbounded;
+
+    /// An app that takes whatever comes, and what it has taken.
+    fn desktop() -> (Sender<Handed>, Receiver<Event>) {
+        let (handing, handed) = unbounded::<Handed>();
+        let (events, received) = unbounded();
+        thread::spawn(move || {
+            while let Ok(it) = handed.recv_blocking() {
+                if it
+                    .take()
+                    .is_some_and(|it| events.send_blocking(it).is_err())
+                {
+                    break;
+                }
+            }
+        });
+        (handing, received)
+    }
 
     struct Scratch(std::path::PathBuf);
     impl Scratch {
@@ -228,9 +313,12 @@ mod tests {
             Self(dir)
         }
         fn first(&self) -> (Lock, Receiver<Event>) {
-            let (events, received) = unbounded();
-            match start(&self.0, None, events).unwrap() {
-                Start::First(lock) => (lock, received),
+            let (handing, received) = desktop();
+            (self.claim(handing), received)
+        }
+        fn claim(&self, handing: Sender<Handed>) -> Lock {
+            match start(&self.0, None, handing).unwrap() {
+                Start::First(lock) => lock,
                 Start::HandedOver => panic!("nothing else is running"),
             }
         }
@@ -329,10 +417,11 @@ mod tests {
     #[test]
     fn an_app_that_is_closing_does_not_take_a_link() {
         let scratch = Scratch::new("closing");
-        let (lock, received) = scratch.first();
+        let (handing, handed) = unbounded();
+        let lock = scratch.claim(handing);
         let link = Some("aulora://open/RS/drive");
         // It still listens, but nothing reads its events any more.
-        drop(received);
+        drop(handed);
         assert!(hand_over(&scratch.0.join("instance"), link).is_err());
         // So whoever brings the link becomes the first app and opens it.
         drop(lock);
@@ -344,18 +433,55 @@ mod tests {
     #[test]
     fn a_link_that_the_closing_app_never_opens_is_not_taken() {
         let scratch = Scratch::new("ending");
-        let (_lock, received) = scratch.first();
+        let (handing, handed) = unbounded();
+        let _lock = scratch.claim(handing);
         let ending = thread::spawn(move || {
-            while received.is_empty() {
+            while handed.is_empty() {
                 thread::sleep(Duration::from_millis(1));
             }
             // It begins to end with the link still waiting.
-            received.close();
-            received
+            refuse(&handed);
         });
         let link = Some("aulora://open/RS/drive");
+        let asked = Instant::now();
         assert!(hand_over(&scratch.0.join("instance"), link).is_err());
-        assert_eq!(ending.join().unwrap().len(), 1);
+        assert!(asked.elapsed() < BUSY, "the answer came at once");
+        ending.join().unwrap();
+    }
+
+    /// Saying `ok` for an app that hasn't got to the link would lose it if the
+    /// app ended first.
+    #[test]
+    fn a_busy_app_answers_only_once_it_takes_the_link() {
+        let scratch = Scratch::new("busy");
+        let (handing, handed) = unbounded::<Handed>();
+        let _lock = scratch.claim(handing);
+        let taken = Arc::new(AtomicBool::new(false));
+        let taking = taken.clone();
+        let busy = thread::spawn(move || {
+            let link = handed.recv_blocking().unwrap();
+            thread::sleep(Duration::from_millis(600));
+            taking.store(true, Ordering::SeqCst);
+            link.take()
+        });
+        let link = "aulora://open/RS/drive";
+        assert!(hand_over(&scratch.0.join("instance"), Some(link)).is_ok());
+        assert!(taken.load(Ordering::SeqCst));
+        assert_eq!(busy.join().unwrap(), Some(Event::Open(link.into())));
+    }
+
+    #[test]
+    fn a_link_is_opened_by_one_of_the_two() {
+        let (taken, waiting) = handed(Event::Show);
+        assert_eq!(taken.take(), Some(Event::Show));
+        assert!(waiting.is_taken(Duration::ZERO));
+        // Whoever gave up opens it, so the app must not, however late.
+        let (late, waiting) = handed(Event::Show);
+        assert!(!waiting.is_taken(Duration::ZERO));
+        assert_eq!(late.take(), None);
+        let (dropped, waiting) = handed(Event::Show);
+        drop(dropped);
+        assert!(!waiting.is_taken(BUSY));
     }
 
     #[test]
@@ -366,8 +492,9 @@ mod tests {
             let running: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(move || {
-                        let (events, received) = unbounded();
-                        (start(dir, Some("aulora://open/RS/notes"), events), received)
+                        let (handing, received) = desktop();
+                        let link = Some("aulora://open/RS/notes");
+                        (start(dir, link, handing), received)
                     })
                 })
                 .collect();
@@ -377,8 +504,10 @@ mod tests {
         assert_eq!(starts.iter().filter(|(start, _)| first(start)).count(), 1);
         assert!(starts.iter().all(|(start, _)| start.is_ok()));
         let (_, received) = starts.iter().find(|(start, _)| first(start)).unwrap();
-        let links = std::iter::from_fn(|| received.try_recv().ok()).count();
-        assert_eq!(links, 3);
+        for _ in 0..3 {
+            let link = received.recv_blocking().unwrap();
+            assert_eq!(link, Event::Open("aulora://open/RS/notes".into()));
+        }
     }
 
     #[test]

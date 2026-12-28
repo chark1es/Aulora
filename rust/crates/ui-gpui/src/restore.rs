@@ -130,6 +130,8 @@ impl SavedTab {
 pub struct MoveToWindow {
     form: Option<transfer::Form>,
     pub layout: String,
+    /// Where the tab was dropped. `None` for the display of its window.
+    pub display: Option<DisplayId>,
     server: usize,
     tab: Tab,
     route: Tab,
@@ -173,6 +175,15 @@ impl Shell {
 
     /// Asks for a window of its own for a tab, unless it is the only one here.
     pub(super) fn detach(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.detach_to(tab, None, cx);
+    }
+
+    pub(super) fn detach_to(
+        &mut self,
+        tab: Tab,
+        display: Option<DisplayId>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_move_out()
             || self.workspace.root().owner(tab).is_none()
             || self.composing_in(tab, cx)
@@ -193,6 +204,7 @@ impl Shell {
         cx.emit(MoveToWindow {
             form: self.form(tab, cx),
             layout,
+            display,
             server: self.server,
             tab,
             route: self.views.routes[&tab],

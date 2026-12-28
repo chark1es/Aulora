@@ -2,6 +2,10 @@
 //! the icon, such as before Explorer is ready, and adds it once Explorer
 //! starts again. So ask Windows whether the icon is there now.
 use super::*;
+use ::windows::{
+    Win32::UI::WindowsAndMessaging::{FindWindowW, IsHungAppWindow},
+    core::w,
+};
 use async_channel::Sender;
 use std::{cell::RefCell, sync::Arc};
 use tray_icon::{
@@ -69,9 +73,18 @@ impl Tray {
     }
 
     /// Whether Windows has the icon, also when it is in the hidden part.
-    /// Changing an icon fails unless it is registered.
-    fn is_there(&self) -> bool {
-        self.0.set_tooltip(Some("Aulora")).is_ok()
+    /// Changing an icon fails unless it is registered. That waits for the
+    /// taskbar, so don't ask one that has stopped answering.
+    fn is_there(&self) -> Option<bool> {
+        // SAFETY: both only look, and both accept a window that has gone.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let hung = unsafe {
+            let Ok(taskbar) = FindWindowW(w!("Shell_TrayWnd"), None) else {
+                return Some(false);
+            };
+            IsHungAppWindow(taskbar).as_bool()
+        };
+        (!hung).then(|| self.0.set_tooltip(Some("Aulora")).is_ok())
     }
 
     /// Looks again. Returns whether the icon is there if that has changed.
@@ -84,10 +97,7 @@ impl Tray {
     /// gone until it is seen again.
     pub fn check(&self) -> bool {
         let there = self.is_there();
-        if !there {
-            self.1.borrow_mut().lost();
-        }
-        there
+        self.1.borrow_mut().check(there)
     }
 
     pub fn update(&self, call: CallState) {

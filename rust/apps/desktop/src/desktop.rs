@@ -1,6 +1,6 @@
 //! The app around its windows: what closing and quitting mean, the tray, the
 //! menus and links from outside.
-use crate::{Event, motion, open, session, tray, window::Windows};
+use crate::{Event, instance::Handed, motion, open, session, tray, window::Windows};
 use async_channel::Sender;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run};
 use aulora_ui_gpui::{
@@ -39,6 +39,8 @@ pub struct Desktop {
     asking: Cell<Option<AnyWindowHandle>>,
     /// Quit was chosen without a window, and the question needs one.
     quitting: Cell<bool>,
+    /// The first window has to say that this app saves nothing.
+    unsaved: Cell<bool>,
     /// Whether quitting would lose anything, as of the last change without a
     /// window. The system can ask when nothing else can be read.
     loses: Cell<bool>,
@@ -192,6 +194,7 @@ impl Desktop {
             menu_keys: RefCell::default(),
             asking: Cell::default(),
             quitting: Cell::default(),
+            unsaved: Cell::default(),
             loses: Cell::default(),
             events,
         });
@@ -520,8 +523,49 @@ impl Desktop {
         }
     }
 
+    /// Call before the first window opens in an app that saves nothing.
+    pub fn warn_unsaved(&self) {
+        self.unsaved.set(true);
+    }
+
+    /// Says so where nobody can miss it. Diagnostics alone knows otherwise.
+    fn say_unsaved(&self, window: &mut Window, cx: &mut App) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Aulora is already running",
+            Some(
+                "The other one doesn’t answer, so this one works without its files. It won’t \
+                 save settings or windows. To change that, quit both and start Aulora again.",
+            ),
+            &[PromptButton::cancel("Continue")],
+            cx,
+        );
+        // Without someone waiting for the answer, the question goes away.
+        cx.spawn(async move |_| {
+            let _ = answer.await;
+        })
+        .detach();
+    }
+
+    /// Does what another start asked for, unless this app is about to end. The
+    /// other one then does it.
+    pub fn take(self: &Rc<Self>, handed: Handed, cx: &mut App) {
+        if !session::has_agreed()
+            && let Some(event) = handed.take()
+        {
+            self.handle(event, cx);
+        }
+    }
+
     /// A window has opened. Does what was waiting for one.
     pub fn opened(self: &Rc<Self>, cx: &mut App) {
+        if self.unsaved.get()
+            && let Some(window) = self.front(cx)
+        {
+            self.unsaved.set(false);
+            let _ = AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| self.say_unsaved(window, cx));
+        }
         self.deliver(cx);
         if self.quitting.take() {
             self.request_quit(cx);
@@ -998,6 +1042,19 @@ mod tests {
         assert!(!session::has_agreed() && cx.has_pending_prompt());
         answer("Discard and quit", cx);
         assert!(session::has_agreed());
+    }
+
+    #[gpui::test]
+    fn an_app_that_saves_nothing_says_so_once(cx: &mut TestAppContext) {
+        let (desktop, _events) = start(cx);
+        desktop.warn_unsaved();
+        write(&desktop, "", cx);
+        let (notice, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(notice, "Aulora is already running");
+        assert!(detail.contains("won’t save"), "{detail}");
+        answer("Continue", cx);
+        write(&desktop, "", cx);
+        assert!(!cx.has_pending_prompt());
     }
 
     #[gpui::test]

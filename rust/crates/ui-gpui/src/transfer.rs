@@ -14,6 +14,9 @@ use super::*;
 mod forms;
 #[cfg(target_os = "macos")]
 mod pointer;
+#[cfg(target_os = "windows")]
+#[path = "transfer/pointer_windows.rs"]
+mod pointer;
 pub(crate) use forms::Form;
 use std::time::Duration;
 
@@ -266,15 +269,30 @@ fn released(event: &MouseUpEvent, w: &Window, cx: &mut App) {
 
 /// Gives a tab a window of its own, once no window is updating.
 fn detach(drag: DragTab, cx: &mut App) {
+    // Now, because the pointer goes on.
+    let display = dropped_on();
     cx.defer(move |cx| {
         if let Some(source) = drag.source.upgrade() {
             source.update(cx, |shell, cx| {
                 if shell.holds(&drag) {
-                    shell.detach(drag.tab, cx);
+                    shell.detach_to(drag.tab, display, cx);
                 }
             });
         }
     });
+}
+
+/// The display that a tab was let go on. X11 has one for all monitors, and
+/// Wayland doesn't say.
+fn dropped_on() -> Option<DisplayId> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        pointer::display()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 fn hides_places(cx: &App) -> bool {

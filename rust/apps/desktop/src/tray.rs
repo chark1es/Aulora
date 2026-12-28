@@ -37,9 +37,10 @@ impl Sighting {
     /// How often to miss it before it counts as gone.
     const PATIENCE: u8 = 3;
 
-    /// Takes the latest answer. Returns whether the icon is there if that has
-    /// changed.
-    pub fn saw(&mut self, there: bool) -> Option<bool> {
+    /// Takes the latest answer, or `None` if nobody could say. Returns whether
+    /// the icon is there if that has changed.
+    pub fn saw(&mut self, there: Option<bool>) -> Option<bool> {
+        let there = there?;
         self.missed = if there {
             0
         } else {
@@ -49,9 +50,15 @@ impl Sighting {
         (std::mem::replace(&mut self.present, present) != present).then_some(present)
     }
 
-    /// It is gone, and there is no time to wait.
-    pub fn lost(&mut self) {
-        self.present = false;
+    /// Whether to rely on it now, with no time to wait. After a no it counts
+    /// as gone until it is seen again.
+    pub fn check(&mut self, there: Option<bool>) -> bool {
+        match there {
+            Some(false) => self.present = false,
+            Some(true) => return true,
+            None => {}
+        }
+        self.present
     }
 }
 
@@ -147,7 +154,14 @@ mod tests {
 
     #[test]
     fn an_icon_counts_once_it_is_seen_and_until_it_stays_away() {
-        let mut icon = Sighting::default();
+        let mut sighting = Sighting::default();
+        struct Icon<'a>(&'a mut Sighting);
+        impl Icon<'_> {
+            fn saw(&mut self, there: bool) -> Option<bool> {
+                self.0.saw(Some(there))
+            }
+        }
+        let mut icon = Icon(&mut sighting);
         // Windows refused it at first.
         assert_eq!([icon.saw(false), icon.saw(false)], [None, None]);
         assert_eq!([icon.saw(true), icon.saw(true)], [Some(true), None]);
@@ -156,8 +170,21 @@ mod tests {
         assert_eq!([icon.saw(false), icon.saw(false)], [None, None]);
         assert_eq!([icon.saw(false), icon.saw(false)], [Some(false), None]);
         assert_eq!(icon.saw(true), Some(true));
-        icon.lost();
+        assert!(!icon.0.check(Some(false)));
         assert_eq!([icon.saw(false), icon.saw(true)], [None, Some(true)]);
+    }
+
+    /// Asking a hung Explorer would hang this app as well.
+    #[test]
+    fn an_icon_nobody_can_ask_about_stays_as_it_was() {
+        let mut icon = Sighting::default();
+        assert!(!icon.check(None));
+        assert_eq!(icon.saw(Some(true)), Some(true));
+        for _ in 0..10 {
+            assert_eq!(icon.saw(None), None);
+        }
+        assert!(icon.check(None));
+        assert!(!icon.check(Some(false)) && !icon.check(None));
     }
 
     #[test]

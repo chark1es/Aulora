@@ -409,10 +409,15 @@ pub fn run_in_memory() {
     IN_MEMORY.store(true, Ordering::Relaxed);
 }
 
+/// Whether [`run_in_memory`] was called.
+pub fn saves_nothing() -> bool {
+    IN_MEMORY.load(Ordering::Relaxed)
+}
+
 /// Where this run keeps its files, or `None` in the same cases as
 /// [`ThemeFile::for_this_run`] and after [`run_in_memory`].
 pub fn run_dir() -> Option<PathBuf> {
-    if diagnostic_run() || IN_MEMORY.load(Ordering::Relaxed) {
+    if diagnostic_run() || saves_nothing() {
         return None;
     }
     config_dir(|name| std::env::var_os(name))

@@ -57,14 +57,17 @@ impl Tray {
         thread::Builder::new()
             .name("tray".into())
             .spawn(move || {
-                if let Err(error) = running.run(bus, &events) {
-                    aulora_ui_gpui::diagnostics::record(
-                        aulora_ui_gpui::diagnostics::Level::Warning,
-                        "tray",
-                        error.to_string(),
-                    );
-                    running.report(false, &events);
-                }
+                let why = match running.run(bus, &events) {
+                    Ok(()) => "The session bus has ended".into(),
+                    Err(error) => error.to_string(),
+                };
+                aulora_ui_gpui::diagnostics::record(
+                    aulora_ui_gpui::diagnostics::Level::Warning,
+                    "tray",
+                    why,
+                );
+                // Nobody looks any more, so there is none to rely on.
+                running.report(false, &events);
             })
             .map_err(|error| error.to_string())?;
         Ok(tray)
@@ -589,6 +592,12 @@ mod tests {
 
         // Without its watcher the tray is gone, so the app must know.
         watcher.release_name(WATCHER).unwrap();
+        assert_eq!(next(&received), Event::TrayPresent(false));
+
+        // So is one whose bus has ended.
+        watcher.request_name(WATCHER).unwrap();
+        assert_eq!(next(&received), Event::TrayPresent(true));
+        drop(bus);
         assert_eq!(next(&received), Event::TrayPresent(false));
     }
 }
