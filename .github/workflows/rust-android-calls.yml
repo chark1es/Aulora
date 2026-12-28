@@ -73,15 +73,6 @@ jobs:
             "ndk;27.1.12297006" >/dev/null
       - name: Build the packages
         run: apps/mobile-android/build.sh --calls arm64-v8a
-      - name: Lint what only this build has
-        if: ${{ !cancelled() }}
-        run: |
-          source apps/mobile-android/ndk.sh
-          export AULORA_READELF=$ndk/llvm-readelf
-          LK_CUSTOM_WEBRTC=$(python crates/media/webrtc.py android-arm64 target/android-spike/webrtc)
-          export LK_CUSTOM_WEBRTC
-          cargo clippy --release --locked -p aulora-mobile-android --lib --features calls \
-            --target aarch64-linux-android -- -D warnings
       - name: Is everything in it, and how large is it?
         run: |
           out=target/android-spike/release
@@ -90,3 +81,13 @@ jobs:
           apk=$(stat -c %s "$out/aulora-spike.apk")
           echo "The app for one kind of processor is $((apk / 1000000)) MB, and its library $((library / 1000000)) MB." |
             tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Lint what only this build has
+        # Last, because the answer above doesn't depend on it.
+        if: ${{ !cancelled() }}
+        run: |
+          source apps/mobile-android/ndk.sh
+          export AULORA_READELF=$ndk/llvm-readelf
+          LK_CUSTOM_WEBRTC=$(python crates/media/webrtc.py android-arm64 target/android-spike/webrtc)
+          export LK_CUSTOM_WEBRTC
+          cargo clippy --release --locked -p aulora-mobile-android --lib --features calls \
+            --target aarch64-linux-android -- -D warnings
