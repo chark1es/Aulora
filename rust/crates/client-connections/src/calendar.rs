@@ -661,6 +661,7 @@ pub(crate) mod tests {
             role: Role::Owner,
             selected: true,
             synced_at: None,
+            limited: false,
         };
         let events = [asked, declined];
         let found = entries(&events, &[], &[calendar], (from, from + HOUR), &utc);

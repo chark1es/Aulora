@@ -2,6 +2,7 @@
 //! happens in a range.
 use super::{
     CALENDAR, DAY_MS,
+    keep::{FAR, Window},
     pick::Earliest,
     repeat::{Series, Work},
     sync::{Details, opened, role},
@@ -27,10 +28,17 @@ const BATCH: usize = 1024 * 1024;
 /// How many days one request looks at. 2,000 daily series need fewer than
 /// 300,000 for the longest range, however long ago they began.
 const MAX_DAYS: u64 = 5_000_000;
-/// No date is further from 1970, in milliseconds.
-const FAR: i64 = 400_000_000_000_000;
 
-type CalendarRow = (String, String, String, String, bool, bool, Option<i64>);
+type CalendarRow = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    Option<i64>,
+    bool,
+);
 
 impl Answer for Calendars {
     async fn run(self, view: &mut View) -> Result<Vec<Calendar>> {
@@ -38,7 +46,8 @@ impl Answer for Calendars {
         access::member(view.db(), &user, false, now).await?;
         access::require_addon(view.db(), Addon::Calendar).await?;
         let rows: Vec<CalendarRow> = sqlx::query_as(
-            "SELECT c.id, c.details, c.time_zone, c.role, c.is_primary, c.selected, c.synced_at
+            "SELECT c.id, c.details, c.time_zone, c.role, c.is_primary, c.selected, c.synced_at,
+                c.limited
              FROM calendars c JOIN connections n ON n.id = c.connection_id
              WHERE n.user_id = $1 AND n.tokens IS NOT NULL ORDER BY c.is_primary DESC, c.id",
         )
@@ -47,7 +56,7 @@ impl Answer for Calendars {
         .await?;
         rows.into_iter()
             .map(
-                |(id, details, time_zone, name, primary, selected, synced_at)| {
+                |(id, details, time_zone, name, primary, selected, synced_at, limited)| {
                     let details: Details = open(&state, CALENDAR, &id, &details)?;
                     Ok(Calendar {
                         id: stored_id(id)?,
@@ -58,6 +67,7 @@ impl Answer for Calendars {
                         role: role(&name),
                         selected,
                         synced_at,
+                        limited,
                     })
                 },
             )
@@ -79,6 +89,8 @@ struct Shown {
     id: Id,
     zone: String,
     role: Role,
+    /// Outside of this, changed times of a series can be missing, so none of them is shown.
+    kept: Option<Window>,
 }
 
 /// One event or one series, without what people read of it.
@@ -126,6 +138,15 @@ const SHOWN: &str = "SELECT w.place, e.series_id, e.version, e.details
      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w (calendar, event, place)
      JOIN calendar_events e ON e.calendar_id = w.calendar AND e.external_id = w.event";
 
+/// Its ID, zone and role, from when on it was read, and what is kept.
+type ShownCalendar = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
 type RuleRow = (i64, String, String, String, Vec<i64>);
 type ShownRow = (i64, Option<String>, String, String);
 
@@ -201,7 +222,12 @@ impl Search {
             };
             let stored = opened(&self.state, &calendar, &event, &details)?;
             let number = first + index(place);
-            let (range, days) = (self.range, &mut self.days);
+            let (from, to) = shown.kept.unwrap_or(self.range);
+            let range = (from.max(self.range.0), to.min(self.range.1));
+            if range.0 >= range.1 {
+                continue;
+            }
+            let days = &mut self.days;
             let earliest = &mut self.earliest;
             if !earliest.add_series(number, &stored, &shown.zone, &changed, range, days) {
                 self.unknown.insert(number);
@@ -246,22 +272,25 @@ impl Answer for Events {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         access::member(view.db(), &user, false, now).await?;
         access::require_addon(view.db(), Addon::Calendar).await?;
-        let rows: Vec<(String, String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT c.id, c.time_zone, c.role, c.since FROM calendars c
+        let rows: Vec<ShownCalendar> = sqlx::query_as(
+            "SELECT c.id, c.time_zone, c.role, c.since, c.kept_from, c.kept_to FROM calendars c
              JOIN connections n ON n.id = c.connection_id
              WHERE n.user_id = $1 AND n.tokens IS NOT NULL AND c.selected",
         )
         .bind(user.as_str())
         .fetch_all(view.db())
         .await?;
-        let since = rows.iter().filter_map(|row| row.3).max();
+        let since = rows.iter().filter_map(|row| row.3.max(row.4)).max();
+        // Later ones were left out.
+        let ends = rows.iter().filter_map(|row| row.5).min();
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
         let mut calendars = HashMap::new();
-        for (id, zone, name, _) in rows {
+        for (id, zone, name, _, from, to) in rows {
             let shown = Shown {
                 id: stored_id(id.clone())?,
                 zone,
                 role: role(&name),
+                kept: from.zip(to),
             };
             calendars.insert(id, shown);
         }
@@ -280,7 +309,7 @@ impl Answer for Events {
             .bind(LIMIT)
             .fetch_all(view.db())
             .await?;
-        let mut more = recurring.len() > MAX_EVENTS;
+        let mut more = recurring.len() > MAX_EVENTS || ends.is_some_and(|ends| ends < range.1);
         let mut earliest = Earliest::new(MAX_EVENTS);
         for (number, row) in single.iter().enumerate() {
             earliest.add(row.2, number);
