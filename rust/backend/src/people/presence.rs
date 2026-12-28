@@ -39,7 +39,7 @@ pub(super) const GRACE_MS: i64 = 20_000;
 const KEEP_EVENTS_MS: i64 = 60 * 60 * 1000;
 const PAGE: i64 = 100;
 
-fn choice_name(choice: Choice) -> &'static str {
+pub(super) fn choice_name(choice: Choice) -> &'static str {
     match choice {
         Choice::Automatic => "automatic",
         Choice::Idle => "idle",
@@ -58,7 +58,7 @@ fn parse_choice(name: &str) -> Result<Choice> {
     })
 }
 
-fn status_name(status: Status) -> &'static str {
+pub(super) fn status_name(status: Status) -> &'static str {
     match status {
         Status::Online => "online",
         Status::Idle => "idle",
@@ -541,7 +541,7 @@ pub(crate) async fn standings(
     .collect()
 }
 
-fn text_context() -> Context {
+pub(super) fn text_context() -> Context {
     Context::new(scope::PRESENCE_STATUS)
 }
 

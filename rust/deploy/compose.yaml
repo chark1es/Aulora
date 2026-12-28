@@ -61,7 +61,8 @@ x-keys: &keys
   EKM_PROXY_URL: ${EKM_PROXY_URL:-}
   EKM_PROXY_TOKEN: ${EKM_PROXY_TOKEN:-}
 
-# How people sign in. The import from 1.x compares it with the old server.
+# How people sign in, and what else the import from 1.x compares with the old
+# server.
 x-people: &people
   AUTH_LOCAL_ENABLED: ${AUTH_LOCAL_ENABLED:-}
   AUTH_LOCAL_SIGNUP: ${AUTH_LOCAL_SIGNUP:-}
@@ -86,6 +87,8 @@ x-people: &people
   OIDC_TRUST_EMAIL: ${OIDC_TRUST_EMAIL:-}
   OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-}
   OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  SUMMARY_ALLOWED_HOSTS: ${SUMMARY_ALLOWED_HOSTS:-}
   AULORA_OPEN_REHEARSAL: ${AULORA_OPEN_REHEARSAL:-}
 
 x-backups: &backups
@@ -183,16 +186,18 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       SEND_RATE_LIMIT: ${SEND_RATE_LIMIT:-}
       SEND_RATE_WINDOW_MS: ${SEND_RATE_WINDOW_MS:-}
-      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
       DEVICE_RETENTION_DAYS: ${DEVICE_RETENTION_DAYS:-}
+      UNIFIEDPUSH_ALLOWED_HOSTS: ${UNIFIEDPUSH_ALLOWED_HOSTS:-}
       FILE_RETENTION_DAYS: ${FILE_RETENTION_DAYS:-}
       UPLOAD_RATE_LIMIT: ${UPLOAD_RATE_LIMIT:-}
       UPLOAD_RATE_WINDOW_MS: ${UPLOAD_RATE_WINDOW_MS:-}
       DOCUMENT_MEMORY_MB: ${DOCUMENT_MEMORY_MB:-}
       DOCUMENT_SECONDS: ${DOCUMENT_SECONDS:-}
       DOCUMENT_WORKER: ${DOCUMENT_WORKER:-}
+      TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
+      TRANSCRIBER_URL: ${TRANSCRIBER_URL:-}
       PUSH_RELAY_URL: ${PUSH_RELAY_URL:-}
       PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}
       PUSH_RELAY_ENABLED: ${PUSH_RELAY_ENABLED:-}
@@ -230,6 +235,9 @@ services:
       AULORA_LICENSE_SERVER_URL: ${AULORA_LICENSE_SERVER_URL:-}
       AULORA_LICENSE_PUBLIC_KEY: ${AULORA_LICENSE_PUBLIC_KEY:-}
     networks: [data, front]
+    # Linux doesn't know this name by itself. A model that writes summaries is
+    # often on this machine, and only SUMMARY_ALLOWED_HOSTS lets it be used.
+    extra_hosts: ["host.docker.internal:host-gateway"]
     stop_grace_period: 30s
     depends_on:
       setup: { condition: service_completed_successfully }
@@ -262,7 +270,11 @@ services:
     environment:
       AULORA_TLS: ${AULORA_TLS:-off}
       AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
+      # Its own name, which no old one may take away from it.
+      AULORA_SITE_URL: ${AULORA_SITE_URL:?run auloractl install}
       AULORA_LEGACY_HOSTS: ${AULORA_LEGACY_HOSTS:-}
+      # Only for the policy that lets browsers reach it.
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
     tmpfs: ["/tmp:mode=1777"]
     volumes: ["certificates:/certs:ro"]
     # Only this machine, until the installer is told otherwise.
@@ -276,7 +288,8 @@ services:
       certificate: { condition: service_completed_successfully }
       server: { condition: service_healthy }
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/up"]
+      # Asks for the page under the name that people use. start.sh writes how.
+      test: ["CMD", "curl", "-fsS", "-m", "4", "-o", "/dev/null", "-K", "/tmp/aulora/health"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -413,6 +426,32 @@ services:
       - "5349:5349/tcp"
     networks: [relay]
 
+  # Turns the voices of a call into text, for transcripts. `auloractl transcriber on` starts it.
+  # The program and its image are those of 1.x, which still say "Convex" for
+  # the server. Only this service knows them, so another program is exchanged
+  # here. It downloads its model when an owner asks, so it needs the Internet.
+  transcriber:
+    <<: *sealed
+    image: ${AULORA_TRANSCRIBER_IMAGE:-ghcr.io/chark1es/aulora-transcriber:1.9.1@sha256:48cc9aa8d6353baffe60c53b645e430774c997e227a6ccce38b3bc42e81d0998}
+    profiles: [transcriber]
+    environment:
+      TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
+      CONVEX_INGEST_URL: http://server:38200/transcription/ingest
+      CONVEX_MODEL_STATUS_URL: http://server:38200/transcription/model
+      CONVEX_HELLO_URL: http://server:38200/transcription/hello
+      MODELS_DIR: /models
+      TRANSCRIBER_THREADS: ${TRANSCRIBER_THREADS:-}
+      TRANSCRIBER_MAX_STREAMS: ${TRANSCRIBER_MAX_STREAMS:-32}
+    volumes: ["transcriber:/models"]
+    tmpfs: ["/tmp:size=64m,mode=1777", "/home/transcriber:size=8m,mode=755"]
+    pids_limit: 512
+    mem_limit: ${TRANSCRIBER_MEMORY_LIMIT:-2g}
+    cpus: ${TRANSCRIBER_CPUS:-2}
+    # The same network as the proxy and the server, and only that one. With a
+    # network of its own, the proxy would have two addresses, and the server
+    # believes only one.
+    networks: [front]
+
   # A key manager on the same machine. `auloractl vault setup` prepares it, and
   # `auloractl vault unseal` opens it after each restart.
   vault:
@@ -438,6 +477,7 @@ volumes:
   tls:
   certificates:
   vault:
+  transcriber:
 
 networks:
   # Nothing in it reaches the Internet or can be reached from there.

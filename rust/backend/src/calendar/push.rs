@@ -2,12 +2,12 @@
 //! repeated or late one does no harm. Servers that Google can't reach poll.
 use super::{PUSHED_MS, sync};
 use crate::{
-    Ctx, Error, Job, Request, Result, Run, State,
+    Ctx, Error, Job, Request, Result, Run, State, access,
     connections::{Access, GOOGLE_API, Trouble, channel},
     identity::{digest, secret},
     stored_id,
 };
-use aulora_api::Id;
+use aulora_api::{Id, access::Addon};
 use axum::{
     extract::State as Shared,
     http::{HeaderMap, StatusCode},
@@ -172,6 +172,10 @@ pub(super) async fn notify(Shared(state): Shared<State>, headers: HeaderMap) -> 
     if let Some(calendar) = calendar {
         let mut ctx = Ctx::begin(&state, None).await?;
         let now = ctx.now;
+        // Every calendar is read again once the addon is on.
+        if !access::addon_on(ctx.db(), Addon::Calendar).await? {
+            return Ok(StatusCode::NO_CONTENT);
+        }
         sync::ask(&mut ctx, &stored_id(calendar)?, now).await?;
         ctx.commit().await?;
     }
@@ -205,8 +209,11 @@ impl Job for Stop {
             let asked = sync::google(state, &connection, Access::Read, || {
                 Request::post(&url, "application/json", body.clone())
             });
-            if let Err(trouble) = asked.await {
-                trouble.for_job()?;
+            match asked.await {
+                Ok(_) => {}
+                // The sweep comes back to it.
+                Err(Trouble::SwitchedOff) => return Ok(()),
+                Err(trouble) => trouble.for_job()?,
             }
         }
         sqlx::query("DELETE FROM calendar_channels WHERE id = $1")

@@ -117,6 +117,15 @@ fn domain() -> anyhow::Result<String> {
     Ok(format!("gui/{}", String::from_utf8(id.stdout)?.trim()))
 }
 
+/// Starts the service again if there is one, because it goes on with the program
+/// that it began with, also after a newer one took its place.
+pub fn refresh(folder: &Path) -> anyhow::Result<()> {
+    match places(folder) {
+        Ok(places) if places.file.is_file() => install(folder),
+        _ => Ok(()),
+    }
+}
+
 pub fn install(folder: &Path) -> anyhow::Result<()> {
     let places = places(folder)?;
     let parent = places.file.parent().context("no folder for services")?;

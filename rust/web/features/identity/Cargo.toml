@@ -21,6 +21,8 @@ wasm-bindgen.workspace = true
 workspace = true
 features = [
     "Crypto",
+    "Document",
+    "Element",
     "History",
     "HtmlElement",
     "Location",

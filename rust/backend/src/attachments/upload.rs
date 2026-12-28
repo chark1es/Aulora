@@ -91,7 +91,7 @@ impl Handle for Start {
             return Err(Error::invalid("The preview picture is too large."));
         }
         // Without storage it is better to say so now than after the first part.
-        Storage::of(&state)?;
+        Storage::of(&state)?.writable()?;
         let whole = self
             .size
             .saturating_add(self.thumbnail_size.unwrap_or_default());

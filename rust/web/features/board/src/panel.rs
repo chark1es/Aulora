@@ -63,6 +63,11 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
         let now = here.get() || whole.gone.get();
         if now && before != Some(true) {
             request_animation_frame(move || {
+                // Someone can have gone into one of its fields already.
+                let focused = document().active_element();
+                if focused.is_some_and(|one| one.matches(".sheet *") == Ok(true)) {
+                    return;
+                }
                 if let Some(heading) = heading.try_get_untracked().flatten() {
                     let _ = heading.focus();
                 }

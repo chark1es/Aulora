@@ -22,6 +22,22 @@ macro_rules! active {
     };
 }
 
+/// A month begins with its first active person, also while the licensing server
+/// is away. Those who are counted don't write this, so they needn't wait for
+/// each other.
+async fn open_months(state: &State) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO license_months (id, license_id, month, created_at)
+         SELECT replace(gen_random_uuid()::text, '-', ''), license_id, month, $1
+         FROM (SELECT DISTINCT license_id, month FROM license_activity) counted
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(state.now())
+    .execute(state.pool())
+    .await?;
+    Ok(())
+}
+
 struct Due {
     license: String,
     instance: String,
@@ -153,6 +169,7 @@ impl Job for Report {
     /// What isn't delivered stays and is sent again. It depends on neither the
     /// key that is saved now nor on a license that is still valid.
     async fn run(self, run: &Run) -> Result<()> {
+        open_months(&run.state).await?;
         // A wrong address is shown with the license itself.
         if let Ok(server) = server(run.state.env()) {
             for due in due(&run.state).await? {

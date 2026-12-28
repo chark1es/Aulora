@@ -3,6 +3,7 @@
 mod account;
 mod admin;
 mod factor;
+mod invite;
 mod mail;
 mod net;
 mod provider;

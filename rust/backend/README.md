@@ -40,7 +40,8 @@ with other content is a conflict. A refused command leaves nothing behind.
 
 - Check access inside the command, every time. Being signed in proves only who it is.
 - Lock policy rows first, then your rows by table and key. Streams are locked on commit.
-- A frame has at most 256 KB. Set `LARGE` for a command that carries a whole document.
+- A frame has at most 256 KB. Set `Command::LARGE` in `aulora-api` for a command that carries a whole
+  document, so that clients know it too.
 - Announce changes with `ctx.emit`. Event data is stored unencrypted, so put IDs in it and
   read the content in `Stream::hydrate`.
 - After changing what someone may see, call `ctx.access_changed`. If the command takes
@@ -112,6 +113,7 @@ people, so never put internal detail or private text in it.
   If that key is gone, the retry is refused. So keep an old key for at least 31 days.
 - **Revocation** (replaces the M0b delivery leases). A batch must be written within two seconds
   of the moment before its access check. A revoking command answers three seconds after its commit.
+  Signing oneself out is the exception and [answers at once](src/identity/README.md#sessions).
   Nothing that was allowed before can still be written then, and no write needs a row in the
   database. As in M0b, this assumes that no process is paused for longer than the one-second
   margin between a deadline check and its write.

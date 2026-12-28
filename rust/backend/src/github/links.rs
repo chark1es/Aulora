@@ -4,6 +4,8 @@ use crate::{Error, Result};
 use aulora_api::github::Kind;
 
 const PREFIX: &str = "https://github.com/";
+/// Nobody reads more in one text.
+const MAX_LINKS: usize = 50;
 
 /// A repository, issue or pull request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +69,31 @@ pub(crate) fn link(url: &str) -> Option<Link> {
     })
 }
 
+/// The links in a text, each one once, for a message or a note. More is allowed
+/// there than on a card: a page of a pull request counts as the pull request.
+pub(crate) fn links(text: &str) -> Vec<Link> {
+    let mut found: Vec<Link> = Vec::new();
+    for (at, _) in text.match_indices(PREFIX).take(MAX_LINKS) {
+        let rest = &text[at..];
+        let ends = |c: char| c.is_whitespace() || "<>()[]{}\"'`|\\?#".contains(c);
+        let url = &rest[..rest.find(ends).unwrap_or(rest.len())];
+        let url = url.trim_end_matches(['.', ',', ';', ':', '!', '*']);
+        let parts: Vec<&str> = url[PREFIX.len()..].split('/').collect();
+        let short = match parts[..] {
+            [owner, name, kind @ ("issues" | "pull"), number, ..] => {
+                format!("{PREFIX}{owner}/{name}/{kind}/{number}")
+            }
+            _ => url.to_owned(),
+        };
+        if let Some(link) = link(&short)
+            && !found.contains(&link)
+        {
+            found.push(link);
+        }
+    }
+    found
+}
+
 pub(super) fn address(repository: &str, item: Option<(Kind, u64)>) -> String {
     match item {
         None => format!("{PREFIX}{repository}"),
@@ -78,6 +105,22 @@ pub(super) fn address(repository: &str, item: Option<(Kind, u64)>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_found_in_a_text() {
+        let text = "See https://github.com/octo/app/pull/7/files#diff, \
+            (https://github.com/octo/app/issues/12) and **https://github.com/octo/app**.\n\
+            Again https://github.com/octo/app/pull/7. Not https://github.com/octo/app/tree/main \
+            or https://github.com/ or http://github.com/octo/app";
+        let found = links(text);
+        let items: Vec<_> = found.iter().map(|link| link.item).collect();
+        assert_eq!(
+            items,
+            [Some((Kind::Pull, 7)), Some((Kind::Issue, 12)), None]
+        );
+        assert!(found.iter().all(|link| link.repository == "octo/app"));
+        assert!(links("nothing here").is_empty());
+    }
 
     #[test]
     fn the_links_of_1x_count_and_nothing_else() {

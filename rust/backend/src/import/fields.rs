@@ -57,6 +57,15 @@ impl<'de> Deserialize<'de> for Mask {
     }
 }
 
+/// A SHA-256, which 1.x wrote in hexadecimal digits.
+pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let pairs = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16));
+    pairs.collect::<Result<_, _>>().ok()
+}
+
 /// Removes the one character that Postgres can't store.
 pub(super) fn clean(value: &mut Value) {
     match value {

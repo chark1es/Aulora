@@ -2,24 +2,44 @@
 //! change that it reports, so whatever it writes is there exactly if the change
 //! is. Most of them do nothing until the other package exists.
 use super::{Token, Trouble, Whose, provider::from_env, token};
-use crate::{Ctx, Error, Result, State, files};
+use crate::{
+    Ctx, Error, Result, State, files,
+    notifications::{Audience, Notice, notify},
+};
 use aulora_api::{
     Id,
     connections::{Access, Service},
+    notifications::NoticeKind,
 };
 use std::sync::Arc;
 
-/// **Notifications.** A grant has ended without the person, so tell them to
+/// **Notifications.** A grant has ended without the person, so they are told to
 /// connect again. Called once for each loss.
-pub(crate) async fn connection_lost(_ctx: &mut Ctx, _user: &Id, _service: Service) -> Result<()> {
-    Ok(())
+pub(crate) async fn connection_lost(ctx: &mut Ctx, user: &Id, connection: &Id) -> Result<()> {
+    tell(ctx, NoticeKind::Connection, user, connection).await
 }
 
 /// **Notifications.** Someone waits for this person's review. Called once for
 /// each new request, and not for those that were there when they connected. The
-/// title is private to them. Read it with `github::waiting` when it is shown.
-pub(crate) async fn review_requested(_ctx: &mut Ctx, _user: &Id, _key: &str) -> Result<()> {
-    Ok(())
+/// title is private to them, so the notice has only the ID of the queue's `entry`.
+pub(crate) async fn review_requested(ctx: &mut Ctx, user: &Id, entry: &Id) -> Result<()> {
+    #[cfg(test)]
+    super::tests::heard(user, entry.as_str());
+    tell(ctx, NoticeKind::Review, user, entry).await
+}
+
+async fn tell(ctx: &mut Ctx, kind: NoticeKind, user: &Id, subject: &Id) -> Result<()> {
+    let notice = Notice {
+        kind,
+        subject: subject.clone(),
+        channel: None,
+        from: None,
+        to: Audience {
+            people: vec![user.clone()],
+            ..Audience::default()
+        },
+    };
+    notify(ctx, &notice).await
 }
 
 /// **Drive.** The person picked these files. `connection` is the reference that
@@ -46,7 +66,7 @@ pub(crate) async fn drive_disconnecting(
 
 /// **Drive.** What the sync engine's `Tokens::access` needs. `Lost`,
 /// `NotConnected`, `NotMember` and `NotConfigured` are its `Revoked`. The rest
-/// is its `Unavailable`.
+/// is its `Unavailable`, also `SwitchedOff`, so that the links stay.
 pub(crate) async fn drive_token(
     state: &State,
     connection: &Id,

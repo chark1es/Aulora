@@ -23,12 +23,7 @@ for secret in VAULT_TOKEN AULORA_KEK_WRAPPED AULORA_ENCRYPTION_KEY; do
   [ -n "$(setting $secret)" ] || fail "$secret is missing"
   if grep -qF "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
 done
-compose up -d
 server_ready || fail 'it did not start with both keys'
-[ "$(active)" = '1 local' ] || fail 'the new key was used before it was asked for'
-aulora rotate-key
-compose restart server
-server_ready
 [ "$(active)" = '2 vault' ]
 aulora doctor > "$work/doctor"
 cat "$work/doctor"
@@ -62,6 +57,15 @@ ctl backup
 new=$(ctl backup list | grep -v 'off site' | tail -n 1)
 operator restore "$new" > "$work/report" || { cat "$work/report"; fail 'the new backup'; }
 
+step 'one that was replaced, as by an update, is opened again'
+closed() { compose exec -T vault vault status > /dev/null 2>&1 && return 1 || [ $? = 2 ]; }
+compose up -d --force-recreate vault
+wait_for 30 'the new Vault' closed
+ctl check > "$work/check" || true
+grep -q '^warning *vault: it is closed' "$work/check" || { cat "$work/check"; fail 'nobody says so'; }
+ctl install --yes
+if closed; then fail 'it stayed closed'; fi
+
 step 'a restart seals it, and the server waits'
 compose restart vault
 compose restart server
@@ -79,6 +83,11 @@ if aulora health 2>/dev/null; then fail 'the server is ready without its key'; f
 get $api/v2/config | has '"code":"unavailable"'
 [ "$(compose logs --no-color --since "$started" server | grep -c 'Vault is sealed')" = 1 ] ||
   fail 'it says so at every try'
+
+step 'the check knows that the address is right, and what the server waits for'
+if ctl check > "$work/check"; then fail 'the check saw nothing wrong'; fi
+cat "$work/check"
+grep -q "public address: it leads here, and the server isn't ready: .*Vault is sealed" "$work/check"
 
 step 'meanwhile the doctor says what is wrong, and backups go on'
 if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi

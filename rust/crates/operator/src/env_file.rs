@@ -27,34 +27,47 @@ impl std::fmt::Debug for Line {
     }
 }
 
-/// As Compose reads it: single quotes are literal, and double quotes know
-/// escapes.
-fn read_value(raw: &str) -> String {
-    let raw = raw.trim();
-    if let Some(inner) = raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
-        return inner.to_owned();
-    }
-    if let Some(inner) = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
-        let mut out = String::new();
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            match (c, if c == '\\' { chars.next() } else { None }) {
-                ('\\', Some('n')) => out.push('\n'),
-                ('\\', Some(next)) => out.push(next),
-                _ => out.push(c),
-            }
+/// A quoted value and what follows it, as Compose reads it: a backslash only
+/// keeps the quote from ending the value, and double quotes know escapes too.
+/// `None` if there is no quote, or no second one.
+fn quoted(text: &str) -> Option<(String, &str)> {
+    let quote = text.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let mut value = String::new();
+    let mut chars = text.char_indices().skip(1);
+    while let Some((at, c)) = chars.next() {
+        if c == quote {
+            return Some((value, &text[at + 1..]));
         }
-        return out;
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+        let (_, next) = chars.next()?;
+        match next {
+            'n' if quote == '"' => value.push('\n'),
+            'r' if quote == '"' => value.push('\r'),
+            't' if quote == '"' => value.push('\t'),
+            '\\' | '$' if quote == '"' => value.push(next),
+            _ if next == quote => value.push(next),
+            _ => value.extend(['\\', next]),
+        }
     }
-    // A comment needs a space before it.
-    raw.split(" #").next().unwrap_or(raw).trim_end().to_owned()
+    None
+}
+
+/// The rest of a line. A comment needs a space before it.
+fn unquoted(text: &str) -> &str {
+    let line = text.split('\n').next().unwrap_or_default();
+    line.split(" #").next().unwrap_or(line).trim()
 }
 
 fn write_value(value: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"_./:@+=,-".contains(&b);
     if value.bytes().all(plain) {
         value.to_owned()
-    } else if !value.contains(['\'', '\n']) {
+    } else if !value.contains(['\'', '\n']) && !value.ends_with('\\') {
+        // A backslash at the end would keep the quote from ending the value, and
+        // Compose would refuse the whole file.
         format!("'{value}'")
     } else {
         let mut out = String::from("\"");
@@ -75,19 +88,35 @@ fn write_value(value: &str) -> String {
 
 impl EnvFile {
     pub fn parse(text: &str) -> Self {
-        let line = |line: &str| {
-            let bare = line.trim();
+        // An editor on Windows writes returns, which Compose would keep.
+        let text = text.replace("\r\n", "\n");
+        let mut lines = Vec::new();
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+            let bare = line.trim_start();
             let bare = bare.strip_prefix("export ").unwrap_or(bare);
-            match bare.split_once('=') {
-                Some((name, value)) if is_name(name.trim()) => {
-                    Line::Set(name.trim().to_owned(), read_value(value))
+            let Some((name, value)) = bare.split_once('=').filter(|(n, _)| is_name(n.trim()))
+            else {
+                lines.push(Line::Other(line.to_owned()));
+                rest = after;
+                continue;
+            };
+            // Quotes can go on over several lines.
+            let value = rest[line.len() - value.len()..].trim_start_matches([' ', '\t']);
+            let value = match quoted(value) {
+                Some((value, left)) => {
+                    rest = left.split_once('\n').map_or("", |(_, after)| after);
+                    value
                 }
-                _ => Line::Other(line.to_owned()),
-            }
-        };
-        Self {
-            lines: text.lines().map(line).collect(),
+                None => {
+                    rest = after;
+                    unquoted(value).to_owned()
+                }
+            };
+            lines.push(Line::Set(name.trim().to_owned(), value));
         }
+        Self { lines }
     }
 
     /// An empty file if there is none.
@@ -99,16 +128,21 @@ impl EnvFile {
         }
     }
 
-    /// The last value that isn't empty.
+    /// The last value without spaces around it. An empty one counts as unset.
     pub fn get(&self, name: &str) -> Option<&str> {
+        self.exact(name).map(str::trim)
+    }
+
+    /// The same as it was given, because spaces can belong to a password.
+    pub fn exact(&self, name: &str) -> Option<&str> {
         self.lines
             .iter()
             .rev()
             .find_map(|line| match line {
-                Line::Set(key, value) if key == name => Some(value.trim()),
+                Line::Set(key, value) if key == name => Some(value.as_str()),
                 _ => None,
             })
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.trim().is_empty())
     }
 
     pub fn set(&mut self, name: &str, value: &str) {
@@ -229,6 +263,12 @@ mod tests {
             "\"quoted\" \\ and 'both' $x",
             "two\nlines",
             "a # b",
+            " spaces around ",
+            r"a backslash at the end\",
+            r"two of them\\",
+            r"it's one at the end\",
+            r"C:\new\table's",
+            "pa$$word",
             "",
         ];
         for (i, value) in values.iter().enumerate() {
@@ -237,8 +277,33 @@ mod tests {
         let read = EnvFile::parse(&file.text());
         for (i, value) in values.iter().enumerate() {
             let expected = Some(*value).filter(|value| !value.is_empty());
-            assert_eq!(read.get(&format!("V{i}")), expected);
+            assert_eq!(read.exact(&format!("V{i}")), expected);
         }
+        assert_eq!(read.get("V13"), None);
+        assert_eq!(read.get("V7"), Some("spaces around"));
+        // Compose refuses `'…\'`, and with it every command.
+        assert!(!file.text().contains(r"end\'"));
+    }
+
+    #[test]
+    fn it_reads_what_compose_reads() {
+        for (written, value) in [
+            ("a'b", "a'b"),
+            ("a#b", "a#b"),
+            ("a #b", "a"),
+            ("'a #b' # why", "a #b"),
+            (r"'it\'s'", "it's"),
+            (r"'C:\new'", r"C:\new"),
+            (r#""a\"b\$c\\d\qe""#, r#"a"b$c\d\qe"#),
+            ("\"one\ntwo\" # why", "one\ntwo"),
+            // Nothing ends it, so it is no quote.
+            ("'a", "'a"),
+        ] {
+            let read = EnvFile::parse(&format!("export A = {written}\nB=2\n"));
+            assert_eq!(read.exact("A"), Some(value), "{written}");
+            assert_eq!(read.get("B"), Some("2"), "{written}");
+        }
+        assert_eq!(EnvFile::parse("A=\nB=2").get("A"), None);
     }
 
     #[test]

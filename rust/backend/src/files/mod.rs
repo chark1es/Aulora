@@ -11,17 +11,20 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod picked;
 mod restore;
 mod rights;
+mod search;
 mod stream;
 #[cfg(test)]
 mod tests;
 
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
-pub(crate) use grants::{Asked, Grants, TokenError, disconnecting, picked, use_grants};
-#[allow(unused_imports)] // For the installer's restore.
-pub(crate) use restore::{Checked, mark_restored, verify_restore};
+pub(crate) use grants::{
+    Asked, Grants, TokenError, disconnecting, picked, switched_on, use_grants,
+};
+pub(crate) use restore::{Checked, mark_restored, measure, verify_restore};
 
 use crate::{
     Error, Inner, Module, Result, Settings, State,
@@ -76,6 +79,7 @@ pub fn module() -> Module {
         .command::<api::Delete>()
         .command::<api::Undelete>()
         .query::<api::List>()
+        .query::<api::Search>()
         .query::<api::Open>()
         .query::<api::History>()
         .query::<api::Conflicts>()
@@ -254,6 +258,7 @@ fn fault(fault: Fault) -> StoreError {
         Fault::Exists => StoreError::Exists,
         Fault::TooLarge => StoreError::TooLarge,
         Fault::Failed => StoreError::Failed("no answer or a refusal".into()),
+        Fault::Held => StoreError::Failed("a copy only reads".into()),
     }
 }
 
