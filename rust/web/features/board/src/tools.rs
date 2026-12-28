@@ -5,7 +5,7 @@ use crate::{
     card::Whole,
     checklist::ItemDialog,
     comments::EditDialog,
-    facts::{LabelsDialog, PeopleDialog},
+    facts::{GithubDialog, LabelsDialog, PeopleDialog},
     filter::FilterDialog,
     model::Open,
     words::{LineForm, NotesForm},
@@ -15,7 +15,7 @@ use aulora_api::{
     board::{ChecklistItem, Comment, Label},
 };
 use aulora_client_board::{Change, Filter, Writing};
-use aulora_web_shell::{on_first_use, piece};
+use aulora_web_shell::{Part, on_first_use, piece};
 use leptos::{html::Textarea, prelude::*};
 
 #[derive(Clone)]
@@ -52,6 +52,8 @@ pub enum Tool {
         all: Memo<Vec<Label>>,
         open: RwSignal<bool>,
     },
+    /// Something from GitHub to link.
+    Github { whole: Whole, open: RwSignal<bool> },
     Comment {
         whole: Whole,
         editing: RwSignal<Option<Comment>>,
@@ -80,8 +82,9 @@ pub fn dialog(board: Open, open: RwSignal<bool>, tool: Tool) -> AnyView {
     on_first_use(board.shell, board.tools, vec![open], Box::new(needs))
 }
 
-/// What the part draws: the tool that is in the context.
-pub fn tools() -> AnyView {
+/// What the part draws: the tool that is in the context. `picker` is the part for choosing
+/// something from GitHub.
+pub fn tools(picker: Part) -> AnyView {
     let Some(tool) = use_context::<Tool>() else {
         return ().into_any();
     };
@@ -112,6 +115,7 @@ pub fn tools() -> AnyView {
             all,
             open,
         } => view! { <LabelsDialog whole on_it all open /> }.into_any(),
+        Tool::Github { whole, open } => view! { <GithubDialog whole open picker /> }.into_any(),
         Tool::Comment {
             whole,
             editing,

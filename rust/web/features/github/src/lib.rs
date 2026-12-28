@@ -3,6 +3,7 @@
 //! every client. Everything is read by the server with the reader's own account.
 #![cfg(target_family = "wasm")]
 mod cards;
+mod going;
 mod home;
 mod hub;
 mod items;

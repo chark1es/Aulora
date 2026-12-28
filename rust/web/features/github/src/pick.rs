@@ -3,10 +3,14 @@ use crate::{
     hub::hub,
     list::{List, foot},
 };
-use aulora_api::github::{Filter, Item, Items, Kind};
+use aulora_api::{
+    connections::Service,
+    github::{Filter, Item, Items, Kind},
+};
 use aulora_client_connections::github::spoken;
-use aulora_web_connections::Picks;
-use aulora_web_shell::Shell;
+use aulora_web_client::Section;
+use aulora_web_connections::{Picks, links};
+use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Choice, Show};
 use leptos::prelude::*;
 
@@ -15,6 +19,34 @@ pub fn pick(shell: Shell) -> AnyView {
     let Some(picks) = use_context::<Picks>() else {
         return ().into_any();
     };
+    let links = links();
+    // Everything of the hub belongs to one account.
+    let grant = Memo::new(move |_| links.grant(Service::Github));
+    let known = Memo::new(move |_| links.all().is_some());
+    (move || {
+        if grant.with(Option::is_some) {
+            return untrack(|| choices(shell, picks));
+        }
+        let words = if known.get() {
+            "Connect your GitHub account to choose something from it.".to_owned()
+        } else {
+            links.problem().unwrap_or_else(|| "Loading…".into())
+        };
+        let to = Route::Settings(Section::new("connections")).to_string();
+        view! {
+            <p role="status">{words}</p>
+            <p>
+                <a class="button" href=to>
+                    "Connected accounts"
+                </a>
+            </p>
+        }
+        .into_any()
+    })
+    .into_any()
+}
+
+fn choices(shell: Shell, picks: Picks) -> AnyView {
     let hub = hub();
     let repository = RwSignal::new(String::new());
     let names = Signal::derive(move || {

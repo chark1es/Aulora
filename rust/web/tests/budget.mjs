@@ -44,11 +44,11 @@ const limits = [
   ["Later: the server, for its owners", /^part-server\./, 51_500],
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
-  ["Later: connected accounts", /^part-connections\./, 41_500],
-  // The estimate, until it is measured again without its dialogs.
-  ["Later: the calendar", /^part-calendar\./, 70_000],
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 45_000],
-  ["Later: GitHub", /^part-github\./, 76_000],
+  ["Later: connected accounts", /^part-connections\./, 31_000],
+  ["Later: the calendar", /^part-calendar\./, 54_000],
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 40_000],
+  // Also choosing an issue for a card, and keeping the words of a comment until GitHub has them.
+  ["Later: GitHub", /^part-github\./, 80_000],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   // All boards with the search in them. The board had them, and so did a link to a card.
   ["Later: the list of boards", /^part-boards\./, 25_000],
@@ -61,19 +61,19 @@ const limits = [
   ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
   // With moderating a call, and about 5 % above what it measures.
   ["Later: calls", /^part-calls\./, 44_000],
-  ["Later: choosing devices", /^part-devices\./, 17_000],
+  ["Later: choosing devices", /^part-devices\./, 18_000],
   // With the way of a voice to transcripts, and about 5 % above what it measures.
   ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  // Not measured yet.
-  ["With the first transcript: the way of a voice", /^part-voice\./, 12_000],
-  ["Later: moderating a call", /^part-moderate\./, 8_000],
-  ["Later: meetings", /^part-meetings\./, 35_000],
+  ["With the first transcript: the way of a voice", /^part-voice\./, 9_500],
+  ["Later: moderating a call", /^part-moderate\./, 10_000],
+  // With the note of a meeting, and older meetings page by page.
+  ["Later: meetings", /^part-meetings\./, 37_500],
   ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
   ["Later: planning a meeting", /^part-planning\./, 19_500],
   ["Later: links for guests", /^part-links\./, 17_000],
   ["Later: one transcript", /^part-transcripts\./, 36_500],
-  ["Later: the list of transcripts", /^part-library\./, 19_000],
+  ["Later: the list of transcripts", /^part-library\./, 20_500],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   ["Later: settings of a board", /^part-board_settings\./, 20_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
@@ -92,9 +92,10 @@ const waits = {
   sign_in: ["Sign-in", ["sign_in"], 660_000],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
-  connections: ["Connected accounts", ["settings", "connections"], USUAL],
-  // They open over the days.
-  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], USUAL],
+  // It is a group of the settings, and stands on their page.
+  connections: ["Connected accounts", ["settings", "connections"], 750_000],
+  // They open over the days, like a card over its board.
+  calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 750_000],
   // Its stage and the engine follow whoever joins.
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
   comings: ["Invites, bans and the log", ["comings"], USUAL],

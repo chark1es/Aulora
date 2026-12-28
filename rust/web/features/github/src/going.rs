@@ -1,0 +1,54 @@
+//! Comments that the server has and GitHub may still refuse. Nobody else has their words then, so
+//! this browser keeps them until GitHub has them, also when their page is closed or loaded again.
+use aulora_api::{Id, github::Kind};
+use aulora_web_shell::Shell;
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+const SLOT: &str = "github.going";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Going {
+    /// The server's name for it.
+    pub id: Id,
+    pub repository: String,
+    pub kind: Kind,
+    pub number: u64,
+    pub body: String,
+    /// Why, once GitHub has refused it, or nobody knows any more.
+    pub refused: Option<String>,
+}
+
+impl Going {
+    pub fn is_about(&self, repository: &str, number: u64) -> bool {
+        self.number == number && self.repository.eq_ignore_ascii_case(repository)
+    }
+}
+
+/// Changes what is kept. Another tab can have changed it meanwhile, so it is read again each
+/// time.
+pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<Going>)) {
+    let user = shell.user().get_untracked();
+    let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
+    let local = shell.local();
+    let kept = local
+        .as_ref()
+        .and_then(|local| local.with(|store| store.draft(&stream, SLOT)).ok());
+    let mut now = match &kept {
+        Some(kept) => serde_json::from_str(&kept.text).unwrap_or_default(),
+        // Without a store it lasts as long as the page.
+        None => all.get_untracked(),
+    };
+    change(&mut now);
+    if let Some((local, kept)) = local.zip(kept) {
+        let text = if now.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&now).unwrap_or_default()
+        };
+        if text != kept.text {
+            let _ = local.with(|store| store.save_draft(&stream, SLOT, kept.revision, &text));
+        }
+    }
+    all.set(now);
+}

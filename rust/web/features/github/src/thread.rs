@@ -1,5 +1,6 @@
 //! One issue or pull request: what it says, what people said about it, and its changes.
 use crate::{
+    going::Going,
     hub::hub,
     list::{List, foot, get},
     make::MakeCard,
@@ -15,9 +16,7 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     day::read_moment,
-    github::{
-        Said, UNSURE, change, check, mergeable, no_lines, size, state, talk, threads, verdict,
-    },
+    github::{Said, change, check, mergeable, no_lines, size, state, talk, threads, verdict},
     patch::{self, lines},
     words::ago,
 };
@@ -365,38 +364,45 @@ fn composer(thread: Thread) -> AnyView {
     let draft = Draft::new(shell, stream, slot);
     let text = draft.text;
     // What is on its way to GitHub.
-    let going = RwSignal::new(None::<(Id, String)>);
+    let going = RwSignal::new(None::<Id>);
     let sending = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let Some((id, sent)) = hub.sent.get() else {
             return;
         };
-        let own = going.with_untracked(|going| going.as_ref().is_some_and(|(own, _)| *own == id));
-        if !own {
+        if going.with_untracked(|going| *going != Some(id)) {
             return;
         }
-        let words = going
-            .try_update(Option::take)
-            .flatten()
-            .map(|(_, words)| words);
-        let why = match sent {
-            Sent::Failed { message } => message,
+        going.set(None);
+        match sent {
+            Sent::Failed { .. } => return,
             // They see here whether it is there.
-            Sent::Unsure => {
-                thread.commented();
-                UNSURE.to_owned()
-            }
-            Sent::Sending | Sent::Sent { .. } => {
-                shell.say("Your comment is on GitHub");
-                thread.commented();
-                return;
-            }
-        };
-        problem.set(Some(why));
-        if text.with_untracked(String::is_empty) {
-            text.set(words.unwrap_or_default());
+            Sent::Unsure => {}
+            Sent::Sending | Sent::Sent { .. } => shell.say("Your comment is on GitHub"),
         }
+        thread.commented();
+    });
+    // Words that GitHub refused come back here, also after the page was closed.
+    Effect::new(move |_| {
+        let found = hub.going.with(|all| {
+            let here = |one: &&Going| {
+                let repository = thread.repository;
+                repository.with_value(|name| one.is_about(name, thread.number))
+            };
+            let mut all = all.iter().filter(|one| one.refused.is_some());
+            all.find(here).cloned()
+        });
+        let Some(one) = found else { return };
+        let mut why = one.refused.unwrap_or_default();
+        if text.with_untracked(String::is_empty) {
+            text.set(one.body);
+            hub.forget(&one.id);
+        } else {
+            // Something newer is in the field.
+            why.push_str(" Your words are on the first page of GitHub.");
+        }
+        problem.set(Some(why));
     });
     let send = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -426,8 +432,15 @@ fn composer(thread: Thread) -> AnyView {
             if text.with_untracked(|now| *now == words) {
                 text.set(String::new());
             }
-            going.set(Some((id.clone(), body)));
-            hub.wait_for(id);
+            going.set(Some(id.clone()));
+            hub.wait_for(Going {
+                id,
+                repository: thread.repository.get_value(),
+                kind: thread.kind,
+                number: thread.number,
+                body,
+                refused: None,
+            });
         });
     };
     let empty = move || text.with(|text| text.trim().is_empty());

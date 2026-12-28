@@ -126,6 +126,12 @@ impl Book {
                 book.ask_for_guests(call);
             }
         });
+        on_change(move || {
+            if let Some((starts_at, minutes)) = known.plan.get() {
+                known.plan.set(None);
+                book.draft.set(Some(Draft::New(starts_at, minutes)));
+            }
+        });
         set_interval(move || book.tick(), TICK);
         book
     }
@@ -141,6 +147,7 @@ impl Book {
         self.known.knocks.set(0);
         self.known.running.set(vec![]);
         self.known.guests.set(None);
+        self.known.plan.set(None);
     }
 
     fn hear(self, update: &StreamUpdate) {

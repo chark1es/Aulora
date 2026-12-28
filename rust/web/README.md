@@ -285,10 +285,10 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the server, for its owners | 51.5 kB (now 49 kB) |
 | Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
-| Later: connected accounts | 41.5 kB (39.4 kB when measured) |
-| Later: the calendar | 70 kB (was 95 kB with its dialogs) |
-| Later: dialogs of the calendar | 45 kB (not measured yet) |
-| Later: GitHub | 76 kB (was 74 kB) |
+| Later: connected accounts | 31 kB (now 29 kB) |
+| Later: the calendar | 54 kB (now 51 kB) |
+| Later: dialogs of the calendar | 40 kB (now 38 kB) |
+| Later: GitHub | 80 kB (76 kB before it kept refused comments) |
 | Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (now 47 kB) |
 | Later: one card | 85 kB (now 59 kB) |
@@ -298,17 +298,17 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
 | Later: calls | 44 kB (now 43 kB, with moderating) |
-| Later: choosing devices | 17 kB (now 16 kB) |
+| Later: choosing devices | 18 kB (now 17 kB) |
 | With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
 | With the first call: its stage | 18 kB (now 14 kB) |
-| With the first transcript: the way of a voice | 12 kB (not measured yet) |
-| Later: moderating a call | 8 kB (not measured yet) |
-| Later: meetings | 35 kB (now 33 kB) |
+| With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
+| Later: moderating a call | 10 kB (now 9.5 kB) |
+| Later: meetings | 37.5 kB (now 36 kB) |
 | Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
 | Later: planning a meeting | 19.5 kB (now 18 kB) |
 | Later: links for guests | 17 kB (now 16 kB) |
 | Later: one transcript | 36.5 kB (now 35 kB) |
-| Later: the list of transcripts | 19 kB (now 18 kB) |
+| Later: the list of transcripts | 20.5 kB (now 20 kB) |
 | Later: settings for transcripts | 17 kB (now 16 kB) |
 | Later: what the parts of meetings share | 52 kB (now 50 kB) |
 | Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
@@ -321,12 +321,18 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
 
+`wasm-split-cli` also puts small shared files together, and then every part that needs one of them loads all of it.
+So a single call can cost much more than itself: a button on a card only asked whether an account is connected, and
+the card then loaded a shared file of 14 kB for it. Leave such things to the part that opens later.
+
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 660 kB (now 600 kB) |
+| Signing in | 660 kB (now 643 kB) |
 | One card, by its link, with its board | 750 kB (732 kB before choosing from GitHub) |
 | A call, by its link, with its stage and engine | 750 kB (now 714 kB) |
-| Something over the page of meetings, with that page | 750 kB (not measured yet) |
+| Something over the page of meetings, with that page | 750 kB (now at most 712 kB) |
+| Connected accounts, a group on the page of the settings | 750 kB (now 716 kB) |
+| An event in the calendar, over the days | 750 kB (now 742 kB) |
 | Any other page | 700 kB (now at most 666 kB, for the settings of a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the

@@ -634,6 +634,7 @@ dependencies = [
  "aulora-web-ui",
  "aulora-web-workspace",
  "leptos",
+ "serde",
  "serde_json",
 ]
 

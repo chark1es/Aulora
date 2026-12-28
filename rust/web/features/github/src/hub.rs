@@ -1,8 +1,11 @@
 //! What every page of GitHub shares: the queue, the repositories, and comments on their way.
 //! It lives as long as the page.
-use crate::list::get;
+use crate::{
+    going::{Going, change},
+    list::get,
+};
 use aulora_api::{
-    Id,
+    Code, Id,
     connections::Service,
     github::{
         GetQueue, GetSent, Installation, Installations, Page, Queue, Repositories, Repository, Sent,
@@ -33,6 +36,8 @@ pub struct Hub {
     pub repositories: RwSignal<BTreeMap<u64, Pages<Repository>>>,
     busy: RwSignal<BTreeSet<u64>>,
     pub problem: RwSignal<Option<String>>,
+    /// Comments that GitHub may still refuse, and those that it did.
+    pub going: RwSignal<Vec<Going>>,
     /// What came of a comment, by the ID that the server gave it.
     pub sent: RwSignal<Option<(Id, Sent)>>,
     /// Comments that a view waits for.
@@ -66,6 +71,7 @@ impl Hub {
             repositories: RwSignal::new(BTreeMap::new()),
             busy: RwSignal::new(BTreeSet::new()),
             problem: RwSignal::new(None),
+            going: RwSignal::new(vec![]),
             sent: RwSignal::new(None),
             waits: StoredValue::new(BTreeSet::new()),
             round: StoredValue::new(0),
@@ -76,6 +82,7 @@ impl Hub {
             if grant.with(Option::is_some) {
                 hub.refresh();
                 hub.load_owners(1);
+                hub.recall();
             }
         });
         workspace().hear(move |kind, data| match kind {
@@ -99,6 +106,7 @@ impl Hub {
         self.repositories.set(BTreeMap::new());
         self.busy.set(BTreeSet::new());
         self.problem.set(None);
+        self.going.set(vec![]);
     }
 
     /// Reads the queue again from the server, which follows GitHub by itself.
@@ -203,12 +211,31 @@ impl Hub {
         });
     }
 
-    /// A view waits for this comment, and says by itself what came of it.
-    pub fn wait_for(self, id: Id) {
+    /// What this browser kept before the page was loaded.
+    fn recall(self) {
+        change(self.shell, self.going, &|_| {});
+        for one in self.going.get_untracked() {
+            if one.refused.is_none() {
+                self.look_at(one.id);
+            }
+        }
+    }
+
+    /// A view has sent this, and says by itself what came of it.
+    pub fn wait_for(self, one: Going) {
+        let id = one.id.clone();
         self.waits.update_value(|waits| {
             waits.insert(id.clone());
         });
+        change(self.shell, self.going, &|all| all.push(one.clone()));
         self.look_at(id);
+    }
+
+    /// Its words are somewhere else now, or nobody wants them any more.
+    pub fn forget(self, id: &Id) {
+        change(self.shell, self.going, &|all| {
+            all.retain(|one| one.id != *id)
+        });
     }
 
     fn look_at(self, id: Id) {
@@ -216,9 +243,32 @@ impl Hub {
         spawn_local(async move {
             let question = GetSent { id: id.clone() };
             let found = self.shell.http().ask(&question).await;
-            let Ok(found) = found else { return };
-            if self.round.get_value() != round || found == Sent::Sending {
+            if self.round.get_value() != round {
                 return;
+            }
+            let known = self
+                .going
+                .with_untracked(|all| all.iter().any(|one| one.id == id));
+            let found = match found {
+                Ok(Sent::Sending) => return,
+                Ok(found) => found,
+                // The server forgets them after a while.
+                Err(failure) if known && failure.code == Code::NotFound => Sent::Unsure,
+                Err(_) => return,
+            };
+            let why = match &found {
+                Sent::Failed { message } => Some(message.clone()),
+                Sent::Unsure => Some(UNSURE.to_owned()),
+                Sent::Sending | Sent::Sent { .. } => None,
+            };
+            if known && why.is_some() {
+                change(self.shell, self.going, &|all| {
+                    for one in all.iter_mut().filter(|one| one.id == id) {
+                        one.refused.clone_from(&why);
+                    }
+                });
+            } else if known {
+                self.forget(&id);
             }
             let mut own = false;
             self.waits.update_value(|waits| own = waits.remove(&id));

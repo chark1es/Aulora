@@ -1,7 +1,6 @@
 //! Who has a card, how it stands, and what it points to.
 use crate::{
     card::Whole,
-    panel::Picker,
     tile::{date, priority_name},
     tools::{Tool, dialog},
 };
@@ -13,7 +12,6 @@ use aulora_api::{
         AttachFile, Card, DetachFile, GithubTarget, Label, Link, LinkKind, MAX_FILES, Priority,
         StartTimer, StopTimer, github_link,
     },
-    connections::Service,
 };
 use aulora_client_board::{
     Change,
@@ -21,9 +19,9 @@ use aulora_client_board::{
     links, tracked_ms,
 };
 use aulora_web_attachments::{Arrived, Pick, Tray, attached};
-use aulora_web_connections::{Picks, links as links_of};
+use aulora_web_connections::Picks;
 use aulora_web_identity::run;
-use aulora_web_shell::{Route, Shell, piece};
+use aulora_web_shell::{Part, Route, Shell, piece};
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -562,22 +560,12 @@ pub fn Links(whole: Whole) -> impl IntoView {
         address.set(String::new());
     };
     let choosing = RwSignal::new(false);
-    let picker = use_context::<Picker>();
     let picks = move || {
         let about = workspace().about();
-        let on = about.with(|about| {
+        about.with(|about| {
             let about = about.as_ref();
             about.is_some_and(|about| about.addons.contains(&Addon::Github))
-        });
-        on && picker.is_some() && links_of().grant(Service::Github).is_some()
-    };
-    let picked = Callback::new(move |url: String| {
-        choosing.set(false);
-        whole.apply(Change::GithubLink(url, true));
-    });
-    let choose = move || {
-        provide_context(Picks(picked));
-        picker.map(|Picker(part)| piece(whole.open.shell, part, "stack"))
+        })
     };
     let remove = move |name: Signal<String>, change: Change| {
         let change = StoredValue::new(change);
@@ -663,13 +651,11 @@ pub fn Links(whole: Whole) -> impl IntoView {
                         <button
                             class="button"
                             type="button"
+                            aria-haspopup="dialog"
                             on:click=move |_| choosing.set(true)
                         >
                             "Choose from GitHub"
                         </button>
-                        <Dialog open=choosing title="Choose from GitHub">
-                            {choose()}
-                        </Dialog>
                     </Show>
                     <p class="problem" role="alert">
                         {move || problem.get()}
@@ -677,6 +663,32 @@ pub fn Links(whole: Whole) -> impl IntoView {
                 </Show>
             </section>
         </Show>
+        {dialog(
+            whole.open,
+            choosing,
+            Tool::Github {
+                whole,
+                open: choosing,
+            },
+        )}
+    }
+}
+
+/// Issues and pull requests to link. `picker` is GitHub's part for choosing one.
+#[component]
+pub fn GithubDialog(whole: Whole, open: RwSignal<bool>, picker: Part) -> impl IntoView {
+    let picked = Callback::new(move |url: String| {
+        open.set(false);
+        whole.apply(Change::GithubLink(url, true));
+    });
+    let choose = move || {
+        provide_context(Picks(picked));
+        piece(whole.open.shell, picker, "stack")
+    };
+    view! {
+        <Dialog open title="Choose from GitHub">
+            {choose()}
+        </Dialog>
     }
 }
 

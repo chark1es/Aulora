@@ -9,6 +9,7 @@ use aulora_web_connections::offset;
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{For, Show, TextField, empty, icon, icons};
+use aulora_web_workspace::copy;
 use leptos::prelude::*;
 
 /// The reader's repositories, by whom they belong to. It stands beside every page of
@@ -158,6 +159,59 @@ pub fn list(shell: Shell) -> AnyView {
     .into_any()
 }
 
+/// Comments that GitHub didn't take. Whoever opens their page finds the words in the field.
+fn refused(shell: Shell) -> Option<AnyView> {
+    let hub = hub();
+    let mut all = hub.going.get();
+    all.retain(|one| one.refused.is_some());
+    if all.is_empty() {
+        return None;
+    }
+    let rows = all.into_iter().map(|one| {
+        let place = format!("{}#{}", one.repository, one.number);
+        let link = item(&one.repository, one.kind, one.number).map(|to| {
+            view! { <a href=to.to_string()>{place.clone()}</a> }
+        });
+        let (id, body) = (one.id, one.body);
+        let text = body.clone();
+        view! {
+            <li class="stack">
+                <p>{link} " " <span class="hint">{one.refused}</span></p>
+                <p class="bio">{text}</p>
+                <div class="actions">
+                    <button
+                        class="button"
+                        type="button"
+                        aria-label=format!("Copy the comment on {place}")
+                        on:click=move |_| copy(shell, body.clone())
+                    >
+                        "Copy"
+                    </button>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-label=format!("Discard the comment on {place}")
+                        on:click=move |_| hub.forget(&id)
+                    >
+                        "Discard"
+                    </button>
+                </div>
+            </li>
+        }
+    });
+    let rows = rows.collect_view();
+    let title = "Comments that didn’t arrive";
+    let all = view! {
+        <section class="stack">
+            <h2>{title}</h2>
+            <ul role="list" aria-label=title>
+                {rows}
+            </ul>
+        </section>
+    };
+    Some(all.into_any())
+}
+
 pub fn home(shell: Shell) -> AnyView {
     let hub = hub();
     let age = move || {
@@ -212,6 +266,7 @@ pub fn home(shell: Shell) -> AnyView {
             <p class="hint" role="status">
                 {age}
             </p>
+            {move || refused(shell)}
             {groups}
             <div class="narrow">{list(shell)}</div>
         </div>

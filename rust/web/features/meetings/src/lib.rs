@@ -24,7 +24,7 @@ use aulora_api::{
     access::{Addon, Permission, Section, SectionState},
     transcripts::Service,
 };
-use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, later, overhead};
+use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, later, overhead_when};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -53,6 +53,8 @@ pub(crate) struct Known {
     pub running: RwSignal<Vec<Running>>,
     /// Whose guests are shown.
     pub guests: RwSignal<Option<Hosted>>,
+    /// A new meeting that somebody wants to plan, with its start and its length.
+    pub plan: RwSignal<Option<(Option<i64>, Option<i64>)>>,
 }
 
 type Root = (Shell, Owner, Known);
@@ -68,6 +70,7 @@ pub fn begin(shell: Shell) {
         knocks: RwSignal::new(0),
         running: RwSignal::new(vec![]),
         guests: RwSignal::new(None),
+        plan: RwSignal::new(None),
     };
     let owner = Owner::current().expect("a page that is being built");
     ROOT.set(Some((shell, owner, known)));
@@ -142,8 +145,8 @@ pub fn reads() -> bool {
 /// Opens the form for a new meeting, over every view. Without a start, it begins at the
 /// next half hour. For the calendar too, which knows the start and the length.
 pub fn plan(starts_at: Option<i64>, minutes: Option<i64>) {
-    let draft = model::Draft::New(starts_at, minutes);
-    model::book().draft.set(Some(draft));
+    // The rest of meetings weighs much, and whoever only looks at days doesn't wait for it.
+    known().plan.set(Some((starts_at, minutes)));
 }
 
 /// Fewer people read transcripts, so they are a part of their own.
@@ -249,7 +252,8 @@ pub fn links() -> AnyView {
 
 /// Above every view: who waits to be let in, and the dialogs that other features open.
 pub fn above(shell: Shell, part: Part) -> AnyView {
-    overhead(shell, part, |place| {
+    let wanted = Signal::derive(|| known().plan.with(Option::is_some));
+    overhead_when(shell, part, wanted, |place| {
         matches!(place, Route::Meetings | Route::Meeting(_) | Route::Call(_))
     })
 }
