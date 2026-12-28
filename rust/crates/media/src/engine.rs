@@ -1437,16 +1437,12 @@ impl Driver {
         self.shared.mixer.set_volume(self.settings.output_volume);
         self.follow_voice();
         self.apply_microphone();
-        let video = self
-            .session
-            .call()
-            .is_some_and(|call| call.kind == CallKind::Video);
         // Whoever hid their room must not show it because of a setting from before.
         let is_safe = || {
             self.settings.background_effect == BackgroundEffect::None
                 || self.hosts.effects.segmenter().is_some()
         };
-        let as_set = video && self.settings.join_with_camera && is_safe();
+        let as_set = self.settings.join_with_camera && is_safe();
         if self.chosen.camera.unwrap_or(as_set) {
             self.set_camera(true);
         }
