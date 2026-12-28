@@ -63,4 +63,5 @@ seccompiler = "0.5"
 
 [dev-dependencies]
 aulora-bot = { path = "../crates/bot" }
+aulora-client-emoji = { path = "../crates/client-emoji" }
 http-body = "1"

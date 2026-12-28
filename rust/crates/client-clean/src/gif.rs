@@ -67,6 +67,8 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
         };
         if keep {
             push(&mut all, Piece::Keep(start..at));
+        } else {
+            source.listen(start..at).await?;
         }
     }
     if drawn { Ok(all) } else { Err(Why::Damaged) }
