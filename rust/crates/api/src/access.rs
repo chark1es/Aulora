@@ -227,8 +227,9 @@ pub struct Settings {
     pub video_enabled: bool,
     pub screen_share_enabled: bool,
     pub max_call_participants: u32,
-    /// How long the audit log is kept. Zero keeps it forever.
-    pub audit_days: u32,
+    /// How long the audit log is kept. Zero keeps it forever. `None` means that
+    /// nobody has decided yet, as after an import, and nothing is deleted.
+    pub audit_days: Option<u32>,
     /// The ones that are on.
     pub addons: BTreeSet<Addon>,
 }
@@ -243,7 +244,7 @@ impl Default for Settings {
             video_enabled: true,
             screen_share_enabled: true,
             max_call_participants: 10,
-            audit_days: 180,
+            audit_days: None,
             addons: BTreeSet::new(),
         }
     }

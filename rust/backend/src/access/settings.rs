@@ -10,6 +10,8 @@ use sqlx::PgConnection;
 
 const MAX_DOMAINS: usize = 100;
 const MAX_AUDIT_DAYS: u32 = 3650;
+/// What a new workspace starts with, as in 1.x.
+pub(super) const AUDIT_DAYS: u32 = 180;
 
 pub(super) async fn claimed(db: &mut PgConnection) -> Result<bool> {
     Ok(
@@ -26,7 +28,7 @@ pub(super) async fn load(db: &mut PgConnection) -> Result<Settings> {
     Ok(serde_json::from_value(value)?)
 }
 
-async fn save(db: &mut PgConnection, settings: &Settings) -> Result<()> {
+pub(super) async fn save(db: &mut PgConnection, settings: &Settings) -> Result<()> {
     sqlx::query("UPDATE workspace SET settings = $1")
         .bind(serde_json::to_value(settings)?)
         .execute(db)
@@ -150,7 +152,7 @@ impl Handle for UpdateSettings {
                     "Only an owner can change how long the audit log is kept.",
                 ));
             }
-            next.audit_days = days.min(MAX_AUDIT_DAYS);
+            next.audit_days = Some(days.min(MAX_AUDIT_DAYS));
         }
         if next == before {
             return Ok(());

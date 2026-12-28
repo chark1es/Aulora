@@ -167,8 +167,12 @@ async fn all_200_decisions_are_those_of_1x() {
         let allow = match group {
             "role" => told.permissions.has(Permission::ManageRoles),
             "override" => told.visible && told.permissions.has(Permission::SendMessages),
-            "private" => told.visible,
-            "attachment" => told.visible && !told.banned,
+            // The key asks 1.x's `ViewChannel` check. Files and typing need it.
+            // Listing and reading don't.
+            "private" => told.visible && told.permissions.has(Permission::ViewChannel),
+            "attachment" => {
+                told.visible && told.permissions.has(Permission::ViewChannel) && !told.banned
+            }
             "ban" => !told.banned,
             other => panic!("unknown group {other}"),
         };

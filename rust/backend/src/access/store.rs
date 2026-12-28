@@ -26,7 +26,7 @@ use std::{
 const POLICY: i64 = 0x6163_6365_7373;
 
 /// Policy can't change until this transaction ends.
-pub(super) async fn hold(db: &mut PgConnection) -> Result<()> {
+async fn hold(db: &mut PgConnection) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(POLICY)
         .execute(db)
@@ -110,11 +110,19 @@ pub(super) struct Place {
 }
 
 impl Place {
-    /// `ViewChannel` opens a public channel. A private one and a conversation
-    /// also need membership, even for an owner.
+    /// Whether it is listed. A public channel needs `ViewChannel`. A private one
+    /// and a conversation need membership and nothing else, even from an owner.
     fn shows(&self, permissions: Permissions) -> bool {
-        permissions.has(Permission::ViewChannel)
-            && (self.joined || !(self.private || self.kind.is_direct()))
+        if self.private || self.kind.is_direct() {
+            self.joined
+        } else {
+            permissions.has(Permission::ViewChannel)
+        }
+    }
+
+    /// Whether its messages can be read. `ViewChannel` doesn't matter here.
+    fn reads(&self, permissions: Permissions) -> bool {
+        self.shows(permissions) && permissions.has(Permission::ReadHistory)
     }
 }
 
@@ -390,6 +398,17 @@ pub(super) async fn look(
     })
 }
 
+/// [`look`] inside a command, for what needs no permission.
+pub(super) async fn enter(
+    db: &mut PgConnection,
+    user: &Id,
+    scope: &Scope,
+    now: i64,
+) -> Result<Member> {
+    hold(db).await?;
+    look(db, user, scope, now).await
+}
+
 /// [`require`] for a [`View`](crate::View), which sees one moment and needs no lock.
 pub(crate) async fn allowed(
     db: &mut PgConnection,
@@ -560,7 +579,8 @@ pub(super) async fn seen(
 }
 
 /// Every channel and conversation that the user sees, with their rights there.
-#[allow(dead_code)] // For search, notifications and unread counts.
+/// They can't read the messages of each one, see [`readable_channels`].
+#[allow(dead_code)] // For notifications and unread counts.
 pub(crate) async fn visible_channels(
     db: &mut PgConnection,
     user: &Id,
@@ -574,9 +594,39 @@ pub(crate) async fn visible_channels(
         .collect())
 }
 
-/// Everyone who sees a channel, bots included, for fan-out. A missing channel
-/// has no readers. The number of queries doesn't grow with the members.
+/// Where the user can read messages. This is the scope of a search.
+#[allow(dead_code)] // For search.
+pub(crate) async fn readable_channels(
+    db: &mut PgConnection,
+    user: &Id,
+    now: i64,
+) -> Result<Vec<Id>> {
+    let person = person(db, user, now).await?;
+    let mut seen = seen(db, &person).await?;
+    seen.retain(|(place, permissions)| place.reads(*permissions));
+    Ok(seen.into_iter().map(|(place, _)| place.id).collect())
+}
+
+/// Everyone who sees a channel, bots included. Not all of them can read it.
+pub(crate) async fn viewers_of(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<Id>> {
+    let audience = audience(db, channel, now).await?;
+    Ok(audience.into_iter().map(|(user, _)| user).collect())
+}
+
+/// Everyone who can read a channel's messages, bots included. Send content to
+/// nobody else.
+#[allow(dead_code)] // For the fan-out of messages.
 pub(crate) async fn readers_of(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<Id>> {
+    let audience = audience(db, channel, now).await?;
+    Ok(audience
+        .into_iter()
+        .filter_map(|(user, reads)| reads.then_some(user))
+        .collect())
+}
+
+/// Everyone who sees a channel, and whether they can read it. A missing channel
+/// has nobody. The number of queries doesn't grow with the members.
+async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<(Id, bool)>> {
     let nobody = Id::new("nobody").expect("a valid ID");
     let Some(place) = place(db, channel, &nobody).await? else {
         return Ok(Vec::new());
@@ -614,7 +664,7 @@ pub(crate) async fn readers_of(db: &mut PgConnection, channel: &Id, now: i64) ->
     .bind(now)
     .fetch_all(db)
     .await?;
-    let mut readers = Vec::new();
+    let mut audience = Vec::new();
     for (user, owner, grants, elsewhere, joined, held) in rows {
         let bot = grants.map(|grants| Bot {
             grants: mask(grants),
@@ -639,8 +689,8 @@ pub(crate) async fn readers_of(db: &mut PgConnection, channel: &Id, now: i64) ->
             ..place.clone()
         };
         if place.shows(permissions) {
-            readers.push(person.user);
+            audience.push((person.user, place.reads(permissions)));
         }
     }
-    Ok(readers)
+    Ok(audience)
 }

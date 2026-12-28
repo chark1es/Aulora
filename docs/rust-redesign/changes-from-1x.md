@@ -14,8 +14,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 | Someone in a timeout could still kick, ban, change roles and manage channels. | A timeout leaves only reading, whatever the roles say. | Moderators who are in a timeout. Owners can't be in one. | Another moderator above them, or an owner, ends the timeout. |
 | An invite for one address worked for any account with that address, verified or not. | The address must be verified first. | Invited people with an unverified account. They are told to verify it. | Set up outgoing mail, which 2.0 needs anyway, or send an invite without an address. |
 | Someone with `ManageChannels` could change a private channel without being in it, if they had its ID. The apps never showed it to them. | Whoever isn't in the channel gets `not_found`. | Scripts and bots that manage private channels from outside, also as an owner. | Add the account to the channel first. A member with `ManageChannels` can do that. |
-| People in a private channel or a conversation saw it by being in it. With `ReadHistory` and `SendMessages` they could use it without `ViewChannel`. | `ViewChannel` is needed too. Without it the channel or conversation is hidden from them. | Workspaces where everyone lacks `ViewChannel` and roles open single channels. **People there lose their conversations.** *Not yet accepted.* | Grant `ViewChannel` to everyone, and deny it in the categories that should stay hidden. |
-| `AUDIT_LOG_RETENTION_DAYS` and the `INVITE_*` limits were environment variables. | An owner sets the log's retention in the workspace settings. The default is still 180 days, and 0 still keeps it forever. The invite limits are fixed at the old defaults. | Operators who set these variables. **The import has to carry over a longer retention.** Cleanup starts with the server and would delete the older entries. | Check the retention in the import's report before the server starts. |
+| `AUDIT_LOG_RETENTION_DAYS` and the `INVITE_*` limits were environment variables. | An owner sets the log's retention in the workspace settings. A new workspace starts with 180 days, and 0 still keeps it forever. The invite limits are fixed at the old defaults. | Operators who set these variables. After an import nothing is cleaned up until the retention is known. | The import carries the setting over. Otherwise an owner sets it. |
 
 ### Grants
 
@@ -44,6 +43,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 | --- | --- | --- | --- |
 | Only a current member could be banned. | Any account can, also after it has left. | Moderators. | Nothing. |
 | Someone who was kicked and came back got the same conversation again without being in it. | They keep their conversations, and can't read them while they are outside. | People who return. | Nothing. |
+| A bot in a private channel got live events only with `ViewChannel`, though it could read the messages without it. | `ReadHistory` is enough for both. | Bots with `ReadHistory` and without `ViewChannel`. | Nothing. |
 | Overrides of a deleted role stayed behind and blocked later edits. | They go with the role. | Nobody loses a right. | Nothing. |
 
 ### The same as 1.x
@@ -52,5 +52,7 @@ These were checked because they may look like changes.
 
 - An owner or administrator can't read a private channel or a conversation without being in it.
   `requireChannelAccessForUser` already demanded that.
+- People see every private channel and conversation that they are in, and read it with `ReadHistory`.
+  `ViewChannel` isn't needed for that. Downloads, typing and read markers do ask for it, as before.
 - A bot holds exactly its grants and never the rights of everyone.
 - All 200 decisions of the M0c answer key.

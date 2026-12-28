@@ -5,13 +5,14 @@ mod support;
 use super::*;
 use crate::{Error, execute, modules};
 use aulora_api::access::{
-    Addon, BanUser, ChannelKind, CreateChannel, EVERYONE, Override, SetOverrides, SetPrivate,
-    Target, UpdateSettings,
+    AddChannelMember, Addon, BanUser, Channel, ChannelKind, CreateChannel, EVERYONE, OpenDirect,
+    Override, PinDirect, SetOverrides, SetPrivate, Target, UpdateChannel, UpdateSettings,
+    UserSnapshot, WorkspaceSnapshot,
 };
-use aulora_api::{Code, Command};
+use aulora_api::{Code, Command, Server};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::Duration;
-use support::{Fixture, call, server_with};
+use support::{Fixture, Socket, call, server_with};
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
@@ -463,6 +464,176 @@ async fn a_bot_has_its_grants_and_nothing_from_everyone() {
     server.close().await;
 }
 
+async fn snapshot<T: serde::de::DeserializeOwned>(socket: &mut Socket, stream: &str) -> T {
+    socket.subscribe(stream, None).await;
+    let Some(Server::Snapshot { data, .. }) = socket.next().await else {
+        panic!("no snapshot of {stream}");
+    };
+    assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+    serde_json::from_value(data).unwrap()
+}
+
+async fn next_channel(socket: &mut Socket, expected: &str) -> Channel {
+    match socket.next().await {
+        Some(Server::Event { kind, data, .. }) if kind == expected => {
+            serde_json::from_value(data.unwrap()).unwrap()
+        }
+        other => panic!("no {expected} but {other:?}"),
+    }
+}
+
+/// Many workspaces take `ViewChannel` from everyone and let roles open single
+/// channels. As in 1.x, that hides no conversation or private channel from the
+/// people in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_view_channel_people_keep_what_they_are_in() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    for name in ["mira", "theo", "boss"] {
+        join(&server, name).await;
+    }
+    use Permission::{ManageChannels, ReadHistory, SendMessages, ViewChannel};
+    let sql = async |text: &str| {
+        sqlx::query(text)
+            .execute(server.state.pool())
+            .await
+            .unwrap();
+    };
+    let everyone = async |list: &[Permission]| {
+        sqlx::query("UPDATE roles SET permissions = $1 WHERE id = 'everyone'")
+            .bind(store::bits(Permissions::of(list)))
+            .execute(server.state.pool())
+            .await
+            .unwrap();
+    };
+    everyone(&[ReadHistory, SendMessages]).await;
+    let public = run(&server, "owner", &channel("public")).await.unwrap();
+    let private = CreateChannel {
+        private: true,
+        members: vec![id("mira")],
+        ..channel("private")
+    };
+    let private = run(&server, "owner", &private).await.unwrap();
+    // Creating a private channel allows `ViewChannel` by name. An imported one
+    // needn't have that.
+    sql("DELETE FROM overrides").await;
+    let direct = OpenDirect {
+        users: vec![id("theo")],
+        group: false,
+    };
+    let direct = run(&server, "mira", &direct).await.unwrap();
+    let pin = PinDirect {
+        channel: direct.clone(),
+        pinned: true,
+    };
+    run(&server, "mira", &pin).await.unwrap();
+
+    // Listing, and the live streams.
+    let (_, token) = server.sign_in("mira").await;
+    let mut socket = server.connect(&token).await;
+    let view: WorkspaceSnapshot = snapshot(&mut socket, "workspace").await;
+    let listed: Vec<_> = view.access.channels.iter().map(|c| &c.id).collect();
+    assert_eq!(listed, [&private]);
+    let mine: UserSnapshot = snapshot(&mut socket, "user:mira").await;
+    let listed: Vec<_> = mine.directs.iter().map(|c| &c.id).collect();
+    assert_eq!(listed, [&direct]);
+    let rename = |name: &str| UpdateChannel {
+        channel: private.clone(),
+        name: Some(name.into()),
+        topic: None,
+    };
+    run(&server, "owner", &rename("plans")).await.unwrap();
+    let live = next_channel(&mut socket, "channel").await;
+    assert_eq!(
+        (live.id, live.name.as_deref()),
+        (private.clone(), Some("plans"))
+    );
+    let group = OpenDirect {
+        users: vec![id("mira"), id("boss")],
+        group: true,
+    };
+    let group = run(&server, "theo", &group).await.unwrap();
+    let live = next_channel(&mut socket, "direct").await;
+    assert_eq!((&live.id, live.people.len()), (&group, 3));
+
+    // Reading, search and fan-out give one answer.
+    let now = server.now();
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let people = ["owner", "mira", "theo", "boss"];
+    let places = [
+        (&public, vec!["owner"]),
+        (&private, vec!["mira", "owner"]),
+        (&direct, vec!["mira", "theo"]),
+        (&group, vec!["boss", "mira", "theo"]),
+    ];
+    for (place, inside) in &places {
+        let expected: Vec<Id> = inside.iter().map(|name| id(name)).collect();
+        assert_eq!(readers_of(&mut db, place, now).await.unwrap(), expected);
+        assert_eq!(viewers_of(&mut db, place, now).await.unwrap(), expected);
+        let scope = Scope::Channel((*place).clone());
+        for user in people {
+            let is_in = inside.contains(&user);
+            let readable = readable_channels(&mut db, &id(user), now).await.unwrap();
+            assert_eq!(readable.contains(place), is_in, "{user} {place}");
+            let read = may(&server, user, ReadHistory, &scope).await;
+            assert_eq!(read.is_ok(), is_in, "{user} {place}");
+            if is_in {
+                may(&server, user, SendMessages, &scope).await.unwrap();
+            } else {
+                assert_eq!(code(read), Code::NotFound, "{user} {place}");
+            }
+        }
+    }
+    // What asks for `ViewChannel` itself, such as a download, is still refused.
+    let scope = Scope::Channel(private.clone());
+    assert_eq!(
+        code(may(&server, "mira", ViewChannel, &scope).await),
+        Code::Denied
+    );
+
+    // Without `ReadHistory` it is listed and can't be read. Nobody is sent
+    // anything then, except the owner, who may do everything.
+    everyone(&[SendMessages]).await;
+    for (place, inside) in &places[1..] {
+        let owner = inside.contains(&"owner").then(|| id("owner"));
+        let readers = readers_of(&mut db, place, now).await.unwrap();
+        assert_eq!(readers, Vec::from_iter(owner));
+        assert_eq!(
+            viewers_of(&mut db, place, now).await.unwrap().len(),
+            inside.len()
+        );
+    }
+    let mira = id("mira");
+    assert_eq!(
+        visible_channels(&mut db, &mira, now).await.unwrap().len(),
+        3
+    );
+    assert!(
+        readable_channels(&mut db, &mira, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Managing a private channel from outside is refused, also for an owner.
+    // Inside, `ManageChannels` is enough.
+    everyone(&[ReadHistory, ManageChannels]).await;
+    sql("DELETE FROM channel_members WHERE user_id = 'owner'").await;
+    for outsider in ["owner", "boss"] {
+        let result = run(&server, outsider, &rename("taken")).await;
+        assert_eq!(code(result), Code::NotFound, "{outsider}");
+        let add = AddChannelMember {
+            channel: private.clone(),
+            user: id(outsider),
+        };
+        assert_eq!(code(run(&server, outsider, &add).await), Code::NotFound);
+    }
+    run(&server, "mira", &rename("ours")).await.unwrap();
+    drop(db);
+    server.close().await;
+}
+
 /// The bulk answers are other queries than `require`, so they are compared
 /// over random workspaces.
 #[tokio::test(flavor = "multi_thread")]
@@ -481,7 +652,7 @@ async fn bulk_answers_agree_with_require() {
     }
     let mask = |rng: &mut StdRng| {
         // Mostly about seeing, so that the answers differ.
-        let bits = [0, 1, 1, 1 << 12, 1 << 22][rng.random_range(0..5)];
+        let bits = [0, 1, 1 << 21, 1 | (1 << 21), 1 << 22][rng.random_range(0..5)];
         bits as i64
     };
     for round in 0..15 {
@@ -495,7 +666,7 @@ async fn bulk_answers_agree_with_require() {
             sqlx::query(sql).execute(&mut *db).await.unwrap();
         }
         sqlx::query("UPDATE roles SET permissions = $1")
-            .bind(i64::from(rng.random_ratio(1, 2)))
+            .bind(mask(&mut rng))
             .execute(&mut *db)
             .await
             .unwrap();
@@ -614,31 +785,33 @@ async fn bulk_answers_agree_with_require() {
                 }
             }
         }
-        let mut readers = Vec::new();
+        let (mut viewers, mut readers) = (Vec::new(), Vec::new());
         for channel in &channels {
+            viewers.push(viewers_of(&mut db, channel, now).await.unwrap());
             readers.push(readers_of(&mut db, channel, now).await.unwrap());
         }
         for user in &users {
             let visible = visible_channels(&mut db, user, now).await.unwrap();
-            for (channel, readers) in channels.iter().zip(&readers) {
+            let readable = readable_channels(&mut db, user, now).await.unwrap();
+            for (at, channel) in channels.iter().enumerate() {
+                let at_all = format!("round {round} {user} {channel}");
                 let scope = Scope::Channel(channel.clone());
-                let view = Permission::ViewChannel;
-                let one = allowed(&mut db, user, view, &scope, now).await.ok();
+                let one = store::look(&mut db, user, &scope, now).await.ok();
                 let one = one.map(|member| member.permissions);
                 let many = visible
                     .iter()
                     .find(|(id, _)| id == channel)
                     .map(|(_, p)| *p);
-                assert_eq!(one, many, "round {round} {user} {channel}");
-                assert_eq!(
-                    one.is_some(),
-                    readers.contains(user),
-                    "round {round} {user} {channel}"
-                );
+                assert_eq!(one, many, "{at_all}");
+                assert_eq!(one.is_some(), viewers[at].contains(user), "{at_all}");
+                let history = Permission::ReadHistory;
+                let reads = allowed(&mut db, user, history, &scope, now).await.is_ok();
+                assert_eq!(reads, readable.contains(channel), "{at_all}");
+                assert_eq!(reads, readers[at].contains(user), "{at_all}");
                 let told = effective(&mut db, user, &scope, now).await.unwrap();
-                assert_eq!(one.is_some(), told.visible && !told.banned);
+                assert_eq!(one.is_some(), told.visible && !told.banned, "{at_all}");
                 if let Some(permissions) = one {
-                    assert_eq!(told.permissions, permissions);
+                    assert_eq!(told.permissions, permissions, "{at_all}");
                 }
             }
         }
