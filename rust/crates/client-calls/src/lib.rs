@@ -961,6 +961,9 @@ impl Session {
             return vec![];
         };
         if seat.unseen_since.is_some_and(|at| now >= at + UNSEEN_MS) {
+            // It was only kept for the seat. Nobody may show who is in it any longer.
+            let call = seat.call.clone();
+            self.calls.remove(&call);
             return self.close(Some(Notice::Gone));
         }
         let mut effects = vec![];

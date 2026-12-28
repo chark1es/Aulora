@@ -444,15 +444,15 @@ test("the microphone becomes 16 kHz in frames of 100 ms", async ({ page }) => {
   await start(page);
   const found = await page.evaluate(async () => {
     // What a browser has around such a file.
-    let made;
+    const kinds = {};
     window.AudioWorkletProcessor = class {
       port = { sent: [], postMessage: (frame) => this.port.sent.push(new Int16Array(frame)) };
     };
-    window.registerProcessor = (name, kind) => (made = { name, kind });
+    window.registerProcessor = (name, kind) => (kinds[name] = kind);
     await import(document.querySelector("meta[name=voice]").content);
     const run = (rate, seconds, sound, channels = 1) => {
       window.sampleRate = rate;
-      const one = new made.kind();
+      const one = new kinds.voice();
       const feed = (length) => {
         for (let from = 0; from < length; from += 128) {
           const block = Float32Array.from({ length: 128 }, (_, at) => sound((from + at) / rate));
@@ -475,13 +475,13 @@ test("the microphone becomes 16 kHz in frames of 100 ms", async ({ page }) => {
     };
     const hum = (at) => Math.sin(2 * Math.PI * 200 * at) / 2;
     return {
-      name: made.name,
+      names: Object.keys(kinds),
       hum: [48_000, 44_100, 16_000, 8_000].map((rate) => run(rate, 1, hum)),
       stereo: run(48_000, 1, () => 0.5, 2),
       tooLoud: run(48_000, 1, () => 3).highest,
     };
   });
-  expect(found.name).toBe("voice");
+  expect(found.names).toEqual(["voice", "filter"]);
   for (const { early, late, count, lengths, crossings, highest } of found.hum) {
     expect({ early, late, lengths }).toEqual({ early: 0, late: 0, lengths: [1_600] });
     expect(count).toBeGreaterThanOrEqual(9);
