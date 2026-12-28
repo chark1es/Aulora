@@ -2,8 +2,8 @@
 
 For whoever builds them. A 1.x app replaces itself with one of these packages, so it has to
 accept them. This is read from `tauri-plugin-updater` 2.13.1, which every 1.x app since 1.5.0 at the
-latest has, and from the packaging of Tauri 2.12.4, which 1.x is built with. **Nothing of it has been
-tried with a real 2.0 package yet.**
+latest has, and from the packaging of Tauri 2.12.4, which 1.x is built with. **Nobody has updated a real app to 2.0
+yet.**
 
 [Where the apps look](releasing-2.md#where-servers-and-apps-look) and [the files that a release
 expects](../../rust/deploy/release/parts.json) are fixed already. `release.py` writes the feed.
@@ -12,6 +12,39 @@ The job `packages` of the release checks what is marked with ✓, against the ne
 [The same checks](../../.github/workflows/rust-release-packages.yml) go from 1.9.0 to 1.9.1 whenever somebody changes
 them, so that they are known to pass for packages that work. No check starts the new app and looks at it. That is
 [for a person](#try-before-the-release).
+
+## How they are built
+
+[`rust-release-desktop.yml`](../../.github/workflows/rust-release-desktop.yml) builds them with the scripts in
+[`packaging`](../../rust/apps/desktop/packaging/README.md):
+
+| Job | What it does | Secrets |
+| --- | --- | --- |
+| `icons` | Makes every size out of the picture of 1.x | none |
+| `linux`, `windows`, `mac` | Compile, and put the packages together. On Linux in Ubuntu 22.04, like 1.x | none |
+| `mac-signed` | Signs the app, asks Apple, puts the ticket inside, and packs | Apple's, from `release-signing` |
+| `signed` | Signs what apps update themselves with, and compares the files with `parts.json` | The update key, from `release-signing` |
+| `mac-unsigned`, `unsigned` | The same without Apple, and with a key that ends with the run | none |
+
+**The real identities are used only if a run of [`rust-release.yml`](../../.github/workflows/rust-release.yml) publishes,
+or if somebody ticks `signed` for a dry run.** A pull request that changes the packaging gets unsigned packages, and all
+checks below that need no identity.
+
+**Calls are left out** until a libwebrtc without H.264 is published. `FEATURES` in that workflow is the switch.
+
+### What the owner has to set up or confirm
+
+Names only. The values are in the environment `release-signing` since 1.x, and nobody has to copy or show one.
+
+- [ ] `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are still there. **Without this key no 1.x app
+      takes 2.0**
+- [ ] `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` and `APPLE_TEAM_ID` are those of
+      1.x, and the certificate is good for longer than the release takes
+- [ ] `APPLE_API_PRIVATE_KEY`, `APPLE_API_KEY` and `APPLE_API_ISSUER` still work, and Apple's current agreements are
+      accepted. Otherwise the notarization is refused
+- [ ] `release-signing` allows the tags `aulora-*` beside `main`, and has a reviewer
+- [ ] The Windows installer stays without a signature, as in 1.x. Windows then warns people who install it by hand
+- [ ] One dry run on `main` with `signed`. After that `ready` in `parts.json` can become `true`
 
 ## On every system
 
@@ -56,11 +89,11 @@ The `.dmg` is only for people who install by hand.
 | Links ✓ | `HKCU\Software\Classes\aulora`, as in [the packaging notes](../../rust/apps/desktop/packaging/README.md) |
 | Shortcuts | App ID `dev.spwnd.aulora`, which notifications need |
 
-Tauri's own installer template does all of this, and the simplest way is to use it with product name
-`Aulora`, publisher `SPWND` and install mode `currentUser`.
+[Our installer](../../rust/apps/desktop/packaging/aulora.nsi) does this like the one that Tauri made for 1.x, with the same
+version of NSIS and the same values. It changes nothing if the old app doesn't end, or if Windows is older than Windows
+10, version 1809. In that case it starts the old app again.
 
-**What remains:** an update doesn't run the old uninstaller. Files that 2.0 doesn't overwrite stay in the
-folder, such as `legal\`. Delete them by name in the installer. WebView2 belongs to the system and stays. The data of the old
+**What remains:** an update doesn't run the old uninstaller, so ours removes the folder `legal` of 1.x itself. WebView2 belongs to the system and stays. The data of the old
 web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and 2.0 needs it once for people who never started 1.9.2.
 
 1.x's installers have no Windows signature. The updater doesn't ask for one.
@@ -88,7 +121,9 @@ entry starts the same path with the link as its argument, so 2.0 gets links if i
 **No new dependencies** ✓. `dpkg -i` fetches none. 1.x needs `libwebkit2gtk-4.1-0`, `libgtk-3-0` and
 `libayatana-appindicator3-1`. If 2.0 needs a package that they don't bring along, the installation fails
 halfway and the old app no longer starts. So put it into the package. What the program only looks for at runtime, such as a
-driver for Vulkan, belongs into `Recommends`, and the app has to say in words that it is missing. The check
+driver for Vulkan, belongs into `Recommends`, and the app has to say in words that it is missing. `libxkbcommon-x11`
+isn't there with 1.x, so it comes along in `/usr/lib/aulora`, with the `libxkbcommon` that it was built with. The build
+stops if the program needs any other library that 1.x doesn't bring. The check
 installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12.
 
 `dpkg` removes the files of the old package. Our entry is called `dev.spwnd.aulora.desktop` and that of 1.x

@@ -16,6 +16,10 @@ on:
         description: Leave this empty for a dry run. To publish, type the tag, such as aulora-2.0.0
         type: string
         default: ''
+      signed:
+        description: Sign the desktop apps with the identities of 1.x in a dry run too. The environment release-signing has to allow it
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -229,8 +233,11 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'desktop')
     uses: ./.github/workflows/rust-release-desktop.yml
+    # GitHub hands on those of an environment only this way.
+    secrets: inherit
     with:
       version: ${{ needs.plan.outputs.version }}
+      signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}
   android:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.parts), 'android')
@@ -340,6 +347,7 @@ jobs:
     uses: ./.github/workflows/rust-release-packages.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      unsigned: ${{ needs.plan.outputs.publish != 'true' && !inputs.signed }}
 
   publish:
     needs: [plan, assemble, try, packages]
