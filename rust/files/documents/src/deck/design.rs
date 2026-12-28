@@ -18,6 +18,9 @@ const MOST: u64 = 20 << 20;
 pub struct Image {
     /// The name of its part, for [`Document::image`](crate::Document::image).
     pub part: String,
+    /// A checksum of its bytes. The same part with the same sum is the same picture, also in
+    /// another version of the file.
+    pub sum: u32,
     /// How much is cut off at the left, the top, the right and the bottom, in 100,000ths of its
     /// size. Less than nothing leaves room there.
     pub crop: Option<[i32; 4]>,
@@ -211,8 +214,10 @@ pub(crate) fn image(parts: &Parts, links: &[Link], xml: &Xml, fill: usize) -> Op
         let side = |name: &str| xml.attribute(cut, name).and_then(|own| own.parse().ok());
         ["l", "t", "r", "b"].map(|name| side(name).unwrap_or(0))
     });
+    let found = parts.find(found)?;
     Some(Image {
-        part: parts.name(parts.find(found)?),
+        part: parts.name(found),
+        sum: parts.archive.entries[found].crc as u32,
         crop: cut.filter(|cut| *cut != [0; 4]),
     })
 }

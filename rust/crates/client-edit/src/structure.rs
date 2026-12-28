@@ -547,6 +547,7 @@ mod tests {
             hidden: false,
             layout: Some(1),
             notes: false,
+            background: None,
             shapes: vec![],
         };
         let deck = |count| {

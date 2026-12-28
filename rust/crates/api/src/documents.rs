@@ -450,6 +450,31 @@ pub struct Layout {
     pub name: String,
 }
 
+/// A picture in the file, and what of it is shown.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    /// Its name, for [`Images::of`](crate::files::Images::of).
+    pub part: String,
+    /// The same name with the same sum is the same picture, also in another version of the file.
+    pub sum: u32,
+    /// How much is cut off at the left, the top, the right and the bottom, in 100,000ths of its
+    /// size. Less than nothing leaves room there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[i32; 4]>,
+}
+
+/// What is behind the shapes of a slide.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Background {
+    /// Of a gradient the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Slide {
@@ -457,6 +482,9 @@ pub struct Slide {
     /// Its place in [`Deck::layouts`].
     pub layout: Option<usize>,
     pub notes: bool,
+    /// Its own, or that of its layout or its master. Nothing if nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     /// From back to front.
     pub shapes: Vec<Shape>,
 }
@@ -516,6 +544,12 @@ pub struct Shape {
     pub inherited: bool,
     pub grouped: bool,
     pub fill: Option<Paint>,
+    /// The colour it has by its design, if `fill` can't say it. It is only for showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<String>,
+    /// What a picture shows, or a shape that is filled with one. Nothing if it can't be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
     pub line: Line,
     /// Its place among the shapes with text. Edits of text name it.
     pub text: Option<usize>,

@@ -51,6 +51,12 @@ pub(crate) trait Editor: Send + Sync + 'static {
     /// What the file holds, in parts. Each is the JSON of a `documents::Content`.
     fn view(&self, format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Refusal>;
     fn apply(&self, change: &Change) -> Result<Changed, Refusal>;
+    /// The bytes of one picture in the file, by the name that a view gives. It can be decoded.
+    fn image(&self, _format: Format, _part: &str, _bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::No(
+            "files of this kind have no pictures here".into(),
+        ))
+    }
 }
 
 /// Takes these editors instead of the server's own. Once, before the first request.

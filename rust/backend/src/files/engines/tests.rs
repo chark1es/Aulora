@@ -557,6 +557,71 @@ fn an_old_edit_follows_its_slide() {
     assert_eq!(titles(&removed), ["New", "Second"]);
 }
 
+/// A presentation with this picture on its first slide.
+fn with_picture(picture: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Read as _, Write as _};
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+    let blank = blank(Format::Pptx).unwrap();
+    let mut old = ZipArchive::new(Cursor::new(blank)).unwrap();
+    let mut new = ZipWriter::new(Cursor::new(Vec::new()));
+    let shape = "<p:pic><p:nvPicPr><p:cNvPr id=\"90\" name=\"Harbour\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\
+        <p:blipFill><a:blip r:embed=\"rId90\"/><a:srcRect r=\"25000\"/></p:blipFill><p:spPr><a:xfrm>\
+        <a:off x=\"0\" y=\"0\"/><a:ext cx=\"9\" cy=\"9\"/></a:xfrm></p:spPr></p:pic></p:spTree>";
+    let link = "<Relationship Id=\"rId90\" \
+        Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" \
+        Target=\"../media/harbour.webp\"/></Relationships>";
+    let kind = "<Default Extension=\"webp\" ContentType=\"image/webp\"/></Types>";
+    for at in 0..old.len() {
+        let mut entry = old.by_index(at).unwrap();
+        let (name, mut text) = (entry.name().to_owned(), String::new());
+        entry.read_to_string(&mut text).unwrap();
+        let text = match name.as_str() {
+            "ppt/slides/slide1.xml" => text.replace("</p:spTree>", shape),
+            "ppt/slides/_rels/slide1.xml.rels" => text.replace("</Relationships>", link),
+            "[Content_Types].xml" => text.replace("</Types>", kind),
+            _ => text,
+        };
+        let options = SimpleFileOptions::default();
+        new.start_file(name, options).unwrap();
+        new.write_all(text.as_bytes()).unwrap();
+    }
+    let options = SimpleFileOptions::default();
+    new.start_file("ppt/media/harbour.webp", options).unwrap();
+    new.write_all(picture).unwrap();
+    new.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_view_of_a_presentation_leads_to_its_pictures() {
+    use image::{ExtendedColorType, ImageEncoder as _, codecs::webp::WebPEncoder};
+    let mut picture = Vec::new();
+    let pixels: Vec<u8> = (0..32 * 32 * 3).map(|at| (at * 7 % 251) as u8).collect();
+    WebPEncoder::new_lossless(&mut picture)
+        .write_image(&pixels, 32, 32, ExtendedColorType::Rgb8)
+        .unwrap();
+    let file = with_picture(&picture);
+    let Content::Deck(deck) = seen(Format::Pptx, TextKind::Text, &file) else {
+        panic!("not a deck");
+    };
+    let slide = &deck.slides[0];
+    let shown = slide.shapes.iter().find_map(|shape| shape.image.as_ref());
+    let shown = shown.unwrap();
+    assert_eq!(shown.crop, Some([0, 0, 25_000, 0]));
+    let image = |file: &[u8], part: &str| view::image(Format::Pptx, part, file);
+    assert_eq!(image(&file, &shown.part).unwrap(), picture);
+    // Not one that ends in the middle, nothing else of the file, and none of other files.
+    let half = with_picture(&picture[..picture.len() / 2]);
+    assert!(matches!(image(&half, &shown.part), Err(Refusal::No(_))));
+    for other in ["ppt/presentation.xml", "ppt/media/other.webp"] {
+        assert!(
+            matches!(image(&file, other), Err(Refusal::No(_))),
+            "{other}"
+        );
+    }
+    let word = document(&["Harbour"]);
+    assert!(view::image(Format::Docx, &shown.part, &word).is_err());
+}
+
 /// Somebody else has only given it another look. That goes with it, so the person has to see
 /// it first.
 #[test]

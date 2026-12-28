@@ -494,6 +494,40 @@ pub struct Pages {
     pub url: String,
 }
 
+/// Where the pictures of a presentation are, for one version of the file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetImages {
+    pub file: Id,
+    pub revision: i64,
+}
+action!(GetImages, "/v2/files/images", Images);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Images {
+    /// [`Images::of`] makes the address of one picture from it. It works for a few minutes
+    /// without a session, as those of files do.
+    pub url: String,
+}
+
+impl Images {
+    /// The address of a picture, by [`Image::part`](crate::documents::Image::part). It is a
+    /// PNG, a JPEG or a WebP. Anything else in the file is refused, such as a drawing of Windows.
+    pub fn of(&self, part: &str) -> String {
+        let mut address = format!("{}?part=", self.url);
+        for own in part.bytes() {
+            match own {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
+                    address.push(char::from(own));
+                }
+                own => address.push_str(&format!("%{own:02X}")),
+            }
+        }
+        address
+    }
+}
+
 /// What a page says and where, to select, search and read aloud.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1091,6 +1125,17 @@ pub struct Notice {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_name_of_a_picture_stays_one_part_of_its_address() {
+        let images = Images {
+            url: "/v2/files/content/t/image".into(),
+        };
+        assert_eq!(
+            images.of("ppt/media/a b&c=ü.png"),
+            "/v2/files/content/t/image?part=ppt%2Fmedia%2Fa%20b%26c%3D%C3%BC.png"
+        );
+    }
 
     #[test]
     fn requests_look_as_the_guide_says() {

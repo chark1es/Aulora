@@ -9,6 +9,7 @@ mod edit;
 mod engines;
 mod grants;
 mod host;
+mod images;
 mod keep;
 mod list;
 mod live;

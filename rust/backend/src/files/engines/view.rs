@@ -163,6 +163,24 @@ fn pdf(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     Ok(each.collect())
 }
 
+/// One picture of a presentation. It is decoded once here, where nothing can be reached, so that
+/// a damaged one doesn't get to anybody's app.
+pub(super) fn image(format: Format, part: &str, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    if format != Format::Pptx {
+        return Err(Refusal::No(
+            "files of this kind have no pictures here".into(),
+        ));
+    }
+    let found = Document::open(Office::Pptx, bytes, limits())?.image(part)?;
+    let limits = ImageLimits {
+        side: 12_000,
+        pixels: 40_000_000,
+        ..ImageLimits::default()
+    };
+    aulora_plain::Picture::open(&found, limits)?;
+    Ok(found)
+}
+
 fn picture(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     let model = aulora_plain::Picture::open(bytes, ImageLimits::default())?.model();
     Ok(vec![Content::Picture(Picture {
