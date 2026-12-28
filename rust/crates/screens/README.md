@@ -115,12 +115,12 @@ meanwhile.
 | --- | --- |
 | `page_is_new(account, paper)` | The app has built the screen, so its fields are empty. Also after a rotation |
 | `page(account, paper, now)` | The fields, and the buttons. Ask again after every call. `View::rows` stand below them |
-| `wrote((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
+| `wrote_page((account, paper, field), typing, now)` | The field has this text now, with this selected, and the keyboard is composing or not |
 | `chose((account, paper, field), chosen)` | Only the caret or the selection moved |
 | `take_offer((account, paper, field), name, now)` | Someone took one of the names on offer |
 
 `Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
-then waits, and both become one text afterwards. After a fill, the app calls `wrote` as if someone had typed it.
+then waits, and both become one text afterwards. After a fill, the app calls `wrote_page` as if someone had typed it.
 
 The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
 shape is another screen, which would take the field away.

@@ -17,6 +17,7 @@ use std::rc::Rc;
 use aulora_api::Id;
 use aulora_client_notes::Which;
 use aulora_feature::account;
+pub(crate) use aulora_notebook::words::named;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::Route;
 use gpui::{App, SharedString};
@@ -62,15 +63,6 @@ pub(crate) fn moment(at: i64) -> String {
     let time = Timestamp::from_millisecond(at).unwrap_or_default();
     let time = time.to_zoned(TimeZone::system());
     time.strftime("%-d %b %Y, %H:%M").to_string()
-}
-
-/// What is stored can be damaged, and then it has no name.
-pub(crate) fn named(name: &str, what: &str) -> String {
-    if name.is_empty() {
-        format!("A {what} that can’t be read")
-    } else {
-        name.to_owned()
-    }
 }
 
 impl Feature for Notes {

@@ -1,6 +1,7 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod files;
+mod notes;
 mod sharing;
 
 use aulora_api::{
@@ -135,8 +136,9 @@ impl Phone {
                         self.errands.push(format!("open {account}"));
                         let memory = MemoryBackend::default();
                         let store = Store::open(memory, NoKeys, owner, Default::default());
-                        let own = (store.unwrap(), Hands::default());
-                        self.stores.insert(account, own);
+                        // What an earlier run left is still there.
+                        let own = || (store.unwrap(), Hands::default());
+                        self.stores.entry(account).or_insert_with(own);
                     }
                     Errand::Run { account, work } => {
                         let (store, hands) = self.stores.get_mut(&account).unwrap();
@@ -576,7 +578,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
         },
     });
     let shown = view(&mut phone.client);
-    assert_eq!(shown.shape.title, "Not sent");
+    assert_eq!(shown.shape.title, "What you wrote");
     assert!(shown.shape.text.unwrap().ends_with("a thought"));
     phone.act(&Action::CopyRescued);
     assert_eq!(phone.client.hints(), [Hint::Copy("a thought".into())]);

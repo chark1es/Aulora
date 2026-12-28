@@ -14,6 +14,7 @@ mod finding;
 pub mod input;
 mod licences;
 pub mod naming;
+pub mod notes;
 pub mod panes;
 pub mod paper;
 pub mod pictures;
@@ -90,6 +91,10 @@ enum Pane {
     Licences,
     /// One of those.
     Licence(usize),
+    /// Something of the notes.
+    Notes(notes::Pane),
+    /// Whether to sign out, although something that someone wrote isn't on the server.
+    SignOut,
 }
 
 impl Pane {
@@ -98,6 +103,7 @@ impl Pane {
     fn lasts(&self) -> bool {
         match self {
             Self::Account | Self::Room(_) => true,
+            Self::Notes(pane) => pane.lasts(),
             Self::End(_)
             | Self::Message(..)
             | Self::Delete(..)
@@ -105,7 +111,8 @@ impl Pane {
             | Self::Rescued
             | Self::Search
             | Self::Licences
-            | Self::Licence(_) => false,
+            | Self::Licence(_)
+            | Self::SignOut => false,
         }
     }
 
@@ -353,6 +360,11 @@ impl Client {
         let mut out = match stored {
             Stored::Back { account, backs } => match backs {
                 Backs::Chat(backs) => self.rooms.back(&mut self.accounts, account, backs, now),
+                Backs::Notes(backs) => {
+                    let accounts = &mut self.accounts;
+                    let outcome = self.sections.notes.back(accounts, account, backs, now);
+                    self.take(outcome)
+                }
             },
             Stored::Unopened(account) => {
                 self.rooms.unopened.insert(account);
@@ -595,6 +607,10 @@ impl Client {
                 return self.run(now, |accounts| accounts.ask_sessions(*number));
             }
             Action::SignOut(number) => {
+                if self.has_unsaved(*number) {
+                    self.panes.push(*number, Pane::SignOut);
+                    return vec![];
+                }
                 return self.run(now, |accounts| accounts.sign_out(*number, now));
             }
             Action::EndSession(number, session) => {
@@ -650,6 +666,7 @@ impl Client {
                 self.hints.extend(hint);
                 return vec![];
             }
+            Action::Notes(account, act) => return self.notes_act(*account, act, now),
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
@@ -677,6 +694,9 @@ impl Client {
                 };
                 self.run(now, |accounts| accounts.end_session(number, session, now))
             }
+            (Action::Continue, Some(Pane::SignOut)) => {
+                self.run(now, |accounts| accounts.sign_out(number, now))
+            }
             (Action::Continue, Some(Pane::Delete(room, message))) => {
                 self.panes.back();
                 self.delete(&room, message, now)
@@ -688,6 +708,13 @@ impl Client {
             (Action::Join, None) => self.run(now, |accounts| accounts.join(number, None, now)),
             _ => vec![],
         }
+    }
+
+    /// Whether someone wrote something that only this phone has.
+    fn has_unsaved(&self, account: u64) -> bool {
+        let talks = self.rooms.talks(account);
+        let unsent = talks.is_some_and(|talks| !talks.unsent().is_empty());
+        unsent || self.sections.has_unsaved(account)
     }
 
     /// False if there is nothing to go back to. Android then leaves the app.
@@ -716,6 +743,9 @@ impl Client {
     pub fn settle(&mut self, account: u64, screens: usize) {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
+            // Such as saving what someone wrote on the screen that is gone.
+            let out = self.follow_notes(self.now);
+            self.owed.extend(out);
         }
     }
 
@@ -804,6 +834,9 @@ impl Client {
 
     /// What is open on top of the first screen of a workspace.
     fn opened(&mut self, account: u64, pane: &Pane, notice: Option<String>) -> Option<View> {
+        if let Pane::Notes(pane) = pane {
+            return self.notes_view(account, pane, notice);
+        }
         let several = self.accounts.all().len() > 1;
         let account = self.accounts.account(account)?;
         Some(match pane {
@@ -830,6 +863,8 @@ impl Client {
                 licences::page(notices, *at)
             }
             Pane::Delete(..) => chat::deleting(),
+            Pane::SignOut => leaving(account),
+            Pane::Notes(_) => return None,
             Pane::Rescued => {
                 let own = self
                     .rescued
@@ -1160,6 +1195,28 @@ fn ending(account: &Account, session: &str) -> View {
             goes_back: true,
             is_list: false,
             spot: None,
+            ..Shape::default()
+        },
+        status: None,
+        busy: false,
+        rows: vec![],
+    }
+}
+
+fn leaving(account: &Account) -> View {
+    View {
+        shape: Shape {
+            title: format!("Sign out of {}?", account.name()),
+            text: Some(
+                "Something that you wrote isn’t on the server yet. Signing out deletes it from \
+                 this phone."
+                    .into(),
+            ),
+            buttons: vec![
+                Button::main(Action::Continue, "Sign out"),
+                Button::other(Action::Back, "Cancel"),
+            ],
+            goes_back: true,
             ..Shape::default()
         },
         status: None,

@@ -15,13 +15,16 @@ use crate::{
     chat::Hint,
     files::Chore,
     input::Held,
+    notes::{self, Act, Desks},
     paper::{At, Page, Paper, Typing},
     view::{Action, Row},
 };
 
 /// Those that this version has, in the order of their rows, with their names and with what
 /// opens them in this account.
-const READY: [(Section, &str, fn(u64) -> Action); 0] = [];
+const READY: [(Section, &str, fn(u64) -> Action); 1] = [(Section::Notes, "Notes", |account| {
+    Action::Notes(account, Act::Open(notes::Pane::Home))
+})];
 
 /// What a section wants after a call.
 #[derive(Debug, Default)]
@@ -84,6 +87,12 @@ pub(crate) trait Part {
     /// The system lets the app go on after all.
     fn go_on(&mut self, accounts: &mut Accounts, now: Now) -> Outcome;
 
+    /// Whether someone wrote something here that the server doesn't have. Signing out would
+    /// delete it.
+    fn has_unsaved(&self, _: u64) -> bool {
+        false
+    }
+
     // Only for a section where someone writes. It gets its own papers and no others.
 
     /// What the screen shows. Nothing if there is no such text any more.
@@ -110,24 +119,30 @@ pub(crate) trait Part {
 
 /// The state of all of them.
 #[derive(Default)]
-pub(crate) struct Sections {}
+pub(crate) struct Sections {
+    pub notes: Desks,
+}
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 0] {
-        []
+    fn all(&self) -> [&dyn Part; 1] {
+        [&self.notes]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 0] {
-        []
+    fn all_mut(&mut self) -> [&mut dyn Part; 1] {
+        [&mut self.notes]
     }
 
     /// The section that this text belongs to.
     pub fn on(&self, paper: &Paper) -> &dyn Part {
-        match *paper {}
+        match paper {
+            Paper::Note(_) | Paper::NoteName(_) => &self.notes,
+        }
     }
 
     pub fn on_mut(&mut self, paper: &Paper) -> &mut dyn Part {
-        match *paper {}
+        match paper {
+            Paper::Note(_) | Paper::NoteName(_) => &mut self.notes,
+        }
     }
 
     fn each(&mut self, mut call: impl FnMut(&mut dyn Part) -> Outcome) -> Outcome {
@@ -148,6 +163,10 @@ impl Sections {
 
     pub fn tick(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
         self.each(|part| part.tick(accounts, now))
+    }
+
+    pub fn has_unsaved(&self, account: u64) -> bool {
+        self.all().iter().any(|part| part.has_unsaved(account))
     }
 
     pub fn is_busy(&self) -> bool {

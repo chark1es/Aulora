@@ -10,6 +10,7 @@ use aulora_client_chat::{
     merge::{carry, follow},
     text::{from_utf16, to_utf16},
 };
+use aulora_client_notes::{Mark, mark};
 
 /// Put this into the field. There is none while it has the right text already, so that a
 /// keyboard which is composing is left alone.
@@ -19,6 +20,15 @@ pub struct Fill {
     /// What is selected then, or an empty part where the caret goes, in UTF-16 units. Nothing
     /// if nobody was in the field yet.
     pub chosen: Option<Range<usize>>,
+}
+
+/// Replace this part of the field, and select that afterwards. All of it is in UTF-16 units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub place: Range<usize>,
+    pub with: String,
+    /// In the new text.
+    pub chosen: Range<usize>,
 }
 
 /// What one field on the screen has, as far as the app said so. Keep it for as long as the
@@ -88,6 +98,20 @@ impl Held {
     /// Whether the keyboard composes a word. Nothing else may change the text then.
     pub fn is_composing(&self) -> bool {
         self.is_composing
+    }
+
+    /// Marks what is selected, or takes the mark away.
+    pub fn mark(&self, sign: Mark) -> Option<Change> {
+        let text = self.has.as_deref().filter(|_| !self.is_composing)?;
+        let chosen = self.chosen();
+        let edit = mark(text, chosen.start, chosen.end, sign);
+        let new = format!("{}{}{}", &text[..edit.start], edit.with, &text[edit.end..]);
+        let (from, to) = edit.select;
+        Some(Change {
+            place: to_utf16(text, edit.start)..to_utf16(text, edit.end),
+            chosen: to_utf16(&new, from)..to_utf16(&new, to),
+            with: edit.with,
+        })
     }
 
     /// What the app has to put into the field so that it shows `known`.
@@ -176,6 +200,17 @@ mod tests {
         held.chose(6..10);
         let fill = held.fill("bring two maps").unwrap();
         assert_eq!(fill.chosen, Some(10..14));
+    }
+
+    #[test]
+    fn a_mark_goes_around_what_is_selected() {
+        let mut held = filled("🌲 bring maps", 0);
+        held.chose(3..8);
+        let bold = held.mark(Mark::Bold).unwrap();
+        assert_eq!((bold.place, bold.with.as_str()), (3..8, "**bring**"));
+        assert_eq!(bold.chosen, 5..10);
+        held.wrote("🌲 bring maps".into(), 3..8, true, "🌲 bring maps");
+        assert_eq!(held.mark(Mark::Bold), None);
     }
 
     #[test]
