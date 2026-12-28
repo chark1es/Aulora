@@ -6,7 +6,7 @@ use super::{
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
     host::{access, actor, fork_access, open_name},
-    log, pages,
+    images, log, pages,
     rights::{self, Hold},
     to_format,
 };
@@ -79,12 +79,18 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);
     router = route::<api::GetPages>(router);
+    router = route::<api::GetImages>(router);
     router = route::<api::GetPageText>(router);
     router = route::<api::GetTells>(router);
     router = route::<api::CopyClean>(router);
+    router = route::<api::CopyDrawn>(router);
     router
         .layer(DefaultBodyLimit::max(MOST_JSON))
         .route(&format!("{}/{{token}}", api::CONTENT), get(download))
+        .route(
+            &format!("{}/{{token}}/image", api::CONTENT),
+            get(images::image),
+        )
         .route(
             &format!("{}/{{token}}/{{page}}/{{width}}", api::CONTENT),
             get(pages::picture),
@@ -208,13 +214,13 @@ impl Act for api::Restore {
 }
 
 /// What a file is, and the editor that this server has for it.
-struct Edits {
-    format: api::Format,
+pub(super) struct Edits {
+    pub(super) format: api::Format,
     kind: TextKind,
-    editor: std::sync::Arc<dyn edit::Editor>,
+    pub(super) editor: std::sync::Arc<dyn edit::Editor>,
 }
 
-async fn editor(state: &State, file: &Id) -> Result<Edits> {
+pub(super) async fn editor(state: &State, file: &Id) -> Result<Edits> {
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT format, name FROM files WHERE id = $1")
             .bind(file.as_str())

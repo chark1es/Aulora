@@ -7,7 +7,7 @@ use aulora_api::{
     documents::{Content, Edits},
     files::{FilePlace, Format, GoogleKind},
 };
-use aulora_client_edit::{look::Table, told::did};
+use aulora_client_edit::{look::Table, region::Region, told::did};
 use aulora_client_files::{
     session::{State, Stop},
     view::Overview,
@@ -32,7 +32,7 @@ use crate::{
     model::{Files, Heard},
     open::{RESCUED, UNKEPT, held_back, state_words},
     paper::{Held, Paper, Shows, Works},
-    route_to,
+    region, route_to,
     section::{age, moment},
 };
 
@@ -192,22 +192,26 @@ impl DocView {
             }
             return;
         }
-        self.compare(doc);
+        self.compare(doc, region(cx));
         if self.whole {
-            if self.take_all(doc) {
+            if self.take_all(doc, region(cx)) {
                 self.count_hits(cx);
             }
         } else if self.paper.held.is_none()
             && doc.is_whole()
             && let Some(content) = doc.content()
         {
-            let mut held = Held::new(doc.revision().unwrap_or_default().to_owned(), content);
+            let mut held = Held::new(
+                doc.revision().unwrap_or_default().to_owned(),
+                content,
+                region(cx),
+            );
             held.tab = doc.tab().map(str::to_owned);
             let part = doc.cells().map(|(cells, size)| {
                 let tab = doc.tab().unwrap_or_default();
                 held.tables.retain(|table| table.name == tab);
                 if held.tables.is_empty() {
-                    held.tables.push(Table::new(tab.to_owned()));
+                    held.tables.push(Table::new(tab.to_owned(), region(cx)));
                 }
                 Part {
                     areas: vec![area_of((cells, size))],
@@ -233,7 +237,7 @@ impl DocView {
     }
 
     /// Takes the newest that is here of the document as a whole. False if that is shown already.
-    fn take_all(&mut self, doc: &Doc) -> bool {
+    fn take_all(&mut self, doc: &Doc, region: Region) -> bool {
         let all = doc.overview();
         let (Some(at), Some(content)) = (
             all.and_then(Overview::modified_at),
@@ -246,7 +250,7 @@ impl DocView {
         if held.is_some_and(|held| held.version == version) {
             return false;
         }
-        let held = Held::new(version, content);
+        let held = Held::new(version, content, region);
         if let Some(from) = self.from.take()
             && let Some(at) = held.tables.iter().position(|table| table.name == from)
         {

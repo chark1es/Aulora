@@ -1,6 +1,7 @@
 //! Two versions of a file next to each other: where they differ, who changed what, and the steps
 //! that make one version of both. Everything is compared by its words and values. Formats, pictures
-//! and widths aren't, and stay as they are in the version that the steps begin with.
+//! and widths aren't, and stay as they are in the version that the steps begin with. Only a number
+//! brings its own format along: without that a day would be a number of five digits.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -12,7 +13,12 @@ use aulora_api::{
     files::{Decision, Side},
 };
 
-use crate::look::{Look, Spot, differ, line_change, lines, place};
+use crate::{
+    dates::is_moment,
+    look::{Look, Spot, differ, line_change, lines, place},
+    region,
+    typed::{Around, numbered, said},
+};
 
 /// Two parts with up to so many pairs of lines are compared exactly.
 const EXACT: usize = 1_000_000;
@@ -24,10 +30,12 @@ const HIDDEN: &str = "It is next to something that isn’t shown here, so it can
 const LOCKED: &str = "Part of it can’t be changed here, so it can’t be taken over by itself.";
 const SLIDES: &str = "A line more or less on a slide can’t be taken over by itself.";
 const NO_SHEET: &str = "Only one version has this sheet. It can’t be taken over by itself.";
+const DAYS: &str =
+    "The two versions count their days from different years, so this day would be another one.";
 const NO_VALUE: &str = "What this cell holds can’t be written into another version.";
 /// Say it with every file that has more than words.
 pub const WORDS_ONLY: &str = "Only words and values are compared. Formats, pictures and widths stay as in the version that \
-                              the new one begins with.";
+                              the new one begins with. Only a number brings its format along, such as that of a date.";
 /// Both are the same, as far as can be seen here.
 pub const NO_CHANGES: &str = "Both versions have the same words and values. They differ in something that isn’t compared here, \
                               such as formats or line ends.";
@@ -58,6 +66,9 @@ enum At {
         sheet: String,
         cell: String,
         holds: CellContent,
+        /// The format of its number.
+        number: Option<String>,
+        from_1904: bool,
     },
     /// A sheet that only one version has.
     Sheet,
@@ -385,15 +396,29 @@ fn sheets(book: &Workbook) -> Vec<(&str, Cells<'_>)> {
     all
 }
 
-fn value(content: &CellContent) -> String {
+/// The formats of numbers, by the sheet and the place of their cell.
+type Numbers<'a> = HashMap<(&'a str, &'a str), &'a str>;
+
+fn number_formats(book: &Workbook) -> Numbers<'_> {
+    let mut all = HashMap::new();
+    for own in &book.cells {
+        let Some(sheet) = book.sheets.get(own.sheet) else {
+            continue;
+        };
+        for cell in &own.cells {
+            let format = book.formats.get(cell.format as usize);
+            if let Some(number) = format.and_then(|format| format.number.as_deref()) {
+                all.insert((sheet.name.as_str(), cell.at.as_str()), number);
+            }
+        }
+    }
+    all
+}
+
+fn value(content: &CellContent, around: Around) -> String {
     match content {
-        CellContent::Empty => String::new(),
-        CellContent::Number(number) => number.to_string(),
-        CellContent::Text(text) | CellContent::Error(text) => text.clone(),
-        CellContent::Bool(true) => "TRUE".into(),
-        CellContent::Bool(false) => "FALSE".into(),
-        CellContent::Formula(formula) => format!("={formula}"),
         CellContent::Unreadable => "A formula that can’t be shown".into(),
+        _ => said(content, around),
     }
 }
 
@@ -406,10 +431,16 @@ fn by<T: PartialEq>(current: &T, other: &T, base: Option<&T>) -> By {
     }
 }
 
-fn workbooks(current: &Workbook, other: &Workbook, base: Option<&Workbook>) -> Comparison {
+fn workbooks(
+    current: &Workbook,
+    other: &Workbook,
+    base: Option<&Workbook>,
+    region: region::Region,
+) -> Comparison {
     const EMPTY: &CellContent = &CellContent::Empty;
     let (here, there) = (sheets(current), sheets(other));
     let old = base.map(sheets);
+    let (mine_are, theirs_are) = (number_formats(current), number_formats(other));
     let mut made = Comparison {
         kind: Kind::Workbook,
         current: vec![],
@@ -471,15 +502,30 @@ fn workbooks(current: &Workbook, other: &Workbook, base: Option<&Workbook>) -> C
                 .as_ref()
                 .map(|cells| cells.as_ref().map_or(CellContent::Empty, holds));
             let by = by(&mine, &theirs, was.as_ref());
-            let unit = |holds: CellContent| Unit {
-                text: value(&holds),
-                at: At::Cell {
-                    sheet: (*name).to_owned(),
-                    cell: at.clone(),
-                    holds,
-                },
+            let unit = |holds: CellContent, book: &Workbook, formats: &Numbers<'_>| {
+                let format = formats.get(&(*name, at.as_str())).copied();
+                let around = Around {
+                    format,
+                    region,
+                    from_1904: book.from_1904,
+                    ..Around::default()
+                };
+                Unit {
+                    text: value(&holds, around),
+                    at: At::Cell {
+                        sheet: (*name).to_owned(),
+                        cell: at.clone(),
+                        holds,
+                        number: format.map(str::to_owned),
+                        from_1904: book.from_1904,
+                    },
+                }
             };
-            add(unit(mine), unit(theirs), by);
+            add(
+                unit(mine, current, &mine_are),
+                unit(theirs, other, &theirs_are),
+                by,
+            );
         }
     }
     made.rows = (0..made.regions.len())
@@ -495,13 +541,24 @@ fn workbooks(current: &Workbook, other: &Workbook, base: Option<&Workbook>) -> C
 impl Comparison {
     /// Compares two whole versions. `base` is the one that both come from, if it is still there.
     /// Nothing for what has no words or values, such as a picture.
+    /// Numbers have a point, for whoever doesn't know the region.
     pub fn new(current: &Content, other: &Content, base: Option<&Content>) -> Option<Self> {
+        Self::in_region(current, other, base, region::Region::default())
+    }
+
+    /// The same with numbers as people write them there.
+    pub fn in_region(
+        current: &Content,
+        other: &Content,
+        base: Option<&Content>,
+        region: region::Region,
+    ) -> Option<Self> {
         if let (Content::Workbook(current), Content::Workbook(other)) = (current, other) {
             let base = base.and_then(|base| match base {
                 Content::Workbook(base) => Some(base),
                 _ => None,
             });
-            return Some(workbooks(current, other, base));
+            return Some(workbooks(current, other, base, region));
         }
         let ((kind, current), (same, other)) = (units(current)?, units(other)?);
         if kind != same {
@@ -755,7 +812,7 @@ impl Comparison {
             }
             Edits::Workbook(steps) => {
                 for (old, new) in mine[own].iter().zip(new) {
-                    steps.push(cell_over(old, new)?);
+                    steps.extend(cell_over(old, new)?);
                 }
             }
             Edits::Word(_) | Edits::Deck(_) => lines_over(mine, own, new, all)?,
@@ -809,8 +866,22 @@ fn text_over(mine: &[Unit], own: Range<usize>, new: &[Unit]) -> TextEdit {
     }
 }
 
-fn cell_over(old: &Unit, new: &Unit) -> Result<SheetEdit, &'static str> {
-    let (At::Cell { sheet, cell, holds }, At::Cell { holds: content, .. }) = (&old.at, &new.at)
+fn cell_over(old: &Unit, new: &Unit) -> Result<Vec<SheetEdit>, &'static str> {
+    let (
+        At::Cell {
+            sheet,
+            cell,
+            holds,
+            number,
+            from_1904,
+        },
+        At::Cell {
+            holds: content,
+            number: theirs,
+            from_1904: there,
+            ..
+        },
+    ) = (&old.at, &new.at)
     else {
         return Err(NO_SHEET);
     };
@@ -819,12 +890,20 @@ fn cell_over(old: &Unit, new: &Unit) -> Result<SheetEdit, &'static str> {
     if odd {
         return Err(NO_VALUE);
     }
-    Ok(SheetEdit::Set {
+    let mut steps = vec![SheetEdit::Set {
         sheet: sheet.clone(),
         cell: cell.clone(),
         seen: holds.clone(),
         content: content.clone(),
-    })
+    }];
+    let counts = matches!(content, CellContent::Number(_) | CellContent::Formula(_));
+    if counts && from_1904 != there && theirs.as_deref().is_some_and(is_moment) {
+        return Err(DAYS);
+    }
+    if counts && number != theirs {
+        steps.push(numbered(sheet, cell, theirs.as_deref()));
+    }
+    Ok(steps)
 }
 
 /// The number of a paragraph that can get another beside it, or go.
@@ -923,7 +1002,9 @@ fn lines_over(
 mod tests {
     use super::*;
     use crate::look::with_steps;
-    use aulora_api::documents::{Block, Cell, Grid, Locked, Paragraph, Sheet, Text, Word};
+    use aulora_api::documents::{
+        Block, Cell, CellFormat, Grid, Locked, Paragraph, Sheet, Text, Word,
+    };
     use aulora_api::documents::{Cells as Filled, Table, TableCell, TableRow};
 
     fn text(text: &str) -> Content {
@@ -1171,6 +1252,7 @@ mod tests {
         let filled = filled.map(|(sheet, (_, cells))| Filled {
             sheet,
             cells: cells.iter().map(cell).collect(),
+            parted: vec![],
         });
         Content::Workbook(Workbook {
             sheets: sheets.iter().map(|(name, _)| sheet(name)).collect(),
@@ -1219,6 +1301,53 @@ mod tests {
     }
 
     #[test]
+    fn a_day_is_shown_as_one_and_brings_its_format_along() {
+        let number = CellContent::Number;
+        let plan = |first: f64, second: f64, format: Option<&str>| {
+            let cells = [("A1", number(first)), ("B1", number(second))];
+            let mut plan = book(&[("Plan", &cells)]);
+            if let Content::Workbook(own) = &mut plan {
+                let second = CellFormat {
+                    number: format.map(Into::into),
+                    ..CellFormat::default()
+                };
+                own.formats = vec![CellFormat::default(), second];
+                own.cells[0].cells[1].format = 1;
+            }
+            plan
+        };
+        let current = plan(1.5, 5., None);
+        let other = plan(2.5, 46_384., Some("dd/mm/yyyy"));
+        let both = Comparison::new(&current, &other, None).unwrap();
+        // With the year first, so that nobody takes the day for the month.
+        let texts = (both.text(1, Side::Current), both.text(1, Side::Other));
+        assert_eq!(texts, ("5".into(), "2026-12-28".into()));
+        let made = both.decision(&[CURRENT, OTHER]).unwrap();
+        let Decision::Edited { side, edits } = made else {
+            panic!("a mixed one");
+        };
+        let set = SheetEdit::Set {
+            sheet: "Plan".into(),
+            cell: "B1".into(),
+            seen: number(5.),
+            content: number(46_384.),
+        };
+        let steps = vec![set, numbered("Plan", "B1", Some("dd/mm/yyyy"))];
+        assert_eq!((side, edits), (Side::Current, Edits::Workbook(steps)));
+        let region = region::Region::of("de_DE");
+        let both = Comparison::in_region(&current, &other, None, region).unwrap();
+        assert_eq!(both.text(0, Side::Current), "1,5");
+        // The same number is another day there.
+        let mut old = other;
+        if let Content::Workbook(own) = &mut old {
+            own.from_1904 = true;
+        }
+        let both = Comparison::new(&current, &old, None).unwrap();
+        let refused = both.steps(&[Side::Current, Side::Other], Side::Current);
+        assert_eq!(refused.unwrap_err(), Missing::Way(1, DAYS));
+    }
+
+    #[test]
     fn a_sheet_of_one_version_only_decides_with_which_it_begins() {
         let number = CellContent::Number;
         let current = book(&[("Costs", &[("A1", number(1.))])]);
@@ -1256,6 +1385,7 @@ mod tests {
             text: text.into(),
             locked: vec![],
             runs: vec![],
+            links: vec![],
             style: None,
             align: None,
             list: None,

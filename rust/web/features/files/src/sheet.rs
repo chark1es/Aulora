@@ -1,7 +1,10 @@
 //! The tables of a workbook or a CSV file, to read. What reads them from the server is in
 //! `paper`, and nobody opens a table and a document at once, so each is a part of its own.
 use crate::paper::{Held, Paper, look};
-use aulora_client_edit::look::{Table, TableCell, letters, name_of, tables};
+use aulora_client_edit::{
+    look::{Table, TableCell, letters, name_of, tables, words},
+    region::Region,
+};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{For, Grid, GridCell, Show};
 use leptos::prelude::*;
@@ -28,8 +31,9 @@ fn told(table: &Table, (row, column): (usize, usize)) -> String {
         return format!("{name} is empty");
     };
     let mut text = format!("{name}: {}", cell.shown);
-    if cell.typed != cell.shown {
-        text = format!("{text} · {}", cell.typed);
+    let held = cell.holds.as_ref().map(words);
+    if let Some(held) = held.filter(|held| *held != cell.shown) {
+        text = format!("{text} · {held}");
     }
     if let Some(note) = &cell.note {
         text = format!("{text} · {note}");
@@ -58,7 +62,8 @@ pub fn sheet(_: Shell) -> AnyView {
     let held = Memo::new(move |_| {
         let version = paper.version.get();
         let all = paper.held.with_untracked(|held| match held.as_deref() {
-            Some(Held::Tables(content)) => tables(content),
+            // Nobody asks the browser for its region yet, so numbers have a point.
+            Some(Held::Tables(content)) => tables(content, Region::default()),
             _ => vec![],
         });
         let all = Arc::new(all);

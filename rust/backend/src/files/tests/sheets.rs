@@ -384,6 +384,41 @@ async fn cells_formats_and_sheets_are_changed_in_one_step() {
     rig.close().await;
 }
 
+/// Google drops what the others hold, so they are emptied by a step of their own, and only as
+/// somebody saw them.
+#[tokio::test(flavor = "multi_thread")]
+async fn cells_are_emptied_and_shown_as_one_in_one_step() {
+    let mut plan = Sheet::new(0, "Plan", 50, 10);
+    plan.set(1, 0, json!({"stringValue": "Miete"}));
+    plan.set(1, 1, json!({"numberValue": 900}));
+    let Some(rig) = Rig::new(vec![plan]).await else {
+        return;
+    };
+    let steps = |seen: f64| {
+        vec![
+            set("Plan", "B2", CellContent::Number(seen), CellContent::Empty),
+            SheetEdit::MergeCells {
+                sheet: "Plan".into(),
+                range: "A2:B2".into(),
+            },
+        ]
+    };
+    let revision = rig.read().await.revision;
+    let writes = rig.writes();
+    let answer = rig.send(&rig.edit("a", &revision, steps(800.0))).await;
+    let answer = answer.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!(rig.writes(), writes);
+    let answer = rig.send(&rig.edit("b", &revision, steps(900.0))).await;
+    alone(&answer.unwrap());
+    let now = rig.read().await;
+    let book = workbook(&now);
+    assert_eq!(book.sheets[0].merged, ["A2:B2"]);
+    assert_eq!(cell(book, "A2").unwrap().holds, text("Miete"));
+    assert!(cell(book, "B2").is_none_or(|cell| cell.holds == CellContent::Empty));
+    rig.close().await;
+}
+
 /// What a sheet should hold, kept in the simplest way there is.
 struct Model(Vec<Vec<CellContent>>);
 
