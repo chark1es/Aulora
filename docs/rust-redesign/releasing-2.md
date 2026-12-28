@@ -22,7 +22,7 @@ previews hear of it.
 3. **The platforms.** A dry run builds only what is `"ready": true` in [`parts.json`](../../rust/deploy/release/parts.json).
    So set that first, for each one that you want to try. It publishes nothing by itself. Then
    `gh workflow run rust-release.yml --ref main -f signed=true` signs with the real identities. Set it back if that fails.
-4. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`.
+4. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`. [A draft](../release-notes-2.0-draft.md) is there.
 5. **The recordings.** `rust-shell.yml` is red until [they are made again](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled),
    and no release goes out while it is. Make them last: a change of any app, crate, server or lock file makes them old.
 6. **The tag,** on the commit of `main` with the recordings:
@@ -200,22 +200,48 @@ The web client has no artifact of its own. The job `web` builds it once, by the 
 ## Notes for a version
 
 `docs/release-notes-aulora-2.0.0.md` has to be there before the tag. It becomes the text of the release and what
-owners read before they update.
+owners read before they update. [The draft](../release-notes-2.0-draft.md) says at its top what has to be looked at again.
 
 ## What only the owner can provide
 
 **On GitHub**
 
-- [ ] The environment `rust-release` with yourself as required reviewer, and tags `aulora-*` as the only refs
-- [ ] A key: `auloractl release new-key`, with the program from [a dry run](#the-first-release-step-by-step). The
-      private half goes into that environment as the secret `AULORA_RELEASE_PRIVATE_KEY`, and a copy somewhere offline. The public half goes into the repository
-      variable `AULORA_RELEASE_KEYS`. **Whoever loses the private half can't update any server again** except by
-      hand, so put a second public key there from the start, with its private half offline
-- [ ] After the first push: make the five packages `aulora-…` public. GitHub makes them private, and `publish` stops
-      until they aren't
-- [ ] A rule that nobody but you may create or move tags `aulora-*`
-- [ ] A rule that **nobody at all** may create tags `v2*` to `v9*`
-- [ ] The environment `release-signing` allows only `main`. The platforms need it for tags `aulora-*` too
+Everything begins at the repository, under **Settings**.
+
+- [ ] **The environment that asks you.** *Environments → New environment*, name it `rust-release`, *Configure environment*.
+      1. Tick *Required reviewers*, and choose yourself. Leave *Prevent self-review* off, because you start the run too.
+      2. Untick *Allow administrators to bypass configured protection rules*, and press *Save protection rules*.
+      3. Under *Deployment branches and tags*, choose *Selected branches and tags*, then *Add deployment branch or tag
+         rule*. As *Ref type* choose **Tag**, enter `aulora-*`, and press *Add rule*. Nothing else may be in that list.
+- [ ] **The key.** On your own computer, run `auloractl release new-key` twice, with the program from
+      [a dry run](#the-first-release-step-by-step). The second key is the spare one.
+      1. In the environment `rust-release`: *Environment secrets → Add environment secret*, with the name
+         `AULORA_RELEASE_PRIVATE_KEY` and the first private half. Never as a secret of the repository, where every workflow
+         could read it.
+      2. *Secrets and variables → Actions → Variables → New repository variable*, with the name `AULORA_RELEASE_KEYS` and
+         both public halves, with a comma between them and no space.
+      3. Put both private halves somewhere offline. **Whoever loses them can't update any server again** except by hand.
+- [ ] **The tags of 2.x are yours.** *Rules → Rulesets → New ruleset → New tag ruleset*.
+      1. Name it "Releases of 2.x", and set *Enforcement status* to **Active**.
+      2. *Add bypass → Repository admin → Add selected*. Every admin may then make these tags, so look at who is one.
+      3. *Target tags → Add target → Include by pattern*, enter `aulora-*`, *Add inclusion pattern*.
+      4. Tick *Restrict creations*, *Restrict updates* and *Restrict deletions*, then *Create*.
+- [ ] **Nobody makes a tag `v2`.** Another tag ruleset, "Never v2", also **Active**, with **nothing** in the bypass list. The
+      pattern is `v[2-9]*`. Tick *Restrict creations* and *Restrict updates*, then *Create*. Releases of 1.x go on as before.
+- [ ] **The identities of the apps.** *Environments → release-signing → Deployment branches and tags → Add deployment branch
+      or tag rule*, **Tag**, `aulora-*`. It allows only `main` now, which is enough for a signed dry run and not for a release.
+- [ ] **After the first push of the images:** open your profile, *Packages*, and then each of `aulora-server`,
+      `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`: *Package settings → Change visibility → Public*. GitHub
+      makes them private, and `publish` stops until they aren't. A public package can't be made private again
+
+This shows whether it is right, and changes nothing. The first line has to name a reviewer, and the second only `aulora-*`:
+
+```sh
+gh api repos/chark1es/Aulora/environments/rust-release --jq '.protection_rules'
+gh api repos/chark1es/Aulora/environments/rust-release/deployment-branch-policies --jq '.branch_policies[] | .type + " " + .name'
+gh api repos/chark1es/Aulora/rulesets --jq '.[] | .target + " " + .name + " " + .enforcement'
+gh variable list
+```
 
 **Names and accounts**
 
