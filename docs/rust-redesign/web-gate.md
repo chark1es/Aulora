@@ -48,7 +48,7 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 | What was missed is marked and not spoken | Proved: `real/2-chat` |
 | Files that are on their way go on | Proved: `real/9-attachments` |
 | Access lost meanwhile takes the content away | Proved: `real/2-chat`, both while open and while closed |
-| **Starting without the server** | The files of the client come from the browser (`harness`), and then the page says that it can't reach the server. It shows **nothing that is stored**, because who is signed in is known only from the server. 1.x is the same. The other apps can do it |
+| Starting without the server | It says that it can't reach it and tries again by itself. Proved: `demo` ◦. It shows nothing that is stored, as in 1.x, and [that stays so for 2.0](../../rust/BACKLOG.md#web-client-starting-without-the-server) |
 
 ## Updates
 
@@ -132,4 +132,3 @@ devices and moderation come with #300.
 | Safari itself, the oldest browsers, real phones, screen readers, input methods | Owner |
 | Lines for new pages in `real/19-every-page` | Whoever adds a page |
 | A test with thousands of members | Web worker, later |
-| Starting without the server and showing what is stored | A decision: 1.x can't do it either |

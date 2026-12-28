@@ -26,6 +26,28 @@ test("a 1.x server is named, and an upgrade is noticed", async ({ page, server }
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sign in to Aulora");
 });
 
+test("a page that starts without its server says so, and goes on by itself", async ({ page, context, server }) => {
+  test.setTimeout(90_000);
+  await server("sign-in");
+  const unanswered = (route) => route.abort();
+  await context.route(/\/\.well-known\//, unanswered);
+  await page.goto("/chat");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Can't reach the server");
+  await expect(page.getByRole("status").first()).toHaveText("Check your connection. Aulora keeps trying.");
+  // Nothing of the account is there.
+  await expect(page.locator("[data-view]")).toHaveCount(0);
+  await context.unroute(/\/\.well-known\//, unanswered);
+  // It looks every half minute, without a click.
+  await expect(rows(page)).not.toHaveCount(0, { timeout: 45_000 });
+  await context.route(/\/\.well-known\//, unanswered);
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Can't reach the server");
+  await context.unroute(/\/\.well-known\//, unanswered);
+  // At once when the browser says that the network is back.
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(rows(page)).not.toHaveCount(0, { timeout: 10_000 });
+});
+
 test("an old client is told to reload", async ({ page, server }) => {
   await server("server", { minimum: "9.0.0" });
   await start(page);
