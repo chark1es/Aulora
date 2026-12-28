@@ -23,7 +23,7 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
 };
 use lane::{Lane, OpenPdf, OpenPicture, OpenThread};
@@ -34,6 +34,7 @@ use viewer::{Closed, Viewer};
 enum Side {
     Thread(Id, Entity<Lane>),
     Pins(FocusHandle),
+    Members(AnyView, FocusHandle),
 }
 
 /// What can take the place of everything else.
@@ -179,7 +180,7 @@ impl ChatView {
         }
         Some(match &self.side {
             Some(Side::Thread(root, _)) => vec![root.to_string()],
-            Some(Side::Pins(_)) | None => vec![],
+            Some(Side::Pins(_) | Side::Members(..)) | None => vec![],
         })
     }
 
@@ -262,6 +263,19 @@ impl ChatView {
         self.side = Some(Side::Pins(cx.focus_handle()));
         self.enters = true;
         self.with(cx, |talk, now| talk.pins(false, now));
+        cx.notify();
+    }
+
+    /// Who is here. In a channel for everybody, that is the whole workspace.
+    fn open_members(&mut self, cx: &mut Context<Self>) {
+        let account = self.people.read(cx).accounts().account(self.number);
+        let channel = account.and_then(|account| account.lists.channel(&self.channel));
+        let Some(channel) = channel else { return };
+        let some = channel.private || channel.kind.is_direct();
+        let within = some.then(|| self.channel.clone());
+        let (members, focus) = aulora_desktop_people::beside(&self.host, within, cx);
+        self.side = Some(Side::Members(members, focus));
+        self.enters = true;
         cx.notify();
     }
 
@@ -397,6 +411,10 @@ impl ChatView {
                 .child(head("Pinned messages").child(close))
                 .child(self.pins(cx))
                 .into_any_element(),
+            Side::Members(members, _) => panel
+                .child(head("Members").child(close))
+                .child(div().flex_1().min_h_0().w_full().child(members.clone()))
+                .into_any_element(),
         }
     }
 
@@ -492,6 +510,11 @@ impl ChatView {
             )
             .children(call)
             .child(
+                kit::button(colors, self.id("members"), "Members", Kind::Other, true)
+                    .aria_label("Members of this conversation")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_members(cx))),
+            )
+            .child(
                 kit::button(colors, self.id("pinned"), "Pinned", Kind::Other, true)
                     .aria_label("Pinned messages")
                     .on_click(cx.listener(|this, _, _, cx| this.open_pins(cx))),
@@ -578,7 +601,7 @@ impl Render for ChatView {
             match (&self.viewing, &self.side) {
                 (Some(viewing), _) => w.focus(&viewing.shown.focus_handle(cx), cx),
                 (None, Some(Side::Thread(_, lane))) => w.focus(&lane.focus_handle(cx), cx),
-                (None, Some(Side::Pins(focus))) => w.focus(focus, cx),
+                (None, Some(Side::Pins(focus) | Side::Members(_, focus))) => w.focus(focus, cx),
                 (None, None) => {}
             }
         }

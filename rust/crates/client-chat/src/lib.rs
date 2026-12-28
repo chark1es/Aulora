@@ -2,6 +2,7 @@
 //! views or a clock. See the README for how the parts fit together.
 pub mod authors;
 pub mod document;
+pub mod here;
 pub mod lines;
 pub mod markup;
 pub mod mentions;

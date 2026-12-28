@@ -7,8 +7,13 @@ use std::{
 };
 
 use aulora_account::Account;
-use aulora_api::{Id, people::Section};
-use aulora_people::Of;
+use aulora_api::{
+    Failure, Id,
+    access::Readers,
+    people::{Section, Status},
+};
+use aulora_client_chat::here::{Present, groups};
+use aulora_people::{Of, name};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -17,7 +22,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    Render, SharedString, Subscription, Window, div, prelude::*, px,
+    Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -45,8 +50,19 @@ impl Row {
     }
 }
 
+/// For the list beside a conversation that not everybody can read.
+struct Within {
+    channel: Id,
+    /// Who can. Nothing until the server has said so.
+    readers: Option<Result<Vec<Id>, Failure>>,
+    asks: Option<Task<()>>,
+}
+
 pub struct MembersView {
     host: Host,
+    /// Beside a conversation, whose head says already what it is.
+    is_beside: bool,
+    within: Option<Within>,
     /// This view, for whoever counts whom it shows.
     view: EntityId,
     model: Option<Entity<Model>>,
@@ -73,11 +89,15 @@ impl OfAccount for MembersView {
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self.leave(cx);
         self._follows = Some(cx.observe(&model, |this, _, cx| this.follow(cx)));
-        model.update(cx, |model, cx| {
-            model.drive(cx, |people, accounts, now| {
-                people.open(accounts, Of::Members, now)
+        if self.within.is_some() {
+            self.ask_for_readers(&model, cx);
+        } else {
+            model.update(cx, |model, cx| {
+                model.drive(cx, |people, accounts, now| {
+                    people.open(accounts, Of::Members, now)
+                });
             });
-        });
+        }
         self.model = Some(model);
         self.follow(cx);
     }
@@ -113,6 +133,8 @@ impl MembersView {
         Self {
             _typed: field.observe(cx, |this: &mut Self, cx| this.look(cx)),
             host,
+            is_beside: false,
+            within: None,
             view: cx.entity_id(),
             model: None,
             field,
@@ -124,15 +146,86 @@ impl MembersView {
         }
     }
 
+    /// Beside a conversation: everybody, or who can read this channel.
+    pub fn beside(host: Host, channel: Option<Id>, cx: &mut Context<Self>) -> Self {
+        Self {
+            is_beside: true,
+            within: channel.map(|channel| Within {
+                channel,
+                readers: None,
+                asks: None,
+            }),
+            ..Self::new(host, cx)
+        }
+    }
+
     fn leave(&mut self, cx: &mut App) {
         self._follows = None;
-        let view = self.view;
+        let (view, whole) = (self.view, self.within.is_none());
         if let Some(model) = self.model.take() {
             model.update(cx, |model, cx| {
                 model.look_away(view, cx);
-                model.change(cx, |people| people.close(Of::Members));
+                if whole {
+                    model.change(cx, |people| people.close(Of::Members));
+                }
             });
         }
+    }
+
+    fn ask_for_readers(&mut self, model: &Entity<Model>, cx: &mut Context<Self>) {
+        let Some(within) = &mut self.within else {
+            return;
+        };
+        let channel = within.channel.clone();
+        let asked = model.read(cx).access.clone().ask(&Readers { channel }, cx);
+        within.asks = Some(cx.spawn(async move |this, cx| {
+            let readers = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                // Their names and whether they are there decide where they stand, so all of
+                // them are asked about, and not only those in view.
+                if let (Ok(users), Some(model)) = (&readers, &this.model) {
+                    let (users, view) = (users.clone(), this.view);
+                    model.update(cx, |model, cx| model.look(view, users, cx));
+                }
+                if let Some(within) = &mut this.within {
+                    within.readers = Some(readers);
+                }
+                this.follow(cx);
+            });
+        }));
+    }
+
+    /// The readers of the channel in the groups that the whole list has, by what somebody
+    /// typed.
+    fn readers(&self, within: &Within, model: &Model, account: &Account, cx: &App) -> Vec<Row> {
+        let (Some(Ok(readers)), Some(people)) = (&within.readers, model.people()) else {
+            return vec![];
+        };
+        let phrase = self.field.value(cx).trim().to_lowercase();
+        let known = readers.iter().filter_map(|user| people.person(user));
+        let known = known.filter(|person| name(person).to_lowercase().contains(&phrase));
+        let present = known.map(|person| {
+            let there = people.presence(&person.user);
+            let member = person.member.as_ref();
+            Present {
+                user: person.user.clone(),
+                name: name(person).to_owned(),
+                there: there.is_some_and(|there| there.status != Status::Offline),
+                roles: member
+                    .map(|member| member.roles.clone())
+                    .unwrap_or_default(),
+            }
+        });
+        let groups = groups(present.collect(), account.lists.roles());
+        let rows = groups
+            .into_iter()
+            .enumerate()
+            .flat_map(|(at, (own, users))| {
+                let head = format!("{} ({})", section(&own, account), users.len());
+                let users = users.into_iter().map(move |user| Row::Person(at, user));
+                std::iter::once(Row::Head(head)).chain(users)
+            });
+        rows.collect()
     }
 
     fn id(&self, name: &str) -> SharedString {
@@ -141,6 +234,9 @@ impl MembersView {
 
     /// Someone typed in the field, or moved the caret.
     fn look(&mut self, cx: &mut Context<Self>) {
+        if self.within.is_some() {
+            return self.follow(cx);
+        }
         let name = self.field.value(cx);
         let Some(model) = &self.model else { return };
         let people = model.read(cx).people();
@@ -162,6 +258,9 @@ impl MembersView {
         else {
             return vec![];
         };
+        if let Some(within) = &self.within {
+            return self.readers(within, model, account, cx);
+        }
         let Some(people) = model.people() else {
             return vec![];
         };
@@ -235,7 +334,7 @@ impl MembersView {
 
     /// After a layout: whose pictures are needed, and whether more of the list is.
     fn seen(&self, cx: &mut Context<Self>) {
-        let Some(model) = self.model.clone() else {
+        let Some(model) = self.model.clone().filter(|_| self.within.is_none()) else {
             return;
         };
         let range = self.list.in_view();
@@ -346,7 +445,14 @@ impl MembersView {
     fn page(&self, model: &Model, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let listed = model.people()?.listed(Of::Members);
         let colors = self.host.colors(cx);
-        let status = match (listed.problem, listed.loading, listed.old) {
+        let readers = self.within.as_ref().map(|within| within.readers.as_ref());
+        let (problem, loading, old) = match readers {
+            None => (listed.problem, listed.loading, listed.old),
+            Some(None) => (None, true, false),
+            Some(Some(Err(failure))) => (Some(failure.message.as_str()), false, false),
+            Some(Some(Ok(_))) => (None, false, !model.access.is_online(cx)),
+        };
+        let status = match (problem, loading, old) {
             (Some(problem), ..) => Some((problem.to_owned(), true)),
             (None, true, _) => Some(("Loading…".to_owned(), false)),
             (None, false, _) if self.rows.is_empty() => {
@@ -384,15 +490,16 @@ impl MembersView {
             .gap_3()
             .px_6()
             .py_4()
-            .child(kit::title(self.id("title"), PEOPLE))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(go("begin", begin::TITLE, crate::begin))
-                    .child(go("channels", channels::TITLE, crate::channels)),
-            )
+            .when(!self.is_beside, |x| {
+                x.child(kit::title(self.id("title"), PEOPLE)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(go("begin", begin::TITLE, crate::begin))
+                        .child(go("channels", channels::TITLE, crate::channels)),
+                )
+            })
             .child(self.field.show_bare(colors, w, cx));
         let people = div()
             .id(self.id("list"))

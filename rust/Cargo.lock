@@ -1025,6 +1025,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-avatars",
+ "aulora-client-chat",
  "aulora-feature",
  "aulora-local-files",
  "aulora-people",

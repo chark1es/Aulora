@@ -51,6 +51,15 @@ pub fn home() -> Option<Route> {
     Route::home(ID).ok()
 }
 
+/// The people beside a conversation, and where the keyboard goes in there: everybody in the
+/// workspace, or only those who can read this channel.
+pub fn beside(host: &Host, channel: Option<Id>, cx: &mut App) -> (AnyView, FocusHandle) {
+    let host = host.clone();
+    let view = cx.new(|cx| MembersView::beside(host, channel, cx));
+    let focus = view.focus_handle(cx);
+    (view.into(), focus)
+}
+
 /// The page about someone.
 pub fn person(user: &Id) -> Option<Route> {
     Route::object(ID, "person", user.as_str()).ok()
