@@ -1075,7 +1075,7 @@ pub const SETTINGS: &[Setting] = &[
         "BACKUP_RETENTION",
         "7",
         SAVES,
-        "How many backups to keep, here and off site.",
+        "How many whole backups to keep, here and off site. The last one of each day counts for itself, so there can be nearly twice as many.",
     ),
     set(
         BACKUPS,

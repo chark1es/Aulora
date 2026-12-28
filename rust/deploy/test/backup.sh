@@ -62,22 +62,47 @@ if ctl restore "$name" --replace; then fail 'a damaged backup replaced the live 
 proxy_ready
 [ "$(status $api/health/ready)" = 200 ] || fail 'the server did not come back'
 
-step 'the next backup heals it, unless the original is gone too'
+step 'the next backup heals it, and takes over what only an earlier one still has'
 ctl backup
 trial "$(newest)" || fail 'the new backup is damaged too'
 object -f -X DELETE "$(url files/two)"
 if trial "$(newest)"; then :; else fail 'a backup depends on the live bucket'; fi
 good=$(newest)
 ctl backup
-[ "$(sql "SELECT state FROM backup_runs WHERE name = '$(newest)'")" = incomplete ]
-if trial "$(newest)"; then fail 'a missing file passed'; fi
-grep -q 'no copy of the stored file files/two' "$work/report"
+result() { sql "SELECT state || ' ' || lost_files FROM backup_runs WHERE name = '$(newest)'"; }
+[ "$(newest)" != "$good" ]
+[ "$(result)" = 'succeeded 1' ] || { result; fail 'the last copy of a file goes with its backup'; }
+trial "$(newest)" || { cat "$work/report"; fail 'the file is not in the new backup'; }
 
-step 'an altered dump is never loaded'
+step 'a file that no backup has stops an update, once'
+sql "INSERT INTO ci_files VALUES ('files/never', '\\xab', 1)"
+if operator backup run --update 2> "$work/errors"; then fail 'an update would begin without a word'; fi
+grep -q 'start the update again' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+[ "$(result)" = 'incomplete 2' ]
+if trial "$(newest)"; then fail 'a missing file passed'; fi
+grep -q 'no copy of the stored file files/never' "$work/report"
+sleep 1
+operator backup run --update || fail 'one lost file stops every update for good'
+
+step 'an altered dump is never loaded, also not by force'
 bad=$(newest)
 in_backups "printf x >> /backup/runs/$bad/postgres.dump"
 if trial "$bad"; then fail 'an altered dump passed'; fi
 grep -q 'the database dump is missing or altered' "$work/report"
+if ctl restore "$bad" --replace --force; then fail 'it said that it restored an altered dump'; fi
+proxy_ready
+sql "DELETE FROM ci_files WHERE key = 'files/never'"
+
+step 'a restore by force never stores damaged bytes'
+digest=$(sha256sum "$work/two" | cut -d' ' -f1)
+in_backups "printf 'Second file' > /backup/objects/${digest:0:2}/$digest"
+ctl restore "$good" --replace --force > "$work/output" 2>&1 || { cat "$work/output"; fail 'force is not enough'; }
+proxy_ready
+[ "$(object -o /dev/null -w '%{http_code}' "$(url files/two)")" = 404 ] || fail 'damaged bytes are in the storage'
+in_backups "printf 'second file' > /backup/objects/${digest:0:2}/$digest"
+ctl restore --undo --force
+ctl restore --forget
+proxy_ready
 
 step 'the real restore'
 sql "UPDATE workspace SET name = 'after the backup'"
@@ -233,4 +258,46 @@ in_backups 'rm -rf /backup/runs /backup/objects'
 [ -z "$(newest)" ]
 ctl backup fetch "$name"
 trial "$name" || { cat "$work/report"; fail 'the copy from elsewhere is damaged'; }
+compose up -d
+server_ready
+
+step 'an empty server on a new machine leaves the real backups alone'
+off_site() { ctl backup list | sed -n 's/ (off site)$//p'; }
+real=$(off_site)
+sql "UPDATE workspace SET name = 'lost with the machine'"
+docker network disconnect aulora_out aulora-test-store
+docker network disconnect aulora_front "$relay"
+compose --profile '*' down --volumes
+sed -i 's/^BACKUP_RETENTION=.*/BACKUP_RETENTION=1/' "$site/.env"
+compose up -d server
+mail_join
+docker network connect --alias elsewhere aulora_out aulora-test-store
+ctl install --yes > "$work/output"
+proxy_ready
+ctl backup
+sleep 1
+ctl backup
+[ "$(sql "SELECT message FROM backup_runs ORDER BY requested_at DESC LIMIT 1")" = \
+  'This server has no owner yet, so its backups stay here.' ]
+[ "$(sql "SELECT count(*) FROM backup_runs WHERE trigger = 'scheduled'")" = 0 ]
+[ "$(off_site)" = "$real" ] || { off_site; fail 'the real backups were touched'; }
+
+step 'and gets everything back from there'
+ctl backup fetch "$name"
+ctl restore "$name" --replace
+proxy_ready
+[ "$(sql "SELECT count(*) FROM factors WHERE state = 'verified'")" = 1 ] || fail 'the owner is gone'
+ctl backup
+[ "$(off_site)" = "$real" ] || fail 'a held copy touched the real backups'
+ctl go-live
+server_ready
+ctl backup
+# Now it is the real server again, and keeps one.
+[ "$(off_site)" = "$(newest)" ] || { off_site; fail 'retention does nothing off site'; }
+last=$(newest)
+compose stop backup
+in_backups 'rm -rf /backup/runs /backup/objects'
+ctl backup fetch "$last"
+trial "$last" || { cat "$work/report"; fail 'retention took files that the last backup needs'; }
+sed -i 's/^BACKUP_RETENTION=.*/BACKUP_RETENTION=7/' "$site/.env"
 compose up -d

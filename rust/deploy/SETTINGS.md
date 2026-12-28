@@ -217,7 +217,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | --- | --- | --- |
 | `BACKUP_ENABLED` | true | Whether a backup is made every night. Owners can ask for one in either case. |
 | `BACKUP_HOUR_UTC` | 3 | The hour of the nightly backup, in UTC. |
-| `BACKUP_RETENTION` | 7 | How many backups to keep, here and off site. |
+| `BACKUP_RETENTION` | 7 | How many whole backups to keep, here and off site. The last one of each day counts for itself, so there can be nearly twice as many. |
 | `BACKUP_PATH` | a Docker volume | A folder for backups. User 999 must be able to write there. |
 | `BACKUP_SEPARATE_DISK` | false | `true` if `BACKUP_PATH` is on another disk than Docker's data. It silences the warning. |
 | `BACKUP_S3_ENDPOINT_URL` |  | An S3 store somewhere else, for a second copy of each backup. |
