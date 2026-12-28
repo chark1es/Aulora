@@ -14,6 +14,7 @@ use aulora_client_chat::{Unsent, outbox::Next as Leaving};
 use crate::{
     About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
     Picked, Place, Read, Rescued, Search, Slot, Want,
+    conversation::below,
     drawer::{Back, Came, Job, Said, Work},
     files::Files,
 };
@@ -111,6 +112,9 @@ pub struct Talks {
     number: u64,
     me: Id,
     talks: BTreeMap<Id, Talk>,
+    /// Text of conversations that nobody has open any more. It goes below a draft that the
+    /// store still looks for.
+    late: BTreeMap<Id, BTreeMap<Slot, String>>,
     asks: BTreeMap<u64, Asked>,
     acts: BTreeMap<Id, (Id, u64)>,
     /// That of the connection while it is there.
@@ -157,6 +161,7 @@ impl Talks {
             number,
             me,
             talks: BTreeMap::new(),
+            late: BTreeMap::new(),
             asks: BTreeMap::new(),
             acts: BTreeMap::new(),
             epoch: None,
@@ -211,6 +216,7 @@ impl Talks {
             let (mut talk, first) = Conversation::new(channel.clone(), self.me.clone());
             talk.waits(&self.unsent);
             talk.attached(self.files.slots(channel));
+            talk.wait_again(self.late.remove(channel).unwrap_or_default());
             let talk = Talk {
                 talk,
                 reader: None,
@@ -225,7 +231,11 @@ impl Talks {
     /// The last view of a conversation is gone. What someone wrote in it is kept.
     pub fn close(&mut self, accounts: &mut Accounts, channel: &Id, now: Clock) -> Step {
         let mut step = Step::default();
-        if let Some(talk) = self.talks.remove(channel) {
+        if let Some(mut talk) = self.talks.remove(channel) {
+            let late = talk.talk.leave_waiting();
+            if !late.is_empty() {
+                self.late.insert(channel.clone(), late);
+            }
             if let Some(reader) = talk.reader {
                 step.dos = accounts.unfollow(self.number, reader, now);
             }
@@ -425,9 +435,18 @@ impl Talks {
                 to(self, channel, &mut |talk| talk.opened(kept.take(), clock));
             }
             Came::Draft(channel, slot, text) => {
-                if let Some(talk) = self.talks.get_mut(&channel) {
-                    talk.talk.found_draft(slot, text);
+                let late = self.late.get_mut(&channel);
+                if let Some(added) = late.and_then(|late| late.remove(&slot)) {
+                    let text = below(&text, &added);
+                    let keep = Keep::Draft { slot, text };
+                    step.jobs.push(Job(Work::Keep(channel, keep)));
+                    return;
                 }
+                let mut found = Some((slot, text));
+                to(self, channel, &mut |talk| match found.take() {
+                    Some((slot, text)) => talk.found_draft(slot, text, clock),
+                    None => Out::default(),
+                });
             }
             Came::Unfinished(channel, found) => {
                 to(self, channel, &mut |talk| {

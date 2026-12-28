@@ -19,7 +19,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
@@ -32,9 +32,10 @@ use objc2_ui_kit::{
 };
 
 use crate::app;
+use crate::entry::Entry;
 use crate::going::List;
 use crate::message::Message;
-use crate::pick::Origin;
+use crate::pick::{self, Origin};
 use crate::screen::{self, Place};
 
 /// The least that a finger hits, and the field's height with one line, in points.
@@ -101,7 +102,7 @@ struct Parts {
     add: Retained<UIButton>,
     /// The field and its buttons.
     bar: Retained<UIStackView>,
-    field: Retained<UITextView>,
+    field: Retained<Entry>,
     hint: Retained<UILabel>,
     height: Retained<NSLayoutConstraint>,
     send: Retained<UIButton>,
@@ -380,7 +381,7 @@ impl Talk {
         table.setDataSource(Some(ProtocolObject::from_ref(self)));
 
         let gap = f64::from(tokens::space(2));
-        let field = UITextView::new(mtm);
+        let field = Entry::new(&self.ivars().room, mtm);
         field.setFont(Some(&font(body)));
         field.setAdjustsFontForContentSizeCategory(true);
         field.setTextColor(Some(&color(|p| p.text)));
@@ -507,10 +508,12 @@ impl Talk {
         };
         let photos = action("Photos", Some("photo"), choose(Origin::Photos), mtm);
         let documents = action("Files", Some("folder"), choose(Origin::Documents), mtm);
-        let all: [Retained<UIMenuElement>; 2] = [
-            Retained::into_super(photos),
-            Retained::into_super(documents),
-        ];
+        let camera = action("Camera", Some("camera"), choose(Origin::Camera), mtm);
+        let mut all: Vec<Retained<UIMenuElement>> = vec![Retained::into_super(photos)];
+        if pick::has_camera(mtm) {
+            all.push(Retained::into_super(camera));
+        }
+        all.push(Retained::into_super(documents));
         let menu = UIMenu::menuWithChildren(&NSArray::from_retained_slice(&all), mtm);
         let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
         look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
@@ -602,8 +605,7 @@ impl Talk {
     /// The caret, in UTF-16 units. Nothing is completed in a selection.
     fn caret(&self) -> Option<usize> {
         let field = &self.parts()?.field;
-        let range = field.selectedRange();
-        (field.isFirstResponder() && range.length == 0).then_some(range.location)
+        input::caret(field).filter(|_| field.isFirstResponder())
     }
 
     /// Makes the field as high as its text, within bounds.
@@ -678,6 +680,7 @@ impl Talk {
         say(refusal.as_ref(), is_new);
         parts.bar.setHidden(refusal.is_some());
         parts.add.setHidden(!may_attach);
+        parts.field.take_files(may_attach);
         parts
             .files
             .show(self, ivars.room.account, files, self.mtm());
@@ -693,7 +696,7 @@ impl Talk {
             parts.field.setText(Some(&words));
             let end = words.len_utf16();
             let caret = caret.map_or(end, |caret| caret.min(end));
-            parts.field.setSelectedRange(NSRange::new(caret, 0));
+            input::set_caret(&parts.field, caret);
             self.fit();
             app::wrote(&ivars.room, text);
         }
@@ -833,8 +836,12 @@ impl Talk {
                     self.ivars().writes.set(true);
                     app::soon();
                 }
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } | Hint::Rested => {
-                }
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::Open(_)
+                | Hint::Save { .. }
+                | Hint::Shared(_)
+                | Hint::Rested => {}
             }
         }
     }

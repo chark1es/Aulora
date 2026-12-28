@@ -14,6 +14,7 @@ aulora-tokens = { path = "../tokens" }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-foundation]
 version = "0.3.2"
@@ -58,8 +59,11 @@ features = [
     "UINavigationBarAppearance",
     "UINavigationController",
     "UIResponder",
+    "UIScrollView",
     "UITextField",
+    "UITextInput",
     "UITextInputTraits",
+    "UITextView",
     "UITraitCollection",
     "UIView",
     "UIViewController",

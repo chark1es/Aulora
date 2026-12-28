@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const FORBIDDEN: [(&str, &str); 17] = [
+const FORBIDDEN: [(&str, &str); 19] = [
     ("leftAnchor", "leadingAnchor"),
     ("rightAnchor", "trailingAnchor"),
     ("NSLayoutAttribute::Left", "Leading"),
@@ -28,6 +28,9 @@ const FORBIDDEN: [(&str, &str); 17] = [
     (".setAutocapitalizationType(", "input::set_capitals"),
     (".setReturnKeyType(", "input::set_return_key"),
     (".setSpellCheckingType(", "a new function in input"),
+    // Deprecated since iOS 26, and what replaces them isn't on older ones.
+    (".selectedRange(", "input::caret"),
+    (".setSelectedRange(", "input::set_caret"),
 ];
 
 fn sources(folder: &Path, found: &mut Vec<PathBuf>) {

@@ -46,7 +46,7 @@ impl Room {
         self.thread.clone().map_or(Place::Channel, Place::Thread)
     }
 
-    fn slot(&self) -> Slot {
+    pub(crate) fn slot(&self) -> Slot {
         self.thread.clone().map_or(Slot::Channel, Slot::Thread)
     }
 
@@ -105,6 +105,9 @@ pub enum Hint {
         mime: Option<String>,
         size: u64,
     },
+    /// Add the files that another app shares to this conversation, as if they had been picked
+    /// here. It comes once after [`Client::share`].
+    Shared(Room),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }
@@ -396,7 +399,12 @@ impl Client {
         self.accounts.account(room.account).map(|own| &own.lists)
     }
 
-    fn rights<T>(&self, room: &Room, now: Now, ask: impl FnOnce(Rights<'_>) -> T) -> Option<T> {
+    pub(crate) fn rights<T>(
+        &self,
+        room: &Room,
+        now: Now,
+        ask: impl FnOnce(Rights<'_>) -> T,
+    ) -> Option<T> {
         let account = self.accounts.account(room.account)?;
         Some(ask(Rights {
             channel: account.lists.channel(&room.channel)?,
@@ -457,7 +465,7 @@ impl Client {
         let mut out = vec![];
         // A view that nobody sees any more reads nothing.
         let top = self.panes.top().and_then(Pane::room).cloned();
-        let top = top.filter(|_| self.accounts.enter().is_none());
+        let top = top.filter(|_| self.accounts.enter().is_none() && self.sharing.is_none());
         if let Some(seen) = self.seen.take_if(|seen| top.as_ref() != Some(&*seen)) {
             let view = seen.view();
             out.extend(

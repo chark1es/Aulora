@@ -16,6 +16,7 @@ pub mod naming;
 pub mod panes;
 pub mod pictures;
 mod rooms;
+mod sharing;
 pub mod stores;
 pub mod text;
 pub mod view;
@@ -42,6 +43,7 @@ use self::{
     finding::{Ahead, Finding},
     panes::Panes,
     rooms::Rooms,
+    sharing::Sharing,
     stores::Stored,
     view::{Action, Badge, Button, Kind, Open, Row, Shape, Spot, Typed, View},
 };
@@ -168,6 +170,8 @@ pub struct Client {
     readings: BTreeMap<Room, Option<(i64, f32)>>,
     /// How far the app is with files that it doesn't have yet.
     fetching: Fetching,
+    /// Something from another app, until someone has chosen where it goes.
+    sharing: Option<Sharing>,
     /// The accounts that still write something down after [`Client::pause`].
     resting: BTreeSet<u64>,
     /// By account, from conversations that are gone.
@@ -209,6 +213,7 @@ impl Client {
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
             fetching: BTreeMap::new(),
+            sharing: None,
             resting: BTreeSet::new(),
             rescued: vec![],
             hints: vec![],
@@ -336,6 +341,7 @@ impl Client {
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
+        self.only_for_members();
     }
 
     /// Opens what was open in the last run, for the accounts that are still here.
@@ -533,6 +539,9 @@ impl Client {
                 self.panes.push(*account, Pane::Room(room));
                 return vec![];
             }
+            Action::ShareIn(account, channel) => {
+                return self.share_in(*account, channel, now);
+            }
             Action::OpenSearch(number) => {
                 self.notice = None;
                 self.spots.remove(&Spot::Search(*number));
@@ -611,6 +620,10 @@ impl Client {
 
     /// False if there is nothing to go back to. Android then leaves the app.
     pub fn back(&mut self) -> bool {
+        if self.sharing.take().is_some() {
+            self.notice = None;
+            return true;
+        }
         if self.accounts.enter().is_some() {
             if let Some(out) = self.accounts.back() {
                 self.owed.extend(out);
@@ -642,6 +655,9 @@ impl Client {
         }
         if !self.accounts.is_ready() {
             return None;
+        }
+        if let Some(view) = self.choosing_place(self.notice.clone()) {
+            return Some(view);
         }
         if let Some(enter) = self.accounts.enter() {
             return Some(enter::view(enter, self.has_others, self.authority));
@@ -678,8 +694,10 @@ impl Client {
         if !self.accounts.is_ready() {
             return None;
         }
+        let sharing = self.choosing_place(self.notice.clone());
         let enter = self.accounts.enter();
-        let cover = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
+        let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
+        let cover = sharing.or(enter);
         let here = self.panes.here().copied();
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
