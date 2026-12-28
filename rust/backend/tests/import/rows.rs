@@ -107,7 +107,7 @@ async fn the_stored_rows_say_what_1x_said() {
         "factors WHERE account = 'ada' AND state = 'pending'",
         "setup WHERE owner_id = 'owner' AND claimed_at IS NOT NULL AND token_hash IS NULL",
         "workspace WHERE id = 'server1' AND settings->>'auditDays' = '90'
-            AND settings->'addons' = '[\"kanban\"]' AND settings->>'maxCallParticipants' = '12'
+            AND settings->'addons' = '[\"kanban\", \"github\"]' AND settings->>'maxCallParticipants' = '12'
             AND settings->'allowedEmailDomains' = '[\"example.com\"]'
             AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'",
         "sign_in_methods WHERE method = 'google' AND NOT enabled",
@@ -130,7 +130,8 @@ async fn the_stored_rows_say_what_1x_said() {
         "users WHERE id = 'deleted' AND disabled_at IS NOT NULL",
         "channel_preferences WHERE user_id = 'mira' AND channel_id = 'c4' AND pinned_at = 3",
         "channel_preferences WHERE user_id = 'mira' AND channel_id = 'c1' AND hidden",
-        "invites WHERE id = 'i2' AND kind = 'email' AND email = 'new@example.com'",
+        "invites WHERE id = 'i2' AND kind = 'email' AND email = 'new@example.com'
+            AND mail_state = 'sent'",
         "invites WHERE id = 'i1' AND kind = 'link' AND max_uses = 0 AND uses = 3",
         "audit_log WHERE id = 'log00000' AND actor IS NULL
             AND metadata = '{\"number\": 0, \"by\": \"setup:anonymous\"}'",

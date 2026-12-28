@@ -1,6 +1,7 @@
 //! What a connected account wakes someone for, and what it doesn't.
 use super::world::{MINUTE, Person, SETTINGS, World};
 use aulora_api::{
+    access::Addon,
     connections::{Access, Service, State},
     github::{GetWaiting, Reason, Waiting},
     notifications::{
@@ -131,11 +132,23 @@ async fn a_lost_connection_wakes_its_person_unless_they_said_no() {
         .await;
     world.drain().await;
     assert_eq!(world.woken(&mira).await, None);
+    // Nobody can connect an account while the workspace has the service switched off.
+    world.revoked(&mira).await;
+    assert_eq!(world.wakes().await, 2);
+    assert!(world.woken(&mira).await.is_some());
+    world.switch(&mira, Addon::Github, false).await;
+    assert_eq!(world.woken(&mira).await, None);
+    world.switch(&mira, Addon::Github, true).await;
+    assert!(world.woken(&mira).await.is_some());
+    world
+        .connect(&mira, Service::Github, Access::Write, "1")
+        .await;
+    world.drain().await;
     let no = SetConnections {
         no_connections: true,
     };
     world.command(&mira, &no).await.ok();
     world.revoked(&mira).await;
-    assert_eq!(world.wakes().await, 1);
+    assert_eq!(world.wakes().await, 2);
     world.server.close().await;
 }

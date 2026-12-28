@@ -348,6 +348,18 @@ async fn a_meeting_has_one_copy_that_follows_it() {
     assert!(titles().is_empty());
     assert_eq!(world.count("calendar_meetings").await, 0);
 
+    // While the addon is off, the copy waits.
+    world.switch(&mira, Addon::Calendar, false).await;
+    assert!(put(&world, &mira, "Later").await);
+    world.drain().await;
+    assert!(titles().is_empty());
+    world.switch(&mira, Addon::Calendar, true).await;
+    world.drain().await;
+    assert_eq!(titles(), ["Later"]);
+    cancel(&world).await;
+    world.drain().await;
+    assert!(titles().is_empty());
+
     // Whoever deletes the copy keeps the meeting, and gets no new copy.
     put(&world, &mira, "Again").await;
     world.drain().await;

@@ -9,6 +9,9 @@ use google::{Does, Google};
 
 async fn world_of(google: &Google) -> Option<World> {
     let world = world_with(&[("AULORA_DRIVE_ENDPOINT", google.origin.as_str())]).await?;
+    world
+        .sql(r#"UPDATE workspace SET settings = '{"addons": ["drive"]}'"#)
+        .await;
     use_grants(&world.server.state, std::sync::Arc::new(OneConnection));
     connected(&world).await;
     Some(world)

@@ -161,14 +161,14 @@ async fn ask(ctx: &mut Ctx, meeting: &str, user: &str) -> Result<()> {
     ctx.enqueue(&job, Some(&record(meeting, user)), now).await
 }
 
-/// Sends what still waits, after someone connected again.
-pub(super) async fn again(ctx: &mut Ctx, connection: &Id) -> Result<()> {
+/// Sends what still waits, after someone connected again or the addon was turned on.
+pub(super) async fn again(ctx: &mut Ctx, connection: Option<&Id>) -> Result<()> {
     let waiting: Vec<(String, String)> = sqlx::query_as(
         "SELECT m.meeting_id, m.user_id FROM calendar_meetings m
          JOIN calendars c ON c.id = m.calendar_id
-         WHERE c.connection_id = $1 AND m.written < m.wanted",
+         WHERE ($1::text IS NULL OR c.connection_id = $1) AND m.written < m.wanted",
     )
-    .bind(connection.as_str())
+    .bind(connection.map(Id::as_str))
     .fetch_all(ctx.db())
     .await?;
     for (meeting, user) in waiting {
@@ -330,7 +330,7 @@ impl Job for Mirror {
             }
             Err(trouble) => {
                 drop(ctx);
-                // Without a grant it waits, and connecting again sends it.
+                // Without a grant or the addon it waits, and `again` sends it.
                 trouble.for_job()
             }
         }
