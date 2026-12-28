@@ -529,7 +529,9 @@ test("a webhook has its name, also after it is deleted", async ({ owner, newChan
   const unread = async () => (await owner.ask("chat.unread", { channels: [channel] }))[0].unread;
   await expect.poll(unread).toBe(0);
   await post("The bridge is out");
-  const message = row(page, "The bridge is out");
+  // The second one stands below the same name, which only the first one has.
+  await expect(row(page, "The bridge is out")).toBeVisible();
+  const message = row(page, "The bridge is open");
   // Beside the name it says what it is, because anyone can choose one like a member's.
   await expect(message).toContainText(name);
   await expect(message.getByText("Webhook", { exact: true })).toBeVisible();

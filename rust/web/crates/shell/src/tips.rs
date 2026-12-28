@@ -2,7 +2,7 @@
 //! `data-tip`, and one layer over the page draws them all.
 //!
 //! They come with a mouse that rests and with the keyboard's focus, stay while the
-//! mouse is on them, and Escape takes them away. A finger brings none. Screen
+//! mouse or the focus is there, and Escape takes them away. A finger brings none. Screen
 //! readers have the control's own label, so they don't hear these.
 use leptos::{html, prelude::*};
 use std::time::Duration;
@@ -66,17 +66,23 @@ fn measure(anchor: &Element) -> Option<Tip> {
 pub fn tips() -> impl IntoView {
     let tip = RwSignal::new(None::<Tip>);
     let anchor = StoredValue::new_local(None::<Element>);
+    // The focus brought it, so only the keyboard or a click takes it away. A mouse that
+    // rests doesn't: browsers say that it is over something new when the page changes
+    // below it, and a tip that comes or goes is such a change.
+    let held = StoredValue::new(false);
     // Only the last wish counts.
     let round = StoredValue::new(0_u32);
     let next = move || {
         round.update_value(|round| *round = round.wrapping_add(1));
         round.get_value()
     };
-    let show = move |on: Element, wait: Duration| {
+    let show = move |on: Element, wait: Duration, focused: bool| {
         if anchor.with_value(|now| now.as_ref() == Some(&on)) {
+            held.update_value(|held| *held |= focused);
             return;
         }
         anchor.set_value(Some(on.clone()));
+        held.set_value(focused);
         let own = next();
         set_timeout(
             move || {
@@ -89,6 +95,7 @@ pub fn tips() -> impl IntoView {
     };
     let hide = move |wait: Duration| {
         anchor.set_value(None);
+        held.set_value(false);
         let own = next();
         if wait.is_zero() {
             tip.set(None);
@@ -118,7 +125,9 @@ pub fn tips() -> impl IntoView {
             } else {
                 REST
             };
-            show(on, wait);
+            show(on, wait, false);
+        } else if held.get_value() {
+            // It stays.
         } else if at(&event, ".tip").is_some() {
             next();
         } else if anchor.with_value(Option::is_some) || tip.with_untracked(Option::is_some) {
@@ -128,7 +137,7 @@ pub fn tips() -> impl IntoView {
     let _ = window_event_listener_untyped("focusin", move |event| {
         let on = at(&event, "[data-tip]");
         if let Some(on) = on.filter(|on| on.matches(":focus-visible") == Ok(true)) {
-            show(on, Duration::ZERO);
+            show(on, Duration::ZERO, true);
         }
     });
     for name in ["focusout", "pointerdown"] {
