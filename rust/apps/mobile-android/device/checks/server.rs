@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     android,
-    phone::{ACTION_SCROLL_FORWARD, APP, MAIN, Node, Outcome, Phone},
+    phone::{ACTION_SCROLL_FORWARD, APP, Frame, MAIN, Node, Outcome, Phone, Typist},
 };
 
 pub(super) const SERVER: &str = "localhost:38443";
@@ -702,23 +702,83 @@ pub fn writes_a_note(phone: &Phone) -> Outcome {
 /// a second.
 const FRAME: f64 = 1000. / 60.;
 
-/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
-/// between this and the app is in both.
-pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
-    makes_a_note(phone, "The whole tour")?;
-    let keyboard = phone.connect()?;
-    let per_letter = || -> Outcome<f64> {
-        let words = "along the ridge and down ".repeat(4);
+/// So many letters are typed each time.
+const LETTERS: &str = "along the ridge and down along the ridge and down along the ridge and down along the ridge and down ";
+
+/// What a letter takes, in milliseconds.
+struct Letter {
+    /// From the keyboard until the app answers it again. That is what a test can see. Android lets
+    /// nothing in between a change and the picture of it, so the wait for the next picture is in it.
+    whole: f64,
+    /// Asking the app something when it has nothing to do: what is between this and the app.
+    way: f64,
+    /// What the app itself does for it.
+    own: f64,
+    /// How many pictures there are for one, and what each takes.
+    pictures: f64,
+    each: Frame,
+}
+
+impl Letter {
+    fn measure(phone: &Phone, keyboard: &Typist) -> Outcome<Self> {
+        let count = LETTERS.len() as f64;
+        let millis = |begun: Instant| begun.elapsed().as_secs_f64() * 1000. / count;
         let begun = Instant::now();
-        for letter in words.chars() {
+        for _ in 0..LETTERS.len() {
+            keyboard.waits()?;
+        }
+        let way = millis(begun);
+        let before = phone.counters_of(MAIN)?["work_micros"];
+        phone.forget_frames()?;
+        let begun = Instant::now();
+        for letter in LETTERS.chars() {
             keyboard.commit(letter.encode_utf8(&mut [0; 4]))?;
             keyboard.waits()?;
         }
-        Ok(begun.elapsed().as_secs_f64() * 1000. / words.len() as f64)
-    };
+        let whole = millis(begun);
+        let frames = phone.frames()?;
+        let micros = phone.counters_of(MAIN)?["work_micros"].saturating_sub(before);
+        let all = frames.len() as f64;
+        let mean = |part: fn(&Frame) -> f64| frames.iter().map(part).sum::<f64>() / all;
+        Ok(Self {
+            whole,
+            way,
+            own: micros as f64 / 1000. / count,
+            pictures: all / count,
+            each: Frame {
+                layout: mean(|frame| frame.layout),
+                record: mean(|frame| frame.record),
+                draw: mean(|frame| frame.draw),
+            },
+        })
+    }
+
+    fn say(&self, phone: &Phone, place: &str) -> Outcome {
+        let Self {
+            whole,
+            way,
+            own,
+            pictures,
+            each,
+        } = self;
+        phone.note(&format!(
+            "a letter in {place}: {whole:.1} ms, of which {way:.1} there and back and {own:.1} in \
+             the app. {pictures:.2} pictures, each {:.1} layout, {:.1} recording, {:.1} drawing",
+            each.layout, each.record, each.draw
+        ))
+    }
+}
+
+/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
+/// between this and the app is in both. The log says what a letter is made of.
+pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
+    makes_a_note(phone, "The whole tour")?;
+    let keyboard = phone.connect()?;
     // The first letters load what the next ones need.
-    per_letter()?;
-    let short = per_letter()?;
+    Letter::measure(phone, &keyboard)?;
+    let short = Letter::measure(phone, &keyboard)?;
+    short.say(phone, "a few words")?;
+    ensure!(short.own > 0., "the app counts nothing that it does");
     let paragraph = "\n\nFrom the hut along the ridge, and down to the lake before noon.";
     keyboard.commit(&paragraph.repeat(500))?;
     keyboard.waits()?;
@@ -731,11 +791,9 @@ pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
     // In view, though the text fills more than the screen.
     phone.find("Saved")?;
     phone.picture("note-long")?;
-    let long = per_letter()?;
-    phone.note(&format!(
-        "a letter takes {long:.1} ms in 500 paragraphs, and {short:.1} ms in a few words"
-    ))?;
-    let more = long - short;
+    let long = Letter::measure(phone, &keyboard)?;
+    long.say(phone, "500 paragraphs")?;
+    let more = long.whole - short.whole;
     ensure!(
         more < FRAME,
         "a letter takes {more:.1} ms more in a long note"

@@ -153,6 +153,7 @@ fn call() -> Call {
         is_muted: true,
         is_deafened: false,
         camera: None,
+        screen: None,
         is_interrupted: false,
         wants_microphone: false,
         transcript: None,

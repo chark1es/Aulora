@@ -3,9 +3,12 @@
 //!
 //! `aulora-screens` decides what is shown and what a tap means, without Android. `app` runs
 //! it on the main thread, `net` and `files` help carry out what it wants in the background,
-//! and `ui` draws what it describes with `aulora-ui-android`. `call` keeps a call going while
-//! another app is in front, `canvas` brings the pictures of others to the screen, and `notices` shows what there is to say while nobody looks at the
-//! app.
+//! and `ui` draws what it describes with `aulora-ui-android`. `notices` shows what there is to
+//! say while nobody looks at the app.
+//!
+//! `call` keeps a call going while another app is in front, and `small` shows it there. `canvas`
+//! brings the pictures of others to the screen, `camera` has one's own, and
+//! `screen` records the phone's screen.
 //!
 //! The trial of M7 is still here, as an activity of its own, until its screens have
 //! replacements: `state`, `model`, `screens` and `voice`. `callbacks` receives what Android
@@ -27,7 +30,9 @@ mod model;
 mod net;
 mod notices;
 mod reminders;
+mod screen;
 mod screens;
+mod small;
 mod sounds;
 mod state;
 #[cfg(test)]

@@ -97,11 +97,6 @@ impl Phone {
         this
     }
 
-    fn labels(&mut self) -> Vec<String> {
-        let shape = view(&mut self.client).shape;
-        shape.buttons.into_iter().map(|one| one.label).collect()
-    }
-
     /// Notices are allowed, and the server has said what the person chose.
     fn reminding(self) -> Self {
         self.reminding_after(None)

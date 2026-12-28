@@ -571,6 +571,7 @@ impl Talk {
                 | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::Screen
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)

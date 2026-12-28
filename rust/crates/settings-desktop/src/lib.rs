@@ -103,6 +103,7 @@ fn name(page: &Page) -> Option<&'static str> {
         Page::Webhooks => "webhooks",
         Page::Bots => "bots",
         Page::BotTokens => "bot-tokens",
+        Page::Transcripts => "transcripts",
         Page::Overview => "server",
         Page::Storage => "storage",
         Page::Variables => "variables",

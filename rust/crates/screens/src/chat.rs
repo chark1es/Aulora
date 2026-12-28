@@ -162,6 +162,9 @@ pub enum Hint {
     /// The same for the camera, with [`Client::camera`]. Say in the system's question that others
     /// in a call will see them.
     Camera,
+    /// Someone wants to share the screen of this phone in a call. Have the system ask them, each
+    /// time anew, and call [`Client::screen`].
+    Screen,
     /// A short sound in a call, and how loud, up to 100.
     Cue(Cue, u8),
     /// A short vibration, because someone chose something. Never the only sign of it, and never

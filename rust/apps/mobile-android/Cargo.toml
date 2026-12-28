@@ -47,5 +47,8 @@ webrtc-sys = { version = "=0.4.2", optional = true }
 # Android's cameras without any Java. It only declares what the NDK has.
 ndk-sys = { version = "0.6", optional = true }
 
+[dev-dependencies]
+aulora-client-calls = { path = "../../crates/client-calls" }
+
 [build-dependencies]
 aulora-bridge-generator = { path = "../../crates/bridge-generator" }
