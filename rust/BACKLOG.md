@@ -131,6 +131,9 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
 - **Two versions side by side.** Someone who decides between two versions looks at one after the other.
+- **Merging two versions by hand.** Someone can keep one of the two, or both as two files, and nothing gets lost by that.
+  The server also takes a third version that somebody made of both (`Decision::Merged`), and no client offers it. That
+  needs both versions side by side first.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

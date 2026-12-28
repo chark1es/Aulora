@@ -1,33 +1,125 @@
 //! Works out which objects are new and which page objects are rewritten. A
 //! page is rewritten as it was but for `/Annots`; an array it referred to is
-//! left alone, since other pages may refer to it too.
+//! left alone, since other pages may refer to it too. A mark that is taken off
+//! goes from the array, and its objects stay where they are.
 
 use crate::Refusal;
 use crate::annot;
 use crate::lex::Lexer;
 use crate::limits::TOO_MUCH;
-use crate::mark::{Mark, NAME_TAKEN};
+use crate::listed;
+use crate::mark::{Gone, Mark, NAME_TAKEN};
 use crate::objects::{Object, Reader};
 use crate::page::Page;
 use crate::parse::{DAMAGED, Parser};
 use crate::value::{Array, Dict, ObjectId, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 pub(crate) const STRAY: Refusal = Refusal("the page holds something that readers take differently");
 
+const MISSING: Refusal = Refusal("the mark isn't there any more");
+const OTHER: Refusal = Refusal("somebody changed the mark");
+const FIXED: Refusal = Refusal("this can't be taken off the page");
+const ANSWERED: Refusal = Refusal("somebody has answered this comment");
+
+/// What people put on a page to say something about it. Links, form fields and the like belong to
+/// the document.
+const MARKS: [&[u8]; 14] = [
+    b"Text",
+    b"Highlight",
+    b"Ink",
+    b"Underline",
+    b"StrikeOut",
+    b"Squiggly",
+    b"FreeText",
+    b"Line",
+    b"Square",
+    b"Circle",
+    b"Polygon",
+    b"PolyLine",
+    b"Stamp",
+    b"Caret",
+];
+/// The flags for one that is read only or locked.
+const HELD: i64 = 64 | 128;
+
+/// An annotation whose name was asked for.
+struct Named {
+    /// Its place in the array.
+    at: usize,
+    name: String,
+    text: Option<String>,
+    /// Nothing says that it has to stay.
+    may_go: bool,
+    /// The window that it opens in.
+    popup: Option<ObjectId>,
+}
+
 /// A page's annotations as they are.
 #[derive(Default)]
-pub(crate) struct Annotations {
+struct Annotations {
     /// The bytes between the brackets.
-    pub inner: Vec<u8>,
-    pub count: usize,
-    names: HashSet<String>,
+    inner: Vec<u8>,
+    /// Where each stands in them, and its object if it has one.
+    items: Vec<(Range<usize>, Option<ObjectId>)>,
+    named: Vec<Named>,
+    /// Those that another one answers.
+    answered: HashSet<ObjectId>,
+}
+
+impl Annotations {
+    /// The bytes between the brackets without these, and how many are left.
+    fn without(&self, gone: &[&Gone]) -> Result<(Vec<u8>, usize), Refusal> {
+        let mut cut = BTreeSet::new();
+        for gone in gone {
+            let mut found = self.named.iter().filter(|own| own.name == gone.name);
+            // Nobody can say which of two was meant.
+            let (Some(own), None) = (found.next(), found.next()) else {
+                return Err(MISSING);
+            };
+            if own.text != gone.text {
+                return Err(OTHER);
+            }
+            if !own.may_go {
+                return Err(FIXED);
+            }
+            let id = self.items[own.at].1;
+            if id.is_some_and(|id| self.answered.contains(&id)) {
+                return Err(ANSWERED);
+            }
+            cut.insert(own.at);
+            // Without its comment the window would stand there empty.
+            let window = |popup: ObjectId| {
+                let mut items = self.items.iter();
+                items.position(|(_, id)| *id == Some(popup))
+            };
+            cut.extend(own.popup.and_then(window));
+        }
+        let mut inner = Vec::with_capacity(self.inner.len());
+        let mut from = 0;
+        for at in &cut {
+            let span = &self.items[*at].0;
+            inner.extend_from_slice(&self.inner[from..span.start]);
+            // What stood on both sides doesn't grow together.
+            inner.push(b' ');
+            from = span.end;
+        }
+        inner.extend_from_slice(&self.inner[from..]);
+        Ok((inner, self.items.len() - cut.len()))
+    }
 }
 
 pub(crate) struct PageChange {
     pub page: ObjectId,
-    pub before: Rc<Annotations>,
+    /// Which one it is, from zero.
+    pub number: usize,
+    /// What is left of the array between its brackets, and so many annotations.
+    pub kept: Vec<u8>,
+    pub count: usize,
+    /// The names of those that are taken off.
+    pub gone: Vec<String>,
     /// Indices into the marks, with the annotation made for each.
     pub added: Vec<(usize, ObjectId)>,
 }
@@ -54,15 +146,22 @@ pub(crate) fn plan(
     reader: &Reader,
     pages: &[Page],
     marks: &[Mark],
+    gone: &[Gone],
     next: u32,
 ) -> Result<Changes, Refusal> {
-    let mut by_page: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut by_page: BTreeMap<usize, (Vec<usize>, Vec<&Gone>)> = BTreeMap::new();
     for (i, mark) in marks.iter().enumerate() {
-        by_page.entry(mark.page()).or_default().push(i);
+        by_page.entry(mark.page()).or_default().0.push(i);
     }
+    for one in gone {
+        by_page.entry(one.page).or_default().1.push(one);
+    }
+    let names = marks.iter().map(Mark::name);
     let mut planner = Planner {
         reader,
-        wanted: marks.iter().map(Mark::name).collect(),
+        wanted: names
+            .chain(gone.iter().map(|one| one.name.as_str()))
+            .collect(),
         shared: HashMap::new(),
         changes: Changes {
             objects: Vec::new(),
@@ -72,8 +171,8 @@ pub(crate) fn plan(
         },
         appended: 0,
     };
-    for (page, wanted) in by_page {
-        planner.page(&pages[page], &wanted, marks)?;
+    for (page, (wanted, gone)) in by_page {
+        planner.page(&pages[page], &wanted, marks, &gone)?;
     }
     Ok(planner.changes)
 }
@@ -97,7 +196,13 @@ impl Planner<'_, '_, '_> {
         Ok(())
     }
 
-    fn page(&mut self, page: &Page, wanted: &[usize], marks: &[Mark]) -> Result<(), Refusal> {
+    fn page(
+        &mut self,
+        page: &Page,
+        wanted: &[usize],
+        marks: &[Mark],
+        gone: &[&Gone],
+    ) -> Result<(), Refusal> {
         let object = self.reader.object(page.id)?.ok_or(DAMAGED)?;
         let Value::Dict(dict) = &object.value else {
             return Err(DAMAGED);
@@ -106,10 +211,11 @@ impl Planner<'_, '_, '_> {
             return Err(STRAY);
         }
         let before = self.annotations(&object, dict)?;
+        let (kept, count) = before.without(gone)?;
         let mut added = Vec::with_capacity(wanted.len());
         for &i in wanted {
             let mark = &marks[i];
-            if before.names.contains(mark.name()) {
+            if before.named.iter().any(|own| own.name == mark.name()) {
                 return Err(NAME_TAKEN);
             }
             let (annotation, appearance) = (self.number()?, self.number()?);
@@ -119,13 +225,16 @@ impl Planner<'_, '_, '_> {
             self.changes.added.extend([annotation, appearance]);
             added.push((i, annotation));
         }
-        let body = rewrite(self.reader.source(&object), dict, &before.inner, &added);
+        let body = rewrite(self.reader.source(&object), dict, &kept, &added);
         // With the array inside it the page must still be one that opens.
         Parser::new(Lexer::new(&body, 0), &self.reader.limits).item()?;
         self.put(page.id, body)?;
         self.changes.pages.push(PageChange {
             page: page.id,
-            before,
+            number: page.number,
+            kept,
+            count,
+            gone: gone.iter().map(|one| one.name.clone()).collect(),
             added,
         });
         Ok(())
@@ -161,28 +270,51 @@ impl Planner<'_, '_, '_> {
     }
 
     fn read(&self, source: &[u8], array: &Array) -> Result<Annotations, Refusal> {
-        let mut names = HashSet::new();
-        for item in &array.items {
+        let start = array.span.start + 1;
+        let (mut items, mut named) = (Vec::with_capacity(array.items.len()), Vec::new());
+        let mut answered = HashSet::new();
+        for (at, item) in array.items.iter().enumerate() {
             // A direct annotation is copied into the page with the array.
             if item.value.strays() {
                 return Err(STRAY);
             }
+            let id = match item.value {
+                Value::Ref(id) => Some(id),
+                _ => None,
+            };
+            items.push((item.span.start - start..item.span.end - start, id));
             let resolved = self.reader.resolve(&item.value)?;
-            if let Value::Dict(annotation) = resolved.value()
-                && let Some(name) = annotation.get(b"NM")
+            let Value::Dict(annotation) = resolved.value() else {
+                continue;
+            };
+            if let Some(&Value::Ref(id)) = annotation.get(b"IRT") {
+                answered.insert(id);
+            }
+            if let Some(name) = annotation.get(b"NM")
                 && let Value::Text(name) = self.reader.resolve(name)?.value()
             {
                 let name = annot::read_text(name);
                 if self.wanted.contains(name.as_str()) {
-                    names.insert(name);
+                    let kind = annotation.name(b"Subtype").unwrap_or_default();
+                    let is_held = listed::flags(annotation) & HELD != 0;
+                    named.push(Named {
+                        at,
+                        name,
+                        text: listed::text(self.reader, annotation, b"Contents"),
+                        may_go: MARKS.contains(&kind) && !is_held,
+                        popup: match annotation.get(b"Popup") {
+                            Some(&Value::Ref(id)) => Some(id),
+                            _ => None,
+                        },
+                    });
                 }
             }
         }
-        let inner = &source[array.span.start + 1..array.span.end - 1];
         Ok(Annotations {
-            inner: inner.to_vec(),
-            count: array.items.len(),
-            names,
+            inner: source[start..array.span.end - 1].to_vec(),
+            items,
+            named,
+            answered,
         })
     }
 }

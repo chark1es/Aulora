@@ -218,7 +218,7 @@ jobs:
       matrix:
         include:
           - suite: cases
-            tests: --lib --test access --test link --test sync --test cases_*
+            tests: --lib --test access --test link --test sync --test many --test cases_*
           - suite: crash
             tests: --test crash
           - suite: simulation
@@ -263,10 +263,10 @@ jobs:
         if: matrix.suite == 'cases'
         run: |
           left=$(find sync/tests -maxdepth 1 -name '*.rs' -printf '%f\n' |
-            grep -vE '^(cases_.*|access|link|sync|crash|simulation|interleaved|ordinary)\.rs$' || true)
+            grep -vE '^(cases_.*|access|link|sync|many|crash|simulation|interleaved|ordinary)\.rs$' || true)
           if [[ -n "$left" ]]; then echo "no suite runs: $left"; exit 1; fi
 
-  # 5,000 sequential and 2,000 interleaved histories, and 600 of everyday use,
+  # 5,000 sequential and 2,000 interleaved histories, 1,000 links, and 600 of everyday use,
   # with what those cost in pins.
   histories:
     if: github.event_name == 'workflow_dispatch' && inputs.seed == ''
@@ -286,6 +286,9 @@ jobs:
           - { test: interleaved, only: interleaved_histories, first: 1001, count: 500 }
           - { test: interleaved, only: interleaved_histories, first: 1501, count: 500 }
           - { test: ordinary, only: everyday_use, first: 1, count: 600 }
+          # The plan's number of linked files, on each kind of drive.
+          - { test: many, only: my_drive, first: 1, count: 1000 }
+          - { test: many, only: shared_drive, first: 1, count: 1000 }
           # Where the search for each planted bug should start.
           - { test: simulation, only: catches_, first: 1, count: 1 }
     env:
@@ -293,6 +296,7 @@ jobs:
       SIM_HISTORIES: ${{ matrix.count }}
       SIM_INTERLEAVED: ${{ matrix.count }}
       SIM_ORDINARY: ${{ matrix.count }}
+      MANY_LINKS: ${{ matrix.count }}
       AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
       AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
       AULORA_FILES_S3_KEY_ID: fixture

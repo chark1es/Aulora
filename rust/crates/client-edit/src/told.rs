@@ -120,6 +120,12 @@ fn mark(mark: &Mark) -> String {
         Mark::Comment { page, text, .. } => {
             format!("You commented on page {}: “{text}”", page + 1)
         }
+        Mark::Remove { page, text, .. } => match text.as_deref().map(str::trim) {
+            Some(text) if !text.is_empty() => {
+                format!("You removed “{text}” from page {}", page + 1)
+            }
+            _ => format!("You removed a mark from page {}", page + 1),
+        },
     }
 }
 
