@@ -2,14 +2,13 @@
 
 use std::cmp::Reverse;
 
-use aulora_account::Account;
 use aulora_api::{
     Id, access::Channel, chat::Message, meetings::MeetingStatus, notifications::Reason,
 };
 use aulora_client_chat::unread::Total;
 
 use crate::{
-    Kind, Place,
+    Kind, Known, Place,
     account::{One, knock, lost, name, review},
     book::Deed,
     words,
@@ -90,7 +89,7 @@ impl One {
     }
 
     /// What isn't in the chat.
-    fn others(&self, account: &Account, now: i64) -> Vec<Entry> {
+    fn others(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let mut all = vec![];
         let Some(book) = &self.book else { return all };
         let workspace = self.choices.effective(None, now);
@@ -234,10 +233,10 @@ impl One {
     }
 
     /// What waits in the channels and conversations.
-    fn messages(&self, account: &Account, now: i64) -> Vec<Entry> {
+    fn messages(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let mut all = vec![];
         for (channel, (seen, messages)) in &self.words {
-            let Some(own) = account.lists.channel(channel) else {
+            let Some(own) = account.lists().channel(channel) else {
                 continue;
             };
             let effective = self.choices.effective(Some(channel), now);
@@ -261,7 +260,7 @@ impl One {
                         messages
                             .first()
                             .map_or(whole, |first| at(channel, &first.id)),
-                        account.lists.title(own),
+                        account.lists().title(own),
                     )
                 });
                 continue;
@@ -308,10 +307,10 @@ impl One {
         all
     }
 
-    fn replies(&self, account: &Account, now: i64) -> Vec<Entry> {
+    fn replies(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let threads = self.threads.iter().filter_map(|one| {
             let root = &one.root;
-            account.lists.channel(&root.channel)?;
+            account.lists().channel(&root.channel)?;
             let effective = self.choices.effective(Some(&root.channel), now);
             let said = self.said.get(&root.id);
             let shown = said.unwrap_or(root);
@@ -339,7 +338,7 @@ impl One {
         threads.collect()
     }
 
-    pub(crate) fn inbox(&self, account: &Account, now: i64) -> Inbox {
+    pub(crate) fn inbox(&self, account: &dyn Known, now: i64) -> Inbox {
         let mut entries = self.messages(account, now);
         entries.extend(self.replies(account, now));
         entries.extend(self.others(account, now));
@@ -354,23 +353,23 @@ impl One {
     }
 
     /// What isn't in the chat and is new, for "mark all as seen".
-    pub(crate) fn new_others(&self, account: &Account, now: i64) -> Vec<String> {
+    pub(crate) fn new_others(&self, account: &dyn Known, now: i64) -> Vec<String> {
         let all = self.others(account, now).into_iter();
         all.filter(|one| one.new).map(|one| one.id).collect()
     }
 
     /// The badge of this account. Nothing before it is known what the person wants to hear of.
-    pub(crate) fn waiting(&self, account: &Account, now: i64) -> Total {
+    pub(crate) fn waiting(&self, account: &dyn Known, now: i64) -> Total {
         let mut total = Total::default();
         if !self.choices.is_known() {
             return total;
         }
         let current = self.choices.current();
-        for channel in account.lists.channels() {
+        for channel in account.lists().channels() {
             let Some(counts) = account.unread(&channel.id) else {
                 continue;
             };
-            if account.lists.is_hidden(&channel.id) {
+            if account.lists().is_hidden(&channel.id) {
                 continue;
             }
             let effective = current.effective(Some(&channel.id), now);
@@ -402,7 +401,7 @@ fn at(channel: &Id, message: &Id) -> Place {
 }
 
 /// How a channel is named in a sentence.
-fn place(account: &Account, channel: &Channel) -> String {
+fn place(account: &dyn Known, channel: &Channel) -> String {
     let place = words::place(account, &channel.id, false);
-    place.unwrap_or_else(|| account.lists.title(channel))
+    place.unwrap_or_else(|| account.lists().title(channel))
 }
