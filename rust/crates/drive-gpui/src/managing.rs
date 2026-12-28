@@ -462,6 +462,14 @@ pub trait Manages: Sized + 'static {
             **id != *me && (has(id).is_some() || name.to_lowercase().contains(words))
         });
         let mut known: Vec<(&Id, &str)> = known.collect();
+        // Whoever has left the workspace is no longer among its people. They have nothing from
+        // the file, and can be taken off its list.
+        let listed = |id: &Id| known.iter().any(|(own, _)| *own == id);
+        let gone = people
+            .iter()
+            .filter(|one| one.user != *me && !listed(&one.user));
+        let gone: Vec<_> = gone.map(|one| (&one.user, "Former member")).collect();
+        known.extend(gone);
         known.sort_by_key(|(id, name)| (has(id).is_none(), name.to_lowercase()));
         let offered = known.iter().take(OFFERED.max(people.len()));
         offered
