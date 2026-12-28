@@ -489,6 +489,8 @@ impl Client {
             Say::Rows { .. } | Say::Unsent => {}
             // Files in messages aren't on the phones yet.
             Say::Added | Say::Files(_) | Say::Sources | Say::Rested => {}
+            // Nothing on the phones posts anything but messages yet.
+            Say::Written { .. } | Say::Posted => {}
             Say::Show {
                 channel,
                 place,
