@@ -256,7 +256,8 @@ pub fn keeps_the_title() {
     app.contains(Kind::Row, FIRST).tap();
     app.element(Kind::Row, "Reply").wait();
     keep("large-message");
-    go_back(&app);
+    // Only one screen, to the conversation.
+    way_back(&app).tap();
     // More lines than there is room for, over the keyboard.
     let words = once("The way over the ridge is open again, and the hut has room for all of us");
     field.tap();
