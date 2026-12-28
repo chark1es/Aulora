@@ -3,13 +3,14 @@
 //!
 //! A simulator keeps what the check before has left: the app is only signed out for the first
 //! sign-in, and opens where it was then. So begin with [`lists`], and not with `open`.
-//! `prove.sh` runs them in their order, and each also where it has to fail.
+//! `prove.sh` runs each also where it has to fail. Several share one start of the runner, by the
+//! alphabet, so none may need what another one has left, except for being signed in.
 
 use std::{
     io::{Read, Write},
     net::TcpStream,
     thread::sleep,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
@@ -24,7 +25,6 @@ const CHANNEL: &str = "north-ridge";
 const LAKE: &str = "lake-path";
 /// What everybody in the workspace finds in the channel.
 const FIRST: &str = "The hut is open until October.";
-const ANSWER: &str = "We come on Friday";
 
 /// Whether this run leaves out this step, so that the check has to fail.
 pub fn leaves_out(step: &str) -> bool {
@@ -58,6 +58,13 @@ pub fn does(who: &str, command: &str, args: &str) -> String {
         "{who} can't do {command}: {said}"
     );
     said.into()
+}
+
+/// The same words with a number, so that no check finds what an earlier one has left.
+pub fn once(words: &str) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.expect("it is after 1970").as_secs();
+    format!("{words} {}", now % 100_000)
 }
 
 /// The app with the lists of the workspace. It opens in the conversation, or whatever else it
@@ -115,35 +122,42 @@ pub fn signs_in() {
 
 /// The app was ended, and opens without asking anybody anything.
 pub fn stays() {
-    open().begins(Kind::Row, CHANNEL).wait();
+    lists();
 }
 
 pub fn writes() {
+    let answer = once("We come on Friday");
     let app = lists();
     app.begins(Kind::Row, CHANNEL).tap();
     app.contains(Kind::Row, FIRST).wait();
     app.element(Kind::Area, "Message").tap();
-    app.types(ANSWER);
+    app.types(&answer);
     app.element(Kind::Button, "Send").tap();
     // Once it isn't on its way any more, which its row would say.
-    app.ends(Kind::Row, ANSWER).wait();
+    app.ends(Kind::Row, &answer).wait();
 }
 
 /// The app was ended in a conversation, and opens there again. Everything else is behind it.
 pub fn returns() {
+    let app = lists();
+    if !leaves_out("conversation") {
+        app.begins(Kind::Row, CHANNEL).tap();
+        app.element(Kind::Area, "Message").wait();
+    }
     let app = open();
-    app.ends(Kind::Row, ANSWER).wait();
+    app.element(Kind::Area, "Message").wait();
+    app.shows(CHANNEL);
     go_back(&app);
     app.begins(Kind::Row, LAKE).wait();
 }
 
 /// Somebody writes while the app shows the channel.
 pub fn hears() {
-    const NEWS: &str = "The path along the lake is dry";
+    let news = once("The path along the lake is dry");
     let app = lists();
     app.begins(Kind::Row, LAKE).tap();
     app.element(Kind::Area, "Message").wait();
-    let args = format!(r#"{{"channel": "@lake", "body": "{NEWS}"}}"#);
+    let args = format!(r#"{{"channel": "@lake", "body": "{news}"}}"#);
     does("mira", "chat.send", &args);
-    app.contains(Kind::Row, NEWS).wait();
+    app.contains(Kind::Row, &news).wait();
 }

@@ -1,24 +1,15 @@
 //! Boards with the real server. Theo may change them until somebody takes a board away. Each
 //! run makes a card or a board of its own, so that none finds what another one has left.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use crate::{
     phone::{App, Kind},
-    server::{does, leaves_out, lists},
+    server::{does, leaves_out, lists, once},
 };
 
 /// From `sections.mjs`.
 const BOARD: &str = "Tour planning";
 /// The first of the four usual columns, which is in view at first.
 const FIRST: &str = "backlog";
-
-/// Short enough that a tap in the middle of its field is behind it.
-fn once(name: &str) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.expect("it is after 1970").as_secs();
-    format!("{name} {}", now % 100_000)
-}
 
 /// The open board of this name.
 fn board(name: &str) -> App {
