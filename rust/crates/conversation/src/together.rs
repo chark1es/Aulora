@@ -1020,15 +1020,15 @@ impl App {
         file
     }
 
-    /// Someone presses Send. Returns the file that they have to answer for.
-    fn wants_to_send(&mut self) -> Option<u64> {
-        let mut file = None;
+    /// Someone presses Send.
+    fn press_send(&mut self) -> Pressed {
+        let mut pressed = None;
         self.call(|talks, accounts, now| {
-            let (asks, step) = talks.wants_to_send(accounts, &id("c"), &Slot::Channel, now);
-            file = asks;
+            let (means, step) = talks.press_send(accounts, &id("c"), &Slot::Channel, now);
+            pressed = Some(means);
             step
         });
-        file
+        pressed.unwrap()
     }
 
     fn is_wanted(&self) -> bool {
@@ -1054,9 +1054,9 @@ impl App {
 fn a_message_waits_for_the_answer_about_its_photo_also_after_a_restart() {
     let mut app = App::in_c();
     app.write("c", "the lake");
-    assert_eq!(app.wants_to_send(), None, "nothing is in the way");
+    assert_eq!(app.press_send(), Pressed::Send, "nothing is in the way");
     let file = app.asks();
-    assert_eq!(app.wants_to_send(), Some(file));
+    assert_eq!(app.press_send(), Pressed::Asks(file));
     assert!(app.is_wanted() && !app.has_to_send());
     assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake");
     assert!(!app.talks.is_busy(), "it waits for the person");
@@ -1075,16 +1075,35 @@ fn a_message_waits_for_the_answer_about_its_photo_also_after_a_restart() {
 }
 
 #[test]
-fn whoever_goes_on_writing_sends_it_again_themselves() {
-    let mut app = App::in_c();
-    let file = app.asks();
-    app.write("c", "the lake");
-    app.wants_to_send();
-    app.write("c", "the lake at");
-    assert!(!app.is_wanted());
-    app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
-    assert!(!app.has_to_send());
-    assert_eq!(app.calls("attachments.start").len(), 1);
+fn a_message_leaves_with_its_last_words_unless_someone_takes_that_back() {
+    // They only change the text, press Send again, or press Escape on the question.
+    for (again, escape) in [(false, false), (true, false), (false, true)] {
+        let mut app = App::in_c();
+        let file = app.asks();
+        app.write("c", "the lake");
+        assert_eq!(app.press_send(), Pressed::Asks(file));
+        app.write("c", "the lake at noon");
+        assert!(app.is_wanted());
+        if again {
+            assert_eq!(app.press_send(), Pressed::TakenBack);
+        }
+        if escape {
+            app.call(|talks, accounts, now| {
+                talks.take_back(accounts, &id("c"), &Slot::Channel, now)
+            });
+        }
+        let stays = again || escape;
+        assert_eq!(app.is_wanted(), !stays);
+        assert_eq!(
+            app.added()[0].going,
+            Going::Asks,
+            "the question is still there"
+        );
+        app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
+        assert_eq!(app.has_to_send(), !stays);
+        assert_eq!(app.talk("c").draft(&Slot::Channel), "the lake at noon");
+        assert_eq!(app.press_send(), Pressed::Send);
+    }
 }
 
 #[test]
@@ -1093,7 +1112,7 @@ fn without_the_photo_a_message_goes_only_if_something_is_left() {
         let mut app = App::in_c();
         app.write("c", text);
         let file = app.asks();
-        app.wants_to_send();
+        app.press_send();
         app.call(|talks, accounts, now| talks.remove(accounts, file, now));
         assert_eq!(app.has_to_send(), goes, "{text:?}");
         assert_eq!(app.frees, ["copy-1"]);
@@ -1111,7 +1130,7 @@ fn a_question_can_come_after_its_message_was_sent() {
     assert!(app.talks.unsent()[0].failed.is_none() && !app.talks.is_busy());
     // The next message has nothing to do with it.
     app.write("c", "and");
-    assert_eq!(app.wants_to_send(), None);
+    assert_eq!(app.press_send(), Pressed::Send);
     app.call(|talks, accounts, now| talks.send_anyway(accounts, file, now));
     app.arrives("a1");
     let message = &app.calls("chat.send")[0];
