@@ -66,6 +66,11 @@ impl NoticesFile {
         Some(Self { dir: run_dir()? })
     }
 
+    /// For tests, which must stay out of the real config directory.
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
     /// Nothing if nothing was saved.
     pub fn load(&self) -> io::Result<Option<String>> {
         read(&self.dir.join("notices"), 4 * 1024)

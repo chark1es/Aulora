@@ -549,6 +549,7 @@ impl Desktop {
         .detach();
         let _ = self.people.set(people.clone());
         let alerts = notices::start(self, self.events.clone(), cx);
+        notices::follow_past(self, &people, &alerts, cx);
         let looking = alerts.downgrade();
         cx.observe(&people, move |people, cx| {
             // An answer to the accounts themselves is told to nobody.

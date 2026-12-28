@@ -212,3 +212,80 @@ fn signing_out_takes_its_notices_away(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.delivered_system_notifications().is_empty());
 }
+
+/// Where 1.x has left its sounds, and 2.0 keeps its settings.
+struct Room(std::path::PathBuf);
+
+impl Room {
+    fn new(test: &str) -> Self {
+        let name = format!("aulora-notices-{test}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let theirs = folder.join("theirs/migration/v1");
+        std::fs::create_dir_all(&theirs).unwrap();
+        let sounds = json!({"enabled": true, "volume": 0.3, "events": {"call-ring": false}});
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": null,
+            "messageAlignment": null, "voice": null, "sounds": sounds});
+        std::fs::write(theirs.join("choices.json"), choices.to_string()).unwrap();
+        Self(folder)
+    }
+
+    fn past(&self) -> Past {
+        let places = aulora_from_1x::Places {
+            data: Some(self.0.join("theirs")),
+            web: None,
+        };
+        Past::open(&self.0.join("ours"), &places).unwrap()
+    }
+
+    /// The app starts, and finds what 1.x has left.
+    fn start(&self, file: NoticesFile, cx: &mut TestAppContext) -> Sounds {
+        let stage = Stage::new(cx);
+        let model = cx.update(|cx| stage.desktop.alerts().unwrap());
+        cx.update(|cx| take_when_read(file, &stage.people, &model, cx));
+        let past = self.past();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        model.read_with(cx, |model, _| model.settings().sounds.clone())
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[gpui::test]
+fn the_sounds_of_the_earlier_app_go_on_until_somebody_chooses_others(cx: &mut TestAppContext) {
+    let room = Room::new("take");
+    let file = || NoticesFile::in_dir(room.0.join("ours"));
+    let sounds = room.start(file(), cx);
+    assert!(!sounds.ring && sounds.message && sounds.volume == 30);
+    let saved = file().load().unwrap().unwrap();
+    let saved: Settings = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved.sounds, sounds);
+    assert!(room.past().sounds().is_none(), "that is over");
+}
+
+#[gpui::test]
+fn what_somebody_chose_here_counts_more_than_the_earlier_app(cx: &mut TestAppContext) {
+    let room = Room::new("own");
+    let file = || NoticesFile::in_dir(room.0.join("ours"));
+    let own = serde_json::to_string(&Settings::default()).unwrap();
+    file().save(&own).unwrap();
+    assert!(room.start(file(), cx).ring);
+    assert_eq!(file().load().unwrap(), Some(own));
+    assert!(room.past().sounds().is_none());
+}
+
+#[gpui::test]
+fn sounds_that_could_not_be_saved_are_offered_again(cx: &mut TestAppContext) {
+    let room = Room::new("full");
+    // No folder can be made below a file.
+    let blocked = room.0.join("blocked");
+    std::fs::write(&blocked, "").unwrap();
+    room.start(NoticesFile::in_dir(blocked.join("ours")), cx);
+    assert!(room.past().sounds().is_some());
+}
