@@ -155,6 +155,16 @@ pub(crate) async fn mark_unsent(db: &mut PgConnection, operation: &str) -> Resul
     Ok(())
 }
 
+/// Whether any push of this link may have written to Drive.
+pub(crate) async fn has_written(db: &mut PgConnection, link: &str) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_pushes WHERE link_id=$1 AND may_have_written)",
+    )
+    .bind(link)
+    .fetch_one(db)
+    .await?)
+}
+
 /// What is known of whether a push wrote to Drive, and up to which version.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wrote {

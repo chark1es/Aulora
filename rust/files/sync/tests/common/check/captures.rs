@@ -317,6 +317,11 @@ pub async fn recovered(world: &World) -> Check {
     if status.reasons.iter().any(barred) {
         return Ok(());
     }
+    // Nothing of Aulora's displaced anything here, so no pin was spent on it.
+    let wrote = "SELECT count(*) FROM drive_pushes WHERE link_id=$1 AND may_have_written";
+    if world.count(wrote).await == 0 && state(world).await != "blocked" {
+        return Ok(());
+    }
     let left = ids(
         world,
         "SELECT r.revision_id FROM drive_revisions r WHERE r.link_id=$1 AND r.imported IS NULL

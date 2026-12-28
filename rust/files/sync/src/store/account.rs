@@ -242,6 +242,13 @@ pub(crate) async fn unexplained(
     Ok(found.filter(|r| late.contains(&r.id)).cloned().collect())
 }
 
+/// The revisions that may be newer than the pair.
+pub(crate) async fn doubted(db: &mut PgConnection, link: &str) -> Result<Vec<String>, Error> {
+    let facts = facts(db, link).await?;
+    let found = facts.unheld.iter().filter(|r| facts.doubtful(r));
+    Ok(found.map(|r| r.id.clone()).collect())
+}
+
 /// The planted rule's retirement: only what was first seen since the session.
 pub(crate) async fn owe_since(
     db: &mut PgConnection,

@@ -24,6 +24,17 @@ both!(c1_a_coalesced_entry_hides_nothing_that_matters, |shared| {
         world.gaps().await.is_empty(),
         "a missing entry proves nothing"
     );
+    // Aulora has written nothing here, so B1 is no loss of its making. It stays
+    // owed by name and costs no pin until a push has gone over something.
+    assert_eq!(world.owed().await, ["revision"]);
+    assert_eq!(world.fake.calls(Kind::Pin), 0);
+    world.check().await;
+    let p = world.status().await.revision;
+    world.push("synthetic-U").await;
+    let b1 = world.revision_of("synthetic-B1");
+    let capture = world.capture_of(&b1).await;
+    assert_ne!(capture.base, p, "seen before the pull that made this pair");
+    assert_eq!(world.gaps_of(&b1).await, ["G7 ambiguous placement"]);
     world.check().await;
 });
 

@@ -96,7 +96,27 @@ async fn all_wanted(db: &mut PgConnection, link: &str) -> Result<Vec<Wanted>, Er
         .fetch_all(db)
         .await?;
     let rows: Vec<Wanted> = rows.iter().map(wanted_of).collect::<Result<_, _>>()?;
-    Ok(rows.into_iter().filter(Wanted::open).collect())
+    needed(db, link, rows).await
+}
+
+/// Those worth a pin, which is for good. While no push of this link may have
+/// written, nothing of ours can have displaced any of them, and each stays owed
+/// by name. That is exact, with any number of workers: the transaction that
+/// records a final chunk notes it, under the link's lock, before the chunk
+/// leaves. One that may be newer than the pair keeps the first push waiting, so
+/// it is wanted all the same.
+async fn needed(
+    db: &mut PgConnection,
+    link: &str,
+    rows: Vec<Wanted>,
+) -> Result<Vec<Wanted>, Error> {
+    let open: Vec<Wanted> = rows.into_iter().filter(Wanted::open).collect();
+    if open.is_empty() || store::has_written(db, link).await? {
+        return Ok(open);
+    }
+    let doubted = store::doubted(db, link).await?;
+    let wanted = open.into_iter().filter(|w| doubted.contains(&w.about.id));
+    Ok(wanted.collect())
 }
 
 /// One revision, if step 4 still wants its bytes.
@@ -111,7 +131,7 @@ pub(crate) async fn wanted(
         .fetch_optional(db)
         .await?;
     let found = row.as_ref().map(wanted_of).transpose()?;
-    Ok(found.filter(Wanted::open))
+    Ok(needed(db, link, found.into_iter().collect()).await?.pop())
 }
 
 /// An inspection that has not listed the file yet.

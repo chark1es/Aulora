@@ -121,6 +121,9 @@ failed pin or download does not.
   download counts.
 - **Attempts.** Three for each revision, 1 and 10 minutes apart, each a job with
   its own five retries. Then a durable gap, and sync goes on from U.
+- **Links that only pull** pin nothing. Until a push may have written, nothing of
+  Aulora's can have displaced a revision, so it stays owed by name. One that may be
+  newer than the pair is captured all the same, because the first push waits for it.
 - **Pins.** The intent is journalled first. After any answer but a clear yes, the
   flag is read again before another request. A pin that follows an intent is
   `unattributed` for good, and nothing is ever unpinned or deleted: the `Drive`

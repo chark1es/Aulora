@@ -680,6 +680,7 @@ R12 left open what ends an owed item once step 4 exists. Building step 4 settled
 | --- | --- |
 | R12 | A fifth way to be accounted for: captured. A durable G2–G6 closes the item, except that G3–G6 leave the block while the revision may be newer than the pair. |
 | R7, L1 | One G8 for each push under review. A second match, such as the listing that follows a late 2xx, is noted on the revision and starts the inspection, without a second G8 for the same doubt. |
+| R12, D17 | A link that has never sent a final chunk pins nothing, unless the revision may be newer than the pair and so holds up the first push. No write of Aulora's can have displaced it, and it stays owed by name. This is exact: the send is noted under the link's lock before the chunk leaves. |
 | R14, R16 | A revision seen as head only below the pair is owed because a push of ours may have displaced it at an unproven version. It hangs off that push's base, with G7 "ambiguous placement". |
 | I17 | G2 needs three "not found" answers over at least 11 minutes, with the file in reach each time. |
 | I20 | G3 covers an unreadable pin state. G4 covers a file too large for the log, and G6 bytes that the log refuses. |
