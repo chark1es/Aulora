@@ -47,7 +47,11 @@ itself. For a test server set `AULORA_UPDATE_MANIFEST_URL` to its `aulora-server
 without an ending needs all platforms, because [2.0 goes out for everyone at once](architecture.md), and it
 needs `RELEASE` in the import, the last release of 1.x.
 
-If `publish` fails halfway, run that job again. The release stays a draft until everything is there.
+If `publish` fails halfway, **run that job again** ("Re-run failed jobs"), and approve it again. The release stays a
+draft until everything is there. If the version is public already and only a feed is missing, the job compares its
+files with the approved ones and goes on with the feeds. It changes nothing in a public version, and it refuses when a
+newer one is out. Don't start the whole workflow again: that refuses a version that is out. GitHub keeps the approved
+files for 30 days.
 
 ## Tags
 
