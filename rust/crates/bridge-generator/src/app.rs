@@ -11,7 +11,7 @@ const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
-    package: "dev.spwnd.aulora.rustspike",
+    package: "dev.spwnd.aulora",
     stubs: STUBS,
     libraries: &[],
 };

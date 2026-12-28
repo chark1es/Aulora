@@ -57,8 +57,12 @@ use crate::{
     visit::Visit,
 };
 
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://testflight.apple.com/join/YUp4ugyv";

@@ -10,6 +10,8 @@ pub mod app;
 #[cfg(target_os = "ios")]
 mod call;
 #[cfg(target_os = "ios")]
+mod disk;
+#[cfg(target_os = "ios")]
 mod emojis;
 #[cfg(target_os = "ios")]
 mod entry;
