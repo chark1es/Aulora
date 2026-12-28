@@ -255,12 +255,13 @@ async fn updates(state: &State, args: &[&str]) -> anyhow::Result<()> {
             Ok(())
         }
         ["report"] => {
-            let mut text = String::new();
-            tokio::io::stdin()
-                .take(64 * 1024)
-                .read_to_string(&mut text)
-                .await?;
-            host::report(state.pool(), &text, state.now()).await
+            let read = tokio::task::spawn_blocking(|| {
+                use std::io::Read;
+                let mut text = String::new();
+                std::io::stdin().take(64 * 1024).read_to_string(&mut text)?;
+                std::io::Result::Ok(text)
+            });
+            host::report(state.pool(), &read.await??, state.now()).await
         }
         _ => bail!("{USAGE}"),
     }
