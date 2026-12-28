@@ -295,6 +295,7 @@ with a load balancer of their own in front, has to know what is counted where:
 | --- | --- | --- |
 | Tries to sign in, guesses of codes, how fast somebody sends messages, uploads or rings | In the database | The same as with one |
 | What one account may use at once: 6 database connections, 64 open connections, 5,000 subscriptions, and 1,000 changes with 30 more each second. All guests together have 6 database connections too | In each process | As many times as there are processes. With three, one account can use 18 database connections |
+| Wakes for somebody whose connection died without a word, for two minutes | In each process, in memory | Works only if the process that delivered the notice also has the connection. With one it always does |
 | Workers for background jobs: 22 | In each process | As many times. No job runs twice |
 | Database connections: 32, of which two always listen for news, and one more at times for the health check | In each process | As many times. Postgres has to allow the sum, and some more for backups and `auloractl`. The bundled one allows 100, which is enough for two |
 
