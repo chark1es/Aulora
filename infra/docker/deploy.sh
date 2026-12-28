@@ -81,7 +81,7 @@ if [ "${rollback}" = 1 ]; then
 fi
 
 # Rollback only restores a pinned image; the checks below need Compose 2.24+
-# (`config --images`, `up --wait`).
+# (`up --wait`).
 # A missing plugin (or docker itself) fails the probe; say so instead of letting
 # `set -e` end the script on a raw docker error.
 compose_version="$(docker compose version --short 2>/dev/null || true)"
@@ -153,11 +153,7 @@ fi
 
 # Compare immutable engine image IDs before setup; matching engines are kept.
 echo "==> Checking the Convex engine image"
-engine_image="$("${compose[@]}" config --images convex-backend)"
-if [ -z "$engine_image" ] || [[ "$engine_image" == *$'\n'* ]]; then
-  echo "deploy.sh: Expected one engine image for convex-backend, got: ${engine_image:-none}" >&2
-  exit 1
-fi
+engine_image="$(./update/service-image.sh convex-backend)"
 if ! engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"; then
   "${compose[@]}" pull convex-backend
   engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"

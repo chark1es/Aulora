@@ -9,7 +9,9 @@ case "${command//--profile backups /}" in
   'compose version --short')
     if [ "$NO_COMPOSE" = true ]; then echo "docker: 'compose' is not a docker command." >&2; exit 1; fi
     echo "${COMPOSE_VERSION:-2.24.6}" ;;
-  'compose config --images convex-backend') printf '%b\n' "${ENGINE_IMAGES:-engine:pinned}" ;;
+  # Like the real thing: the images of the service and of all it depends on.
+  'compose config --images convex-backend') printf '%s\n' postgres:pinned engine:pinned mc:pinned ;;
+  'compose config --format json') cat "$COMPOSE_CONFIG" ;;
   'image inspect --format {{.Id}} engine:pinned') echo sha256:target ;;
   'compose ps -a -q convex-backend') if [ "$MISSING_ENGINE" != true ]; then echo engine-container; fi ;;
   'compose ps -q backup') if [ "$BACKUPS" = true ]; then echo backup-container; fi ;;

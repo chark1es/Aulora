@@ -56,7 +56,7 @@ The workspace owner sees failed backups in **Instance admin → Backups**, with 
 **No result from the runner after an update.** Releases 1.1.0 to 1.9.1 can't make a backup on most Linux servers, because the runner can't read `.env`. Newer releases can, and they also take over a `backup-data` volume that an older release left to root or to another user. Update Aulora, then check that the runner was updated too:
 
 - `./update.sh --apply` and `./deploy.sh` update a runner that is running. So does Coolify.
-- **Restart** in the instance settings, or `./update.sh --restart`, doesn't when it installs the first release with this fix, because the previous release's updater does the work. Run `docker compose --profile backups up -d --no-deps backup` once. Later updates include the runner.
+- **Restart** in the instance settings, or `./update.sh --restart`, starts with the previous release's updater, which doesn't know about the runner. If it stops with ["Expected one engine image"](updates.md#expected-one-engine-image), do it again: the second attempt uses the new updater and includes the runner. If it finishes the first time, run `docker compose --profile backups up -d --no-deps backup` once. Later updates include the runner.
 
 Until you can update, make backups by hand as root:
 

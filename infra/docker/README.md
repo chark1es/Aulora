@@ -643,6 +643,10 @@ completion verification with a documented timeout and visible failure. Test
 interrupted retries, skipped-version upgrades, concurrent writes and a second
 setup run after completion.
 
-Docker Compose **>= 2.24** is required by the deployment and staged updater
-for service-scoped `docker compose config --images convex-backend`. Both paths
-check the installed plugin version before Compose operations.
+Docker Compose **>= 2.24** is required by the deployment and staged updater. Both
+paths check the installed plugin version before Compose operations. To read the
+image of one service, use `update/service-image.sh <service>`. `docker compose
+config --images <service>` also lists the images of its dependencies.
+CI runs both against the real Compose file with the oldest supported and newer
+versions (`update/test/compose-versions.sh`), and installs a whole update
+(`update/test/update-live.sh`).

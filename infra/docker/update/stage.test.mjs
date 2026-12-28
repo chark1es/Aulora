@@ -5,6 +5,15 @@ import { resolve } from "node:path";
 import { createStagedUpdater } from "./stage.mjs";
 
 const directories = [];
+const IMAGES = new Map([
+  ["convex-backend", "engine:pinned"],
+  ["web", "web:local"],
+  ["setup", "setup:local"],
+  ["smtp-gateway", "smtp:local"],
+  ["bot-runner", "bot-runner:local"],
+  ["transcriber", "transcriber:local"],
+  ["backup", "backup:local"],
+]);
 afterEach(() => {
   for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -52,6 +61,8 @@ function fixture(options = {}) {
         );
       }
     }
+    // service-image.sh; compose-versions.sh runs it against real Compose.
+    if (command === "bash") return `${IMAGES.get(args[1])}\n`;
     if (command === "docker") {
       if (args[1] === "version") return options.composeVersion ?? "2.24.0";
       if (args[0] === "image") return imageId;
@@ -65,20 +76,13 @@ function fixture(options = {}) {
       ) {
         throw new Error("Health timeout.");
       }
-      if (args[1] === "config" && args.includes("--images")) return "engine:pinned";
-      if (args[1] === "config")
-        return JSON.stringify({
-          name: "aulora",
-          services: {
-            "convex-backend": { image: "engine:pinned" },
-            web: { image: "web:local" },
-            setup: { image: "setup:local" },
-            "smtp-gateway": { image: "smtp:local" },
-            "bot-runner": { image: "bot-runner:local" },
-            transcriber: { image: "transcriber:local" },
-            backup: { image: "backup:local" },
-          },
-        });
+      // Like the real thing: the images of the service and of all it depends on.
+      if (args[1] === "config" && args.includes("--images"))
+        return "postgres:pinned\nengine:pinned\nmc:pinned";
+      if (args[1] === "config") {
+        const services = Object.fromEntries([...IMAGES].map(([name, image]) => [name, { image }]));
+        return JSON.stringify({ name: "aulora", services });
+      }
       if (args[1] === "pull" && args.includes("web") && options.failPull)
         throw new Error("Pull failed.");
       if (args[1] === "run" && failSetup) throw new Error("Setup failed.");
@@ -296,6 +300,28 @@ describe("published images", () => {
     await other.updater.restart();
     expect(other.updater.ready()).toBeNull();
     expect(lines(other)).not.toContain(recreate);
+  });
+
+  it("updates the backup runner after a download by an older updater", async () => {
+    for (const releaseTag of [true, false]) {
+      const f = fixture({ releaseTag, backups: true });
+      await f.updater.download();
+      // Up to 1.9.1 the marker didn't name the runner's image.
+      const marker = resolve(f.dockerDir, ".update-ready.json");
+      const prepared = JSON.parse(readFileSync(marker, "utf8"));
+      delete prepared.imageIds.backup;
+      writeFileSync(marker, JSON.stringify(prepared));
+      f.calls.length = 0;
+      await f.updater.restart();
+      const lines = f.calls.map(([, args]) => args.join(" "));
+      const fetched = lines.indexOf(
+        `compose --profile backups ${releaseTag ? "pull" : "build"} backup`,
+      );
+      expect(fetched).toBeGreaterThan(lines.indexOf("compose run --rm setup"));
+      expect(lines.findIndex((line) => line.endsWith("--force-recreate backup"))).toBeGreaterThan(
+        fetched,
+      );
+    }
   });
 
   it("falls back to a local build when the pull fails", async () => {

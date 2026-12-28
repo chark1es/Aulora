@@ -1,0 +1,16 @@
+{
+  "name": "aulora",
+  "services": {
+    "convex-backend": {
+      "depends_on": {
+        "minio-init": { "condition": "service_completed_successfully" },
+        "postgres": { "condition": "service_healthy" }
+      },
+      "environment": { "image": "not-an-image" },
+      "image": "engine:pinned"
+    },
+    "minio-init": { "image": "mc:pinned" },
+    "postgres": { "image": "postgres:pinned" },
+    "web": { "image": "web:pinned" }
+  }
+}
