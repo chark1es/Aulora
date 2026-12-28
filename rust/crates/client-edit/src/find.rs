@@ -78,20 +78,18 @@ impl Phrase {
     pub fn in_tables(&self, tables: &[Table]) -> Vec<(usize, usize, usize)> {
         let (mut room, mut hits, mut found) = (vec![], vec![], vec![]);
         for (table, own) in tables.iter().enumerate() {
-            for (row, cells) in own.rows.iter().enumerate() {
-                for (column, cell) in cells.iter().enumerate() {
-                    if cell.shown.is_empty() {
-                        continue;
-                    }
-                    found.clear();
-                    self.in_line(&cell.shown, 0, &mut room, &mut found);
-                    if !found.is_empty() {
-                        hits.push((table, row, column));
-                    }
-                    if hits.len() >= MOST {
-                        return hits;
-                    }
+            let before = hits.len();
+            for ((row, column), text) in own.shown() {
+                found.clear();
+                self.in_line(text, 0, &mut room, &mut found);
+                if !found.is_empty() {
+                    hits.push((table, row, column));
                 }
+            }
+            hits[before..].sort_unstable();
+            if hits.len() >= MOST {
+                hits.truncate(MOST);
+                return hits;
             }
         }
         hits
@@ -127,7 +125,8 @@ pub fn said(at: Option<usize>, count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look::TableCell;
+    use crate::look::{TableCell, tables};
+    use aulora_api::documents::{Content, Grid};
 
     fn phrase(words: &str) -> Phrase {
         Phrase::new(words).unwrap()
@@ -166,20 +165,23 @@ mod tests {
             typed: typed.into(),
             ..TableCell::default()
         };
-        let table = |rows| Table {
-            name: String::new(),
-            columns: 2,
-            rows,
-            cut: false,
-        };
-        let tables = [
-            table(vec![vec![
-                cell("Tiles", "Tiles"),
-                cell("12", "=SUM(tiles)"),
-            ]]),
-            table(vec![vec![], vec![cell("", ""), cell("old tiles", "")]]),
-        ];
-        assert_eq!(phrase("tiles").in_tables(&tables), [(0, 0, 0), (1, 1, 1)]);
+        let mut first = Table::new(String::new());
+        first.put(0, 0, cell("Tiles", "Tiles"));
+        first.put(0, 1, cell("12", "=SUM(tiles)"));
+        let mut second = Table::new(String::new());
+        second.put(4, 1, cell("tiles", ""));
+        second.put(1, 0, cell("", "tiles"));
+        second.put(1, 1, cell("old tiles", ""));
+        // From the first row to the last.
+        let found = phrase("tiles").in_tables(&[first, second]);
+        assert_eq!(found, [(0, 0, 0), (1, 1, 1), (1, 4, 1)]);
+        // A CSV file, whose rows differ in length.
+        let row = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect();
+        let grid = Content::Grid(Grid {
+            rows: vec![row(&["a", "Tiles"]), row(&[]), row(&["", "b", "tiles"])],
+        });
+        let found = phrase("tiles").in_tables(&tables(&grid));
+        assert_eq!(found, [(0, 0, 1), (0, 2, 2)]);
     }
 
     #[test]

@@ -547,9 +547,10 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
 async fn a_version_made_of_both_ends_the_conflict() {
     let Some(world) = world().await else { return };
     let made = world.make("mira", 1, open_channel(), vec![]).await;
-    let first = world.save_as("mira", 1, "a", made.head, &pdf("mira's"));
+    let (hers, theirs) = (pdf("mira's"), pdf("theo's"));
+    let first = world.save_as("mira", 1, "a", made.head, &hers);
     let first = first.await.unwrap();
-    let stale = world.save_as("theo", 1, "b", made.head, &pdf("theo's"));
+    let stale = world.save_as("theo", 1, "b", made.head, &theirs);
     let stale = stale.await.unwrap();
     let merge = async |save: &str, head: i64| Resolve {
         file: file(1),
