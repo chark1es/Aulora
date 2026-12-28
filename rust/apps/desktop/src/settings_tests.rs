@@ -155,3 +155,81 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
     assert!(page.contains("Your roles don’t allow this."), "{page}");
     assert!(!page.contains("Email domains"), "{page}");
 }
+
+/// A made-up photo whose camera has written down where it was.
+fn photo() -> Vec<u8> {
+    let segment = |code: u8, body: &[u8]| {
+        let length = u16::try_from(body.len() + 2).unwrap().to_be_bytes();
+        [&[0xff, code][..], &length, body].concat()
+    };
+    [
+        &[0xff, 0xd8][..],
+        &segment(
+            0xe1,
+            b"Exif\0\0MM\0\x2a\0\0\0\x08\0\0\0\0\0\0 the boat house",
+        ),
+        &segment(0xc0, &[8, 0, 1, 0, 1, 1, 1, 0x11, 0]),
+        &segment(0xda, &[1, 1, 0, 0, 63, 0]),
+        &[1, 2, 3, 0xff, 0xd9],
+    ]
+    .concat()
+}
+
+fn says_where(bytes: &[u8]) -> bool {
+    let words = b"the boat house";
+    bytes.windows(words.len()).any(|some| some == words)
+}
+
+#[gpui::test]
+fn a_picture_of_a_profile_never_says_where_it_was_taken(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("aulora-portrait-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut stage = Stage::new(cx);
+    stage.go("account/page/profile", cx);
+    stage.answer("identity.me", &me(), cx);
+    let profile = json!({
+        "person": fixtures::person("mira", "Mira", None), "bio": "", "lastOnlineAt": null,
+    });
+    stage.answer("people.profile", &profile, cx);
+    let choose = |stage: &Stage, name: &str, bytes: &[u8], cx: &mut TestAppContext| {
+        let source = folder.join(name);
+        std::fs::write(&source, bytes).unwrap();
+        stage.page(cx);
+        stage.tab_to("Choose…: Your picture", cx);
+        stage.press("enter", cx);
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    };
+
+    // What a camera stores without developing it can't be cleaned. Nobody is asked whether it
+    // should go anyway.
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    choose(&stage, "me.jpg", &raw, cx);
+    stage.wait("the reason", cx, |this, cx| {
+        this.page(cx).contains("so it can’t be used")
+    });
+    let page = stage.page(cx);
+    assert!(page.contains("PNG, JPEG, GIF, WebP or AVIF"), "{page}");
+    assert!(!page.contains("Send anyway"), "{page}");
+    assert!(stage.left("attachments.start").is_empty());
+
+    let photo = photo();
+    assert!(says_where(&photo));
+    choose(&stage, "lake.jpg", &photo, cx);
+    stage.wait("the upload", cx, |this, _| {
+        !this.left("attachments.start").is_empty()
+    });
+    let start = stage.left("attachments.start")[0].clone();
+    assert_eq!(start["args"]["place"], json!({"kind": "profile"}));
+    let op = fixtures::id(start["op"].as_str().unwrap());
+    let output = json!({"id": "a1", "partSize": 4 * 1024 * 1024, "parts": 1});
+    stage.hear(Server::Done { op, output }, cx);
+    stage.wait("the part", cx, |this, _| !this.puts.is_empty());
+    let sent = &stage.puts[0].1;
+    assert!(!says_where(sent) && sent.starts_with(&[0xff, 0xd8]));
+    assert_eq!(start["args"]["size"], json!(sent.len()));
+    // The file of whoever chose it stays as it was.
+    assert_eq!(std::fs::read(folder.join("lake.jpg")).unwrap(), photo);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

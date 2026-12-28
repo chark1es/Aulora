@@ -14,6 +14,7 @@ server for its owners. It is the same for every native client, and has no thread
 | [`Field`, `Grants`](src/form.rs), [`save.rs`](src/save.rs) | Texts that aren't saved, what the server has instead, and how each is saved |
 | [`acts.rs`](src/acts.rs) | A change from the click to the answer, and the password or code that the server may want first |
 | [`making.rs`](src/making.rs) | What takes several steps or makes a secret: second factor, providers, invites, tokens, pictures |
+| [`picture.rs`](src/picture.rs) | A picture for a profile or the logo. It can only be made without the place and the camera, by `aulora-client-clean` |
 | [`words`](src/words.rs) | Rights, states and limits in words that every app shares |
 
 ## Use it

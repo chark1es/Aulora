@@ -10,6 +10,7 @@ mod form;
 mod making;
 mod may;
 mod page;
+mod picture;
 mod save;
 mod settings;
 #[cfg(test)]
@@ -20,9 +21,10 @@ pub use self::{
     acts::{How, Proving},
     asks::{Paged, Seen},
     form::{Field, Grants, Rescued, parse_rights, words_in},
-    making::{Enrolling, NewInvite, Picture, Reveal, Revealed},
+    making::{Enrolling, NewInvite, Reveal, Revealed},
     may::{May, Rights, Why},
     page::{Area, Filter, Page},
+    picture::Picture,
     save::{EVERYWHERE, UNCHANGED},
     settings::{Say, Settings, Step, Written},
 };

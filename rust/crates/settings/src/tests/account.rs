@@ -1,9 +1,9 @@
 //! One's own account: profile, password, second factor and providers.
 
-use aulora_account::Bytes;
 use aulora_api::identity::path;
 
 use super::*;
+use crate::picture::tests::{photo, plain};
 
 fn profile(bio: &str) -> Value {
     json!({
@@ -194,28 +194,30 @@ fn only_the_way_back_from_the_provider_connects_it() {
     assert_eq!(app.count(path::CONNECT), 1);
 }
 
-fn picture(size: usize) -> Picture {
-    Picture {
-        name: "me.png".into(),
-        mime: "image/png".into(),
-        dimensions: None,
-        bytes: Bytes(vec![1; size]),
-    }
-}
-
 #[test]
 fn a_picture_goes_up_and_then_onto_the_profile() {
     let mut app = at_profile();
-    let set = |app: &mut App, size| {
+    let set = |app: &mut App, bytes| {
+        let picture = Picture::new("me.jpg", bytes).map_err(Into::into);
         app.call(|settings, accounts, now| {
-            settings.set_picture(accounts, &Page::Profile, picture(size), now)
+            settings.set_picture(accounts, &Page::Profile, picture, now)
         });
     };
-    set(&mut app, 5 << 20);
-    assert!(app.settings.problem(&Page::Profile).is_some());
+    // One that nobody could make a picture of says why, and nothing leaves.
+    set(&mut app, b"II*\0 straight from a camera".to_vec());
+    let problem = app.settings.problem(&Page::Profile);
+    assert_eq!(problem, Some(Picture::UNCLEANABLE));
     assert!(app.sent.is_empty());
 
-    set(&mut app, 9);
+    // It goes without the place that was in it.
+    let size = plain(9).len();
+    assert!(photo(9).len() > size);
+    set(&mut app, photo(9));
+    let start = app.last("attachments.start").1;
+    assert_eq!(
+        (&start["size"], &start["mime"]),
+        (&json!(size), &json!("image/jpeg"))
+    );
     assert_eq!(
         app.last("attachments.start").1["place"],
         json!({"kind": "profile"})
@@ -225,7 +227,7 @@ fn a_picture_goes_up_and_then_onto_the_profile() {
     let (ticket, path, length) = app.puts.pop().unwrap();
     assert_eq!(
         (path.as_str(), length),
-        ("/v2/attachments/a1/original/0", 9)
+        ("/v2/attachments/a1/original/0", size)
     );
     assert!(app.settings.is_busy(&Page::Profile));
     app.replied(ticket, 204, String::new());
@@ -241,7 +243,7 @@ fn a_picture_goes_up_and_then_onto_the_profile() {
     );
 
     // The bytes don't arrive. What had begun is given up at the server too.
-    set(&mut app, 9);
+    set(&mut app, photo(9));
     app.done("attachments.start", started);
     let (ticket, ..) = app.puts.pop().unwrap();
     app.replied(ticket, 503, String::new());

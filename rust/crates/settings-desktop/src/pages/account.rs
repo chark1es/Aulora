@@ -1,12 +1,12 @@
 //! One's own account.
 
-use aulora_account::Bytes;
 use aulora_api::{
-    attachments::SetLogo,
+    attachments::{SetLogo, Variant},
     identity::{DeleteAccount, GetMe, RevokeOthers, RevokeSession, Session, Sessions, Unlink},
     notifications::{Devices, RevokeDevice},
     people::{GetProfile, GetStatus, RemoveAvatar, SetStatus},
 };
+use aulora_local_files::disk;
 use aulora_settings::{Field, Page, Picture, Settings, words};
 use aulora_ui_gpui::{AccountRequest, kit::Kind};
 use gpui::{Bounds, Context, PathPromptOptions, Role, canvas, fill, point, prelude::*, px, size};
@@ -17,9 +17,6 @@ use crate::{
     view::{Act, View},
     when::ago,
 };
-
-/// The server takes no larger one, so there is no use in reading it.
-const LARGEST: u64 = 4 * 1024 * 1024;
 
 pub fn profile(view: &mut View, form: &mut Form) {
     let Some(me) = form.answer(view, &GetMe {}) else {
@@ -147,28 +144,19 @@ fn choose_picture(page: Page, cx: &mut Context<View>) {
     .detach();
 }
 
-/// One that can't be read or is too large has no bytes, and then the settings say what fits.
-fn read(path: &Path) -> Picture {
-    let ending = path.extension().and_then(|ending| ending.to_str());
-    let mime = match ending.unwrap_or_default().to_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        _ => "application/octet-stream",
-    };
-    let fits = std::fs::metadata(path).is_ok_and(|about| about.len() <= LARGEST);
-    let bytes = fits.then(|| std::fs::read(path).ok()).flatten();
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
-    Picture {
-        name: name.unwrap_or_default(),
-        mime: mime.into(),
-        dimensions: None,
-        bytes: Bytes(bytes.unwrap_or_default()),
+/// The picture as others get it, or words for the person. The file itself stays as it is.
+fn read(path: &Path) -> Result<Picture, String> {
+    let chosen = disk::pick(path)?;
+    if chosen.asks {
+        return Err(Picture::UNCLEANABLE.into());
     }
+    let picked = chosen.picked;
+    if picked.size > Picture::LARGEST {
+        return Err(Picture::UNFIT.into());
+    }
+    let bytes = disk::read(&picked.source, Variant::Original, 0..picked.size);
+    let bytes = bytes.ok_or("This file can’t be read any more. Choose it again.")?;
+    Picture::new(picked.name, bytes.0).map_err(str::to_owned)
 }
 
 pub fn security(view: &mut View, form: &mut Form) {

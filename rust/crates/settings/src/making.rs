@@ -1,16 +1,14 @@
 //! What takes more than one step, or makes something secret: the ways to sign in, invites,
 //! webhooks, tokens and pictures.
 
-use aulora_account::{Accounts, Bytes, Do, Now};
+use aulora_account::{Accounts, Do, Now};
 use aulora_api::{
     Command, Id,
     access::{
         ChannelKind, CreateChannel, CreateInvite, CreateRole, Expiry, InviteKind, Permissions,
     },
     administration::{self, ChangeOverrides},
-    attachments::{
-        Discard, Finish, PART, Place, SetAvatar, SetLogo, Start, Started, Variant, part,
-    },
+    attachments::{Discard, Finish, Place, SetAvatar, SetLogo, Start, Started, Variant, part},
     bots::{self, CreateBot, CreateMcpToken, Language, McpScope, SetToken, Template},
     identity::{
         self, BackupCodes, ChangePassword, ChangeSettings, Enrollment, FactorCode, Mailed, Return,
@@ -28,11 +26,11 @@ use serde_json::json;
 use crate::{
     Page, Say, Settings, Step,
     acts::{Act, Came, Sent},
+    picture::Picture,
 };
 
 const NO_CHANCE: &str = "This device can’t make a secret right now. Try again.";
 const EMPTY: &str = "Fill this in first.";
-const LARGE: &str = "It has to be a PNG, JPEG, GIF, WebP or AVIF picture of at most 4 MB.";
 const UNREADABLE: &str = "The server gave an answer that this app can’t read. Update the app.";
 const NO_BROWSER: &str = "No browser opened. Try again.";
 const PASSWORD: &str = "Your password is changed. Every other device was signed out.";
@@ -118,16 +116,6 @@ pub(crate) enum Stage {
     /// Its bytes are at the server, under this ID.
     Sent(Id),
     Finished(Id),
-}
-
-/// A picture for a profile, or the logo of the workspace.
-#[derive(Clone)]
-pub struct Picture {
-    pub name: String,
-    pub mime: String,
-    /// Such as `1280x720`.
-    pub dimensions: Option<String>,
-    pub bytes: Bytes,
 }
 
 /// What an invite is for.
@@ -341,17 +329,19 @@ impl Settings {
 
     // Pictures.
 
-    /// Shows this picture on the profile, or as the logo with [`Page::Workspace`].
+    /// Shows this picture on the profile, or as the logo with [`Page::Workspace`]. If there is
+    /// none, the page says why.
     pub fn set_picture(
         &mut self,
         accounts: &mut Accounts,
         page: &Page,
-        picture: Picture,
+        picture: Result<Picture, String>,
         now: Now,
     ) -> Step {
-        if picture.bytes.0.is_empty() || picture.bytes.0.len() as u64 > PART {
-            return self.refuse(accounts, page, LARGE, now);
-        }
+        let picture = match picture {
+            Ok(picture) => picture,
+            Err(why) => return self.refuse(accounts, page, why, now),
+        };
         if self.is_doing(page, Start::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
@@ -363,9 +353,9 @@ impl Settings {
         let start = Start {
             place,
             name: picture.name.clone(),
-            mime: picture.mime.clone(),
+            mime: picture.mime.into(),
             size: picture.bytes.0.len() as u64,
-            dimensions: picture.dimensions.clone(),
+            dimensions: None,
             blurhash: None,
             thumbnail_size: None,
         };
