@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_api_client::{
     Connection, Effect, Reader, Reply, Secret,
-    sign_in::{Method, PendingVisit, Session},
+    sign_in::{Method, PendingVisit, Request, Session},
 };
 
 use crate::{
@@ -581,6 +581,12 @@ impl Accounts {
         Id::new(hex(&bytes[..16]))
     }
 
+    /// Fit for a secret that this device makes, such as the code of an invite. Nothing if the
+    /// system has no chance to give.
+    pub fn random(&self) -> Option<[u8; 64]> {
+        (self.chance.bytes)()
+    }
+
     /// Finds out what these people are called, if nobody has asked yet. Afterwards
     /// [`Lists::called`](crate::Lists::called) knows.
     pub fn ask_names(&mut self, number: u64, people: Vec<Id>) -> Vec<Do> {
@@ -636,6 +642,19 @@ impl Accounts {
         let at = self.accounts.iter().position(|a| a.number == number)?;
         let asked = Asked::App(number);
         let send = self.accounts[at].send(query(question), asked, &mut self.tickets);
+        let Do::Send { ticket, .. } = send else {
+            return None;
+        };
+        Some((ticket, vec![send]))
+    }
+
+    /// Sends a request that is no command because it carries something secret, such as a
+    /// password. The answer comes as for [`Accounts::ask`]. Nobody sends it again: without an
+    /// answer it may have worked, so ask the server how things are.
+    pub fn call(&mut self, number: u64, request: Request) -> Option<(u64, Vec<Do>)> {
+        let at = self.accounts.iter().position(|a| a.number == number)?;
+        let asked = Asked::App(number);
+        let send = self.accounts[at].send(request.into(), asked, &mut self.tickets);
         let Do::Send { ticket, .. } = send else {
             return None;
         };

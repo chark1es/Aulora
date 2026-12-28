@@ -815,3 +815,31 @@ fn what_no_sign_in_waits_for_is_passed_on_and_never_printed() {
     all.handle(Event::Recalled(Ok(Saved::default())), NOW);
     assert_eq!(told(&mut all), [Told::Ready { lost: false }, returned]);
 }
+
+#[test]
+fn a_password_goes_to_its_own_path_and_only_once() {
+    let (mut all, _) = started(vec![kept("https://chat.example.org", "mira")]);
+    let number = all.all()[0].number;
+    let request = || Request::post("/v2/auth/confirm", &json!({"password": "owner-owner"}));
+    let (ticket, out) = all.call(number, request()).unwrap();
+    let [Do::Send { token, ask, .. }] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert!(token.is_some());
+    assert_eq!(ask.path, "/v2/auth/confirm");
+    assert!(!format!("{out:?}").contains("owner-owner"));
+
+    // Nobody answered, so it may have worked. That is for the app to find out.
+    let nobody = Event::Replied {
+        ticket,
+        reply: None,
+        refused: None,
+    };
+    assert!(all.handle(nobody, NOW).is_empty());
+    let said = told(&mut all);
+    let [Told::Answer { answer, .. }] = &said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(answer.as_ref().unwrap_err().code, Code::Unavailable);
+    assert!(all.call(number + 9, request()).is_none());
+}
