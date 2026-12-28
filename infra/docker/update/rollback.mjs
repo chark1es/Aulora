@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { serviceImage } from "./service-image.mjs";
 
 // Fallback reference when Compose cannot name the web image.
 export const WEB_IMAGE = "aulora-web:local";
@@ -49,8 +50,7 @@ function imageId(execute, dockerDir, name) {
 // The image reference Compose resolves for `web` under the current environment.
 async function composeWebImage(execute, dockerDir) {
   try {
-    const name = await execute("docker", ["compose", "config", "--images", "web"], dockerDir);
-    return name.split("\n")[0].trim() || WEB_IMAGE;
+    return (await serviceImage({ service: "web", dockerDir, execute })) || WEB_IMAGE;
   } catch {
     return WEB_IMAGE;
   }
@@ -59,6 +59,12 @@ async function composeWebImage(execute, dockerDir) {
 function imageTag(reference) {
   const index = reference.lastIndexOf(":");
   return index > reference.lastIndexOf("/") ? reference.slice(index + 1) : "local";
+}
+
+/** `aulora-web` of `ghcr.io/chark1es/aulora-web:1.6.2`; a mirror keeps the name. */
+function repositoryName(reference) {
+  const [name] = reference.slice(reference.lastIndexOf("/") + 1).split(/[:@]/);
+  return name;
 }
 
 function readVersionStamp(dockerDir) {
@@ -143,7 +149,15 @@ export async function rollbackWeb({
     );
   }
   // States written before images were published name no reference.
-  const webImage = state.imageName ?? (await composeWebImage(execute, dockerDir));
+  const expected = await composeWebImage(execute, dockerDir);
+  const webImage = state.imageName ?? expected;
+  // Releases 1.7.0 to 1.9.1 could pin the image of another service, such as the
+  // database, if no web container was running. Never retag or start that one.
+  if (repositoryName(webImage) !== repositoryName(expected)) {
+    throw new Error(
+      `The pinned image ${webImage} is not a web image. Refusing to roll back; run ./deploy.sh on the checkout you want instead.`,
+    );
+  }
   let current = null;
   try {
     current = await imageId(execute, dockerDir, webImage);

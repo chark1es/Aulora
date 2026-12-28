@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { isReleaseTag, readDeclaredVersion } from "../../../packages/core/src/updates.ts";
 import { checkWorkspace } from "./cli.mjs";
 import { pinCurrentWebImage } from "./rollback.mjs";
+import { serviceImage } from "./service-image.mjs";
 
 export function run(command, args, cwd, env = {}) {
   return new Promise((resolveResult, reject) => {
@@ -226,8 +227,12 @@ export function createStagedUpdater({
     try {
       if (head !== prepared.commit) await git("merge", "--ff-only", prepared.commit);
       // Compare immutable IDs, not tags: pulling/building never updates a container.
-      const target = (await compose(dockerDir, "config", "--images", "convex-backend")).trim();
-      if (!target || target.includes("\n")) throw new Error("Expected one engine image.");
+      const target = await serviceImage({
+        service: "convex-backend",
+        dockerDir,
+        execute,
+        env: imageEnv,
+      });
       const targetId = await execute(
         "docker",
         ["image", "inspect", "--format", "{{.Id}}", target],
@@ -274,7 +279,12 @@ export function createStagedUpdater({
       // Always start the transcription service with the current shared token.
       // The service only restores cached models; downloads need an owner request.
       await recreate("transcriber");
-      if (prepared.imageIds.backup && (await runsBackups())) await recreate("backup", backups);
+      if (await runsBackups()) {
+        // The updater of release 1.9.1 or older prepared no image for the runner.
+        if (!prepared.imageIds.backup)
+          await compose(dockerDir, ...backups, prepared.imageTag ? "build" : "pull", "backup");
+        await recreate("backup", backups);
+      }
       // Both services have healthchecks. Failure retains the ready marker and old stamp.
       await compose(
         dockerDir,

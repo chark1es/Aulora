@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { file as bunFile, write as bunWrite } from "bun";
@@ -27,6 +27,11 @@ async function scratchCheckout() {
     resolve(dockerDir, "deploy.sh"),
     bunFile(new URL("../deploy.sh", import.meta.url)),
   );
+  mkdirSync(resolve(dockerDir, "update"));
+  copyFileSync(
+    new URL("./service-image.sh", import.meta.url),
+    resolve(dockerDir, "update/service-image.sh"),
+  );
   // No Docker daemon is used: the stubs record the command contract and inject failures.
   const bin = mkdtempSync(resolve(root, "bin-"));
   copyFileSync(fixture("docker-stub.sh"), resolve(bin, "docker"));
@@ -39,7 +44,7 @@ async function deploy({
   missing = false,
   fail = "",
   composeVersion = "",
-  engineImages = "",
+  noEngine = false,
   noCompose = false,
   failPull = false,
   releaseTag = false,
@@ -57,6 +62,10 @@ async function deploy({
     git("tag", "v0.2.0");
   }
   const callsFile = resolve(root, "calls");
+  const config = resolve(root, "compose-config.json");
+  const project = await bunFile(fixture("compose-config.json")).json();
+  if (noEngine) delete project.services["convex-backend"].image;
+  await bunWrite(config, JSON.stringify(project));
   const result = spawnSync("bash", [resolve(dockerDir, "deploy.sh"), ...args], {
     env: {
       ...process.env,
@@ -68,7 +77,7 @@ async function deploy({
       NO_COMPOSE: String(noCompose),
       FAIL_PULL: String(failPull),
       BACKUPS: String(backups),
-      ...(engineImages ? { ENGINE_IMAGES: engineImages } : {}),
+      COMPOSE_CONFIG: config,
       ...(composeVersion ? { COMPOSE_VERSION: composeVersion } : {}),
     },
     encoding: "utf8",
@@ -140,10 +149,17 @@ it("deploy explains a missing Compose plugin instead of a raw docker error", asy
   expect(f.calls.some((call) => call.includes(" build "))).toBe(false);
 });
 
-it("deploy rejects a multi-line engine image result before touching the engine", async () => {
-  const f = await deploy({ engineImages: "engine:pinned\\nengine:other" });
+it("never asks Compose for the images of a service, which adds its dependencies", async () => {
+  for (const file of ["../deploy.sh", "stage.mjs", "rollback.mjs"]) {
+    const text = await bunFile(new URL(file, import.meta.url)).text();
+    expect(text).not.toMatch(/config"?,? "?--images/);
+  }
+});
+
+it("deploy stops before touching the engine when Compose names no engine image", async () => {
+  const f = await deploy({ noEngine: true });
   expect(f.result.status).toBe(1);
-  expect(f.result.stderr).toContain("Expected one engine image");
+  expect(f.result.stderr).toContain("names no image for convex-backend");
   expect(f.calls.some((call) => call.startsWith("compose up"))).toBe(false);
   expect(f.stamp).toBe("0.1.0\n");
 });
