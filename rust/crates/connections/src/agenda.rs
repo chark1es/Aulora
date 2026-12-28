@@ -47,6 +47,8 @@ pub struct Agenda {
     minutes: Option<u16>,
     /// Until when the reminders were looked at.
     checked: i64,
+    /// What someone was reminded of, as long as a notice of it can be there.
+    reminded: Vec<Entry>,
 }
 
 fn around(now: i64) -> Range {
@@ -69,6 +71,7 @@ impl Agenda {
             around: around(now),
             minutes: Some(REMIND),
             checked: now,
+            reminded: vec![],
         }
     }
 
@@ -99,6 +102,9 @@ impl Agenda {
     pub(crate) fn whose(&mut self, ctx: &mut Ctx<'_>, connection: Option<&Id>) {
         if self.known && self.connection.as_ref() == connection {
             return;
+        }
+        for entry in std::mem::take(&mut self.reminded) {
+            ctx.step.says.push(Say::Forget(Box::new(entry)));
         }
         let had = self.connection.is_some();
         *self = Self {
@@ -175,10 +181,32 @@ impl Agenda {
                 ranges.any(|range| range.answered(ticket, answer, now))
             };
         if mine {
+            self.take_back(ctx);
             self.keep(ctx);
             ctx.changed(Part::Calendar);
         }
         mine
+    }
+
+    /// Nobody may be reminded any more of an event that is gone, or that they can't see now.
+    fn take_back(&mut self, ctx: &mut Ctx<'_>) {
+        let there = self.near_entries();
+        let (begins, _) = self.around;
+        let is_there = |one: &Entry| {
+            let mut there = there.iter();
+            there.any(|other| other.key == one.key && !other.declined)
+        };
+        for entry in std::mem::take(&mut self.reminded) {
+            // Days later, the notice is of no use either way.
+            if matches!(entry.span, Span::Time(_, to) if to <= begins) {
+                continue;
+            }
+            if is_there(&entry) {
+                self.reminded.push(entry);
+            } else {
+                ctx.step.says.push(Say::Forget(Box::new(entry)));
+            }
+        }
     }
 
     fn keep(&self, ctx: &mut Ctx<'_>) {
@@ -247,8 +275,8 @@ impl Agenda {
         let Some(minutes) = self.minutes else { return };
         let all = self.near_entries();
         for entry in remind(&all, minutes, since, now).0 {
-            let entry = Box::new(entry.clone());
-            ctx.step.says.push(Say::Remind(entry));
+            self.reminded.push(entry.clone());
+            ctx.step.says.push(Say::Remind(Box::new(entry.clone())));
         }
     }
 

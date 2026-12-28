@@ -73,6 +73,8 @@ pub enum Say {
     Enter(Id),
     /// This event begins soon.
     Remind(Box<Entry>),
+    /// Take the reminder of this event away again. It is gone, or no longer theirs to see.
+    Forget(Box<Entry>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

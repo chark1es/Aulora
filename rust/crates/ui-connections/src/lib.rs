@@ -13,7 +13,6 @@ mod written;
 use std::rc::Rc;
 
 use aulora_api::Id;
-use aulora_client_connections::day::Date;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register};
 use aulora_workspace::Route;
 use gpui::{
@@ -21,7 +20,7 @@ use gpui::{
 };
 
 use self::{
-    calendar::{CalendarView, remind},
+    calendar::{CalendarView, place, remind},
     connect::ConnectView,
     github::{HubView, Page},
     meetings::{MeetingsView, enter},
@@ -143,18 +142,13 @@ impl Feature for Calendar {
     fn title(&self, route: &Route) -> Option<SharedString> {
         match route.kind() {
             None => Some("Calendar".into()),
-            Some("day") => day(route).map(|day| day.short(day).into()),
-            Some(_) => None,
+            Some(_) => place(route).map(|(day, _)| day.short(day).into()),
         }
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let day = day(route);
-        Rc::new(Tab(cx.new(|cx| CalendarView::new(host, day, cx))))
+        let place = place(route);
+        Rc::new(Tab(cx.new(|cx| CalendarView::new(host, place, cx))))
     }
-}
-
-fn day(route: &Route) -> Option<Date> {
-    Date::parse(route.id()?)
 }
 
 struct Meetings;

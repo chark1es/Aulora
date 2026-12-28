@@ -15,6 +15,7 @@ offers to join a meeting.
 | `github/repository/<owner>~<name>` | Its pull requests and issues |
 | `github/pull/<owner>~<name>~<number>`, `github/issue/…` | One of them, with its conversation and its changes |
 | `calendar`, `calendar/day/<2027-03-01>` | A day, a week, a month or a list |
+| `calendar/event/<2027-03-01>~<mark>` | One event on its day, by [`Key::mark`](../client-connections/src/calendar.rs). A reminder leads there |
 | `meetings`, `meetings/meeting/<id>` | What is planned and what is over, and one meeting with its door |
 
 - **All tabs of an account share one [`Model`](src/model.rs).** A view only has what belongs to it, such as the day

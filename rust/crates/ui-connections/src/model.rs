@@ -9,7 +9,7 @@ use std::{
 use aulora_account::{Accounts, Now};
 use aulora_api::{Failure, Id, identity::Return};
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::day::local;
+use aulora_client_connections::{calendar::Key, day::local};
 use aulora_connections::{Cabinet, Order, Say, Services, Step};
 use aulora_feature::Access;
 use gpui::{
@@ -26,6 +26,8 @@ pub struct Model {
     posted: Vec<Posted>,
     /// What was said last. It stays until something else happens.
     notice: Option<SharedString>,
+    /// The event that it reminds of.
+    soon: Option<Key>,
     zone: TimeZone,
     wake: Option<Task<()>>,
     _hears: [Subscription; 2],
@@ -76,6 +78,7 @@ impl Model {
             cabinet: me.as_ref().map(|me| Arc::new(Mutex::new(Cabinet::new(me)))),
             posted: vec![],
             notice: None,
+            soon: None,
             zone: TimeZone::system(),
             wake: None,
             _hears: hears,
@@ -182,11 +185,15 @@ impl Model {
         let quiet = step.says.is_empty();
         for say in step.says {
             match &say {
-                Say::Tell(words) => self.notice = Some(words.clone().into()),
+                Say::Tell(words) => (self.notice, self.soon) = (Some(words.clone().into()), None),
                 Say::Remind(entry) => {
                     let (offset, now) = (self.offset(), self.access.server_time(cx));
                     let words = entry.words(local(now, &offset).0, &offset);
                     self.notice = Some(format!("Soon: {words}").into());
+                    self.soon = Some(entry.key.clone());
+                }
+                Say::Forget(entry) if self.soon.as_ref() == Some(&entry.key) => {
+                    (self.notice, self.soon) = (None, None);
                 }
                 _ => {}
             }

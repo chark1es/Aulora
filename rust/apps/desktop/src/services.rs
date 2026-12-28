@@ -55,7 +55,10 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     let page = stage.page(cx);
     assert!(page.contains("Faster maps #7"), "{page}");
     assert!(page.contains("Tiles load in half the time."), "{page}");
-    assert!(page.contains("Everyone who can see this on GitHub"), "{page}");
+    assert!(
+        page.contains("Everyone who can see this on GitHub"),
+        "{page}"
+    );
     stage.tab_to("Write a comment", cx);
     type_in(stage.window, "Looks good", cx);
     stage.tab_to("Comment", cx);

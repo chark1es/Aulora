@@ -872,6 +872,46 @@ fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
 }
 
 #[test]
+fn a_reminder_goes_with_its_event_and_no_other() {
+    let reminders = |app: &App| -> (Vec<String>, Vec<String>) {
+        let mut all = (vec![], vec![]);
+        for say in &app.says {
+            match say {
+                Say::Remind(entry) => all.0.push(entry.title.clone()),
+                Say::Forget(entry) => all.1.push(entry.title.clone()),
+                _ => {}
+            }
+        }
+        all
+    };
+    let mut app = App::connected();
+    let from = START + HOUR;
+    let both = [event("Call", from), event("Lunch", from)];
+    app.answer("calendar.list", work());
+    app.answer("calendar.events", events(&both));
+    app.pass(50 * MINUTE + 100);
+    assert_eq!(reminders(&app).0, ["Call", "Lunch"]);
+    // The same answer again takes nothing away, and neither does a moment without one.
+    app.event("user:mira", "calendar", json!({}));
+    app.answer("calendar.events", events(&both));
+    app.event("user:mira", "calendar", json!({}));
+    app.refuse("calendar.events", &failure(Code::Unavailable, "Later."));
+    assert!(reminders(&app).1.is_empty());
+
+    // Somebody cancelled the call.
+    app.event("user:mira", "calendar", json!({}));
+    app.answer("calendar.events", events(&both[1..]));
+    assert_eq!(reminders(&app).1, ["Call"]);
+    app.event(
+        "user:mira",
+        "connection",
+        json!({"service": "googleCalendar"}),
+    );
+    app.links(&[]);
+    assert_eq!(reminders(&app).1, ["Call", "Lunch"]);
+}
+
+#[test]
 fn a_change_by_someone_else_is_read_again() {
     let mut app = App::connected();
     let week = (START, START + 7 * DAY);

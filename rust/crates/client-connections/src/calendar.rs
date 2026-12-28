@@ -158,6 +158,32 @@ pub enum Key {
     Meeting(Id),
 }
 
+impl Key {
+    /// Names it in an address, in letters and digits. The IDs of others can be too long for
+    /// that, or have signs that an address can't.
+    pub fn mark(&self) -> String {
+        let text = match self {
+            Self::Event {
+                calendar,
+                event,
+                start,
+            } => {
+                let start = match start {
+                    When::Day { date } => date.clone(),
+                    When::Time { at, .. } => at.to_string(),
+                };
+                format!("{calendar} {event} {start}")
+            }
+            Self::Meeting(id) => id.to_string(),
+        };
+        // FNV-1a, which gives the same after an update of the app.
+        let mark = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |mark, byte| {
+            (mark ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        format!("{mark:016x}")
+    }
+}
+
 /// One thing in the calendar. A meeting and its copy at Google are one, and the meeting says
 /// how it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -736,6 +762,25 @@ pub(crate) mod tests {
         assert_eq!(titles(early, early + 1), (vec![], None));
         // The computer slept until the event was over.
         assert_eq!(titles(early - 1, from + HOUR), (vec![], None));
+    }
+
+    #[test]
+    fn each_time_of_each_event_has_a_mark_of_its_own() {
+        let from = at("2027-06-24", 600);
+        let found = all(
+            &[
+                timed("Call", from, from + HOUR),
+                // The same series on another day, and something else at the same time.
+                timed("Call", from + DAY, from + DAY + HOUR),
+                timed("Lunch", from, from + HOUR),
+            ],
+            &[meeting("Roadmap", from, 30)],
+        );
+        let marks: std::collections::BTreeSet<_> =
+            found.iter().map(|entry| entry.key.mark()).collect();
+        assert_eq!(marks.len(), 4);
+        assert!(marks.iter().all(|mark| mark.len() == 16));
+        assert_eq!(found[0].key.mark(), found[0].key.clone().mark());
     }
 
     #[test]

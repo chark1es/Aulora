@@ -55,20 +55,40 @@ pub struct CalendarView {
     on: Date,
     /// Whether that is a day that someone wants to see.
     begun: bool,
+    /// The event that an address leads to, by its mark, until it is here.
+    wanted: Option<String>,
     side: Side,
     focus: FocusHandle,
     _follows: Option<Subscription>,
 }
 
-/// The address of a day.
-pub fn route_of(day: Date) -> Option<Route> {
-    Route::object("calendar", "day", &day.to_string()).ok()
+/// The address of an event on its day.
+fn route_of(day: Date, key: &Key) -> Option<Route> {
+    Route::object("calendar", "event", &format!("{day}~{}", key.mark())).ok()
+}
+
+/// What an address of the calendar leads to: a day, and an event by its mark.
+pub fn place(route: &Route) -> Option<(Date, Option<String>)> {
+    let id = route.id()?;
+    match route.kind()? {
+        "day" => Some((Date::parse(id)?, None)),
+        "event" => {
+            let (day, mark) = id.split_once('~')?;
+            Some((Date::parse(day)?, Some(mark.to_owned())))
+        }
+        _ => None,
+    }
 }
 
 /// Tells someone that an event begins soon, also without a tab. The server does that for
 /// meetings, and nobody does it for the events at Google.
+///
+/// Each event has an address of its own, because a notice for the same place takes the place
+/// of an earlier one, and two events can begin at once.
 pub fn remind(model: &Entity<Model>, say: &Say, cx: &mut App) {
-    let Say::Remind(entry) = say else { return };
+    let (Say::Remind(entry) | Say::Forget(entry)) = say else {
+        return;
+    };
     let (offset, now) = clock(model, cx);
     let day = match entry.span {
         Span::Days(first, _) => first,
@@ -76,15 +96,22 @@ pub fn remind(model: &Entity<Model>, say: &Say, cx: &mut App) {
     };
     let words = entry.span.words(local(now, &offset).0, &offset);
     let access = model.read(cx).access().clone();
-    if let Some(route) = route_of(day) {
+    let Some(route) = route_of(day, &entry.key) else {
+        return;
+    };
+    if matches!(say, Say::Forget(_)) {
+        access.take_back(route, cx);
+    } else {
         access.notify(entry.title.clone(), words, route, cx);
     }
 }
 
 impl CalendarView {
     /// Nothing begins with today, which only the account's time and zone tell.
-    pub fn new(host: Host, on: Option<Date>, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Host, place: Option<(Date, Option<String>)>, cx: &mut Context<Self>) -> Self {
+        let (on, wanted) = place.map_or((None, None), |(on, wanted)| (Some(on), wanted));
         Self {
+            wanted,
             view: if on.is_some() { View::Day } else { View::Week },
             begun: on.is_some(),
             on: on.unwrap_or_else(|| local(0, &|_| 0).0),
@@ -1229,6 +1256,12 @@ impl Render for CalendarView {
             .cloned()
             .collect();
         let entries = services.calendar().entries(range, &meetings, &offset);
+        if let Some(wanted) = &self.wanted
+            && let Some(entry) = entries.iter().find(|entry| entry.key.mark() == *wanted)
+        {
+            self.side = Side::Entry(entry.key.clone());
+            self.wanted = None;
+        }
         let days = self.view.days(self.on, FIRST);
         let plans = plan(&entries, days, &offset);
         let shown = match self.view {
@@ -1323,9 +1356,12 @@ mod tests {
     #[test]
     fn a_day_has_an_address() {
         let day = Date::parse("2027-03-01").unwrap();
-        assert_eq!(
-            route_of(day).unwrap().to_string(),
-            "calendar/day/2027-03-01"
-        );
+        let route = Route::object("calendar", "day", "2027-03-01").unwrap();
+        assert_eq!(place(&route), Some((day, None)));
+        let key = Key::Meeting(Id::new("roadmap").unwrap());
+        let route = route_of(day, &key).unwrap();
+        assert_eq!(place(&route), Some((day, Some(key.mark()))));
+        let odd = Route::object("calendar", "event", "2027-03-01").unwrap();
+        assert_eq!(place(&odd), None);
     }
 }
