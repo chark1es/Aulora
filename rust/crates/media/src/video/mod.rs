@@ -3,10 +3,13 @@
 pub mod blur;
 mod convert;
 mod frame;
+mod planes;
 mod profile;
 mod tiles;
 
 pub use frame::{BgraFrame, I420Frame, Picture};
+pub(crate) use planes::turn;
+pub use planes::{PlaneSink, Planes, Rotation};
 pub use profile::{
     CameraEncoding, Layer, ShareProfile, camera_encoding, share_codec, share_profile,
 };

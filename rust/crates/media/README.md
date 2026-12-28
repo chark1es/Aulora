@@ -124,8 +124,31 @@ only draws `transcriber`, and offers these:
 - **Sound** is played by the engine, so there are no audio tracks to handle. `Volume`,
   `Mute`, `Deafen` and `Talk` (push-to-talk) change it. Levels move too often for the
   view: read `level` and `microphone_level` while drawing a meter.
+- **When the system takes the sound,** such as for a phone call, send
+  `Interrupted(true)`, and `false` when it gives it back. Nothing is sent or played
+  meanwhile, others see the person as muted, and what they chose stays. Don't use `Mute`
+  for that: someone who was muted before would be heard afterwards.
+- **On phones** libwebrtc records by itself. The engine opens the microphone only once
+  someone can be heard: not muted, no notice pending, and the key down for push-to-talk.
+  So whoever joins muted is never asked for it, and can listen without it. Ask the system
+  before the first `Mute(false)`, and don't send that if the person refuses. Once open it
+  stays open for the call, and muting stops the track.
+- **Pictures on phones.** `Engine::draw(tile, sink)` gives each new picture of a visible tile to the app, as three
+  planes in memory that is only there for that call. Copy them once: with `Planes::write_nv12` into a `CVPixelBuffer`,
+  or into three textures on Android. Turn by `rotation` first, and mirror after that. Set the sink again in each call.
+  Without one, the tile has BGRA in `Engine::picture`, as on a desktop.
+- **A phone's camera and screen** are the app's. Give them to `phone::hosts_with`. A camera says in
+  `I420Frame::rotation` how it is held and turns nothing itself. Android's screen comes as `Picture::Rgba`.
 - **Microphones and speakers** are in `devices` during a call, or while
-  `TestMicrophone(true)` runs a meter for the settings page.
+  `TestMicrophone(true)` runs a meter for the settings page, and `TestCamera(true)` shows people
+  themselves before a call.
+- **Whoever hid their background in 1.x** must not show their room without a word, and no build has effects yet. The
+  camera then never goes on by itself, whatever `join_with_camera` says. Turned on, it stays off with
+  `Problem::BackgroundUnavailable`. Say what that means and ask. After a yes, set `background_shown`, keep it with the
+  other settings, and turn the camera on again. Leave `background_effect` as it is, for the day when effects arrive.
+- **What 1.9.2 left:** `Settings::from_1x` reads the choices for calls from `migration/v1/choices.json`, if that
+  file is there. If it can't be read, that counts as a hidden background. `aulora-from-1x` reads the file on a
+  computer, so there it is `Settings::from_1x_voice` with the part for calls.
 - **Cameras and shareable screens** come from `hosts.camera.devices()` and
   `hosts.share.sources()`. Call both on a blocking thread, since they can take
   seconds. macOS needs `hosts.share.permission(true)` first, and `open_settings` if

@@ -7,6 +7,9 @@ Usage, from anywhere:
                                 downloaded packages
   licenses/notices.py --fetch   first reads the Android libraries again, whose archives come
                                 from the network, by the checksums of Gradle's reviewed list
+  licenses/notices.py --webrtc FOLDER
+                                first reads what is in libwebrtc again, from the archives
+                                webrtc-<target>-release.zip in there
 
 Every text comes from the package itself. If a package brings none, its licence's own text is
 shown, with the authors that the package names, and a note says so. Whatever else has no text
@@ -14,6 +17,7 @@ stops this script. inventory.toml says which other parts there are, and has to a
 """
 
 import hashlib
+import html
 import io
 import json
 import os
@@ -31,6 +35,7 @@ from pathlib import Path
 RUST = Path(__file__).resolve().parent.parent
 DATA = RUST / "licenses/notices/data"
 MAVEN = DATA / "maven.json"
+WEBRTC = DATA / "libwebrtc.json"
 GRADLE = RUST / "apps/mobile-android/packaging/gradle/verification-metadata.xml"
 
 # What is compiled for each system. The names are those of Rust's `target_os`.
@@ -42,6 +47,8 @@ SYSTEMS = {
     "macos": ("aulora-desktop", ["aarch64-apple-darwin"]),
     "windows": ("aulora-desktop", ["x86_64-pc-windows-msvc"]),
 }
+# What people get has calls. The usual build leaves them out.
+FEATURES = {"aulora-desktop": ["--features", "calls"]}
 PHONES, DESKTOP = {"android", "ios"}, {"linux", "macos", "windows"}
 EVERYWHERE = PHONES | DESKTOP
 
@@ -61,11 +68,34 @@ BROUGHT_BY = {
     "FreeType": "freetype-sys",
     "Wayland logging shim": "wayland-backend",
 }
-# These are ours, only build an app, or are in maven.json.
+# These are ours, only build an app, are in maven.json, or are only in the server's image.
 ELSEWHERE = {
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
+    "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
+}
+
+# The same for the call engine's inventory, which crates/media keeps. libwebrtc is a prebuilt
+# library with others in it, and `webrtc-sys` links it.
+MEDIA = RUST / "crates/media/licenses/inventory.toml"
+IN_WEBRTC = {"libwebrtc", "libwebrtc third-party code"}
+MEDIA_BROUGHT_BY = {
+    "webrtc-sys patches and Implib.so": "webrtc-sys",
+    "RNNoise weights in nnnoiseless": "nnnoiseless",
+}
+# Which archives an app is linked with. Those with H.264 have FFmpeg in them, so no desktop
+# app may be given to anyone with them.
+ARCHIVES = {
+    "android": ("libwebrtc", ["android-arm64", "android-arm", "android-x64"]),
+    "ios": ("libwebrtc", ["ios-device-arm64"]),
+    "linux": ("libwebrtc-without-h264", ["linux-x64", "linux-arm64"]),
+    "macos": ("libwebrtc-without-h264", ["mac-arm64", "mac-x64"]),
+    "windows": ("libwebrtc-without-h264", ["win-x64", "win-arm64"]),
+}
+# The IJG's licence asks for this sentence.
+ACKNOWLEDGED = {
+    "libjpeg_turbo": "This software is based in part on the work of the Independent JPEG Group.",
 }
 
 # Files with a licence, and folders whose code isn't compiled.
@@ -98,7 +128,8 @@ def cargo(*arguments):
 
 class Crates:
     def __init__(self):
-        found = json.loads(cargo("metadata", "--locked", "--format-version=1"))["packages"]
+        found = json.loads(cargo("metadata", "--locked", "--all-features",
+                                 "--format-version=1"))["packages"]
         self.all = {(one["name"], one["version"]): one for one in found}
 
     def files(self, package):
@@ -123,8 +154,8 @@ class Crates:
     def of(self, app, targets):
         names = set()
         for target in targets:
-            tree = cargo("tree", "--locked", "-p", app, "--target", target, "-e",
-                         "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
+            tree = cargo("tree", "--locked", "-p", app, *FEATURES.get(app, []), "--target", target,
+                         "-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
             names |= set(re.findall(r"^(\S+) v(\S+)", tree, re.MULTILINE))
         # Without a source it is ours.
         return [self.all[name] for name in sorted(names) if self.all[name]["source"]]
@@ -176,6 +207,12 @@ def crate_parts(system, crates):
         parts.append(part(package["name"], package["version"], licence, texts, note))
         if package["name"] == "libsqlite3-sys":
             parts.append(sqlite(package))
+        if package["name"] == "webrtc-sys":
+            parts += webrtc_parts(system)
+    names = {package["name"] for package in crates.of(*SYSTEMS[system])}
+    for component, crate in MEDIA_BROUGHT_BY.items():
+        if "webrtc-sys" in names and crate not in names:
+            fail(f"{component} is no longer in {crate}")
     return parts
 
 
@@ -196,6 +233,78 @@ def component_parts(system, inventory):
         elif name not in BROUGHT_BY and name not in ELSEWHERE:
             fail(f"inventory.toml has {name}, and nothing here says where its text is")
     return parts
+
+
+# What is in libwebrtc.
+
+
+def webrtc_libraries(archive):
+    """LICENSE.md has a heading and a block for each library, with HTML's signs in it."""
+    with zipfile.ZipFile(archive) as contents:
+        file, = (name for name in contents.namelist() if name.count("/") == 1
+                 and name.endswith("/LICENSE.md"))
+        text = contents.read(file).decode().replace("\r\n", "\n")
+    found = re.findall(r"^# (.+?)\n```\n(.*?)\n```$", text, re.MULTILINE | re.DOTALL)
+    if not found or len(found) != len(re.findall(r"^# ", text, re.MULTILINE)):
+        fail(f"{archive.name}: {file} has another form than expected")
+    return {name: clean(html.unescape(words)) for name, words in found}
+
+
+def fetch_webrtc(folder, media):
+    """One text for each library of a system, whatever its processor."""
+    parts, digests = [], {}
+    for system, (kind, targets) in ARCHIVES.items():
+        texts = {}
+        for target in targets:
+            archive = Path(folder, f"webrtc-{target}-release.zip")
+            if not archive.exists():
+                fail(f"{folder} has no {archive.name}")
+            with archive.open("rb") as file:
+                digests[target] = hashlib.file_digest(file, "sha256").hexdigest()
+            for name, text in webrtc_libraries(archive).items():
+                if texts.setdefault(name, text) != text:
+                    fail(f"{name} has other words in {archive.name} than for {targets[0]}")
+        licences = media["libwebrtc-without-h264"]["libraries"]
+        if kind == "libwebrtc":
+            licences = licences | media[kind]["libraries"]
+        for name, text in texts.items():
+            if name not in licences:
+                fail(f"crates/media/licenses/inventory.toml has no licence for {name}, "
+                     f"which is in the libwebrtc for {system}")
+            licence = licences[name].replace("LicenseRef-public-domain", "Public domain")
+            shown = "WebRTC" if name == "webrtc" else f"{name} (in WebRTC)"
+            version = media["libwebrtc"]["url"].rsplit("-", 1)[-1]
+            one = part(shown, version, licence, {"LICENSE.md": text}, ACKNOWLEDGED.get(name))
+            parts.append(one | {"system": system})
+    check_webrtc(digests, media)
+    data = {"archives": digests} | json.loads(write(parts))
+    WEBRTC.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
+def check_webrtc(digests, media):
+    """The texts have to be those of the archives that the apps are linked with."""
+    for system, (kind, targets) in ARCHIVES.items():
+        for target in targets:
+            # Our own build has no digests in there before it is published.
+            pinned = media[kind]["archives"].get(target)
+            if target not in digests or pinned not in (None, digests[target]):
+                fail(f"data/libwebrtc.json isn't from the archive for {target} that "
+                     "crates/media/licenses/inventory.toml names. Run it with --webrtc.")
+            if pinned is None and kind == "libwebrtc":
+                fail(f"crates/media/licenses/inventory.toml has no archive for {target}")
+
+
+def webrtc_parts(system):
+    parts = [one for one in read(json.loads(WEBRTC.read_text())) if one["system"] == system]
+    return [{key: value for key, value in one.items() if key != "system"} for one in parts]
+
+
+def check_media(media):
+    for one in media["component"]:
+        if one["included"] and one["name"] not in IN_WEBRTC | set(MEDIA_BROUGHT_BY):
+            fail(f"crates/media/licenses/inventory.toml has {one['name']}, and nothing here "
+                 "says where its text is")
+    check_webrtc(json.loads(WEBRTC.read_text())["archives"], media)
 
 
 # The Android libraries.
@@ -384,11 +493,16 @@ def read(data):
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--check"], ["--fetch"]):
+    asked = sys.argv[1:]
+    if asked not in ([], ["--check"], ["--fetch"]) and (len(asked), *asked[:1]) != (2, "--webrtc"):
         sys.exit(__doc__)
     DATA.mkdir(exist_ok=True)
-    if sys.argv[1:] == ["--fetch"]:
+    media = tomllib.loads(MEDIA.read_text())
+    if asked == ["--fetch"]:
         fetch()
+    if asked[:1] == ["--webrtc"]:
+        fetch_webrtc(asked[1], media)
+    check_media(media)
     inventory = tomllib.loads((RUST / "licenses/inventory.toml").read_text())
     crates = Crates()
     old = []
@@ -398,7 +512,7 @@ def main():
         if system == "android":
             parts += android_parts(crates)
         text, file = write(parts), DATA / f"{system}.json"
-        if sys.argv[1:] == ["--check"]:
+        if asked == ["--check"]:
             if not file.exists() or file.read_text() != text:
                 old.append(file.name)
         else:

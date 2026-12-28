@@ -8,9 +8,12 @@ use objc2_foundation::NSArray;
 use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
 
 use crate::app;
+use crate::call::CallScreen;
+use crate::emojis::Emojis;
 use crate::form::Form;
 use crate::list::List;
 use crate::look::Look;
+use crate::paper::PageScreen;
 use crate::talk::Talk;
 
 /// Where a screen is, which decides how someone leaves it.
@@ -29,6 +32,13 @@ pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewC
         Retained::into_super(Talk::new(view, room, mtm))
     } else if let Some((account, file)) = &view.shape.picture {
         Retained::into_super(Look::new(view, place, *account, file, mtm))
+    } else if view.shape.call {
+        Retained::into_super(CallScreen::new(view, place, mtm))
+    } else if view.shape.emojis {
+        Retained::into_super(Emojis::new(view, place, mtm))
+    } else if let Some((account, paper)) = &view.shape.paper {
+        let page = PageScreen::new(view, place, (*account, paper), mtm);
+        Retained::into_super(Retained::into_super(page))
     } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
@@ -46,6 +56,12 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         talk.show(view)
     } else if let Some(look) = screen.downcast_ref::<Look>() {
         look.show(view)
+    } else if let Some(call) = screen.downcast_ref::<CallScreen>() {
+        call.show(view)
+    } else if let Some(page) = screen.downcast_ref::<PageScreen>() {
+        page.show(view)
+    } else if let Some(emojis) = screen.downcast_ref::<Emojis>() {
+        emojis.show(view)
     } else {
         false
     }
@@ -54,11 +70,16 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
 /// Whether someone is still at the same screen, perhaps with other words. What they typed
 /// stays then, and nothing is read out again.
 pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
-    let title_counts = place == Place::Cover || (!new.is_list && new.fields.is_empty());
+    // Someone can be writing the title of a text.
+    let is_question = !new.is_list && new.fields.is_empty() && new.paper.is_none();
+    let title_counts = place == Place::Cover || is_question;
     old.is_list == new.is_list
         && old.spot == new.spot
         && old.room == new.room
         && old.picture == new.picture
+        && old.paper == new.paper
+        && old.call == new.call
+        && old.emojis == new.emojis
         && old.fields == new.fields
         && (!title_counts || old.title == new.title)
 }

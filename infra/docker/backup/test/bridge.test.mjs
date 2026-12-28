@@ -34,6 +34,15 @@ if (command === "export") {
   state.minimum = name === "set" ? process.argv[6] : null;
 } else if (name === "bridge:readiness") {
   result = state.readiness;
+} else if (name === "bridge:driveBackfill") {
+  const { key } = JSON.parse(json);
+  const step = state.steps[key].shift();
+  if (step === "refused") {
+    fs.writeFileSync(path, JSON.stringify(state));
+    process.exit(1);
+  }
+  result = { first: 0, next: step.processed, last: 1000, done: false, ...step };
+  if (step.done) state.readiness.backfills[key] = true;
 } else if (name === "server:publicConfig") {
   result = { clientVersion: { minClientVersion: state.minimum }, auth: { providers: [] } };
 } else if (name === "bridge:scanJobs") {
@@ -83,6 +92,7 @@ async function stack(run, { timeout = "30", ...changes } = {}) {
       jobs: {},
       minimum: null,
       paused: false,
+      steps: {},
       readiness: readinessFixture(),
       ...changes,
     };
@@ -141,6 +151,82 @@ test("drain is refused until the backfills finish", { skip }, async () => {
       assert.equal(result.status, 1);
       assert.match(result.output, /memberRoles/);
       assert.ok(!state().calls.includes("bridge:drain"));
+    },
+    { readiness },
+  );
+});
+
+const drives = (calls) => calls.filter((name) => name === "bridge:driveBackfill").length;
+
+test("prepare runs the pages itself, and says how far it is", { skip }, async () => {
+  const readiness = phase("open");
+  Object.assign(readiness.backfills, { memberRoles: false, attachmentScopes: false });
+  const steps = {
+    memberRoles: [{ processed: 1000, done: true }],
+    // The server can refuse a page, and people wait for it no longer than for another.
+    attachmentScopes: [
+      { processed: 100 },
+      "refused",
+      { processed: 700 },
+      { processed: 1234, done: true },
+    ],
+  };
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("prepare");
+      assert.equal(result.status, 0, result.output);
+      assert.match(result.output, /\(which roles each member has\): 1,000 rows, finished/);
+      assert.match(result.output, /old messages belong\): 700 rows, less than a minute left/);
+      assert.match(result.output, /1,234 rows, finished/);
+      assert.match(result.output, /Trying again/);
+      assert.match(result.output, /every backfill has finished/);
+      assert.equal(drives(state().calls), 5);
+    },
+    { readiness, steps },
+  );
+});
+
+test("prepare gives up when nothing moves, and names what it waits for", { skip }, async () => {
+  const stuck = phase("open");
+  stuck.backfills.attachmentScopes = false;
+  const steps = { attachmentScopes: Array.from({ length: 200 }, () => ({ processed: 500 })) };
+  await stack(
+    async ({ bridge }) => {
+      const result = await bridge("prepare");
+      assert.equal(result.status, 1);
+      assert.match(result.output, /nothing has moved.*attachmentScopes \(to which channel/);
+    },
+    { readiness: stuck, steps, timeout: "0.2" },
+  );
+  const refused = { attachmentScopes: Array.from({ length: 5 }, () => "refused") };
+  await stack(
+    async ({ bridge, state }) => {
+      assert.equal((await bridge("prepare")).status, 1);
+      assert.equal(drives(state().calls), 5);
+    },
+    { readiness: stuck, steps: refused },
+  );
+  const setup = phase("open");
+  setup.backfills.setupMigrations = false;
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("prepare");
+      assert.match(result.output, /setupMigrations \(one-time changes, which .\/deploy.sh makes\)/);
+      assert.equal(drives(state().calls), 0);
+    },
+    { readiness: setup, timeout: "0" },
+  );
+});
+
+test("status shows how many rows a backfill has read", { skip }, async () => {
+  const readiness = phase("open");
+  readiness.backfills.attachmentScopes = false;
+  readiness.migrations.progress = [{ key: "attachmentScopes", processed: 1500 }];
+  await stack(
+    async ({ bridge }) => {
+      const { output } = await bridge("status");
+      assert.match(output, /backfill attachmentScopes: NOT finished \(1500 rows\)/);
+      assert.match(output, /backfill memberRoles: finished\n/);
     },
     { readiness },
   );

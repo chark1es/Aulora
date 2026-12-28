@@ -46,6 +46,9 @@ pub struct Server {
     /// Shows real data. Sample screens never open on such a server: a feature
     /// that isn't registered says that it isn't available yet.
     pub live: bool,
+    /// Not once the server says that this person isn't in the workspace. What was open
+    /// there then stays out of the file with the tabs.
+    pub member: bool,
     /// Who is signed in there, if that isn't [`Profile::account`]. One server's
     /// name for someone is never shown on another.
     pub account: Option<Account>,
@@ -59,6 +62,7 @@ static NOBODY: LazyLock<Server> = LazyLock::new(|| Server {
     for_you: 0,
     unread: false,
     live: true,
+    member: true,
     account: None,
 });
 
@@ -163,6 +167,7 @@ impl Default for Profile {
                 for_you: if i == 1 { 2 } else { 0 },
                 unread: i == 2,
                 live: false,
+                member: true,
                 account: None,
             });
         let badge = |id: &'static str, count, label: &'static str| {
@@ -213,6 +218,11 @@ impl Profile {
     pub(super) fn at(&self, slot: usize) -> Option<&Server> {
         let id = self.slots.get(slot)?;
         self.servers.iter().find(|server| server.id == *id)
+    }
+    /// The server of each slot.
+    pub(super) fn ids(&self) -> Vec<Option<SharedString>> {
+        let slots = 0..self.slots.len();
+        slots.map(|slot| Some(self.at(slot)?.id.clone())).collect()
     }
     /// The slots of the servers in the order that they are shown in.
     pub(super) fn shown(&self) -> impl Iterator<Item = (usize, &Server)> {

@@ -1,0 +1,26 @@
+[package]
+name = "aulora-calls"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# A room and devices that need nothing, for the tests of apps.
+fixtures = []
+
+[dependencies]
+aulora-account = { path = "../account" }
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+aulora-client-calls = { path = "../client-calls" }
+aulora-client-connections = { path = "../client-connections" }
+# Without its features the engine is plain Rust: no LiveKit, no libwebrtc and no
+# devices. Whoever builds an app adds those.
+aulora-media = { path = "../media", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = "1"
+serde_json = "1"
+tokio = { workspace = true }
+
+[dev-dependencies]
+aulora-account = { path = "../account", features = ["fixtures"] }

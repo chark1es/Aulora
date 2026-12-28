@@ -94,6 +94,22 @@ impl Shell {
             _ => self.views.previews[&tab].clone(),
         }
     }
+    /// What had the keyboard isn't there any more, such as a button that was pressed and has
+    /// gone with its page. Without this no key would do anything until someone clicks.
+    pub(super) fn focus_lost(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // A question takes it back by itself.
+        if w.has_active_prompt() {
+            return;
+        }
+        let around = w.focus_lost_restore_target(cx);
+        let own = || {
+            let is_free = !self.has_cover() && self.popup.is_none();
+            is_free.then(|| self.target(self.workspace.current().active(), cx))
+        };
+        if let Some(to) = around.or_else(own) {
+            w.focus(&to, cx);
+        }
+    }
     pub(super) fn remember(&mut self, w: &Window, cx: &App) {
         let p = self.workspace.focused();
         if self.panes[&p].contains_focused(w, cx)

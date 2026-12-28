@@ -79,8 +79,8 @@
       "gzip": 1770304
     },
     "assets/desktop-handoff.js": {
-      "raw": 896,
-      "gzip": 512
+      "raw": 2880,
+      "gzip": 1344
     },
     "assets/DesktopContextMenuPolicy.js": {
       "raw": 5632,
@@ -270,6 +270,10 @@
       "raw": 640,
       "gzip": 320
     },
+    "assets/settings.js": {
+      "raw": 4096,
+      "gzip": 1536
+    },
     "assets/SetupScreen.js": {
       "raw": 6144,
       "gzip": 2752
@@ -277,6 +281,10 @@
     "assets/SignInScreen.js": {
       "raw": 16832,
       "gzip": 7104
+    },
+    "assets/sounds.js": {
+      "raw": 1344,
+      "gzip": 576
     },
     "assets/startup.js": {
       "raw": 10816,

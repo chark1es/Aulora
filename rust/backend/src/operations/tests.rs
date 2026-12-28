@@ -508,6 +508,30 @@ async fn a_copy_at_another_address_sends_nothing_until_it_goes_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_backups_of_a_rehearsal_stay_on_its_own_machine() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let env = place.env.with("AULORA_SITE_URL", "https://team.example");
+    let runner = backup::Runner::from_env(&env).await.unwrap();
+    assert!(!runner.held().await.unwrap());
+    for rehearsal in [false, true] {
+        sqlx::query(
+            "INSERT INTO imports (digest, source_version, rehearsal, started_at)
+             VALUES ('synthetic', '1.9.2', $1, 1)
+             ON CONFLICT (singleton) DO UPDATE SET rehearsal = excluded.rehearsal",
+        )
+        .bind(rehearsal)
+        .execute(&place.server)
+        .await
+        .unwrap();
+        assert_eq!(runner.held().await.unwrap(), rehearsal);
+    }
+    drop(runner);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owners_ask_for_backups_once() {
     let Some(server) = claimed().await else {
         return;
