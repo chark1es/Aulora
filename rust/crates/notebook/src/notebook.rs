@@ -1,6 +1,10 @@
 //! The library, and everything that comes from outside.
 
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use aulora_api::{
     Code, Failure, Id, Query,
@@ -592,6 +596,18 @@ impl Notebook {
             text: page.own_words(),
         });
         words.filter(|own| !own.text.is_empty()).collect()
+    }
+
+    /// Stands for all the text that the server doesn't have, also of notes that no view shows.
+    /// Another number after each change, and nothing if there is none.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        let mut mark = DefaultHasher::new();
+        let mut is_there = false;
+        for (note, page) in self.unsaved() {
+            (note, page.version()).hash(&mut mark);
+            is_there = true;
+        }
+        is_there.then(|| mark.finish())
     }
 
     fn standing(&self, whole: bool) -> About {

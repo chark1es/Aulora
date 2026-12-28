@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use aulora_api::Query;
+use aulora_api::{Id, Query};
 use aulora_settings::{Field, May, Page, Paged, Seen};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -11,7 +11,9 @@ use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
 };
-use gpui::{AnyElement, Context, Div, Role, SharedString, Stateful, Window, div, prelude::*};
+use gpui::{
+    AnyElement, Context, Div, ObjectFit, Role, SharedString, Stateful, Window, div, img, prelude::*,
+};
 
 use crate::{
     view::{Act, View},
@@ -112,6 +114,40 @@ impl<'a, 'b> Form<'a, 'b> {
         if let Err(why) = may {
             self.muted(why.message());
         }
+    }
+
+    // Pictures. Screen readers pass over them, so a name or other words stand beside each.
+
+    /// Of someone, from this frame on. It is loaded once the frame is there.
+    pub fn face(&mut self, view: &mut View, user: &Id, units: u16) -> Option<AnyElement> {
+        let known = view.known.as_ref()?;
+        view.faces.push(user.clone());
+        Some(known.read(self.cx).face(user, units))
+    }
+
+    /// Of the workspace.
+    pub fn logo(&self, view: &View) -> Option<AnyElement> {
+        let logo = view.known.as_ref()?.read(self.cx).logo(self.cx)?;
+        let logo = img(logo)
+            .flex_none()
+            .size(kit::space(16))
+            .rounded_lg()
+            .object_fit(ObjectFit::Cover);
+        Some(logo.into_any_element())
+    }
+
+    /// Someone's name with their picture, for a page about them.
+    pub fn whose(&mut self, view: &mut View, user: &Id, name: impl Into<SharedString>) {
+        let face = self.face(view, user, 16);
+        let name = kit::paragraph(self.text_id(), name).flex_1().min_w_0();
+        self.add(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .children(face)
+                .child(name),
+        );
     }
 
     // Answers.
@@ -271,6 +307,12 @@ impl<'a, 'b> Form<'a, 'b> {
         Some(model.settings.field(account, view.page()?, field))
     }
 
+    /// Whether anything on this page isn't saved.
+    pub fn is_changed(&self, view: &View) -> bool {
+        let page = view.model.as_ref().zip(view.page());
+        page.is_some_and(|(model, page)| model.read(self.cx).settings.is_changed(page))
+    }
+
     /// Save, and back to what the server has. Only while something isn't saved.
     pub fn save(&mut self, view: &View) {
         let Some((model, page)) = view.model.clone().zip(view.page().cloned()) else {
@@ -370,6 +412,31 @@ impl<'a, 'b> Form<'a, 'b> {
         detail: impl Into<SharedString>,
         buttons: Vec<Button>,
     ) {
+        self.row_with(None, id, words, detail, buttons);
+    }
+
+    /// The same about somebody, with their picture. `name` is what they are called.
+    pub fn person(
+        &mut self,
+        view: &mut View,
+        user: &Id,
+        name: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        buttons: Vec<Button>,
+    ) {
+        let face = self.face(view, user, 9);
+        self.row_with(face, user.as_str(), name, detail, buttons);
+    }
+
+    /// A row with a picture before its words.
+    pub fn row_with(
+        &mut self,
+        picture: Option<AnyElement>,
+        id: &str,
+        words: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        buttons: Vec<Button>,
+    ) {
         let (words, detail) = (words.into(), detail.into());
         let mut whys: Vec<String> = vec![];
         for why in buttons.iter().filter_map(|one| one.may.err()) {
@@ -400,6 +467,7 @@ impl<'a, 'b> Form<'a, 'b> {
             .py_2()
             .border_b_1()
             .border_color(kit::color(self.colors.border))
+            .children(picture)
             .child(
                 div()
                     .flex_1()
@@ -422,13 +490,36 @@ impl<'a, 'b> Form<'a, 'b> {
         detail: impl Into<SharedString>,
         to: Page,
     ) {
+        self.link_with(None, id, words, detail, to);
+    }
+
+    /// The same with a picture before its words.
+    pub fn link_with(
+        &mut self,
+        picture: Option<AnyElement>,
+        id: &str,
+        words: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        to: Page,
+    ) {
         let (words, detail) = (words.into(), detail.into());
         let spoken = format!("{words}. {detail}");
-        let entry = kit::entry(self.colors, self.id(&format!("link.{id}")), spoken)
+        let about = div()
+            .flex_1()
+            .min_w_0()
             .child(words)
             .when(!detail.is_empty(), |x| {
                 x.child(kit::muted(self.colors, detail))
-            })
+            });
+        let line = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .children(picture)
+            .child(about);
+        let entry = kit::entry(self.colors, self.id(&format!("link.{id}")), spoken)
+            .child(line)
             .on_click(self.cx.listener(move |view, _, _, cx| {
                 let from = view.page().cloned();
                 view.go(to.clone(), from, cx);
