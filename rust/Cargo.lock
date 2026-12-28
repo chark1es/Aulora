@@ -1091,6 +1091,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-bridge-generator",
  "aulora-chat",
+ "aulora-media",
  "aulora-screens",
  "aulora-storage",
  "aulora-tokens",

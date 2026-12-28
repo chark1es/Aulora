@@ -9,6 +9,7 @@ mod list;
 mod message;
 mod paper;
 mod parts;
+mod ring;
 mod row;
 mod talk;
 
@@ -27,6 +28,7 @@ const FIRST_BUTTON: jint = 100;
 const CLIPBOARD_SERVICE: &str = "clipboard";
 
 pub use paper::At;
+pub use ring::{Card, spoken as ringing_spoken};
 
 /// Replaces what the activity shows.
 pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Result<()> {

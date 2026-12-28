@@ -22,6 +22,7 @@ mod heap;
 mod model;
 mod net;
 mod screens;
+mod sounds;
 mod state;
 #[cfg(test)]
 mod theme;

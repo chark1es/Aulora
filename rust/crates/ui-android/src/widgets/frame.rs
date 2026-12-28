@@ -89,6 +89,7 @@ pub fn fit(
 ) -> Result<()> {
     let (bars, keyboard) = older::edges(env, insets)?;
     host.set_keyboard(keyboard > bars.bottom);
+    host.set_bars(env, bars)?;
     let height = older::window_height(env, &host.activity)?;
     let edges = insets::padding(bars, keyboard, height, room);
     root.set_padding(env, edges.left, edges.top, edges.right, edges.bottom)?;
