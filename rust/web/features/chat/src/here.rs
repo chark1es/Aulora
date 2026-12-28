@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_client_chat::here::{Present, groups};
 use aulora_web_shell::{Route, Shell, pause};
-use aulora_web_ui::{For, IconButton, Show, fresh_id, icon, icons};
+use aulora_web_ui::{For, IconButton, Show, follow, fresh_id, icon, icons};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use std::time::Duration;
@@ -221,14 +221,11 @@ pub fn here(shell: Shell) -> AnyView {
         round: StoredValue::new(0),
     };
     // Another kind of channel, or someone was added to a conversation.
-    let kind = Memo::new(move |_| {
+    let kind = move || {
         let channel = room.channel();
         channel.map(|channel| (channel.private, channel.people))
-    });
-    Effect::new(move |_| {
-        kind.track();
-        panel.load();
-    });
+    };
+    follow(kind, move || panel.load());
     // The server says who has come or gone, and only it can group and count.
     let states = Memo::new(move |_| {
         let all = panel.read.get().unwrap_or_default();

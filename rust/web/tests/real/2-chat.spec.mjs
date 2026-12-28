@@ -667,6 +667,27 @@ test("who is here stands beside the channel, by role", async ({ owner, member, n
   await owner.run("access.delete_role", { role });
 });
 
+test("the list of who is here follows a channel that becomes private", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
+  const [{ name }] = await owner.ask("people.by_id", { users: [theo.user] });
+  await theo.open("/chat");
+  const id = await newChannel("closing");
+  const page = await owner.open(`/chat/${id}`);
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  const list = view(page).getByRole("complementary", { name: "Who is here" });
+  // In a public channel, the server says who is there and in which groups.
+  await expect(list.getByRole("region").first()).toBeVisible();
+  await owner.run("access.set_private", { channel: id, private: true, members: [theo.user] });
+  // Now they are the few who can read it.
+  await expect(list.getByRole("link")).toHaveCount(2);
+  await expect(list.getByRole("link", { name: `${name}, Online` })).toBeVisible();
+  await expect(list.getByRole("link", { name: /^Mira Solen, / })).toBeVisible();
+});
+
 test("a channel that was just read for the search still speaks what arrives", async ({
   owner,
   member,

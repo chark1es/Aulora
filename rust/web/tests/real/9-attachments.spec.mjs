@@ -1,7 +1,18 @@
 // Files on messages and cards: sending, seeing and saving them.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { asSaved, composer, expect, row, stage, test, view, write } from "./people.mjs";
+import {
+  asSaved,
+  composer,
+  expect,
+  heading,
+  replace,
+  row,
+  stage,
+  test,
+  view,
+  write,
+} from "./people.mjs";
 import { png } from "./pictures.mjs";
 
 const picture = (name = "lake.png") => ({ name, mimeType: "image/png", buffer: png(1200, 800) });
@@ -42,6 +53,28 @@ test("a picture and a text are sent, seen, opened and saved", async ({
   const large = theirs.getByRole("dialog").getByRole("img", { name: "lake.png" });
   await expect.poll(() => large.evaluate((one) => one.naturalWidth)).toBe(1200);
   await theirs.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+});
+
+test("the next account asks for the files of a message itself", async ({ member, newChannel }) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const id = await newChannel("handed-over");
+  const page = await theo.open(`/chat/${id}`);
+  await pick(view(page), [text("tar.txt", "Two buckets")]);
+  await expect(tray(page).getByText("Ready")).toHaveCount(1);
+  await write(page, "What we need");
+  const files = row(page, "What we need").getByRole("list", { name: "Files" });
+  await expect(files).toContainText("tar.txt");
+
+  await replace(theo, nora);
+  const said = page.getByRole("heading", { level: 1 });
+  await expect(said).toHaveText("Someone else is signed in now", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(heading(page)).toHaveText("Chat");
+  // Not with the address that the server gave to the last one.
+  const asked = page.waitForRequest((one) => one.url().endsWith("/v2/query/attachments.get"));
+  await page.locator(`a[href="/chat/${id}"]:visible`).click();
+  await asked;
+  await expect(files).toContainText("tar.txt");
 });
 
 test("a message waits for its files, also over an interruption", async ({ owner, newChannel }) => {

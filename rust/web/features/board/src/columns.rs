@@ -38,7 +38,7 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
     });
     let title = Memo::new(move |_| open.read(|live| live.board().name.clone()));
     Effect::new(move |_| {
-        title.track();
+        title.with(|_| ());
         if place.visible.get() {
             shell.retitle();
         }

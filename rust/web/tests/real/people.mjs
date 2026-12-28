@@ -188,6 +188,14 @@ export const messages = (page) => view(page).getByRole("list", { name: "Messages
 /** The row with this text. */
 export const row = (page, text) => messages(page).getByRole("listitem").filter({ hasText: text });
 export const composer = (page) => view(page).getByRole("textbox", { name: /^Message / });
+/** Another tab has changed the account of this browser, without signing out first. */
+export async function replace(person, other) {
+  const second = await person.context.newPage();
+  await second.goto("/people");
+  await expect(heading(second)).toHaveText("People");
+  await person.post("/v2/auth/sign-in", { email: other.email, password: PASSWORD });
+  await second.evaluate(() => localStorage.setItem("aulora.signed-in", "another"));
+}
 export async function write(page, text) {
   await composer(page).fill(text);
   await composer(page).press("Enter");
