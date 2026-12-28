@@ -67,8 +67,6 @@ ELSEWHERE = {
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
     "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
 }
-# No app has client-emoji yet. The first one that does moves them to COMPONENTS.
-ELSEWHERE |= {"Unicode emoji data", "gemoji"}
 
 # Files with a licence, and folders whose code isn't compiled.
 LICENCE = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense|ofl|patents)([-_. ].*)?|ftl\.txt",
