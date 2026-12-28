@@ -194,7 +194,11 @@ impl Peer {
             let due = self.held.front().map(|held| held.at);
             tokio::select! {
                 input = self.ws.recv(), if self.held.len() < MAX_HELD => {
-                    self.heard = Instant::now();
+                    // The end of the connection is no sign of life, unless the client says it.
+                    if matches!(input, Some(Ok(_))) {
+                        self.heard = Instant::now();
+                        self.connection.heard();
+                    }
                     match input {
                         Some(Ok(Message::Text(text))) => {
                             if !self.take(text).await? {
