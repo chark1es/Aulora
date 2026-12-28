@@ -571,6 +571,9 @@ pub fn keeps_the_title(phone: &Phone) -> Outcome {
     field(phone, MESSAGE)?;
     // Only then the buttons are there.
     phone.find("Call")?;
+    // "Send" can only be pressed then.
+    phone.set_text(MESSAGE, "On my way")?;
+    sending(phone, true)?;
     audit(phone, "large text", &[("Call", BUTTON), ("More", BUTTON)])?;
     phone.picture("large-title")?;
     let nodes = phone.app()?;

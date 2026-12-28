@@ -310,11 +310,6 @@ impl<'a> Seen<'a> {
             "Open",
         );
         list.heading("This phone");
-        if self.told.settings.is_some() {
-            let detail = Self::notices_detail(&self.told);
-            let open = self.open(Pane::Notices);
-            list.tap("notices", "Notifications", detail, open, "Open");
-        }
         list.tap(
             "tuning",
             "Voice and video",
@@ -322,6 +317,11 @@ impl<'a> Seen<'a> {
             Action::OpenTuning(number),
             "Open",
         );
+        if self.told.settings.is_some() {
+            let detail = Self::notices_detail(&self.told);
+            let open = self.open(Pane::Notices);
+            list.tap("notices", "Notifications", detail, open, "Open");
+        }
         let detail = "Follows this phone’s light or dark mode and its text size";
         list.row("look", "Appearance", detail);
         let detail = match self.log.len() {
