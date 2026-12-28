@@ -11,8 +11,7 @@ mkdir -p "$out"
 # costs at least.
 app=apps/web/src/lib.rs
 cp "$app" "$out/lib.rs"
-cp Cargo.lock "$out/Cargo.lock"
-trap 'cp "$out/lib.rs" "$app"; cp "$out/Cargo.lock" Cargo.lock' EXIT
+trap 'cp "$out/lib.rs" "$app"' EXIT
 
 # build <name>: the client as its source now is, with its names
 build() {
@@ -64,10 +63,6 @@ node tests/weigh.mjs 'As it is now' "$out/plain/app_bg.wasm" > "$out/plain.md"
 # Leptos then uses one type for all views, and not one for each.
 export RUSTFLAGS="${RUSTFLAGS:-} --cfg erase_components"
 each erased 'erased views'
-# The browser has these tables too. Without them, `url` refuses foreign letters
-# in the name of a server, which only concerns addresses that someone types.
-cargo update -q -p idna_adapter --precise 1.0.0
-each ascii 'erased views, no tables for domain names'
 node tests/weigh.mjs 'With erased views' "$out/erased/app_bg.wasm" > "$out/erased.md"
 node tests/weigh.mjs 'The first screen, with erased views' "$out/erased-first/app_bg.wasm" > "$out/first.md"
 cat "$out"/{plain,erased,first}.md

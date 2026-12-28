@@ -99,6 +99,41 @@ pub fn draft() -> Result<String, JsValue> {
         .map_err(error)
 }
 
+/// Whether a search for `sought` finds a message with this text.
+#[wasm_bindgen]
+pub fn finds(text: &str, sought: &str) -> Result<bool, JsValue> {
+    let change = Change::Put {
+        collection: Collection::MESSAGES,
+        record: Record {
+            key: "one".into(),
+            revision: 1,
+            position: 1,
+            body: vec![],
+        },
+        search: Some(SearchText {
+            text: text.into(),
+            order: 1,
+            thread: None,
+        }),
+    };
+    local()
+        .with(|s| {
+            s.snapshot("search", 1, &[change])?;
+            s.search(sought, &["search"], None, 1)
+        })
+        .map(|found| !found.hits.is_empty())
+        .map_err(error)
+}
+
+/// How many messages of that stream are in the index.
+#[wasm_bindgen]
+pub fn indexed(sought: &str) -> Result<usize, JsValue> {
+    local()
+        .with(|s| s.search(sought, &["search"], None, 9))
+        .map(|found| found.hits.len())
+        .map_err(error)
+}
+
 #[wasm_bindgen]
 pub fn enqueue(id: &str) -> Result<String, JsValue> {
     let submission = Submission {
