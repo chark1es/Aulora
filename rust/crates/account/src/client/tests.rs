@@ -627,9 +627,10 @@ fn unread_messages_are_counted_and_followed() {
         head: 1,
         data,
     };
-    let event = |stream: &str, kind: &str, data| Server::Event {
+    // Each has to be the next one of its stream, or it is skipped.
+    let event = |stream: &str, seq, kind: &str, data| Server::Event {
         stream: stream.into(),
-        seq: 2,
+        seq,
         kind: kind.into(),
         data: Some(data),
     };
@@ -661,21 +662,21 @@ fn unread_messages_are_counted_and_followed() {
     hear(
         &mut all,
         socket,
-        event("activity:c1", "activity", unread("c1", 5, 2, 4, 9)),
+        event("activity:c1", 8, "activity", unread("c1", 5, 2, 4, 8)),
     );
-    let read = event("user:mira", "read", json!({"id": "c1", "seq": 8}));
+    let read = event("user:mira", 2, "read", json!({"id": "c1", "seq": 8}));
     let ticket = sent(&hear(&mut all, socket, read), UNREAD);
     all.handle(reply(ticket, json!([unread("c1", 3, 1, 4, 7)])), NOW);
     assert_eq!(count(&all).0, Some((5, 2)));
     // One that knows that everything was read on another device.
-    let read = event("user:mira", "read", json!({"id": "c1", "seq": 9}));
+    let read = event("user:mira", 3, "read", json!({"id": "c1", "seq": 9}));
     let ticket = sent(&hear(&mut all, socket, read), UNREAD);
-    let out = all.handle(reply(ticket, json!([unread("c1", 0, 0, 9, 9)])), NOW);
+    let out = all.handle(reply(ticket, json!([unread("c1", 0, 0, 9, 8)])), NOW);
     assert!(subscribed(&out).is_empty());
     assert_eq!(count(&all), (Some((0, 0)), 0, false));
 
     // Several threads were seen elsewhere, which asks once.
-    let seen = || event("user:mira", "threads", json!({}));
+    let seen = |seq| event("user:mira", seq, "threads", json!({}));
     let wakes = |out: &[Do]| -> Vec<u64> {
         let after = |one: &Do| match one {
             Do::Wake {
@@ -686,12 +687,12 @@ fn unread_messages_are_counted_and_followed() {
         };
         out.iter().filter_map(after).collect()
     };
-    assert_eq!(wakes(&hear(&mut all, socket, seen())).len(), 1);
-    assert!(wakes(&hear(&mut all, socket, seen())).is_empty());
+    assert_eq!(wakes(&hear(&mut all, socket, seen(4))).len(), 1);
+    assert!(wakes(&hear(&mut all, socket, seen(5))).is_empty());
     let ticket = sent(&all.handle(Event::Woke(Timer::Counts(number)), NOW), UNREAD);
 
     // Without the channel nothing of it is left, also not from an answer on its way.
-    let lost = event("workspace", "access", access(&[], false));
+    let lost = event("workspace", 2, "access", access(&[], false));
     hear(&mut all, socket, lost);
     assert_eq!(count(&all), (None, 0, false));
     all.handle(reply(ticket, json!([unread("c1", 9, 9, 9, 99)])), NOW);

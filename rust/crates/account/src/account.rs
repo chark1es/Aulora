@@ -308,7 +308,7 @@ impl Account {
                     for need in self.hear(news) {
                         effects.extend(self.provide(need, now, tickets, &mut out));
                     }
-                    for reader in gone {
+                    if let Some(reader) = gone {
                         effects.extend(self.live.unsubscribe(reader, now));
                     }
                     if changes_lists {
