@@ -77,6 +77,10 @@ and Office rows of M4, and connecting `rust/files` to the server. D4 and D12–D
 stand for when it resumes. Checkpoint B stays open.
 [What’s left](whats-left.md) lists the paused and the remaining work.
 
+**Owner decision · 28 December 2026.** The pause is lifted. Every milestone through M10
+proceeds in parallel under the [execution plan](execution.md). Checkpoint B and the other
+owner evidence stay open and still gate the 2.0 release.
+
 ### App work before Checkpoint B, 24 December 2026
 
 **Owner decision · 24 December 2026.** M1, M2 and M3 may start before Checkpoint B

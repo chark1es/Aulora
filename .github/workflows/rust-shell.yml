@@ -43,6 +43,62 @@ jobs:
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
 
+  quick:
+    # The fastest full answer: format, lints and every Linux test.
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon postgresql-client x11-utils
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: quick-v1
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Check dependency inventory and license policy
+        run: |
+          cargo xtask license-drift
+          cargo deny check licenses
+          sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Test the workspace against Postgres
+        env:
+          DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+          M0B_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+          AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+        run: |
+          docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+          trap 'docker rm -f m0b-pg' EXIT
+          python -m pip install -r m0b/requirements.txt
+          for _ in {1..30}; do
+            if pg_isready -d "$DATABASE_URL"; then break; fi
+            sleep 1
+          done
+          cargo build --workspace --all-targets --locked
+          cargo test --workspace --all-targets --locked
+          docker exec m0b-pg createdb -U postgres recovery
+          DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
+          docker exec m0b-pg createdb -U postgres faults
+          DATABASE_URL="${DATABASE_URL%/*}/faults" python -B m0b/faults.py
+
   shell:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
@@ -107,9 +163,64 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
+      - name: Reduce synthetic calibration and test PresentMon joins
+        run: python -B -m unittest test_qualification
+      - name: Verify recorded M0b substitution evidence
+        run: python -B -m unittest test_substitutions
+      - name: Test the Checkpoint B session runner
+        shell: bash
+        run: |
+          python -m pip install -r m0b/requirements.txt
+          python -B -m unittest discover -s checkpoint_b -t .
+      - name: Build and exercise the instrumented desktop twice
+        shell: bash
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export AULORA_X11_SMOKE=1
+            runner=(xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --)
+          fi
+          "${runner[@]}" python qualify.py --smoke
+          "${runner[@]}" python qualify.py --smoke
+      - name: Check Wayland submission hook
+        if: runner.os == 'Linux'
+        run: python qualify.py --check
+      - name: Exclude staged renderer trees from the Rust cache
+        if: always()
+        shell: bash
+        run: rm -rf -- target/qualification
+
+  benchmark:
+    # Stale after any app, crate or server change until the series is recorded
+    # again, once per milestone. Kept apart so that it can't hide a failing test.
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon postgresql-client x11-utils
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: benchmark-v1
+      - run: cargo build --workspace --all-targets --locked
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r m0b/requirements.txt && python -B -m unittest discover -s m0b
       - name: Exercise M0b over TLS with two GPUI windows and a denied observer
         id: m0b
-        if: runner.os == 'Linux'
         env:
           DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
         run: |
@@ -120,12 +231,6 @@ jobs:
             if pg_isready -d "$DATABASE_URL"; then break; fi
             sleep 1
           done
-          M0B_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p aulora-server
-          python -B -m unittest discover -s m0b
-          docker exec m0b-pg createdb -U postgres recovery
-          DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
-          docker exec m0b-pg createdb -U postgres faults
-          DATABASE_URL="${DATABASE_URL%/*}/faults" python -B m0b/faults.py
           # Verify both X servers before either desktop starts calibration.
           XAUTHORITY=$(mktemp "$RUNNER_TEMP/m0b.XXXXXXXX")
           export XAUTHORITY
@@ -164,42 +269,6 @@ jobs:
             rust/target/m0b/${{ github.sha }}/mira/*/cargo.json
           retention-days: 7
           if-no-files-found: warn
-      - name: Reduce synthetic calibration and test PresentMon joins
-        run: python -B -m unittest test_qualification
-      - name: Verify recorded M0b substitution evidence
-        run: python -B -m unittest test_substitutions
-      - name: Test the Checkpoint B session runner
-        shell: bash
-        run: |
-          python -m pip install -r m0b/requirements.txt
-          python -B -m unittest discover -s checkpoint_b -t .
-      - name: Build and exercise the instrumented desktop twice
-        shell: bash
-        run: |
-          runner=()
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            export AULORA_X11_SMOKE=1
-            runner=(xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --)
-          fi
-          "${runner[@]}" python qualify.py --smoke
-          "${runner[@]}" python qualify.py --smoke
-      - name: Check Wayland submission hook
-        if: runner.os == 'Linux'
-        run: python qualify.py --check
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        if: runner.os == 'Linux'
-        with:
-          tool: cargo-deny@0.22.3
-      - name: Check dependency inventory and license policy
-        if: runner.os == 'Linux'
-        run: |
-          cargo xtask license-drift
-          cargo deny check licenses
-          sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)
-      - name: Exclude staged renderer trees from the Rust cache
-        if: always()
-        shell: bash
-        run: rm -rf -- target/qualification
 
   identity:
     needs: changes
