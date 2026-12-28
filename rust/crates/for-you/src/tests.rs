@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 use aulora_client_notices::{Badge, Cue, Notice, Place, Settings, View};
@@ -13,6 +14,11 @@ use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::{Value, json};
 
 use crate::{Model, Opened, System, model::RING};
+
+fn pass(time: Duration, cx: &mut TestAppContext) {
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+}
 
 #[derive(Default)]
 struct Told {
@@ -214,14 +220,14 @@ fn a_call_has_one_sound_whoever_plays_it(cx: &mut TestAppContext) {
     stage.rings(cx);
     assert_eq!(stage.titles(), ["Theo Park is calling"]);
     assert_eq!((loud(cx), rings(&stage)), (Some(70), 1));
-    cx.executor().advance_clock(RING);
+    pass(RING, cx);
     assert_eq!(rings(&stage), 1);
 
     // A window with the call is there, and the app plays it by itself.
     stage
         .model
         .update(cx, |model, cx| model.rings_itself(true, cx));
-    cx.executor().advance_clock(RING * 3);
+    pass(RING * 3, cx);
     assert_eq!((loud(cx), rings(&stage)), (Some(70), 0));
     // It can't after all.
     stage
@@ -234,7 +240,7 @@ fn a_call_has_one_sound_whoever_plays_it(cx: &mut TestAppContext) {
         stage
             .model
             .update(cx, |model, cx| model.set(|own| own.sounds.ring = on, cx));
-        cx.executor().advance_clock(RING);
+        pass(RING, cx);
     };
     set(false, cx);
     assert_eq!((loud(cx), rings(&stage)), (None, 0));
@@ -247,7 +253,7 @@ fn a_call_has_one_sound_whoever_plays_it(cx: &mut TestAppContext) {
     });
     assert_eq!(loud(cx), None);
     rings(&stage);
-    cx.executor().advance_clock(RING * 3);
+    pass(RING * 3, cx);
     assert!(!stage.told.cues.borrow().contains(&Cue::Ring));
 }
 
