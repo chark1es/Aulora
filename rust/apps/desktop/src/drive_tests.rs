@@ -524,6 +524,58 @@ fn cells_get_a_format_and_become_one_with_the_keyboard_alone(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text(cx: &mut TestAppContext) {
+    let first = costs(&[("A1", "share")]);
+    let mut stage = open_as("costs.xlsx", "xlsx", &first, cx);
+    says(&mut stage, "A1: share", cx);
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("down enter", cx);
+    assert_eq!(stage.focused(cx), "Content of A2");
+    type_in(stage.window, "25%", cx);
+    stage.press("enter", cx);
+    says(
+        &mut stage,
+        "A2: “25%” was read as 25%, which is the number 0.25.",
+        cx,
+    );
+    let set = |seen, content| SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: "A2".into(),
+        seen,
+        content,
+    };
+    let format = |number: &str| SheetEdit::FormatCells {
+        sheet: "Costs".into(),
+        range: "A2".into(),
+        format: CellFormat {
+            number: Some(number.into()),
+            ..CellFormat::default()
+        },
+    };
+    let quarter = CellContent::Number(0.25);
+    let mut now = json!({"revision": 2, "parts": 1, "content": first});
+    now["content"]["holds"]["formats"] = json!([{}, {"number": "0%"}]);
+    now["content"]["holds"]["cells"][0]["cells"][1] =
+        json!({"at": "A2", "holds": quarter, "result": null, "format": 1});
+    let edits = saves(&mut stage, &now, cx);
+    let steps = [set(CellContent::Empty, quarter.clone()), format("0%")];
+    assert_eq!(edits["steps"], json!(steps));
+
+    // It still says so once that is saved.
+    press_on(&stage, "Keep it as text", cx);
+    let text = CellContent::Text("25%".into());
+    now["revision"] = json!(3);
+    now["content"]["holds"]["cells"][0]["cells"][1] =
+        json!({"at": "A2", "holds": text, "result": null, "format": 0});
+    let edits = saves(&mut stage, &now, cx);
+    assert_eq!(
+        edits["steps"],
+        json!([set(quarter, text), format("General")])
+    );
+    assert!(!stage.page(cx).contains("was read as"));
+}
+
+#[gpui::test]
 fn cells_are_chosen_with_the_pointer(cx: &mut TestAppContext) {
     let mut stage = open_costs([30, 9], &[], cx);
     let mut view = VisualTestContext::from_window(stage.window.into(), cx);

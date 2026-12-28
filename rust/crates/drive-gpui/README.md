@@ -67,6 +67,10 @@ Nobody can choose a font or make a rule for colours: what the file has of those 
 whole line. A link is changed and taken away as a whole. It leads to a page or to an address for mail, and the screen says
 where, but nothing here opens it. Lines show their parts, but not that some letters are larger than others.
 
+**What somebody types into a cell** can become a number or a day. The screen says so, and “Keep it as text” brings the text
+back. [The rules](../client-edit/README.md#what-is-typed-into-a-cell) go by the region of the device, which the app tells once
+with `set_region`.
+
 **A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
 say so, and nobody can type over them.
 

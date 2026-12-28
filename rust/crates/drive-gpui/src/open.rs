@@ -43,7 +43,7 @@ use crate::{
     managing::{Manages, Managing, readers},
     model::{Files, Heard, MOST_SHOWN, Picture},
     paper::{Held, Paper, Shows, Works},
-    route_to,
+    region, route_to,
     section::{age, moment},
 };
 
@@ -362,7 +362,7 @@ impl FileView {
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
         if let Some((version, content)) = new {
-            let held = Held::new(version, content);
+            let held = Held::new(version, content, region(cx));
             let looks = self.looking.is_some();
             if let Content::Text(text) = &held.content {
                 let text = text.text.concat();

@@ -136,8 +136,9 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
   as a field in an old Word file reads as something that can't be edited.
 - **Widths and heights** change by a step with a button. Pulling the edge of a column would be quicker, and so would choosing
   a whole column by its letter.
-- **What is typed into a cell with a format** is taken as it is: `25%` and `2026-05-31` are text. Excel makes a number of
-  both.
+- **Formulas are written in one way everywhere:** `=SUM(A1,1.5)`. Excel in Germany wants `=SUMME(A1;1,5)`.
+- **The region is that of the device.** Neither a person nor a workspace can choose another one, and the other pages of the
+  app write days in one way for everybody.
 - **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
   the server would have to fetch each one and pass it on.
 - **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.

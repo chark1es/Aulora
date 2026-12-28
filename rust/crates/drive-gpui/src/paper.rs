@@ -2,7 +2,6 @@
 //! file and an open Google document share it.
 
 use std::{
-    borrow::Cow,
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
@@ -13,7 +12,8 @@ use aulora_client_edit::{
     canvas::Look as Way,
     format::{self, Marks, Toggle},
     grid::Layout,
-    look::{Line, Look, Spot, Table, cell_change, line_change, lines, meant, name_of, tables},
+    look::{Line, Look, Spot, Table, cell_change, line_change, lines, name_of, tables},
+    region::Region,
     structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
 };
 use aulora_ui_gpui::{
@@ -49,12 +49,13 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn new(version: String, content: &Content) -> Self {
+    /// Numbers are shown as people write them where the device is.
+    pub fn new(version: String, content: &Content, region: Region) -> Self {
         Self {
             version,
             tab: None,
             lines: lines(content),
-            tables: tables(content),
+            tables: tables(content, region),
             content: content.clone(),
         }
     }
@@ -75,6 +76,20 @@ impl Editing {
             Self::Line(_, field) | Self::Cell(_, _, field) | Self::Sheet(_, field) => field,
         }
     }
+}
+
+/// What a text has become that somebody typed into a cell, until they type into another.
+struct Became {
+    /// The row and the column.
+    place: (usize, usize),
+    /// Said to the person.
+    words: String,
+    /// What the field shows for it now.
+    now: String,
+    /// The same as a text, as somebody would type it.
+    text: String,
+    /// The steps that bring the text back.
+    back: Edits,
 }
 
 /// Somewhere in a document, for whoever looks for something in it.
@@ -120,6 +135,7 @@ pub struct Paper {
     hears: Option<Subscription>,
     /// The address that somebody types for the selected letters.
     linking: Option<Field>,
+    became: Option<Became>,
     /// Which of the ways are open in which a line can look.
     pub group: Option<Group>,
     scroll: ScrollHandle,
@@ -146,6 +162,7 @@ impl Paper {
             letters: None,
             hears: None,
             linking: None,
+            became: None,
             group: None,
             scroll: ScrollHandle::new(),
             rows: UniformListScrollHandle::new(),
@@ -155,6 +172,7 @@ impl Paper {
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
         (self.stays, self.past, self.linking) = (false, None, None);
+        self.became = None;
         self.stage.drop_it();
         self.mark_found(vec![], None);
     }
@@ -179,7 +197,7 @@ impl Paper {
 
     /// Another of the tables, from its beginning.
     fn show_table(&mut self, table: usize) {
-        (self.table, self.editing) = (table, None);
+        (self.table, self.editing, self.became) = (table, None, None);
         self.grid.begin();
         self.lay_out();
     }
@@ -253,11 +271,14 @@ impl Paper {
                 lines.any(|line| line.spot == Some(*spot) && line.text == self.before)
             }
             Editing::Cell(row, column, _) => {
-                let cell = table.and_then(|table| table.get(*row, *column));
-                cell.map_or(self.before.is_empty(), |cell| cell.typed == self.before)
+                table.is_some_and(|table| table.typed(*row, *column) == self.before)
             }
             Editing::Sheet(..) => false,
         };
+        let is_there = |own: &Became| {
+            table.is_some_and(|table| table.typed(own.place.0, own.place.1) == own.now)
+        };
+        self.became = self.became.take().filter(is_there);
         let stays = std::mem::take(&mut self.stays);
         self.editing = self.editing.take().filter(|own| stays && same(own));
         if self.editing.is_none() {
@@ -466,8 +487,7 @@ pub trait Shows: Sized + 'static {
         let Some(table) = self.paper().shown() else {
             return;
         };
-        let cell = table.get(row, column);
-        let typed = cell.map(|cell| cell.typed.clone()).unwrap_or_default();
+        let typed = table.typed(row, column);
         let label = format!("Content of {}", name_of(row, column));
         let field = Field::line(self.part("cell"), label, cx);
         self.enter(Editing::Cell(row, column, field), typed, w, cx);
@@ -488,6 +508,7 @@ pub trait Shows: Sized + 'static {
         let paper = self.paper_mut();
         (paper.editing, paper.before) = (Some(editing), text);
         (paper.letters, paper.hears, paper.linking) = (None, Some(hears), None);
+        paper.became = None;
         cx.notify();
     }
 
@@ -543,6 +564,37 @@ pub trait Shows: Sized + 'static {
             self.paper_mut().put(&editing, value);
         }
         self.put_down(w, cx);
+    }
+
+    /// Takes back that a text was read as a number or a day.
+    fn keep_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(own) = self.paper_mut().became.take() else {
+            return;
+        };
+        if let Err(why) = self.send(own.back.clone(), cx) {
+            self.paper_mut().became = Some(own);
+            self.complain(why);
+        } else {
+            let paper = self.paper_mut();
+            let at = paper.table;
+            let table = paper.held.as_mut().and_then(|held| held.tables.get_mut(at));
+            if let Some(table) = table {
+                table.type_in(own.place, &own.text, true);
+            }
+        }
+        cx.notify();
+    }
+
+    fn drawn_became(&self, cx: &Context<Self>) -> Option<Div> {
+        let own = self.paper().became.as_ref()?;
+        let colors = self.at().colors(cx);
+        let words = kit::status(colors, self.part("became"), own.words.clone(), false);
+        let button = self.press("became.text", "Keep it as text", true, cx, Self::keep_text);
+        let row = div().flex().flex_none().items_center().gap_2();
+        Some(
+            row.child(div().flex_1().min_w_0().child(words))
+                .child(button),
+        )
     }
 
     /// Nobody types into a line any more, so a newer version can be shown.
@@ -1161,6 +1213,7 @@ pub trait Shows: Sized + 'static {
             })
             .children(self.drawn_sheet(held, table, cx))
             .children(field)
+            .children(self.drawn_became(cx))
             .children(body)
             .into_any_element()
     }
@@ -1183,13 +1236,20 @@ impl Paper {
                 let Some(table) = held.tables.get_mut(self.table) else {
                     return;
                 };
-                let cell = table.get(*row, *column);
-                let mut cell = cell.map(Cow::into_owned).unwrap_or_default();
-                cell.shown.clone_from(&value);
+                let place = (*row, *column);
                 let is_book = matches!(held.content, Content::Workbook(_));
-                cell.holds = is_book.then(|| meant(&value));
-                (cell.typed, cell.note) = (value, None);
-                table.put(*row, *column, cell);
+                let became = table.type_in(place, &value, is_book);
+                let now = table.typed(place.0, place.1);
+                self.became = became.map(|(own, back)| Became {
+                    place,
+                    words: format!(
+                        "{}: “{value}” was read as {own}.",
+                        name_of(place.0, place.1)
+                    ),
+                    now,
+                    text: format!("'{value}"),
+                    back,
+                });
             }
         }
     }

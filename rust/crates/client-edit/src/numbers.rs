@@ -3,6 +3,8 @@
 //!
 //! What isn't understood isn't guessed. The cell then shows the bare number, as it did before.
 
+use crate::region::Region;
+
 /// More digits than this no program keeps.
 const DIGITS: f64 = 1e15;
 const MOST: usize = 30;
@@ -140,19 +142,19 @@ fn digits(number: f64, shape: &Shape) -> (String, String) {
     (format!("{whole:0>0$}", shape.whole), rest)
 }
 
-fn parted(whole: &str) -> String {
+fn parted(whole: &str, group: char) -> String {
     let mut shown = String::new();
     for (at, digit) in whole.chars().enumerate() {
         if at > 0 && (whole.len() - at).is_multiple_of(3) {
-            shown.push(',');
+            shown.push(group);
         }
         shown.push(digit);
     }
     shown
 }
 
-/// How a number is shown with this format. Nothing if the number itself is all that can be shown.
-pub fn number(value: f64, format: &str) -> Option<String> {
+/// How a number is shown with this format, as people write it there. Nothing if the number itself is all that can be shown.
+pub fn number(value: f64, format: &str, region: Region) -> Option<String> {
     if !value.is_finite() || value.abs() >= DIGITS || format.eq_ignore_ascii_case("general") {
         return None;
     }
@@ -169,11 +171,12 @@ pub fn number(value: f64, format: &str) -> Option<String> {
     let shape = shape(section)?;
     let (whole, rest) = digits(value.abs(), &shape);
     let whole = if shape.thousands {
-        parted(&whole)
+        parted(&whole, region.group.unwrap_or(','))
     } else {
         whole
     };
-    let point = if shape.point { "." } else { "" };
+    let point = shape.point.then(|| region.decimal.to_string());
+    let point = point.unwrap_or_default();
     // What is rounded to nought has no sign.
     let is_none = !(whole.clone() + &rest).contains(|own: char| matches!(own, '1'..='9'));
     let sign = if is_none { "" } else { sign };
@@ -249,7 +252,16 @@ mod tests {
             (-0.001, "0.00", "0.00"),
             (1234.5, "_-* #,##0.00_-", " 1,234.50 "),
         ] {
-            assert_eq!(number(value, format).as_deref(), Some(wanted), "{format}");
+            let shown = number(value, format, Region::default());
+            assert_eq!(shown.as_deref(), Some(wanted), "{format}");
+        }
+    }
+
+    #[test]
+    fn numbers_look_as_people_write_them_there() {
+        for (region, wanted) in [("de_DE", "1.234,50 €"), ("fr_FR", "1\u{a0}234,50 €")] {
+            let shown = number(1234.5, "#,##0.00 \"€\"", Region::of(region));
+            assert_eq!(shown.as_deref(), Some(wanted));
         }
     }
 
@@ -266,10 +278,10 @@ mod tests {
             "000-0000",
             "\"only words\"",
         ] {
-            assert_eq!(number(5., format), None, "{format}");
+            assert_eq!(number(5., format, Region::default()), None, "{format}");
         }
-        assert_eq!(number(f64::NAN, "0"), None);
-        assert_eq!(number(1e300, "0"), None);
+        assert_eq!(number(f64::NAN, "0", Region::default()), None);
+        assert_eq!(number(1e300, "0", Region::default()), None);
     }
 
     #[test]

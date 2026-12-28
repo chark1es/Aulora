@@ -556,7 +556,7 @@ pub trait Grids: Shows {
         let cell = cell.as_deref();
         let grid = &self.paper().grid;
         let (one, all) = (grid.layout.around(place), grid.area());
-        let holds = cell.map(|cell| cell.typed.as_str()).unwrap_or_default();
+        let holds = table.typed(place.0, place.1);
         let why = self.no_change(held, place);
         let name = named(place, Some(one.last()));
         let words = match why {

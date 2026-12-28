@@ -123,6 +123,7 @@ pub fn said(at: Option<usize>, count: usize) -> String {
 mod tests {
     use super::*;
     use crate::look::TableCell;
+    use crate::region::Region;
     use aulora_api::documents::{Content, Grid};
 
     fn phrase(words: &str) -> Phrase {
@@ -157,24 +158,20 @@ mod tests {
 
     #[test]
     fn cells_are_found_by_what_they_show() {
-        let cell = |shown: &str, typed: &str| TableCell {
+        let cell = |shown: &str| TableCell {
             shown: shown.into(),
-            typed: typed.into(),
             ..TableCell::default()
         };
         let table = |cells: Vec<(usize, usize, TableCell)>| {
-            let mut table = Table::new(String::new());
+            let mut table = Table::new(String::new(), Region::default());
             for (row, column, cell) in cells {
                 table.put(row, column, cell);
             }
             table
         };
         let tables = [
-            table(vec![
-                (0, 1, cell("12", "=SUM(tiles)")),
-                (0, 0, cell("Tiles", "Tiles")),
-            ]),
-            table(vec![(1, 0, cell("", "")), (1, 1, cell("old tiles", ""))]),
+            table(vec![(0, 1, cell("12")), (0, 0, cell("Tiles"))]),
+            table(vec![(1, 0, cell("")), (1, 1, cell("old tiles"))]),
         ];
         assert_eq!(phrase("tiles").in_tables(&tables), [(0, 0, 0), (1, 1, 1)]);
         // A CSV file, where somebody has typed over one of the cells.
@@ -182,8 +179,8 @@ mod tests {
         let grid = Content::Grid(Grid {
             rows: vec![row(["a", "tiles"]), vec![], row(["tiles", "Tiles"])],
         });
-        let mut own = crate::look::tables(&grid);
-        own[0].put(2, 0, cell("b", "b"));
+        let mut own = crate::look::tables(&grid, Region::default());
+        own[0].put(2, 0, cell("b"));
         assert_eq!(phrase("tiles").in_tables(&own), [(0, 0, 1), (0, 2, 1)]);
     }
 

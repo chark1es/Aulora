@@ -8,7 +8,7 @@ use crate::{
     canvas::{COLORS, Look},
     grid::{Area, Layout, WIDEST},
     look::{Table, name_of},
-    numbers::decimals,
+    numbers::{self, decimals},
     structure::Offer,
 };
 
@@ -102,9 +102,15 @@ impl Chosen<'_> {
             return vec![];
         }
         let own = self.own().number.unwrap_or_else(|| AUTOMATIC.to_owned());
-        let known = NUMBERS.iter().map(|(key, words, number)| Look {
+        // Each says itself what it looks like, as people write it there.
+        let words = |words: &str, format: &str| {
+            let one = if format.contains('%') { 0.12 } else { 1234.5 };
+            let shown = numbers::number(one, format, self.table.region());
+            shown.unwrap_or_else(|| words.to_owned())
+        };
+        let known = NUMBERS.iter().map(|(key, own_words, number)| Look {
             key: format!("number.{key}"),
-            words: (*words).to_owned(),
+            words: words(own_words, number),
             on: own.eq_ignore_ascii_case(number),
             color: None,
             edits: self.numbered((*number).to_owned()),
@@ -301,6 +307,7 @@ impl Chosen<'_> {
 mod tests {
     use super::*;
     use crate::look::tables;
+    use crate::region::Region;
     use aulora_api::documents::{Cell, Cells, Sheet, Workbook};
 
     fn book(merged: &[&str]) -> Content {
@@ -351,7 +358,7 @@ mod tests {
         far: (usize, usize),
         act: impl Fn(&Chosen) -> T,
     ) -> T {
-        let table = tables(content).remove(0);
+        let table = tables(content, Region::default()).remove(0);
         let layout = Layout::named(content, "Costs");
         let area = layout.between(at, far);
         act(&Chosen {
