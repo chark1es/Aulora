@@ -10,7 +10,9 @@ use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
-    audio::device::Broken,
+    audio::device::{
+        AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
+    },
     engine::TileKey,
     settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
@@ -496,6 +498,7 @@ fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
         "noConnections": false, "channels": [], "next": null});
     stage.answer("notifications.preferences", &wishes, cx);
     assert!(rings(&stage, cx));
+    assert!(cx.update(|cx| stage.calling.read(cx).rings_itself(cx)));
 
     // She answers on her phone.
     let mut answered = call(2, &[("theo", 1), ("mira", 1)]);
@@ -505,6 +508,61 @@ fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
     stage.event(3, &answered, cx);
     assert!(!rings(&stage, cx));
     assert!(!stage.page(cx).contains("Theo Park is calling."));
+}
+
+/// A computer without any sound.
+struct NoSound;
+impl AudioHost for NoSound {
+    fn devices(&self) -> DeviceList {
+        DeviceList::default()
+    }
+    fn open_input(&self, _: Option<&str>, _: InputSink) -> Result<OpenStream, DeviceError> {
+        Err(DeviceError::Missing)
+    }
+    fn open_output(&self, _: Option<&str>, _: OutputSource) -> Result<OpenStream, DeviceError> {
+        Err(DeviceError::Missing)
+    }
+}
+
+#[gpui::test]
+fn a_notice_has_to_ring_where_the_app_cannot(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let itself = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.calling.read(cx).rings_itself(cx))
+    };
+    let give = |stage: &Stage, speakers: Option<Speakers>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            stage
+                .calling
+                .update(cx, |calling, _| calling.speakers = speakers);
+        });
+    };
+    // A build without the library for calls.
+    give(&stage, None, cx);
+    assert!(!itself(&stage, cx));
+    // One that finds out only when it tries.
+    give(&stage, Some(Arc::new(NoSound)), cx);
+    assert!(itself(&stage, cx));
+    let mut ringing = call(1, &[("theo", 1)]);
+    ringing["id"] = json!("c2");
+    ringing["channel"] = json!("both");
+    ringing["status"] = json!("ringing");
+    ringing["ringing"] = json!(["mira"]);
+    stage.event(2, &ringing, cx);
+    let status = json!({"choice": "automatic", "presence":
+        {"user": "mira", "status": "online", "text": null, "version": 1}});
+    stage.answer("people.status", &status, cx);
+    let wishes = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
+        "noConnections": false, "channels": [], "next": null});
+    stage.answer("notifications.preferences", &wishes, cx);
+    stage.wait("the notice's turn", cx, move |stage, cx| {
+        // It looks again every second.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        !itself(stage, cx)
+    });
+    assert!(cx.update(|cx| stage.calling.read(cx).ringing.is_none()));
+    assert!(stage.page(cx).contains("Theo Park is calling."));
 }
 
 #[gpui::test]

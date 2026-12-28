@@ -13,7 +13,7 @@ use aulora_media::{
     share::ShareHost,
 };
 use aulora_ui_gpui::{
-    CallRequest, CallState,
+    CallRequest, CallState, Shell,
     diagnostics::{Level, record},
     features::{Feature, Host, Manifest, Screen},
 };
@@ -107,6 +107,8 @@ pub struct Calling {
     rings: Vec<Ring>,
     /// The ringtone, while it is heard.
     ringing: Option<Ringing>,
+    /// It turned out that this computer can't play the ringtone now.
+    is_mute: bool,
     /// Goes while there is a call, for its length, and while one rings, for its end.
     seconds: Option<Task<()>>,
     /// The tabs in which the notice about the transcript is on the screen.
@@ -154,6 +156,7 @@ impl Calling {
                 now: None,
                 rings: vec![],
                 ringing: None,
+                is_mute: false,
                 seconds: None,
                 noticing: HashSet::new(),
                 volumes: HashMap::new(),
@@ -222,14 +225,33 @@ impl Calling {
         self.ring(cx);
     }
 
+    /// Whether the ringtone for calls is this one's to play, so that nobody else plays another:
+    /// a window is there that shows who calls, and this computer can play it. It is so during
+    /// a call too, and stays silent then.
+    ///
+    /// The one place that decides this. Otherwise a system notice has to make the sound.
+    pub fn rings_itself(&self, cx: &App) -> bool {
+        let mut windows = cx.windows().into_iter();
+        self.speakers.is_some()
+            && !self.is_mute
+            && windows.any(|window| window.downcast::<Shell>().is_some())
+    }
+
     /// Lets the ringtone begin or end. It doesn't play into a call: the corner of the window
     /// says it there.
     fn ring(&mut self, cx: &App) {
+        if self.rings.is_empty() {
+            // Speakers can be there again for the next one.
+            self.is_mute = false;
+        } else if self.ringing.as_ref().is_some_and(Ringing::is_silent) {
+            self.is_mute = true;
+        }
         let calls = self.people.read(cx).calls();
         let now = aulora_account::now();
         let mut rings = self.rings.iter();
-        let is_heard =
-            !self.is_busy() && rings.any(|ring| calls.is_loud(ring.number, &ring.call, now));
+        let is_heard = self.rings_itself(cx)
+            && !self.is_busy()
+            && rings.any(|ring| calls.is_loud(ring.number, &ring.call, now));
         if !is_heard {
             self.ringing = None;
         } else if self.ringing.is_none()
