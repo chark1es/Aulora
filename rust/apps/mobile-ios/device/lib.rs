@@ -5,6 +5,8 @@
 //! `prove.sh` runs them. All but those in `check` need the real server, from `server.sh`.
 
 #[cfg(target_os = "ios")]
+mod account;
+#[cfg(target_os = "ios")]
 mod boards;
 #[cfg(target_os = "ios")]
 mod check;

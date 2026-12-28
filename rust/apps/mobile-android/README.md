@@ -399,6 +399,9 @@ CI also starts the app itself, on the same versions of Android, with the server 
 builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
 certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
 workspace. [act.mjs](../mobile-ios/device/act.mjs) lets a check have somebody else do something while the app is open.
+The suite `faults` runs some of them once more, each without one step that it has to miss. Start the workflow by hand with
+`faults` for that, once for each new check and its entry in [`checks`](device/checks/mod.rs).
+
 The [checks](device/checks/server.rs) then do what a person does, also [on boards](device/checks/boards.rs):
 
 - An authority that the phone doesn't know, and a certificate for another address, are refused and explained.

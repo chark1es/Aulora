@@ -320,6 +320,8 @@ check_server() {
   "${all[@]}" "signing in" \
     testServerSignIn passed "someone signs in and sees the lists" || return 0
 
+  step "no list of devices is made up" "${run[@]}" testAccountLook 0/1 devices || true
+  step "nobody is signed out without a yes" "${run[@]}" testAccountSignOut 0/1 "sign out" || true
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
@@ -358,6 +360,7 @@ check_server() {
     "${run[@]}" testNoteLost 0/1 access.unassign_role || true
 
   "${all[@]}" "signed in" \
+    testAccountLook passed "they see where they are signed in, and a question before the end" \
     testBoardLost passed "a lost board goes, and the words for it stay" \
     testBoardMove passed "a card is made, moved, and found with a swipe" \
     testBoardTwoWrite passed "someone decides between two titles" \
@@ -386,6 +389,9 @@ check_server() {
   "${all[@]}" "with the largest letters" \
     testTalkTitle passed "a title keeps its place beside its buttons" || true
   xcrun simctl ui "$2" content_size large || true
+  # Nobody is signed in after it.
+  "${all[@]}" "at the end" \
+    testAccountSignOut passed "signing out leaves nothing" || true
   step "every check has a step that it has to pass" all_proven || true
 }
 

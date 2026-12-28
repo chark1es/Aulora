@@ -9,7 +9,7 @@ use std::{
 use super::{
     accessibility::{BUTTON, audit},
     boards::once,
-    ensure,
+    ensure, leaves_out,
     people::reach,
     server::{does, field, open, press_button, press_row, signed_in},
 };
@@ -103,7 +103,9 @@ pub fn plans(phone: &Phone) -> Outcome {
         phone.press("Meetings")?;
         press_button(phone, "Plan a meeting")?;
         field(phone, TITLE)?;
-        phone.set_text(TITLE, &title)?;
+        if !leaves_out("type") {
+            phone.set_text(TITLE, &title)?;
+        }
         audit(phone, "planning a meeting", &[("Back", BUTTON)])?;
         phone.picture("plan-a-meeting")?;
         sleep(Duration::from_secs(2));
