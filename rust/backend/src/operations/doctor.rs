@@ -244,7 +244,8 @@ pub(crate) fn encryption(state: &State) -> Vec<Finding> {
 /// Of this container alone. `auloractl check` looks at the others from outside.
 fn limits() -> Option<Finding> {
     let usage = aulora_operator::limits::Usage::here()?;
-    Some(match usage.problem("AULORA_SERVER") {
+    let setting = aulora_operator::limits::setting("server")?;
+    Some(match usage.problem(setting) {
         Some(why) => finding("limits", Level::Warning, format!("the server: {why}")),
         None => finding("limits", Level::Ok, usage.summary()),
     })

@@ -39,12 +39,16 @@ WORKFLOWS = (
     "rust-crypto.yml",
     "rust-deploy.yml",
     "rust-files.yml",
+    "rust-import-scale.yml",
+    "rust-import.yml",
     "rust-legacy.yml",
     "rust-shell.yml",
     "rust-storage-web.yml",
     "rust-web.yml",
 )
 ENVIRONMENT = "rust-release"
+# What a program contains beside crates. Pictures that the import draws have text.
+ASSETS = {"aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"}}
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
 INDEX = "application/vnd.oci.image.index.v1+json"
 
@@ -241,7 +245,7 @@ def texts(package):
     return [path.read_text(errors="replace").strip() for path in files]
 
 
-def notices(crates):
+def notices(crates, assets=()):
     """The licence texts, each once, with everything that it belongs to."""
     groups, apache, without = {}, None, []
     for crate in crates:
@@ -260,6 +264,8 @@ def notices(crates):
         if "Apache-2.0" not in license.split(" AND ")[0] or " AND " in license or not apache:
             raise Refused(f"{name} ({license}) comes without its licence. Add it by hand")
         groups[apache][1].append(f"{name}, under Apache-2.0")
+    for name, text in assets:
+        groups[name] = (text.strip(), [name])
     out = ["Aulora contains the software below. Each text applies to the packages above it.\n"]
     for text, names in sorted(groups.values(), key=lambda group: group[1][0]):
         out.append("=" * 80)
@@ -313,7 +319,8 @@ def write_crates(package, out):
             everything[crate["name"], crate["version"], crate["source"]] = crate
     crates = [everything[key] for key in sorted(everything, key=lambda key: key[:2])]
     third = [crate for crate in crates if crate["source"]]
-    (out / f"{package}-licenses.txt").write_text(notices(third))
+    assets = [(name, (RUST / path).read_text()) for name, path in ASSETS.get(package, {}).items()]
+    (out / f"{package}-licenses.txt").write_text(notices(third, assets))
     listed = bill(crates, package, os.environ["VERSION"], locked())
     (out / f"{package}.cdx.json").write_text(json.dumps(listed, indent=1) + "\n")
     print(f"{package}: {len(third)} crates from others")

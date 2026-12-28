@@ -224,6 +224,10 @@ class Files(unittest.TestCase):
         text = release.notices(crates)
         self.assertEqual(text.count("the rest"), 1)
         self.assertIn("a 1.0.0\nb 1.0.0\nc 1.0.0, under Apache-2.0", text)
+        self.assertIn("A Font\n\nOFL", release.notices(crates, [("A Font", "OFL\n")]))
+        for assets in release.ASSETS.values():
+            for path in assets.values():
+                self.assertTrue((release.RUST / path).is_file(), path)
         with self.assertRaisesRegex(Refused, "d 1.0.0"):
             release.notices([*crates, self.crate("d", "MIT", {})])
         listed = release.bill(crates, "aulora", "2.0.0", {("a", "1.0.0"): "ff"})["components"]
