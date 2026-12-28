@@ -1,9 +1,10 @@
 //! A screen on which someone writes a text that stays, such as a note or the title of a card:
 //! its fields, its buttons, and rows below them. Others can change the same text meanwhile.
 //! `aulora-screens` puts both together, and says when a field needs another text.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
+use aulora_screens::aim;
 use aulora_screens::input::Fill;
 use aulora_screens::naming::Offer;
 use aulora_screens::paper::{self, FORMATS, Format, Page, Paper, Typing};
@@ -35,6 +36,7 @@ use crate::form;
 use crate::list;
 use crate::screen::{self, Place};
 use crate::talk::{Line, names};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -69,7 +71,6 @@ struct Field {
 }
 
 struct Parts {
-    cell: Retained<UITableViewCell>,
     status: Line,
     fields: Vec<Field>,
     bar: Retained<UIStackView>,
@@ -97,6 +98,8 @@ pub struct PageIvars {
     place: Place,
     /// Never borrowed across a call to UIKit, like the next one.
     view: RefCell<View>,
+    /// The first row. What someone writes in is in it, as soon as that is there.
+    fields: OnceCell<Retained<UITableViewCell>>,
     /// Built again only if it has other fields, such as when the text came late.
     parts: RefCell<Option<Rc<Parts>>>,
     /// Whether it has been on the screen.
@@ -106,6 +109,8 @@ pub struct PageIvars {
     has_begun: Cell<bool>,
     /// How much of the page is in view, at the last look.
     seen: Cell<f64>,
+    /// Once the table is there.
+    touches: OnceCell<Touches>,
 }
 
 define_class!(
@@ -125,6 +130,8 @@ define_class!(
                 table.setBackgroundColor(Some(&color(|p| p.surface_1)));
                 table.setSeparatorColor(Some(&color(|p| p.border)));
                 list::register(&table);
+                let touches = Touches::on(self, &table, self.mtm());
+                let _ = self.ivars().touches.set(touches);
             }
             self.refresh();
         }
@@ -174,10 +181,24 @@ define_class!(
         /// UIKit's own work, so the fields get their new height soon.
         #[unsafe(method(scrollViewDidChangeAdjustedContentInset:))]
         fn room_changed(&self, scrolls: &UIScrollView) {
-            // A long text reports here too.
-            if self.tableView().is_some_and(|table| table.isEqual(Some(scrolls))) {
+            if self.is_table(scrolls) {
                 turn::wake(app::draw);
             }
+        }
+
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, what: &UIScrollView) {
+            self.has_gone(what);
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn let_go(&self, what: &UIScrollView, _: bool) {
+            self.has_gone(what);
+        }
+
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn rests(&self, what: &UIScrollView) {
+            self.has_gone(what);
         }
     }
 
@@ -215,7 +236,7 @@ define_class!(
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn rows(&self, _: &UITableView, section: NSInteger) -> NSInteger {
             let count = if section == FIELDS {
-                usize::from(self.ivars().parts.borrow().is_some())
+                1
             } else {
                 self.ivars().view.borrow().rows.len()
             };
@@ -246,7 +267,8 @@ define_class!(
             path: &NSIndexPath,
             _: NSPoint,
         ) -> Option<Retained<UIContextMenuConfiguration>> {
-            if let Some(more) = self.row(path).and_then(|row| row.more) {
+            let more = self.row(path).and_then(|row| row.more);
+            if let Some(more) = touches::more(more) {
                 app::act(&more, &Typed::default());
             }
             None
@@ -255,7 +277,8 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, true);
-            if let Some((action, _)) = self.row(path).and_then(|row| row.tap) {
+            let tap = self.row(path).and_then(|row| row.tap);
+            if let Some(action) = touches::tap(tap.map(|(action, _)| action)) {
                 app::act(&action, &Typed::default());
             }
         }
@@ -436,6 +459,43 @@ impl Field {
     }
 }
 
+impl Aimed for PageScreen {
+    /// The buttons below the fields are among them. One can replace what somebody else wrote, and
+    /// they move with every line that comes above them.
+    fn stands(&self) -> Vec<aim::Place> {
+        let table = self.isViewLoaded().then(|| self.tableView()).flatten();
+        let Some(table) = table.filter(|table| table.window().is_some()) else {
+            return vec![];
+        };
+        let name = |at: usize| self.ivars().view.borrow().rows.get(at).map(|row| row.id);
+        let mut all = touches::places(&table, ROWS, name);
+        if let Some(parts) = self.parts() {
+            let buttons = parts.buttons.borrow().clone();
+            all.extend(touches::page(self.fields_cell(), &buttons));
+        }
+        all
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        let row = {
+            let view = self.ivars().view.borrow();
+            view.rows.iter().find(|row| row.id == id).cloned()
+        };
+        if let Some(row) = row {
+            return Instead {
+                tap: row.tap.map(|(action, _)| action),
+                more: row.more,
+                ..Instead::default()
+            };
+        }
+        let buttons = self.parts().map(|parts| parts.buttons.borrow().clone());
+        Instead {
+            tap: buttons.and_then(|buttons| touches::button(id, &buttons)),
+            ..Instead::default()
+        }
+    }
+}
+
 impl PageScreen {
     pub fn new(
         view: &View,
@@ -448,10 +508,12 @@ impl PageScreen {
             paper: paper.clone(),
             place,
             view: RefCell::new(view.clone()),
+            fields: OnceCell::new(),
             parts: RefCell::new(None),
             was_seen: Cell::new(false),
             has_begun: Cell::new(false),
             seen: Cell::new(0.),
+            touches: OnceCell::new(),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -478,6 +540,33 @@ impl PageScreen {
         fields.position(|own| own.text.isEqual(Some(text)))
     }
 
+    /// A long text scrolls by itself, and reports here too.
+    fn is_table(&self, what: &UIScrollView) -> bool {
+        let table = self.tableView();
+        table.is_some_and(|table| table.isEqual(Some(what)))
+    }
+
+    /// Somebody scrolls the page, or has.
+    fn has_gone(&self, what: &UIScrollView) {
+        if let Some(touches) = self.ivars().touches.get()
+            && self.is_table(what)
+        {
+            touches.moved();
+        }
+    }
+
+    /// Something changes that can move what is below it.
+    fn before(&self) {
+        if let Some(touches) = self.ivars().touches.get() {
+            touches.before();
+        }
+    }
+
+    /// Whether everything that can be tapped has to stay for a finger.
+    fn holds(&self) -> bool {
+        self.ivars().touches.get().is_some_and(Touches::holds)
+    }
+
     fn row(&self, path: &NSIndexPath) -> Option<Row> {
         let at = usize::try_from(path.row()).ok()?;
         let view = self.ivars().view.borrow();
@@ -492,6 +581,12 @@ impl PageScreen {
         let old = self.ivars().view.borrow().clone();
         if !screen::is_same(&old.shape, &view.shape, self.ivars().place) {
             return false;
+        }
+        self.before();
+        let mut view = view.clone();
+        // The rest can go on: a finger may be moving the caret in a text.
+        if old.rows != view.rows && self.holds() {
+            view.rows.clone_from(&old.rows);
         }
         self.ivars().view.replace(view.clone());
         if old.shape != view.shape {
@@ -514,9 +609,8 @@ impl PageScreen {
     }
 
     fn cell_at(&self, table: &UITableView, path: &NSIndexPath) -> Retained<UITableViewCell> {
-        let parts = self.parts().filter(|_| path.section() == FIELDS);
-        if let Some(parts) = parts {
-            return parts.cell.clone();
+        if path.section() == FIELDS {
+            return self.fields_cell().clone();
         }
         let row = self.row(path);
         let id = row.as_ref().map_or(ns_string!("row"), list::kind);
@@ -551,12 +645,26 @@ impl PageScreen {
         }
     }
 
+    /// The table has it from the beginning, also while it is empty. A text can come from the disk
+    /// after the page is on the screen. Without a row by then, VoiceOver remembers that the table
+    /// has none, and never finds the one that comes later.
+    fn fields_cell(&self) -> &Retained<UITableViewCell> {
+        self.ivars().fields.get_or_init(|| {
+            let cell = UITableViewCell::new(self.mtm());
+            cell.setSelectionStyle(UITableViewCellSelectionStyle::None);
+            cell.setBackgroundColor(Some(&color(|p| p.surface_1)));
+            speech::parts_are(&cell, &[]);
+            cell
+        })
+    }
+
+    /// Puts the fields of this page into their cell, in place of those before.
     fn build(&self, page: &Page) -> Parts {
         let mtm = self.mtm();
-        let cell = UITableViewCell::new(mtm);
-        cell.setSelectionStyle(UITableViewCellSelectionStyle::None);
-        cell.setBackgroundColor(Some(&color(|p| p.surface_1)));
-        let content = cell.contentView();
+        let content = self.fields_cell().contentView();
+        for old in content.subviews().to_vec() {
+            old.removeFromSuperview();
+        }
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(f64::from(tokens::space(3)));
@@ -595,7 +703,6 @@ impl PageScreen {
         bar.setSpacing(f64::from(tokens::space(2)));
         column.addArrangedSubview(&bar);
         Parts {
-            cell,
             status,
             fields,
             bar,
@@ -605,6 +712,7 @@ impl PageScreen {
 
     /// Shows what the client has now.
     fn refresh(&self) {
+        self.before();
         let ivars = self.ivars();
         let find = || app::page(ivars.account, &ivars.paper);
         let Some(mut page) = find() else { return };
@@ -618,7 +726,9 @@ impl PageScreen {
             let new = Rc::new(self.build(&page));
             ivars.parts.replace(Some(new.clone()));
             parts = Some(new);
-            if let Some(table) = self.tableView() {
+            // On the screen, `fit` gives the row its height. A new row would be another one for
+            // VoiceOver.
+            if let Some(table) = self.tableView().filter(|table| table.window().is_none()) {
                 table.reloadData();
             }
             app::page_is_new(ivars.account, &ivars.paper);
@@ -649,13 +759,14 @@ impl PageScreen {
             self.show_marks(last, page.has_marks);
         }
         are_others |= self.show_buttons(&parts, &page.buttons);
-        self.fit(is_other || are_others);
-        if is_new || is_other || are_others {
-            speech::parts_are(&parts.cell, &parts.in_view());
+        let has_other_parts = is_new || is_other || are_others;
+        self.fit(has_other_parts);
+        if has_other_parts {
+            speech::parts_are(self.fields_cell(), &parts.in_view());
         }
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
-        if are_others && is_seen {
+        if (is_new || are_others) && is_seen {
             // First, because it can cut off what is being said.
             speech::parts_changed(self.mtm());
         }
@@ -826,13 +937,17 @@ impl PageScreen {
     fn show_buttons(&self, parts: &Parts, new: &[Button]) -> bool {
         let mut is_other = false;
         let have = parts.buttons.borrow().clone();
-        if !have.iter().map(|(own, _)| own).eq(new) {
+        if !have.iter().map(|(own, _)| own).eq(new) && !self.holds() {
             for (_, old) in have {
                 old.removeFromSuperview();
             }
             let made = new.iter().map(|own| {
                 let means = own.action.clone();
-                let tap = move || app::act(&means, &Typed::default());
+                let tap = move || {
+                    if let Some(means) = touches::tap(Some(means.clone())) {
+                        app::act(&means, &Typed::default());
+                    }
+                };
                 (own.clone(), form::button(own, tap, self.mtm()))
             });
             let made: Vec<_> = made.collect();
@@ -864,6 +979,7 @@ impl PageScreen {
         let (Some(parts), Some(table)) = (self.parts(), self.tableView()) else {
             return;
         };
+        self.before();
         let seen = self.seen();
         self.ivars().seen.set(seen);
         let mut has_grown = false;

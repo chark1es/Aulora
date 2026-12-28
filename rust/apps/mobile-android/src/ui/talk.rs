@@ -6,24 +6,26 @@ use std::{
 };
 
 use aulora_screens::{
+    aim::Meant,
     chat::{Does, Hint, Key, Room, Said, State, Text},
     files::{self, Going},
-    pictures::Key as Wanted,
+    pictures::{Key as Wanted, What},
     view::{self, Action, Typed},
 };
 use aulora_tokens::{Color, Size};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
     refs::Global,
-    sys::{jint, jlong},
+    sys::{jfloat, jint, jlong},
 };
 
 use super::{
     message::{self, BODY, DAY, FILES, Ids, NEW, NOTES, PICTURE, STATE},
     parts::{Buttons, Line, Names, Waiting, mark},
     row::{Faces, turn},
+    touches::Touches,
     written,
 };
 use crate::{
@@ -42,6 +44,7 @@ const IDS: Ids = Ids {
     quote: 104,
     reaction: 105,
     replies: 106,
+    card: 107,
 };
 /// The first of the buttons that lie over the list.
 const FIRST_JUMP: jint = 150;
@@ -93,6 +96,7 @@ pub struct Talk {
     number: jint,
     base: Base,
     list: List,
+    touches: Touches,
     status: Line,
     typing: Line,
     problem: Line,
@@ -169,6 +173,7 @@ impl Talk {
         let status = line(env, &frame.root, palette.accent_text)?;
         let (stage, over) = new_stage(env, host, &frame.root)?;
         let list = List::new(env, host, number, &stage, "Messages", true)?;
+        let touches = Touches::on(env, host, number, &list)?;
         let jumps = Buttons::new(env, host, number, &over, (FIRST_JUMP, true))?;
         let typing = line(env, &frame.root, palette.text_muted)?;
         let refusal = line(env, &frame.root, palette.text_muted)?;
@@ -240,6 +245,7 @@ impl Talk {
             room: room.clone(),
             number,
             list,
+            touches,
             status,
             typing,
             problem,
@@ -284,6 +290,26 @@ impl Talk {
         Ok(position.and_then(|position| self.app.said(&self.room, position)))
     }
 
+    /// Shows what somebody can do with the message that they meant.
+    fn choose(&self, env: &mut Env, view: &View, meant: Meant) -> Result<()> {
+        match self.meant(env, view, meant)? {
+            Some(said) => self.does(env, &said, Does::Choose),
+            None => Ok(()),
+        }
+    }
+
+    /// The message that somebody meant who touched this view. New ones move the others up all the
+    /// time. Nothing if it is gone.
+    fn meant(&self, env: &mut Env, view: &View, meant: Meant) -> Result<Option<Said>> {
+        match meant {
+            Meant::Now => self.said(env, view),
+            Meant::Row(id) => {
+                let position = self.position(id);
+                Ok(position.and_then(|position| self.app.said(&self.room, position)))
+            }
+        }
+    }
+
     /// Something in a message, other than all of it.
     fn press(&self, env: &mut Env, id: jint, view: &View) -> Result<()> {
         let Some(said) = self.said(env, view)? else {
@@ -293,6 +319,10 @@ impl Talk {
             said.quote.and_then(|quote| quote.tap)
         } else if id == IDS.replies {
             said.replies.map(|(_, action)| action)
+        } else if id == IDS.card {
+            let text = env.new_cast_local_ref::<TextView>(view)?;
+            let text = text_of(env, &text)?;
+            message::pressed_card(&text, &said.cards).map(|card| card.tap.clone())
         } else {
             let text = env.new_cast_local_ref::<TextView>(view)?;
             let text = text_of(env, &text)?;
@@ -445,8 +475,7 @@ impl Talk {
         own.set_layout_params(env, &layout)?;
         let wanted = Wanted {
             account: self.room.account,
-            file: file.id.clone(),
-            variant,
+            what: What::Message(file.id.clone(), variant),
             side: most as jint,
         };
         if let Some(picture) = self.app.picture(&wanted) {
@@ -552,7 +581,7 @@ impl Talk {
                 }
                 // `App::draw` has done these itself: it opens the store's page, and has 1.x's
                 // files and sign-ins removed.
-                Hint::Store | Hint::Leave1x { .. } => {}
+                Hint::Store | Hint::Leave1x { .. } | Hint::Forget1x { .. } => {}
                 // And these.
                 Hint::Say(_)
                 | Hint::Copy(_)
@@ -560,6 +589,7 @@ impl Talk {
                 | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
+                | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
@@ -710,13 +740,15 @@ impl Screen for Talk {
     }
 
     fn click(&self, env: &mut Env, _: &Host, id: jint, view: &View) -> Result<()> {
+        let meant = self.touches.take();
+        let is_part = [IDS.quote, IDS.reaction, IDS.replies, IDS.card].contains(&id);
         match id {
             SEND_BUTTON => self.app.send(env, &self.room),
             CANCEL_BUTTON => self.app.cancel(env, &self.room),
-            ROW => match self.said(env, view)? {
-                Some(said) => self.does(env, &said, Does::Choose),
-                None => Ok(()),
-            },
+            ROW => self.choose(env, view, meant),
+            // Whoever hits a part of a message that has just moved didn't aim at that part. What
+            // they can do with the message is never wrong, and nothing happens yet.
+            _ if is_part && !meant.counts_parts() => self.choose(env, view, meant),
             ATTACH_BUTTON => self.app.attach(env, &Goal::Message(self.room.clone())),
             ALSO_SWITCH => {
                 let is_on = self.also.get().unwrap_or_default();
@@ -725,7 +757,7 @@ impl Screen for Talk {
                 let is_on = self.also.get().unwrap_or_default();
                 self.also_switch.set_checked(env, is_on)
             }
-            _ if [IDS.quote, IDS.reaction, IDS.replies].contains(&id) => self.press(env, id, view),
+            _ if is_part => self.press(env, id, view),
             FIRST_JUMP..FIRST_NAME => match self.jumps.action(id) {
                 Some(action) => self.app.act(env, &action, &Typed::default()),
                 None => Ok(()),
@@ -756,14 +788,26 @@ impl Screen for Talk {
 
     /// A long press on a message, or TalkBack's “Copy message”.
     fn hold(&self, env: &mut Env, _: &Host, view: &View) -> Result<bool> {
-        let said = self.said(env, view)?;
+        let said = self.meant(env, view, self.touches.meant())?;
         // One with files can have no words.
         let has_words = |said: &Said| matches!(&said.text, Text::Message(text) if !text.is_empty());
         let Some(said) = said.filter(has_words) else {
             return Ok(false);
         };
+        self.touches.take();
         self.does(env, &said, Does::Copy)?;
         Ok(true)
+    }
+
+    /// Every touch on the list, before its rows get it. They get all of it.
+    fn touched(
+        &self,
+        env: &mut Env,
+        _: &Host,
+        action: jint,
+        (_, y): (jfloat, jfloat),
+    ) -> Result<Goes> {
+        self.touches.touched(env, &self.list, action, y)
     }
 
     fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {
@@ -849,6 +893,8 @@ impl Screen for Talk {
         )?;
         let notes = (!said.notes.is_empty()).then(|| said.notes.join(" · "));
         part(env, &column, NOTES, notes.as_deref())?;
+        let cards = (self.number, IDS.card);
+        message::show_cards(env, host, cards, &column, &said.cards)?;
         let ids = (self.number, IDS.reaction);
         message::show_reactions(env, host, ids, &column, &said.reactions)?;
         let replies = said.replies.as_ref().map(|(words, _)| words.as_str());
@@ -877,11 +923,14 @@ impl Screen for Talk {
     }
 
     fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
+        let id = |at| self.row_id(at);
+        self.touches.scroll_state(env, &self.list, state, id)?;
         self.list.scroll_state(env, state)
     }
 
     /// The rows can't change while the list is moving, so the rest is for `later`.
     fn scrolled(&self, env: &mut Env) -> Result<()> {
+        self.touches.scrolled();
         self.list.scrolled(env, false)?;
         self.list.soon(env)
     }
@@ -890,12 +939,15 @@ impl Screen for Talk {
         let rows = self.rows();
         self.list
             .laid_out(env, &host.style, rows, |id| self.position(id))?;
+        self.touches
+            .laid_out(env, &self.list, |at| self.row_id(at))?;
         self.list.soon(env)
     }
 
     /// Loads more where someone is near an end, and says up to where they can have read.
     fn later(&self, env: &mut Env) -> Result<()> {
         self.list.ready();
+        self.touches.later(env, &self.list, |at| self.row_id(at))?;
         if let Some(place) = self.list.place(env)? {
             let at_end = self.list.reading(env)?.is_none();
             self.app.near(env, &self.room, place.row < NEAR, at_end)?;

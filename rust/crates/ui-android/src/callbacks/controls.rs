@@ -23,12 +23,13 @@ pub fn on_click<'local>(
     let Some((host, shown)) = host::current(id, screen) else {
         return Ok(());
     };
-    match button.get_id(env)? {
+    let pressed = button.get_id(env)?;
+    host.act(|| match pressed {
         over if host::OVER_BUTTONS.contains(&over) => host.press_over(env, over),
         BACK_BUTTON => shown.back(env, &host),
         LINE_BUTTON => shown.line_pressed(env, &host),
         control => shown.click(env, &host, control, &button),
-    }
+    })
 }
 
 /// A long press, or a screen reader's name for one.
@@ -40,7 +41,7 @@ pub fn on_long_click<'local>(
     view: View<'local>,
 ) -> Result<jboolean> {
     match host::current(id, screen) {
-        Some((host, shown)) => shown.hold(env, &host, &view),
+        Some((host, shown)) => host.act(|| shown.hold(env, &host, &view)),
         None => Ok(false),
     }
 }

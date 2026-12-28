@@ -22,6 +22,10 @@ The measurements above still decide whether it is enough.
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
 
+- **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
+  its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
+  switch on in Android's settings, or `USE_EXACT_ALARM`, for which Google Play has rules. Left out for 2.0.
+
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
   pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
   because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a

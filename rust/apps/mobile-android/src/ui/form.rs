@@ -1,17 +1,21 @@
 //! Text, fields and buttons, in a column that scrolls.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, iter, rc::Rc};
 
-use aulora_api::attachments::Variant;
 use aulora_screens::{
     pictures::Key,
     view::{self, Action, Kind, Typed},
 };
 use aulora_tokens::Size;
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
-use jni::{Env, errors::Result, refs::Global, sys::jint};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jfloat, jint},
+};
 
-use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line};
+use super::{FIRST_BUTTON, page::PageTouches, parts::Buttons, say_status, status_line};
 use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
@@ -33,6 +37,7 @@ pub struct Form {
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Buttons,
     reveals: Vec<Reveal>,
+    touches: PageTouches,
 }
 
 /// Lets someone read the password that they type.
@@ -72,7 +77,9 @@ fn input(kind: Kind) -> (jint, &'static str) {
     match kind {
         Kind::Address | Kind::Invite => (TEXT | 0x10, ""),
         // It stands above a list instead.
-        Kind::Search | Kind::SearchCards | Kind::SearchNotes | Kind::Find => (TEXT, ""),
+        Kind::Search | Kind::SearchCards | Kind::SearchNotes | Kind::Find | Kind::FindFile => {
+            (TEXT, "")
+        }
         Kind::Email => (TEXT | 0x20, "username"),
         Kind::Password | Kind::CurrentPassword => (TEXT | 0x80, "password"),
         Kind::NewPassword | Kind::ChangedPassword => (TEXT | 0x80, "newPassword"),
@@ -102,16 +109,11 @@ impl Form {
             goes_back: shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, style.palette.bg)?;
-        // Large text in landscape can need more room than there is.
-        let scroll = ScrollView::new(env, context)?;
-        add(env, &frame.root, &scroll, MATCH_PARENT, 0, 1.)?;
         let column = LinearLayout::new(env, context)?;
         column.set_orientation(env, VERTICAL)?;
         style.pad(env, column.as_ref(), 4, 2)?;
-        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
-        let group: &ViewGroup = scroll.as_ref();
-        let child: &View = column.as_ref();
-        group.add_view(env, child, &layout)?;
+        // Large text in landscape can need more room than there is, so it scrolls.
+        let touches = PageTouches::on(env, host, number, (&frame.root, &column), &column)?;
 
         if let Some(words) = &shape.text {
             let text = style.text(env, context, Size::Copy, style.palette.text, &style.body)?;
@@ -120,7 +122,7 @@ impl Form {
             add(env, &column, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         }
         let mut picture = None;
-        if let Some((account, file)) = &shape.picture {
+        if let Some((account, what)) = &shape.picture {
             let image = ImageView::new(env, context)?;
             // As wide as the screen, and as high as that makes it.
             image.set_adjust_view_bounds(env, true)?;
@@ -129,8 +131,7 @@ impl Form {
             style.gap_below(env, context, &column)?;
             let key = Key {
                 account: *account,
-                file: file.clone(),
-                variant: Variant::Original,
+                what: what.clone(),
                 side: LARGE,
             };
             picture = Some((key, env.new_global_ref(&image)?));
@@ -169,6 +170,7 @@ impl Form {
             fields,
             buttons,
             reveals,
+            touches,
             base: Base::new(env, frame)?,
         })
     }
@@ -217,6 +219,7 @@ impl Screen for Form {
     }
 
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
+        self.touches.close(env)?;
         self.base.close(env, host)
     }
 
@@ -226,14 +229,45 @@ impl Screen for Form {
 
     fn click(&self, env: &mut Env, host: &Host, id: jint, _: &View) -> Result<()> {
         let mut reveals = self.reveals.iter().zip((0..=REVEAL).rev());
-        if let Some((reveal, _)) = reveals.find(|(_, own)| *own == id) {
-            return reveal.turn(env, host);
-        }
-        let Some(action) = self.buttons.action(id) else {
+        let reveal = reveals.find(|(_, own)| *own == id);
+        let action = match (self.touches.take(reveal.is_some()), reveal) {
+            // It has just moved, and a line above it is enough for that.
+            (Some(name), _) => self.buttons.named(env, name, self.touches.across())?,
+            (None, Some((reveal, _))) => return reveal.turn(env, host),
+            (None, None) => self.buttons.action(id),
+        };
+        let Some(action) = action else {
             return Ok(());
         };
         let typed = self.typed(env)?;
         self.app.act(env, &action, &typed)
+    }
+
+    fn touched(
+        &self,
+        env: &mut Env,
+        _: &Host,
+        action: jint,
+        place: (jfloat, jfloat),
+    ) -> Result<Goes> {
+        self.touches.touched(env, action, place)
+    }
+
+    fn page_scrolled(&self, _: &mut Env, by: jint) -> Result<()> {
+        self.touches.scrolled(by);
+        Ok(())
+    }
+
+    fn laid_out(&self, env: &mut Env, _: &Host) -> Result<()> {
+        self.touches
+            .laid_out(env, &self.buttons, None, iter::empty())
+    }
+
+    fn later(&self, env: &mut Env) -> Result<()> {
+        if self.touches.later(env)? {
+            Host::refresh_all(env)?;
+        }
+        Ok(())
     }
 
     fn refresh(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -251,7 +285,9 @@ impl Screen for Form {
             }
         }
         say_status(env, &self.status, status)?;
-        self.buttons.show(env, host, &view.shape.buttons)?;
+        if !self.touches.holds() {
+            self.buttons.show(env, host, &view.shape.buttons)?;
+        }
         self.buttons.wait(env, view.busy)
     }
 }

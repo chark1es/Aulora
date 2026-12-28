@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the device tests on the emulator that adb sees, against the release APK.
-# Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory> [trial|server|call]
-# `server` and `call` need the real server, which server/start.sh puts on its stage first.
+# Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory> [trial|server|call|faults]
+# All but `trial` need the real server, which server/start.sh puts on its stage first.
 set -euo pipefail
 
 problems=()

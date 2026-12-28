@@ -136,3 +136,24 @@ fn a_message_says_nothing_of_where_its_author_is_now() {
         assert!(row.face.is_some());
     }
 }
+
+#[test]
+fn a_start_without_a_connection_shows_what_the_phone_knows() {
+    let has = |phone: &mut Phone, title: &str| {
+        let rows = view(&mut phone.client).rows;
+        rows.iter().any(|row| row.title == title)
+    };
+    let mut phone = Phone::new();
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
+    assert_eq!(phone.title(), "Ridgeline");
+    assert!(has(&mut phone, "general") && has(&mut phone, "Drive"));
+
+    // The server says that this person has left meanwhile, and nothing of it is kept.
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(false, &[], false)));
+    assert!(!has(&mut phone, "general"));
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
+    assert!(!has(&mut phone, "general") && !has(&mut phone, "Drive"));
+}

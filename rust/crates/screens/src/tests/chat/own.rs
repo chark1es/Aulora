@@ -78,9 +78,15 @@ impl Phone {
 
     /// The body of the request that waits there.
     pub(super) fn body(&self, path: &str) -> Value {
+        let found = self.body_of(path);
+        found.unwrap_or_else(|| panic!("nothing went to {path}"))
+    }
+
+    /// The same, or nothing if there is none.
+    pub(super) fn body_of(&self, path: &str) -> Option<Value> {
         let requests = sent(&self.out);
         let found = requests.into_iter().find(|(_, to, _)| *to == path);
-        found.unwrap_or_else(|| panic!("nothing went to {path}")).2
+        found.map(|(_, _, body)| body)
     }
 
     /// Presses the button or the row with these words.
@@ -118,6 +124,16 @@ impl Phone {
         let op = id(call["op"].as_str().unwrap());
         let error = failure(code);
         self.hear(Server::Failed { op, error });
+    }
+
+    /// The same without a connection: nothing comes from the server any more.
+    pub(super) fn again_without_network(self) -> Self {
+        let (client, out) = one_account();
+        let stores = self.stores.into_iter();
+        let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+        let mut this = Self::before(client, &out, stores.collect());
+        this.settle(out);
+        this
     }
 
     /// The system ends the app, and it starts again with what is on the phone.
@@ -182,6 +198,51 @@ fn an_account_is_deleted_with_the_password_and_nothing_of_it_stays() {
     assert!(!phone.client.has(account));
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
     assert!(status(&mut phone.client).contains("is deleted"));
+}
+
+#[test]
+fn what_1x_has_of_an_account_goes_only_after_a_deletion() {
+    use super::arriving::Left;
+    let at_home = |left: &Left| {
+        let mut phone = Phone::at_home();
+        phone.call(|client, now| client.found_past(left.open(), now));
+        phone.client.hints();
+        assert_eq!(phone.client.signed_in(), Some(vec!["mira".to_owned()]));
+        phone
+    };
+    let forgets = |phone: &mut Phone| {
+        let hints = phone.client.hints().into_iter();
+        let mut forgets = hints.filter(|hint| matches!(hint, Hint::Forget1x { .. }));
+        forgets.next()
+    };
+    // Both can come back.
+    let left = Left::new("out");
+    let mut phone = at_home(&left);
+    phone.act(&Action::SignOut(phone.account));
+    assert!(!phone.client.has(phone.account));
+    assert_eq!((forgets(&mut phone), left.count()), (None, 4));
+    let left = Left::new("ended");
+    let mut phone = at_home(&left);
+    phone.hear(Server::SignInRequired);
+    assert_eq!((forgets(&mut phone), left.count()), (None, 4));
+
+    let left = Left::new("deleted");
+    let mut phone = at_home(&left);
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.hear(Server::SignInRequired);
+    let forget = Hint::Forget1x {
+        user: id("mira"),
+        address: SERVER.into(),
+    };
+    assert_eq!(forgets(&mut phone), Some(forget));
+    // Theo's is still there.
+    assert_eq!(left.count(), 1);
+    assert_eq!(phone.client.signed_in(), Some(vec![]));
+    // Both are said.
+    phone.client.say_left_behind("Something is left.");
+    let said = status(&mut phone.client);
+    assert!(said.contains("being deleted") && said.ends_with("Something is left."));
 }
 
 #[test]
@@ -665,12 +726,18 @@ fn whoever_leaves_reads_first_that_something_is_half_written() {
         assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
     }
 
-    // Without a connection the phone knows no channels, and says no more than it knows.
-    let stores = phone.stores.into_iter();
-    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
-    let (client, out) = one_account();
-    let mut phone = Phone::before(client, &out, stores.collect());
-    phone.settle(out);
+    // It is found without a connection too, in the channels that the phone has kept.
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
+    phone.act(&Action::OpenAccount(phone.account));
+    for words in leaves {
+        assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
+    }
+
+    // If nothing is found then, there can be a channel that this phone doesn't know of.
+    let mut phone = Phone::at_home();
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
     phone.act(&Action::OpenAccount(phone.account));
     for words in leaves {
         let text = asks(&mut phone, words);

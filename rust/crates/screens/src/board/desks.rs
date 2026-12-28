@@ -12,6 +12,7 @@ use super::{Act, Ask, Pane, Seen, Text, When, columns::Looking};
 use crate::{
     Client, Errand,
     chat::Hint,
+    drive,
     files::{Chore, Read},
     input::Held,
     paper::{At, Page, Paper, Typing},
@@ -444,7 +445,12 @@ impl Part for Desks {
 fn written(paper: &Paper) -> Option<&Text> {
     match paper {
         Paper::Board(text) => Some(text),
-        Paper::Note(_) | Paper::NoteName(_) | Paper::Setting(..) | Paper::People(_) => None,
+        Paper::Note(_)
+        | Paper::NoteName(_)
+        | Paper::Setting(..)
+        | Paper::People(_)
+        | Paper::Services(_)
+        | Paper::Drive(_) => None,
     }
 }
 
@@ -859,7 +865,8 @@ impl Client {
 
     /// Whether this number is of a file for a card.
     pub(crate) fn is_for_card(file: u64) -> bool {
-        file > CARDS
+        // Those for Drive are larger still.
+        file > CARDS && !drive::is_file(file)
     }
 
     pub(crate) fn picked_for_card(

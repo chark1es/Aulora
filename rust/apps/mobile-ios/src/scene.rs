@@ -20,11 +20,13 @@ use objc2_ui_kit::{
 use crate::app;
 use crate::call::CallScreen;
 use crate::form::Form;
+use crate::gate::{self, Guarded};
 use crate::notices;
 use crate::ring::Card;
 use crate::screen::{self, Place};
 use crate::sound::Bell;
 use crate::talk::Talk;
+use crate::touches;
 
 define_class!(
     // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
@@ -142,7 +144,7 @@ pub struct Window {
 impl Window {
     pub fn new(scene: &UIWindowScene, mtm: MainThreadMarker) -> Self {
         let deck = Deck::new(mtm);
-        let window = UIWindow::initWithWindowScene(mtm.alloc(), scene);
+        let window: Retained<UIWindow> = Retained::into_super(Guarded::new(scene, mtm));
         window.setBackgroundColor(Some(&color(|p| p.bg)));
         // SAFETY: any color is a valid tint.
         unsafe { window.setTintColor(Some(&color(|p| p.accent))) };
@@ -168,6 +170,7 @@ impl Window {
             workspaces,
             stack,
         } = open;
+        let before = self.top();
         let mut front = WORKSPACES;
         self.fill(WORKSPACES, &[workspaces]);
         if let Some((account, screens)) = &stack {
@@ -186,6 +189,15 @@ impl Window {
             COVER => covered,
             account => is_there(account),
         });
+        let is_other = |(before, now): (Retained<UIViewController>, Retained<_>)| before != now;
+        if before.zip(self.top()).is_some_and(is_other) {
+            gate::changed();
+        }
+    }
+
+    /// The screen that somebody sees.
+    fn top(&self) -> Option<Retained<UIViewController>> {
+        self.deck.front()?.screens().pop()
     }
 
     /// Makes one stack show `views`, from the bottom up, and keeps every screen that is
@@ -242,6 +254,7 @@ impl Window {
         if *self.line.borrow() == line {
             return;
         }
+        touches::everything_moves();
         self.line.replace(line.clone());
         let mtm = self.deck.mtm();
         let bar = line.map(|(account, words)| {
@@ -284,6 +297,7 @@ impl Window {
             drop(self.bell.take());
             self.bell.replace(is_loud.then(Bell::ring));
         }
+        gate::rings(ringing.map(|ringing| (ringing.account, ringing.call.clone())));
         let old = self.card.take();
         let card = match (old, ringing) {
             (Some(old), Some(ringing)) if old.shows(ringing) => {

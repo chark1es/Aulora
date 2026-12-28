@@ -26,7 +26,7 @@ use objc2_ui_kit::{
 use crate::float::{Small, Tells};
 use crate::picture::Picture;
 use crate::screen::{self, Place};
-use crate::{app, sound};
+use crate::{app, gate, sound};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -388,6 +388,10 @@ impl CallScreen {
         self.show_pictures(parts, &call);
         if let Some(output) = &parts.output {
             output.setHidden(!call.is_on());
+        }
+        let is_other = |old: &Call| !call.keeps_buttons(old);
+        if old.as_ref().is_some_and(is_other) && self.is_seen() {
+            gate::changed();
         }
         if old.as_ref().map(Call::buttons) != Some(call.buttons()) {
             self.show_buttons(parts, &call);

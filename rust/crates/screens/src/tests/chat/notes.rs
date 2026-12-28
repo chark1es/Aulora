@@ -268,7 +268,7 @@ impl Phone {
         self.act(&action);
     }
 
-    fn labels(&mut self) -> Vec<String> {
+    pub(super) fn labels(&mut self) -> Vec<String> {
         let buttons = view(&mut self.client).shape.buttons;
         buttons.into_iter().map(|button| button.label).collect()
     }

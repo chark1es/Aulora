@@ -161,6 +161,8 @@ const STUBS: &[Stub] = &[
                     ],
                 )
             },
+            // Nobody gets a touch that was for something else.
+            guard("dispatchTouchEvent", &[pass(TOUCH, "touch")]),
             event(
                 "dump",
                 &[

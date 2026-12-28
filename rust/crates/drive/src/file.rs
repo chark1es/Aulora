@@ -203,6 +203,11 @@ impl Sheet {
         Slot::new(stream(&self.id), name)
     }
 
+    /// Whether the server reads out what is in it, also for an older version.
+    pub fn can_read(&self) -> bool {
+        self.has_content()
+    }
+
     fn has_content(&self) -> bool {
         let viewer = self.shown.as_ref().map(|shown| shown.viewer);
         matches!(
