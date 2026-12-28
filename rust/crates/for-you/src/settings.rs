@@ -324,7 +324,7 @@ impl Settings {
             .children(self.quiet(w, cx))
             .child(kit::note(
                 colors,
-                self.id("device"),
+                self.id("only-here"),
                 "These are only for this device. During quiet times messages still count.",
             ))
     }
