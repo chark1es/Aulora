@@ -26,13 +26,13 @@ use leptos::prelude::*;
 /// Once, before anything is drawn.
 pub fn begin(shell: Shell) {
     account::begin(shell);
-    act::begin();
+    act::begin(shell);
     server::begin(shell);
     let user = shell.account();
     let user = Memo::new(move |_| user.get());
     Effect::new(move |_| {
-        if user.get().is_some() {
-            visits::finish_connecting(shell);
+        if let Some(user) = user.get() {
+            visits::finish(shell, &user);
         }
     });
 }

@@ -277,7 +277,7 @@ function file(path, response) {
 
 function pass(request, response) {
   // The tests' own requests don't say what kind they are, and never wait.
-  if (request.url === held && request.headers["sec-fetch-mode"]) {
+  if (request.url.split("?")[0] === held && request.headers["sec-fetch-mode"]) {
     return waiting.push(() => pass(request, response));
   }
   asked.push(request.url);

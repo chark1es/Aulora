@@ -418,6 +418,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "qrcodegen",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "web-sys",
