@@ -6,7 +6,7 @@ use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
 use aulora_ui_uikit::theme::{Role, color, font, label, letter, string};
 use aulora_ui_uikit::{input, speech};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSArray, NSString, ns_string};
@@ -263,6 +263,9 @@ impl Form {
                     .constraintGreaterThanOrEqualToConstant(TARGET),
             );
             column.addArrangedSubview(&field);
+            if matches!(kind, Kind::Password | Kind::NewPassword) {
+                column.addArrangedSubview(&reveal(&field, mtm));
+            }
             fields.push((*kind, field));
         }
         // Between the fields and the buttons, where someone looks after a tap.
@@ -375,6 +378,23 @@ impl Form {
         let tap = weakly(self, move |form: &Self| form.act(&means));
         button(own, tap, self.mtm())
     }
+}
+
+/// Lets someone read the password that they type, and hides it again.
+fn reveal(field: &Retained<UITextField>, mtm: MainThreadMarker) -> Retained<UIButton> {
+    let field = Weak::from_retained(field);
+    let turn = move || {
+        if let Some(field) = field.load() {
+            let is_hidden = input::is_secret(&field) != Some(false);
+            input::set_secret(&field, !is_hidden);
+        }
+    };
+    // Its action stands for the label only. `turn` is what a tap does.
+    button(
+        &Button::other(Action::Continue, "Show or hide password"),
+        turn,
+        mtm,
+    )
 }
 
 /// A button below fields, which does `run`.
