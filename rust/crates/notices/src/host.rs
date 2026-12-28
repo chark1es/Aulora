@@ -15,6 +15,10 @@ use serde_json::Value;
 /// What it returns to do is carried out by the app, see [`Step::dos`](crate::Step::dos). A host
 /// that does everything itself returns none, and never calls [`Notices`](crate::Notices) from
 /// inside of one of these.
+///
+/// The rules rely on the order of the news: pass each on as
+/// [`Told::News`](aulora_account::Told::News) in the order in which the connection heard it, also
+/// the [`News::Ready`](aulora_api_client::News::Ready) after a snapshot.
 pub trait Host {
     /// Everyone who is signed in.
     fn numbers(&self) -> Vec<u64>;
