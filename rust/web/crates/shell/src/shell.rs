@@ -385,7 +385,7 @@ impl Shell {
         self.open_storage(user);
     }
 
-    fn account(user: &Id) -> Option<Account> {
+    fn store_of(user: &Id) -> Option<Account> {
         let origin = window().location().origin().ok()?;
         Account::new(&origin, user.as_str()).ok()
     }
@@ -403,7 +403,7 @@ impl Shell {
             OPENING_LIMIT,
         );
         spawn_local(async move {
-            let Some(account) = Self::account(&user) else {
+            let Some(account) = Self::store_of(&user) else {
                 shell.storage.set(Storage::MemoryOnly);
                 return;
             };
@@ -444,7 +444,7 @@ impl Shell {
             let Some(user) = shell.user.get_untracked() else {
                 return;
             };
-            if let Some(account) = Self::account(&user)
+            if let Some(account) = Self::store_of(&user)
                 && Local::discard(&account).await.is_ok()
             {
                 // The views stay, with what was typed in them meanwhile.
