@@ -29,6 +29,9 @@ pub(crate) struct Start {
     pub parts: Parts,
     /// Once the part is here, for its settings.
     pub rules: Shared<Option<&'static dyn Rules>>,
+    /// What someone chose for this browser before the part was here, as it is stored. The part
+    /// begins with it.
+    pub chosen: Shared<Option<String>>,
     unread: StoredValue<Option<Signal<ById<Unread>>>>,
     loading: StoredValue<bool>,
     /// Of the page. What the part makes lives as long as this.
@@ -83,6 +86,7 @@ pub fn begin(shell: Shell, parts: Parts) {
     let start = Start {
         parts,
         rules: Shared::new(None),
+        chosen: Shared::new(None),
         unread: StoredValue::new(None),
         loading: StoredValue::new(false),
         owner: StoredValue::new(Owner::current()),

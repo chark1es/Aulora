@@ -4,9 +4,13 @@
 //! loads. A direct call from one to the other would tie them together again, so they meet only
 //! here: the engine leaves [`Rules`] behind when it begins.
 //!
+//! What someone chose for this browser is stored in it, so the settings show and change that
+//! before the engine is here. Everything else is unknown until then.
+//!
 //! Everything that returns something tracks, so read it inside a view.
 use crate::{
-    device::State,
+    device::{self, State},
+    engine::{unix, zone},
     start::{CallSound, begun},
 };
 use aulora_api::Id;
@@ -29,7 +33,7 @@ pub(crate) trait Rules: Send + Sync {
     /// What is chosen for a scope. Nothing until the server said it.
     fn chosen(&self, scope: &Scope) -> Option<Chosen>;
     fn choose(&self, edit: Edit);
-    /// Every channel and conversation, by what this person calls it.
+    /// Every channel and conversation, and what this person calls it.
     fn channels(&self) -> Vec<(Id, String)>;
     /// So that someone hears it before they choose.
     fn play(&self, sound: Sound);
@@ -67,78 +71,113 @@ pub(crate) fn once(shell: Shell, draw: impl Fn() -> AnyView + Send + 'static) ->
     .into_any()
 }
 
-fn here() -> &'static dyn Rules {
-    let rules = begun().rules.get_untracked();
-    rules.expect("`once` waited for it")
+/// Nothing until the engine is here. It tracks.
+fn here() -> Option<&'static dyn Rules> {
+    begun().rules.get()
+}
+
+pub(crate) fn is_here() -> bool {
+    here().is_some()
+}
+
+/// The same for what someone does.
+fn at_once() -> Option<&'static dyn Rules> {
+    begun().rules.get_untracked()
 }
 
 pub(crate) fn settings() -> Settings {
-    here().settings()
+    match here() {
+        Some(rules) => rules.settings(),
+        None => match begun().chosen.get() {
+            Some(text) => device::parsed(&text),
+            None => device::load(),
+        },
+    }
 }
 
 /// Changes what is chosen for this device, here and in the other tabs.
 pub(crate) fn set(change: impl FnOnce(&mut Settings)) {
     let mut settings = untrack(settings);
     change(&mut settings);
-    here().set(settings);
+    match at_once() {
+        Some(rules) => rules.set(settings),
+        None => begun().chosen.set(device::save(&settings)),
+    }
 }
 
 pub(crate) fn quiet_until() -> Option<i64> {
-    here().quiet_until()
+    match here() {
+        Some(rules) => rules.quiet_until(),
+        None => settings().quiet_until(unix(), zone()),
+    }
 }
 
 pub(crate) fn choices() -> Option<Choices> {
-    here().choices()
+    here()?.choices()
 }
 
 pub(crate) fn chosen(scope: &Scope) -> Option<Chosen> {
-    here().chosen(scope)
+    here()?.chosen(scope)
 }
 
 pub(crate) fn choose(edit: Edit) {
-    here().choose(edit);
+    if let Some(rules) = at_once() {
+        rules.choose(edit);
+    }
 }
 
 pub(crate) fn channels() -> Vec<(Id, String)> {
-    here().channels()
+    here().map(|rules| rules.channels()).unwrap_or_default()
 }
 
 pub(crate) fn play(sound: Sound) {
-    here().play(sound);
+    if let Some(rules) = at_once() {
+        rules.play(sound);
+    }
 }
 
 pub(crate) fn inbox() -> Option<Inbox> {
-    here().inbox()
+    here()?.inbox()
 }
 
 pub(crate) fn list(open: bool) {
-    here().list(open);
+    if let Some(rules) = at_once() {
+        rules.list(open);
+    }
 }
 
 pub(crate) fn see(entry: Option<String>) {
-    here().see(entry);
+    if let Some(rules) = at_once() {
+        rules.see(entry);
+    }
 }
 
 pub(crate) fn older() {
-    here().older();
+    if let Some(rules) = at_once() {
+        rules.older();
+    }
 }
 
 pub(crate) fn state() -> State {
-    here().state()
+    here().map_or(State::Unknown, |rules| rules.state())
 }
 
 pub(crate) fn problem() -> Option<String> {
-    here().problem()
+    here()?.problem()
 }
 
 pub(crate) fn changed() -> u32 {
-    here().changed()
+    here().map_or(0, |rules| rules.changed())
 }
 
 pub(crate) fn turn_on(shell: Shell) {
-    here().turn_on(shell);
+    if let Some(rules) = at_once() {
+        rules.turn_on(shell);
+    }
 }
 
 pub(crate) fn turn_off(shell: Shell) {
-    here().turn_off(shell);
+    if let Some(rules) = at_once() {
+        rules.turn_off(shell);
+    }
 }

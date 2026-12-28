@@ -134,6 +134,36 @@ test("choices for this browser stay, and only what they allow is shown", async (
   await expect(quiet.getByText("Not quiet now.")).toBeVisible();
 });
 
+test.describe("before the rules are here", () => {
+  // Otherwise the service worker would bring them.
+  test.use({ serviceWorkers: "block" });
+
+  test("the settings of this browser can be changed already", async ({ owner }) => {
+    const held = [];
+    await owner.context.route(/\/assets\/part-notices\./, (route) => held.push(route));
+    const page = await owner.open("/settings/notifications");
+    const sounds = section(page, "Sounds in this browser");
+    const left = sounds.getByLabel("Someone leaves", { exact: true });
+    await expect(left).toBeChecked();
+    await left.uncheck();
+    await sounds.getByLabel("Volume").selectOption("25");
+    await expect(left).not.toBeChecked();
+    // What only the rules can do waits for them.
+    await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeDisabled();
+    await expect(section(page, "When Aulora is closed").getByRole("status")).toHaveText("Looking…");
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+
+    await owner.context.unroute(/\/assets\/part-notices\./);
+    for (const route of held.splice(0)) await route.continue();
+    await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeEnabled();
+    // They begin with what was chosen meanwhile.
+    await expect(left).not.toBeChecked();
+    await expect(sounds.getByLabel("Volume")).toHaveValue("25");
+    await page.reload();
+    await expect(left).not.toBeChecked();
+  });
+});
+
 test("a push wakes the browser while no page is open, and says nothing of what it is about", async ({
   owner,
   member,

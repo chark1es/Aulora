@@ -270,6 +270,7 @@ else changes the same text meanwhile, both stand there, and the person chooses.
   what they decide. The chat's number then leaves out what someone doesn't want to hear of.
 - **The settings.** Few people open them, so they and the menu of a channel are another part. They reach the
   engine only through [`rules.rs`](features/notices/src/rules.rs). A direct call would tie both parts together.
+  They show and change what is stored in this browser before the engine is there. The rest follows with it.
 - **For you.** [`list.rs`](features/notices/src/list.rs) draws what waits, as a part of its own that also goes
   through `rules.rs`. The rules have the list, which is the server's, so it is the same on every device.
 - **Several tabs.** Each decides for itself, but [one of them](features/notices/src/stage.rs) shows and plays

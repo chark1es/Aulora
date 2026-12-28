@@ -9,7 +9,7 @@ use crate::{
 };
 use aulora_account::{Now, Told};
 use aulora_api::{Id, Query, board::GetCard, notifications::GetWake};
-use aulora_client_chat::unread;
+use aulora_client_chat::{ById, unread};
 use aulora_client_notices::{
     Apart, Choices, Chosen, Edit, Inbox, Notices, Outcome, Scope, Settings, Step, View,
 };
@@ -20,7 +20,7 @@ use leptos::{prelude::*, task::spawn_local};
 use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::VecDeque,
     rc::Rc,
     time::Duration,
 };
@@ -98,10 +98,12 @@ pub fn engine(shell: Shell, _: Option<Place>) -> AnyView {
 }
 
 fn begin(shell: Shell) {
-    let wanted = RwSignal::new(BTreeSet::new());
+    let wanted = RwSignal::new(ById::new());
+    let chosen = begun().chosen.get_untracked();
+    let chosen = chosen.map_or_else(device::load, |text| device::parsed(&text));
     let engine = Rc::new(Engine {
         shell,
-        rules: RefCell::new(Notices::new(device::load(), zone())),
+        rules: RefCell::new(Notices::new(chosen, zone())),
         page: RefCell::new(Page::new(shell, wanted)),
         work: RefCell::default(),
         busy: Cell::new(false),
@@ -139,12 +141,12 @@ fn begin(shell: Shell) {
         own.look();
     });
     let names = Memo::new(move |_| {
-        let wanted = wanted.get().into_iter();
+        let wanted = wanted.get().into_keys();
         let named = wanted.map(|person| {
             let name = workspace.name(&person);
             (person, name)
         });
-        named.collect::<BTreeMap<Id, String>>()
+        named.collect::<ById<String>>()
     });
     let own = engine.clone();
     Effect::new(move |_| {
@@ -444,9 +446,7 @@ fn channels() -> Vec<(Id, String)> {
                 .collect::<Vec<_>>(),
         )
     });
-    let mut all = all.unwrap_or_default();
-    all.sort_by_key(|(_, title)| title.to_lowercase());
-    all
+    all.unwrap_or_default()
 }
 
 fn inbox() -> Option<Inbox> {

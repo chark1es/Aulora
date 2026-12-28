@@ -45,18 +45,19 @@ fn options<T>(all: &[(&str, &str, T)]) -> Options {
 
 /// Everything about notices, without a heading of its own.
 pub fn settings(shell: Shell, _: Option<Place>) -> AnyView {
-    rules::once(shell, move || {
-        view! {
-            {away(shell)}
-            {device()}
-            {sounds()}
-            {quiet()}
-            {workspace(shell)}
-            {channels(shell)}
-            {devices(shell)}
-        }
-        .into_any()
-    })
+    view! {
+        {away(shell)}
+        {device()}
+        {sounds()}
+        {quiet()}
+        {workspace(shell)}
+        {channels(shell)}
+        {devices(shell)}
+        // Loads the rules if nobody did yet, and says so if that fails. Until then the page has
+        // what is stored in this browser.
+        {rules::once(shell, || ().into_any())}
+    }
+    .into_any()
 }
 
 /// Whether the server may wake this browser.
@@ -176,7 +177,7 @@ fn sounds() -> AnyView {
                     class="button"
                     type="button"
                     aria-label=listen
-                    disabled=|| rules::settings().sounds.volume == 0
+                    disabled=|| !rules::is_here() || rules::settings().sounds.volume == 0
                     on:click=move |_| rules::play(sound)
                 >
                     "Listen"
@@ -363,11 +364,13 @@ fn channels(shell: Shell) -> AnyView {
     let own = Memo::new(move |_| {
         let now = shell.live().server_time();
         let all = rules::channels().into_iter();
-        all.filter_map(|(id, title)| {
+        let own = all.filter_map(|(id, title)| {
             let chosen = rules::chosen(&Scope::Channel(id.clone()))?;
             Some((id, title, summary(&chosen, now)?))
-        })
-        .collect::<Vec<_>>()
+        });
+        let mut own = own.collect::<Vec<_>>();
+        own.sort_by_key(|(_, title, _)| title.to_lowercase());
+        own
     });
     view! {
         <section aria-labelledby="notices-channels">

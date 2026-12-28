@@ -9,7 +9,6 @@ use aulora_api::{
     },
 };
 use aulora_client_notices::Settings;
-use aulora_web_client::decode;
 use aulora_web_shell::{
     Shared, Shell,
     push::{self, Refused, Subscription, Way},
@@ -81,18 +80,19 @@ fn write(key: &str, value: Option<&str>) {
     }
 }
 
-fn parsed(text: &str) -> Settings {
-    decode(text.as_bytes()).unwrap_or_default()
+pub(crate) fn parsed(text: &str) -> Settings {
+    Settings::read(text).unwrap_or_default()
 }
 
 pub(crate) fn load() -> Settings {
     read(SETTINGS).map(|text| parsed(&text)).unwrap_or_default()
 }
 
-pub(crate) fn save(settings: &Settings) {
-    if let Ok(text) = serde_json::to_string(settings) {
-        write(SETTINGS, Some(&text));
-    }
+/// Returns what is stored now.
+pub(crate) fn save(settings: &Settings) -> Option<String> {
+    let text = serde_json::to_string(settings).ok()?;
+    write(SETTINGS, Some(&text));
+    Some(text)
 }
 
 /// Once, where the page keeps what lives as long as it does.

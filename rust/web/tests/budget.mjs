@@ -79,9 +79,11 @@ const waits = {
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
   bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
-  // They need the rules, which otherwise come after the first screen.
+  // It needs the rules, which otherwise come after the first screen.
   for_you: ["For you, by its link", ["notices", "for_you"], 750_000],
-  notice_settings: ["Settings of notices", ["settings", "notices", "notice_settings"], 750_000],
+  // They show and change what is stored in this browser. The rules follow as on every page, and
+  // with them what is on the server.
+  notice_settings: ["Settings of notices", ["settings", "notice_settings"], 750_000],
 };
 
 // The script that loads the parts says which shared files each of them needs.

@@ -16,10 +16,7 @@ use aulora_web_shell::Shell;
 use aulora_web_workspace::{Standing as Here, Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::cell::RefCell;
 
 thread_local! {
     /// The commands of the rules that are on their way.
@@ -60,15 +57,15 @@ pub(crate) struct Lists {
     standing: Standing,
     me: Option<Me>,
     channels: ById<Channel>,
-    hidden: BTreeSet<Id>,
-    names: BTreeMap<Id, String>,
+    hidden: ById<()>,
+    names: ById<String>,
     renamed: u64,
     /// Whose names are wanted. An effect of the engine keeps `names` current.
-    wanted: RwSignal<BTreeSet<Id>>,
+    wanted: RwSignal<ById<()>>,
 }
 
 impl Page {
-    pub fn new(shell: Shell, wanted: RwSignal<BTreeSet<Id>>) -> Self {
+    pub fn new(shell: Shell, wanted: RwSignal<ById<()>>) -> Self {
         Self {
             shell,
             number: 0,
@@ -84,8 +81,8 @@ impl Page {
                 standing: Standing::Unknown,
                 me: None,
                 channels: ById::new(),
-                hidden: BTreeSet::new(),
-                names: BTreeMap::new(),
+                hidden: ById::new(),
+                names: ById::new(),
                 renamed: 0,
                 wanted,
             },
@@ -103,7 +100,7 @@ impl Page {
         self.met = false;
         SENT.with_borrow_mut(Vec::clear);
         self.lists.names.clear();
-        self.lists.wanted.set(BTreeSet::new());
+        self.lists.wanted.set(ById::new());
         self.stale = true;
     }
 
@@ -120,7 +117,7 @@ impl Page {
         self.stale = true;
     }
 
-    pub fn learn_names(&mut self, names: BTreeMap<Id, String>) {
+    pub fn learn_names(&mut self, names: ById<String>) {
         if self.lists.names != names {
             self.lists.names = names;
             self.lists.renamed += 1;
@@ -148,7 +145,7 @@ impl Page {
         lists.channels = workspace.channels().get_untracked();
         lists.hidden = workspace.preferences().with_untracked(|all| {
             let hidden = all.values().filter(|own| own.hidden);
-            hidden.map(|own| own.channel.clone()).collect()
+            hidden.map(|own| (own.channel.clone(), ())).collect()
         });
         let unread = begun().unread();
         self.unread = unread
@@ -159,10 +156,10 @@ impl Page {
 
 impl Lists {
     fn want(&self, person: &Id) {
-        let new = |wanted: &BTreeSet<Id>| !wanted.contains(person);
+        let new = |wanted: &ById<()>| !wanted.contains_key(person);
         if self.wanted.with_untracked(new) {
             self.wanted.update(|wanted| {
-                wanted.insert(person.clone());
+                wanted.insert(person.clone(), ());
             });
         }
     }
@@ -298,7 +295,7 @@ impl Roster for Lists {
     }
 
     fn is_hidden(&self, channel: &Id) -> bool {
-        self.hidden.contains(channel)
+        self.hidden.contains_key(channel)
     }
 
     fn title(&self, channel: &Channel) -> String {
