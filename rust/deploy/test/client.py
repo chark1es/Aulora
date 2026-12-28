@@ -103,6 +103,9 @@ def main():
     elif what == "alive":
         client.token = rest[0]
         print(client.query("identity.me")["email"])
+    elif what == "new-codes":
+        client.token = rest[0]
+        assert len(client.post("/v2/auth/factor/codes", {})["codes"]) == 10
     elif what == "backup":
         client.token = rest[0]
         wanted = client.command("operations.request_backup", {})

@@ -89,7 +89,8 @@ auloractl go-live
   `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
-  and everyone signs in again.
+  and everyone signs in again. Its backups stay on its own machine, so that it can't push the real
+  server's backups out of the second store.
 - The replaced database stays as `aulora_before_…` until
   `docker compose run --rm operator restore forget`.
 - **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
@@ -144,4 +145,4 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
 signs them with a key that ends with that job. Then three jobs run [test/](test) on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
-interruption and rollback; backup, damage and restore; TLS, the old addresses and calls.
+interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; TLS, the old addresses and calls.

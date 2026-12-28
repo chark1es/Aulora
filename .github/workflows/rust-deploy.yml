@@ -189,10 +189,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: install, second factors, update, roll back
-            scripts: install roles update
-          - part: back up, damage, restore
-            scripts: backup
+          - part: install, second factors, update, roll back, watch
+            scripts: install roles update service
+          - part: back up, damage, restore, Vault
+            scripts: backup vault
           - part: TLS, old addresses, calls
             scripts: tls
     name: stack (${{ matrix.part }})

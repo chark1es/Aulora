@@ -125,7 +125,8 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     machine.say(&format!(
         "Vault holds the new key. Move {} to another machine: together with .env it opens \
          everything. After each restart of Vault run auloractl vault unseal.\n\
-         Now run: docker compose up -d && docker compose exec server /aulora rotate-key",
+         Now run these in the installation's folder, one after the other:\n  docker compose up -d\n  \
+         docker compose exec server /aulora rotate-key\n  docker compose restart server",
         unseal_file(folder).display()
     ));
     Ok(())
