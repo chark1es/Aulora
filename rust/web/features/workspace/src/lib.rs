@@ -19,7 +19,7 @@ mod picker;
 mod roles;
 mod text;
 mod why;
-pub use admin::{Admin, administration, comings, places_with};
+pub use admin::{Admin, administration, comings, pages, places_with};
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
