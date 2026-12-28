@@ -21,7 +21,8 @@ use windows as system;
 /// What the process has set up for itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guard {
-    /// The system knows the sandbox. False only on an old Linux.
+    /// The process can open no file and no connection. False only on a Linux without the seccomp
+    /// filter and without all of Landlock: the app must not open a file from a stranger then.
     pub closed: bool,
     /// The system itself limits the memory. Where it doesn't, the app watches it.
     pub memory: bool,
