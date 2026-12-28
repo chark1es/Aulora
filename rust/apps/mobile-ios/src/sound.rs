@@ -178,9 +178,11 @@ fn wav(samples: impl Iterator<Item = f32>) -> Vec<u8> {
     wav
 }
 
+/// The answers that came from another thread, and who hears them.
+type Answers = (Receiver<bool>, fn(bool));
+
 thread_local! {
-    /// The answers that came from another thread, and who hears them.
-    static ANSWERS: RefCell<Option<(Receiver<bool>, fn(bool))>> = const { RefCell::new(None) };
+    static ANSWERS: RefCell<Option<Answers>> = const { RefCell::new(None) };
 }
 
 fn answered() {
