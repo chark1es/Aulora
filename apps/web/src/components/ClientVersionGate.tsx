@@ -3,6 +3,8 @@ import {
   type ClientVersionPolicy,
   type ClientVersionState,
   clientVersionState,
+  majorMove,
+  NEXT_APPS_PAGE,
   userFacingError,
 } from "@aulora/core";
 import { Button, Card, Icon, Text } from "@aulora/ui-web";
@@ -12,9 +14,11 @@ import { api } from "../../../../packages/convex/convex/_generated/api";
 import { CLIENT_VERSION } from "../lib/client-version";
 import {
   checkDesktopUpdate,
+  type DesktopUpdateStatus,
   downloadDesktopUpdate,
   installDesktopUpdate,
   isDesktop,
+  openExternal,
 } from "../lib/desktop";
 
 import {
@@ -24,6 +28,7 @@ import {
 import { RecoveryButton } from "./RecoveryButton";
 
 const DISMISSED_KEY = "aulora:client-version-dismissed";
+
 
 /** The server’s advertised compatibility policy, or `null` while it loads. */
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents -- `ClientVersionPolicy` comes from @aulora/core, which this linter cannot resolve
@@ -57,7 +62,7 @@ export function useOutdatedServer(): { readonly version: string } | null {
 }
 
 /** Runs the platform’s update path: the signed desktop updater or a reload. */
-function useClientUpdateAction() {
+function useClientUpdateAction(nextMajor = false) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = useCallback(async () => {
@@ -68,24 +73,27 @@ function useClientUpdateAction() {
     }
     setBusy(true);
     try {
-      const status = await checkDesktopUpdate();
-      if (status === null) {
-        setError("Update status is unavailable. Check again later.");
+      const status = await checkDesktopUpdate(nextMajor);
+      if (status?.updateAvailable !== true) {
+        setError(nextMajor ? NEXT_MAJOR_FAILED : unavailableReason(status));
         return;
       }
-      if (!status.updateAvailable) {
-        setError("No newer desktop build is published for this platform yet.");
-        return;
-      }
-      await downloadDesktopUpdate();
+      await downloadDesktopUpdate(nextMajor);
       await installDesktopUpdate();
     } catch (cause) {
-      setError(userFacingError(cause));
+      setError(nextMajor ? NEXT_MAJOR_FAILED : userFacingError(cause));
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [nextMajor]);
   return { busy, error, run, desktop: isDesktop() };
+}
+
+const NEXT_MAJOR_FAILED = "This app couldn’t update itself. Get Aulora 2 from its page instead.";
+
+function unavailableReason(status: DesktopUpdateStatus | null): string {
+  if (status === null) return "Update status is unavailable. Check again later.";
+  return status.error ?? "No newer desktop build is published for this platform yet.";
 }
 
 function versionLabel(version: string | null | undefined): string {
@@ -102,9 +110,48 @@ const RUNNING_VERSION =
  * Hard gate for a client older than the server’s minimum supported version.
  * The server still validates everything it is told; this screen only keeps an
  * outdated build from silently talking to an incompatible backend.
+ *
+ * A server that moves to the next major version asks for its app before it has
+ * moved. Until then there is nothing to update to, and the operator may go back.
  */
-export function ClientVersionRequired({ policy }: { readonly policy: ClientVersionPolicy }) {
-  const action = useClientUpdateAction();
+export function ClientVersionRequired({
+  policy,
+  serverVersion,
+  onSwitchServer,
+}: {
+  readonly policy: ClientVersionPolicy;
+  readonly serverVersion?: string | undefined;
+  readonly onSwitchServer?: (() => void) | undefined;
+}) {
+  const move = majorMove(CLIENT_VERSION, policy, serverVersion);
+  const action = useClientUpdateAction(move === "ready");
+  const switchServer = onSwitchServer !== undefined && (
+    <Button variant="ghost" onClick={onSwitchServer}>
+      Use a different server
+    </Button>
+  );
+  if (move === "waiting") {
+    return (
+      <div className="pane flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+        <Card
+          className="flex w-full max-w-md flex-col gap-4 p-6"
+          data-testid="client-update-required"
+        >
+          <div className="flex flex-col gap-1.5">
+            <Text size="lg" className="font-semibold">
+              This server is moving
+            </Text>
+            <Text tone="muted" size="sm">
+              It moves to Aulora {versionLabel(policy.minClientVersion)} and can’t be used until
+              that is done. You can get the new version here afterwards.
+            </Text>
+          </div>
+          {switchServer}
+          <RecoveryButton />
+        </Card>
+      </div>
+    );
+  }
   return (
     <div className="pane flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
       <Card
@@ -126,6 +173,12 @@ export function ClientVersionRequired({ policy }: { readonly policy: ClientVersi
             Drafts and unsent messages on this device don’t move to the new version. Export them
             first.
           </Text>
+          {move === "ready" && action.desktop && (
+            <Text tone="muted" size="sm">
+              Aulora 2 works only with servers that have moved. Open your other workspaces in a
+              browser until they have.
+            </Text>
+          )}
         </div>
         {action.error !== null && (
           <Text tone="danger" size="sm" role="alert">
@@ -135,6 +188,17 @@ export function ClientVersionRequired({ policy }: { readonly policy: ClientVersi
         <Button loading={action.busy} onClick={() => void action.run()}>
           {action.desktop ? "Update now" : "Reload to update"}
         </Button>
+        {move === "ready" && action.desktop && action.error !== null && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              openExternal(NEXT_APPS_PAGE);
+            }}
+          >
+            Get Aulora 2
+          </Button>
+        )}
+        {switchServer}
         <RecoveryButton />
       </Card>
     </div>

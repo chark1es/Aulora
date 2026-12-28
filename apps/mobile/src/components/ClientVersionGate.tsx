@@ -1,4 +1,4 @@
-import type { ClientVersionPolicy } from "@aulora/core";
+import { type ClientVersionPolicy, majorMove, NEXT_APPS_PAGE } from "@aulora/core";
 import { Button, Heading, Text } from "@aulora/ui-native";
 import { Linking, View } from "react-native";
 import { MOBILE_CLIENT_VERSION, MOBILE_STORE_URL } from "../lib/client-version";
@@ -7,10 +7,44 @@ import { RecoveryButton } from "./RecoveryButton";
 
 /**
  * Blocks a native client older than the server’s minimum version. Mobile has no
- * in-app updater, so the action opens the platform’s store or beta channel.
+ * in-app updater, so the action opens the platform’s store or beta channel. The
+ * next major version has a page of its own: a store would replace this app on
+ * every phone, also where the server hasn't moved.
+ *
+ * A server that moves to the next major version asks for its app before it has
+ * moved. Until then there is nothing to update to, and the operator may go back.
  */
-export function ClientVersionRequired({ policy }: { readonly policy: ClientVersionPolicy }) {
+export function ClientVersionRequired({
+  policy,
+  serverVersion,
+  onSwitchServer,
+}: {
+  readonly policy: ClientVersionPolicy;
+  readonly serverVersion: string | undefined;
+  readonly onSwitchServer: () => void;
+}) {
   const minimum = policy.minClientVersion ?? "a newer release";
+  const move = majorMove(MOBILE_CLIENT_VERSION, policy, serverVersion);
+  const switchServer = (
+    <Button variant="ghost" onPress={onSwitchServer}>
+      Use a different server
+    </Button>
+  );
+  if (move === "waiting") {
+    return (
+      <ScreenContainer scrollable className="flex-1 bg-bg min-w-0">
+        <View className="grow items-center justify-center gap-4 px-8 min-w-0">
+          <Heading level={2}>This server is moving</Heading>
+          <Text tone="muted" size="base" className="text-center">
+            It moves to Aulora v{minimum} and can’t be used until that is done. You can get the
+            new version here afterwards.
+          </Text>
+          {switchServer}
+          <RecoveryButton />
+        </View>
+      </ScreenContainer>
+    );
+  }
   return (
     <ScreenContainer scrollable className="flex-1 bg-bg min-w-0">
       <View className="grow items-center justify-center gap-4 px-8 min-w-0">
@@ -27,7 +61,18 @@ export function ClientVersionRequired({ policy }: { readonly policy: ClientVersi
           the server. Drafts and unsent messages on this device don’t move to the new version, so
           export them first.
         </Text>
-        <Button onPress={() => void Linking.openURL(MOBILE_STORE_URL)}>Open store</Button>
+        {move === "ready" && (
+          <Text tone="muted" size="sm" className="text-center">
+            Aulora 2 works only with servers that have moved. Open your other workspaces in a
+            browser until they have.
+          </Text>
+        )}
+        {move === "ready" ? (
+          <Button onPress={() => void Linking.openURL(NEXT_APPS_PAGE)}>Get Aulora 2</Button>
+        ) : (
+          <Button onPress={() => void Linking.openURL(MOBILE_STORE_URL)}>Open store</Button>
+        )}
+        {switchServer}
         <RecoveryButton />
       </View>
     </ScreenContainer>
