@@ -113,7 +113,142 @@ const NAMED: [(&str, &str); 28] = [
     ("f12", "F12"),
     ("menu", "Menu"),
 ];
+/// What Shift makes of the digits and symbols, on a US keyboard.
+const US: [(&str, &str); 21] = [
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    ("\\", "|"),
+    (";", ":"),
+    ("'", "\""),
+    ("`", "~"),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+];
+
+/// The British keyboard. Linux names a symbol outside ASCII by its keysym.
+const UK: [(&str, &str); 20] = [
+    ("1", "!"),
+    ("2", "\""),
+    ("3", "sterling"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    ("\\", "|"),
+    (";", ":"),
+    ("'", "@"),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+];
+const GERMAN: [(&str, &str); 15] = [
+    ("1", "!"),
+    ("2", "\""),
+    ("3", "section"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "&"),
+    ("7", "/"),
+    ("8", "("),
+    ("9", ")"),
+    ("0", "="),
+    ("-", "_"),
+    ("+", "*"),
+    ("#", "'"),
+    (",", ";"),
+    (".", ":"),
+];
+
+/// What Shift makes of the digits and symbols on the keyboard in use. A key
+/// press names only the symbol, and that is on another key in each country.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shifted(Vec<(String, String)>);
+
+impl Default for Shifted {
+    fn default() -> Self {
+        Self::of(&US)
+    }
+}
+
+impl Shifted {
+    fn of(pairs: &[(&str, &str)]) -> Self {
+        let pairs = pairs.iter();
+        Self(pairs.map(|(a, b)| ((*a).into(), (*b).into())).collect())
+    }
+
+    /// Asks `shift` for each digit and symbol. Without any answer the platform
+    /// doesn't know, and this is the US keyboard.
+    pub fn ask(shift: impl Fn(&str) -> Option<String>) -> Self {
+        let keys = US.iter().map(|(plain, _)| *plain);
+        let pairs = keys.filter_map(|plain| {
+            // French digits are the shifted ones, so Shift adds nothing.
+            let symbol = shift(plain).filter(|symbol| symbol != plain)?;
+            Some((plain.to_owned(), symbol))
+        });
+        let pairs: Vec<_> = pairs.collect();
+        if pairs.is_empty() {
+            Self::default()
+        } else {
+            Self(pairs)
+        }
+    }
+
+    /// By the name that Linux has for the layout. On one that isn't known here,
+    /// Shift with a digit does nothing, which is better than the wrong thing.
+    pub fn named(layout: &str) -> Self {
+        match layout {
+            "" | "unknown" | "Chinese" | "Korean" | "Polish" => Self::default(),
+            "English (UK)" => Self::of(&UK),
+            "English (programmer Dvorak)" => Self(Vec::new()),
+            _ if layout.starts_with("English (") => Self::default(),
+            "German" | "German (no dead keys)" | "German (Austria)" => Self::of(&GERMAN),
+            _ => Self(Vec::new()),
+        }
+    }
+}
+
 impl Chord {
+    /// The chord as a key press reports it. Every platform reports Shift with a
+    /// digit or symbol as the shifted symbol, and Shift as not held.
+    fn pressed(&self, shifted: &Shifted) -> Self {
+        let Shifted(shifted) = shifted;
+        let symbol = shifted.iter().find(|(plain, _)| *plain == self.key);
+        match symbol {
+            Some((_, symbol)) if self.shift => Self {
+                shift: false,
+                key: symbol.clone(),
+                ..self.clone()
+            },
+            // Some tables write the symbol together with Shift, and Linux keeps
+            // Shift with a symbol that it calls by its keysym's name.
+            _ if self.shift && shifted.iter().any(|(_, symbol)| *symbol == self.key) => Self {
+                shift: false,
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
+
     /// How the platform's own menus write it, such as `⇧⌘T` or `Ctrl+Shift+T`.
     pub fn label(&self, platform: Platform) -> String {
         let key = NAMED
@@ -249,6 +384,11 @@ pub static COMMANDS: &[Command] = &[
         &["alt-cmd-left", "shift-f6"],
         &["shift-f6"],
     ),
+    // These wait in the menus and in Jump for a shortcut of the reader's own.
+    command("split-left", "Split Left", &[], &[]),
+    command("split-right", "Split Right", &[], &[]),
+    command("pane-left", "Move Tab to Left Pane", &[], &[]),
+    command("pane-right", "Move Tab to Right Pane", &[], &[]),
     command("feature-1", "Chat & Calls", &["alt-cmd-1"], &["ctrl-1"]),
     command("feature-2", "Meetings", &["alt-cmd-2"], &["ctrl-2"]),
     command("feature-3", "Board", &["alt-cmd-3"], &["ctrl-3"]),
@@ -301,6 +441,8 @@ pub enum Refused {
 #[derive(Clone, Debug)]
 pub struct Keymap {
     platform: Platform,
+    shifted: Shifted,
+    /// By what a key press reports. See [`Chord::pressed`].
     chords: HashMap<Chord, &'static str>,
     /// Only what differs from the defaults. `None` is no shortcut at all.
     custom: HashMap<&'static str, Option<Chord>>,
@@ -316,6 +458,7 @@ impl Keymap {
     pub fn new(platform: Platform) -> Self {
         let mut keymap = Self {
             platform,
+            shifted: Shifted::default(),
             chords: HashMap::new(),
             custom: HashMap::new(),
         };
@@ -341,12 +484,32 @@ impl Keymap {
 
     fn rebuild(&mut self) {
         let mut chords = HashMap::new();
-        for command in COMMANDS {
-            for chord in self.chords_of(command) {
-                chords.insert(chord, command.id);
-            }
+        let all = COMMANDS.iter().flat_map(|command| {
+            let own = self.chords_of(command).into_iter();
+            own.map(|chord| (chord, command.id))
+        });
+        // On some keyboards a symbol with a key of its own is also a digit's
+        // with Shift. Its own key comes first.
+        let (with_shift, plain): (Vec<_>, Vec<_>) = all.partition(|(chord, _)| chord.shift);
+        for (chord, id) in plain.into_iter().chain(with_shift) {
+            chords.entry(chord.pressed(&self.shifted)).or_insert(id);
         }
         self.chords = chords;
+    }
+
+    /// The defaults on the same keyboard.
+    pub fn fresh(&self) -> Self {
+        let mut keymap = Self::new(self.platform);
+        keymap.set_shifted(self.shifted.clone());
+        keymap
+    }
+
+    /// Follows the keyboard layout.
+    pub fn set_shifted(&mut self, shifted: Shifted) {
+        if self.shifted != shifted {
+            self.shifted = shifted;
+            self.rebuild();
+        }
     }
 
     fn chords_of(&self, command: &Command) -> Vec<Chord> {
@@ -358,7 +521,7 @@ impl Keymap {
 
     /// The command for exactly these keys.
     pub fn command(&self, chord: &Chord) -> Option<&'static str> {
-        self.chords.get(chord).copied()
+        self.chords.get(&chord.pressed(&self.shifted)).copied()
     }
 
     /// The first chord of a command, which is the one to show.
@@ -491,10 +654,84 @@ mod tests {
                     let replay = platform == Platform::Mac && chord.key == "f6";
                     assert!(replay || !chord.reserved(platform), "{chord} {platform:?}");
                     assert_eq!(keymap.command(&chord), Some(command.id));
-                    assert_eq!(seen.insert(chord.clone(), command.id), None, "{chord}");
+                    // One key press can be written in two ways.
+                    let other = seen.insert(chord.pressed(&keymap.shifted), command.id);
+                    assert!(other.is_none_or(|id| id == command.id), "{chord}");
                 }
             }
         }
+    }
+
+    /// The digits and symbols as GPUI reports them on a US keyboard.
+    #[test]
+    fn shifted_digits_and_symbols_arrive_as_their_symbol() {
+        for platform in [Platform::Windows, Platform::Linux] {
+            let keymap = Keymap::new(platform);
+            for (n, symbol) in "!@#$%^&*(".chars().enumerate() {
+                let server = format!("server-{}", n + 1);
+                let pressed = chord(&format!("ctrl-{symbol}"));
+                assert_eq!(keymap.command(&pressed), Some(server.as_str()));
+                let label = format!("Ctrl+Shift+{}", n + 1);
+                assert_eq!(keymap.label(&server), label);
+            }
+        }
+        let mac = Keymap::new(Platform::Mac);
+        assert_eq!(mac.command(&chord("cmd-{")), Some("previous-tab"));
+        assert_eq!(mac.command(&chord("cmd-}")), Some("next-tab"));
+        assert_eq!(mac.command(&chord("cmd-+")), Some("text-larger"));
+        // Both ways to write it are the same key press.
+        let mut linux = Keymap::new(Platform::Linux);
+        let taken = Err(Refused::Taken("server-1"));
+        assert_eq!(linux.rebind("find", Some(chord("ctrl-!"))), taken);
+        // Letters and named keys keep their Shift.
+        assert_eq!(linux.command(&chord("ctrl-t")), Some("new-tab"));
+        assert_eq!(linux.command(&chord("ctrl-shift-t")), Some("reopen-tab"));
+    }
+
+    /// `&` is over 7 on a US keyboard and over 6 on a German one.
+    #[test]
+    fn shifted_digits_follow_the_keyboard_layout() {
+        let servers = |shifted: Shifted, symbols: &str| -> Vec<_> {
+            let mut keymap = Keymap::new(Platform::Linux);
+            keymap.set_shifted(shifted);
+            let keys = symbols.split(' ');
+            keys.map(|key| {
+                // What Linux reports for a symbol outside ASCII.
+                let named = key.len() > 1 && key.is_ascii();
+                let press = Chord {
+                    ctrl: true,
+                    alt: false,
+                    shift: named,
+                    cmd: false,
+                    key: key.to_owned(),
+                };
+                let id = keymap.command(&press)?;
+                id.strip_prefix("server-")?.parse::<usize>().ok()
+            })
+            .collect()
+        };
+        let all: Vec<_> = (1..=9).map(Some).collect();
+        for (layout, symbols) in [
+            ("English (US)", "! @ # $ % ^ & * ("),
+            ("English (UK)", "! \" sterling $ % ^ & * ("),
+            ("German", "! \" section $ % & / ( )"),
+        ] {
+            assert_eq!(servers(Shifted::named(layout), symbols), all, "{layout}");
+        }
+        // Any other one does nothing rather than the wrong thing.
+        let unknown = servers(Shifted::named("French"), "& ! ( %");
+        assert_eq!(unknown, [None; 4]);
+        // Windows says it for every layout. Here `1` needs Shift itself.
+        let french = Shifted::ask(|key| Some(if key == "2" { "é" } else { key }.to_owned()));
+        assert_eq!(servers(french, "& 1 é"), [None, None, Some(2)]);
+        assert_eq!(Shifted::ask(|_| None), Shifted::default());
+
+        // The keys that a symbol has to itself still work.
+        let mut german = Keymap::new(Platform::Linux);
+        german.set_shifted(Shifted::named("German"));
+        assert_eq!(german.command(&chord("ctrl-+")), Some("text-larger"));
+        assert_eq!(german.command(&chord("ctrl-1")), Some("feature-1"));
+        assert_eq!(german.command(&chord("ctrl-shift-t")), Some("reopen-tab"));
     }
 
     #[test]
