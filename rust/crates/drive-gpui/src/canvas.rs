@@ -715,7 +715,8 @@ pub trait Slides: Shows {
             let hidden = if slide.hidden { ", hidden" } else { "" };
             let (words, title) = (format!("{}", at + 1), title(slide));
             let id = self.part(&format!("slides.{at}"));
-            let spoken = format!("Slide {words}{hidden}: {title}");
+            let begins = if title.is_empty() { "" } else { ": " };
+            let spoken = format!("Slide {words}{hidden}{begins}{title}");
             kit::row(colors, id, format!("{words}  {title}"), spoken, look)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_slide(at, cx)))
         });
@@ -792,6 +793,7 @@ pub trait Slides: Shows {
         div()
             .id(id.clone())
             .accessibility_id(id)
+            .debug_selector(|| "slide-canvas".into())
             .role(Role::Group)
             .aria_label(words)
             .aria_description(HELP)

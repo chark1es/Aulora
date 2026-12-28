@@ -6,7 +6,7 @@ use aulora_api::{
     Server,
     documents::{Content, Text, TextKind},
 };
-use gpui::TestAppContext;
+use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -368,9 +368,11 @@ fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppConte
     stage.answer("files/edit", &saved, cx);
     let both = deck(2, vec![slide("The lake"), slide("")]);
     stage.answer("files/view", &both, cx);
-    says(&mut stage, "Options for Slide 2", cx);
+    says(&mut stage, "Slide 2", cx);
+    press_on(&stage, "Slide 2", cx);
     press_on(&stage, "Options for Slide 2", cx);
     assert!(stage.page(cx).contains("Delete this slide"));
+    press_on(&stage, "Slide 1: The lake", cx);
     // A paragraph has its own ones as soon as somebody changes it.
     press_on(&stage, "Change: The lake", cx);
     assert_eq!(stage.focused(cx), "Text of this line");
@@ -396,6 +398,179 @@ fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppConte
         "Finish the line that you are changing first.",
         cx,
     );
+}
+
+/// How wide and how high the slides of these tests are.
+const SLIDE: (i64, i64) = (9_144_000, 6_858_000);
+
+fn placed(x: i64, y: i64, width: i64, height: i64) -> Value {
+    json!({"x": x, "y": y, "width": width, "height": height, "rotation": 0,
+        "flipHorizontal": false, "flipVertical": false})
+}
+
+/// A presentation with one slide, where a boat lies on a lake.
+fn boats(revision: i64, boat: &Value, fill: &Value) -> Value {
+    let shape = |id: u32, name: &str, geometry: &Value, fill: &Value| {
+        json!({"id": id, "name": name, "kind": "shape", "placeholder": null,
+            "geometry": geometry, "inherited": false, "grouped": false, "fill": fill,
+            "line": {"paint": null, "width": null}, "text": null, "paragraphs": []})
+    };
+    let lake = shape(
+        2,
+        "Lake",
+        &placed(0, 5_000_000, SLIDE.0, 1_000_000),
+        &Value::Null,
+    );
+    json!({"revision": revision, "parts": 1, "content": {"kind": "deck", "holds": {
+        "width": SLIDE.0, "height": SLIDE.1, "layouts": [{"name": "Title"}],
+        "slides": [{"hidden": false, "layout": 0, "notes": false,
+            "shapes": [lake, shape(3, "Boat", boat, fill)]}]}}})
+}
+
+fn open_boats(boat: &Value, cx: &mut TestAppContext) -> Stage {
+    let mut file = file(1);
+    (file["name"], file["format"]) = (json!("boats.pptx"), json!("pptx"));
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files/view", &boats(1, boat, &Value::Null), cx);
+    says(&mut stage, "Slide 1 with 2 shapes", cx);
+    stage
+}
+
+/// Long enough for a shape to settle, and then for the edit to leave.
+fn settles(cx: &TestAppContext) {
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(900));
+        cx.executor().advance_clock(Duration::from_millis(900));
+        cx.run_until_parked();
+    }
+}
+
+/// The only step that is saved now. The server takes it, and has this then.
+fn takes(stage: &mut Stage, now: &Value, cx: &mut TestAppContext) -> Value {
+    settles(cx);
+    let revision = now["revision"].clone();
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": revision, "head": revision, "conflict": null, "fork": null}});
+    stage.wait("an edit", cx, |this, _| this.is_asked("files/edit", &saved));
+    let edits = stage.question("files/edit").unwrap()["edits"].clone();
+    assert_eq!(edits["kind"], "deck");
+    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
+    stage.answer("files/edit", &saved, cx);
+    stage.answer("files/view", now, cx);
+    edits["steps"][0].clone()
+}
+
+#[gpui::test]
+fn a_shape_is_moved_resized_and_painted_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut stage = open_boats(&first, cx);
+    press_on(&stage, "Shape: Boat", cx);
+    // The canvas has the keyboard then, and the place is read out.
+    assert_eq!(stage.focused(cx), "Slide 1 with 2 shapes");
+    let page = stage.page(cx);
+    assert!(page.contains("5.6 cm from the left, 5.6 cm from the top, 8.3 by 4.2 cm"));
+
+    // Three presses are one step, and nothing leaves before the last.
+    stage.press("right right down", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("6.1 cm from the left, 5.8 cm from the top")
+    );
+    assert!(stage.question("files/edit").is_none());
+    let second = placed(2_180_000, 2_090_000, 3_000_000, 1_500_000);
+    let step = takes(&mut stage, &boats(2, &second, &Value::Null), cx);
+    let (seen, geometry) = (&step["seen"], &step["geometry"]);
+    assert_eq!(
+        (&step["change"], &step["shape"]),
+        (&json!("place_shape"), &json!(3))
+    );
+    assert_eq!((seen, geometry), (&first, &second));
+
+    // Escape leaves it where it was, and nothing is saved.
+    stage.tab_to("Slide 1 with 2 shapes", cx);
+    stage.press("left", cx);
+    assert!(stage.page(cx).contains("5.8 cm from the left"));
+    stage.press("escape", cx);
+    settles(cx);
+    assert!(stage.page(cx).contains("6.1 cm from the left"));
+    assert!(stage.question("files/edit").is_none());
+
+    // It is still chosen, and grows from its upper left corner.
+    stage.press("ctrl-right ctrl-down", cx);
+    let third = placed(2_180_000, 2_090_000, 3_090_000, 1_590_000);
+    let step = takes(&mut stage, &boats(3, &third, &Value::Null), cx);
+    assert_eq!((&step["seen"], &step["geometry"]), (&second, &third));
+
+    press_on(&stage, "Fill: blue", cx);
+    let blue = json!({"paint": "solid", "color": "1a73e8"});
+    let step = takes(&mut stage, &boats(4, &third, &blue), cx);
+    assert_eq!(
+        (&step["change"], &step["shape"]),
+        (&json!("style_shape"), &json!(3))
+    );
+    assert_eq!((&step["fill"], &step["line"]), (&blue, &Value::Null));
+}
+
+#[gpui::test]
+fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
+    let first = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut stage = open_boats(&first, cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let bounds = view.debug_bounds("slide-canvas").unwrap();
+    // The slide is as large as it fits, with 28 pixels around it and 2 for the frame.
+    let room = |own: Pixels| f64::from(own.as_f32()) - 60.;
+    let (wide, high) = (room(bounds.size.width), room(bounds.size.height));
+    let scale = (wide / SLIDE.0 as f64).min(high / SLIDE.1 as f64);
+    let there = |x: i64, y: i64| -> Point<Pixels> {
+        let off = |own: i64, size: i64| px(((own - size / 2) as f64 * scale) as f32);
+        bounds.center() + point(off(x, SLIDE.0), off(y, SLIDE.1))
+    };
+    let mut pull = |from: Point<Pixels>, to: Point<Pixels>| {
+        let (left, plain) = (MouseButton::Left, Modifiers::default());
+        view.simulate_mouse_down(from, left, plain);
+        let half = from + (to - from) * 0.5_f32;
+        view.simulate_mouse_move(half, left, plain);
+        view.simulate_mouse_move(to, left, plain);
+        view.simulate_mouse_up(to, left, plain);
+    };
+    let close = |own: &Value, to: i64| {
+        let own = own.as_i64().unwrap();
+        // A pixel or two.
+        assert!((own - to).abs() as f64 * scale < 2.5, "{own} is not {to}");
+    };
+
+    // From its middle, to the right and down.
+    pull(there(3_500_000, 2_750_000), there(4_500_000, 3_250_000));
+    let second = placed(3_000_000, 2_500_000, 3_000_000, 1_500_000);
+    let step = takes(&mut stage, &boats(2, &second, &Value::Null), cx);
+    assert_eq!(
+        (&step["change"], &step["shape"]),
+        (&json!("place_shape"), &json!(3))
+    );
+    close(&step["geometry"]["x"], 3_000_000);
+    close(&step["geometry"]["y"], 2_500_000);
+    assert_eq!(step["geometry"]["width"], 3_000_000);
+
+    // Its lower right corner. The upper left one stays.
+    pull(there(6_000_000, 4_000_000), there(7_000_000, 4_500_000));
+    let third = placed(3_000_000, 2_500_000, 4_000_000, 2_000_000);
+    let step = takes(&mut stage, &boats(3, &third, &Value::Null), cx);
+    let now = &step["geometry"];
+    close(&now["width"], 4_000_000);
+    close(&now["height"], 2_000_000);
+    close(&now["x"], 3_000_000);
+    close(&now["y"], 2_500_000);
+
+    // Beside everything, which lets go of it. Nothing is saved by that.
+    pull(there(500_000, 500_000), there(900_000, 900_000));
+    assert!(!stage.page(cx).contains("Fill: blue"));
+    settles(cx);
+    assert!(stage.question("files/edit").is_none());
 }
 
 #[gpui::test]
