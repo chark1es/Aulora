@@ -28,16 +28,19 @@ macro_rules! bind {
                 Bundle => "android.os.Bundle",
                 CollectionInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionInfo",
                 CollectionItemInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionItemInfo",
+                ClipDescription => "android.content.ClipDescription",
                 Context => "android.content.Context",
                 DisplayMetrics => "android.util.DisplayMetrics",
                 EditorInfo => "android.view.inputmethod.EditorInfo",
                 InputConnection => "android.view.inputmethod.InputConnection",
+                InputContentInfo => "android.view.inputmethod.InputContentInfo",
                 LayoutParams => "android.view.ViewGroup$LayoutParams",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
                 Rect => "android.graphics.Rect",
                 Region => "android.graphics.Region",
                 Resources => "android.content.res.Resources",
                 UiAutomation => "android.app.UiAutomation",
+                Uri => "android.net.Uri",
                 View => "android.view.View",
                 ViewGroup => "android.view.ViewGroup",
             },
@@ -195,7 +198,17 @@ bind! { KeyboardInsets => "android.inputmethodservice.InputMethodService$Insets"
     },
 }
 bind! { EditorInfo => "android.view.inputmethod.EditorInfo",
-    fields { input_type: jint, package_name: JString },
+    fields { content_mime_types: JString[], input_type: jint, package_name: JString },
+}
+bind! { ContentProvider => "android.content.ContentProvider", }
+bind! { Uri => "android.net.Uri",
+    methods { static fn parse(text: JString) -> Uri },
+}
+bind! { ClipDescription => "android.content.ClipDescription",
+    constructors { fn new(label: JCharSequence, kinds: JString[]) },
+}
+bind! { InputContentInfo => "android.view.inputmethod.InputContentInfo",
+    constructors { fn new(address: Uri, about: ClipDescription) },
 }
 bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
     is_instance_of = { Context },
@@ -206,6 +219,7 @@ bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
 }
 bind! { InputConnection => "android.view.inputmethod.InputConnection",
     methods {
+        fn commit_content(what: InputContentInfo, flags: jint, more: Bundle) -> jboolean,
         fn commit_text(text: JCharSequence, cursor: jint) -> jboolean,
         fn finish_composing_text() -> jboolean,
         fn get_text_before_cursor(units: jint, flags: jint) -> JCharSequence,

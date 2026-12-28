@@ -26,5 +26,11 @@
             </intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/keyboard" />
         </service>
+        <!-- What the scripted keyboard has to offer. Only it can let the app read that. -->
+        <provider
+            android:name=".KeyboardPicture"
+            android:authorities="dev.spwnd.aulora.device.picture"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

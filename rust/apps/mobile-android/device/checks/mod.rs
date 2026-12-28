@@ -58,6 +58,10 @@ const SERVER: &[(&str, Check)] = &[
         server::sends_a_photo,
     ),
     (
+        "server: a picture of the keyboard is sent without its place",
+        server::sends_from_the_keyboard,
+    ),
+    (
         "server: a title keeps its place with the largest text",
         server::keeps_the_title,
     ),

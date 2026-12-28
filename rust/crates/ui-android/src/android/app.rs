@@ -121,7 +121,10 @@ bind! { ClipData => "android.content.ClipData",
 }
 
 bind! { ClipDataItem => "android.content.ClipData$Item",
-    methods { fn get_uri() -> Uri },
+    methods {
+        fn get_text() -> JCharSequence,
+        fn get_uri() -> Uri,
+    },
 }
 
 bind! { ClipDescription => "android.content.ClipDescription",

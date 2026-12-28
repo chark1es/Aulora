@@ -404,6 +404,24 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub MessageField => "dev.spwnd.aulora.ui.MessageField",
+    type_map = {
+        ClipData => "android.content.ClipData",
+        Context => "android.content.Context",
+        EditText => "android.widget.EditText",
+    },
+    is_instance_of = { EditText },
+    constructors { fn new(session: jlong, screen: jint, context: Context) },
+    native_methods {
+        static extern fn handed {
+            sig = (session: jlong, screen: jint, clip: ClipData, leave: JObject) -> jboolean,
+            name = "nativeHanded",
+            fn = callbacks::controls::handed,
+        },
+    },
+}
+
+jni::bind_java_type! {
     pub MessageText => "dev.spwnd.aulora.ui.MessageText",
     type_map = {
         Context => "android.content.Context",

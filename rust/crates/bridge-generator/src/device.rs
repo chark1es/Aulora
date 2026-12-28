@@ -68,4 +68,26 @@ const STUBS: &[Stub] = &[
         module: "keyboard",
         ..LISTENER
     },
+    // The one picture that this keyboard has. Nobody may read it before the keyboard says so.
+    Stub {
+        class: "KeyboardPicture",
+        parent: Type("android.content.ContentProvider", "ContentProvider"),
+        interface: false,
+        system: true,
+        fixed: "    @Override public boolean onCreate() { return true; }\n    \
+                @Override public String getType(android.net.Uri from) { return \"image/jpeg\"; }\n    \
+                @Override public android.database.Cursor query(android.net.Uri from, String[] columns, String which, String[] values, String order) {\n        \
+                android.database.MatrixCursor answer = new android.database.MatrixCursor(new String[] {\"_display_name\"});\n        \
+                answer.addRow(new Object[] {from.getLastPathSegment()});\n        \
+                return answer;\n    \
+                }\n    \
+                @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri from, String mode) throws java.io.FileNotFoundException {\n        \
+                java.io.File picture = new java.io.File(getContext().getCacheDir(), \"picture\");\n        \
+                return android.os.ParcelFileDescriptor.open(picture, android.os.ParcelFileDescriptor.MODE_READ_ONLY);\n    \
+                }\n    \
+                @Override public android.net.Uri insert(android.net.Uri into, android.content.ContentValues values) { return null; }\n    \
+                @Override public int delete(android.net.Uri at, String which, String[] values) { return 0; }\n    \
+                @Override public int update(android.net.Uri at, android.content.ContentValues to, String which, String[] values) { return 0; }\n",
+        ..LISTENER
+    },
 ];

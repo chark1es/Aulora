@@ -41,7 +41,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::{JCharSequence, JObjectArray},
+    objects::{JCharSequence, JObject, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -93,6 +93,7 @@ const COPIED: &str = "Copied";
 const NOT_COPIED: &str = "Couldn’t copy the text";
 const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
+const NO_FILES: &str = "You can’t add files here.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
 const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
@@ -973,6 +974,27 @@ impl App {
         self.add(env, &goal, found)
     }
 
+    /// Somebody pasted or dropped these files into a message, or their keyboard has a picture for
+    /// it. They go the same way as picked ones, with the same question about their place. `may`
+    /// is false if the message can't have any.
+    pub fn hand(
+        self: &Rc<Self>,
+        env: &mut Env,
+        room: &Room,
+        found: Vec<Held>,
+        may: bool,
+    ) -> Result<()> {
+        if !may {
+            return self.run(env, |client, _| {
+                client.inform(NO_FILES);
+                Vec::new()
+            });
+        }
+        // The server says how large a file can be.
+        self.run(env, |client, now| client.choosing(room.account, now))?;
+        self.add(env, &Goal::Message(room.clone()), found)
+    }
+
     fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
         let Some(window) = self.newest() else {
             return Ok(());
@@ -1766,6 +1788,37 @@ fn named(env: &mut Env, context: &Context, intent: &Intent) -> Result<Vec<Held>>
         }
     }
     Ok(found)
+}
+
+/// The files that somebody pasted or dropped. Nothing if there are words too, as when someone
+/// copies from a page, because then those are meant. The address of a page is words as well.
+pub fn pasted(env: &mut Env, clip: &ClipData, leave: &JObject) -> Result<Option<Vec<Held>>> {
+    let mut found = Vec::new();
+    for at in 0..clip.get_item_count(env)? {
+        let item = clip.get_item_at(env, at)?;
+        let words = item.get_text(env)?;
+        if !words.is_null() && !to_string(env, &words)?.trim().is_empty() {
+            return Ok(None);
+        }
+        let address = item.get_uri(env)?;
+        if address.is_null() {
+            return Ok(None);
+        }
+        let scheme = address.get_scheme(env)?;
+        if scheme.is_null() || scheme.try_to_string(env)? != "content" {
+            return Ok(None);
+        }
+        let address = env.new_global_ref(&address)?;
+        found.push(if leave.is_null() {
+            Held::App(address)
+        } else {
+            Held::Lent {
+                address,
+                _leave: env.new_global_ref(leave)?,
+            }
+        });
+    }
+    Ok(Some(found).filter(|found| !found.is_empty()))
 }
 
 /// What the manifest calls the folder for photos.
