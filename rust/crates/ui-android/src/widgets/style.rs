@@ -43,6 +43,8 @@ fn scheme(ui_mode: jint) -> Scheme {
 }
 
 pub struct Style {
+    pub scheme: Scheme,
+    /// That of the scheme.
     pub palette: &'static Palette,
     density: f32,
     /// Whether the system's language is written from right to left.
@@ -66,8 +68,10 @@ impl Style {
             let font = Typeface::create_from_asset(env, &assets, &path)?;
             env.new_global_ref(&font)
         };
+        let scheme = scheme(ui_mode);
         Ok(Self {
-            palette: scheme(ui_mode).palette(),
+            scheme,
+            palette: scheme.palette(),
             density,
             right_to_left,
             body: font("fonts/dmsans-400.ttf")?,

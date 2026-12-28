@@ -11,7 +11,7 @@ use std::rc::Rc;
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_screens::{
-    Client, Place,
+    Client, Place, TURN,
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
@@ -35,7 +35,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
     UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
-    UIWindowScene,
+    UISelectionFeedbackGenerator, UIWindowScene,
 };
 
 use crate::scene::{self, Window};
@@ -96,6 +96,8 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    /// What someone chose for calls.
+    tuning: File,
     notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
@@ -258,6 +260,10 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(place) = file.read() {
         client.resume(place);
     }
+    let tuning = File::new(folder.join("calls"));
+    // One that can't be read isn't the same as none.
+    let kept = tuning.path().exists().then(|| tuning.read::<String>());
+    client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
     }
@@ -282,6 +288,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        tuning,
         notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
@@ -294,20 +301,24 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     app
 }
 
+/// The rest of what a server has sent, after the main thread had a moment for everything else.
+fn more_news(_: u64) {
+    news();
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    let stored = app.stores.borrow().events();
     let files = app.files.events(&app.client.borrow(), random);
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
+    let mut has_more = false;
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
-        let mut todo = Vec::new();
-        for event in events {
-            todo.extend(client.handle(event, now));
-        }
+        let (mut todo, more) = client.hear_some(|most| app.net.some_events(most), now);
+        has_more = more;
         for event in stored {
             todo.extend(client.stored(event, now));
         }
@@ -336,6 +347,9 @@ fn news() {
         todo.extend(client.tick(now));
         todo
     });
+    if has_more {
+        turn::pause(TURN, 0, more_news);
+    }
     for done in after {
         match done {
             Done::Large(look, picture) => {
@@ -523,6 +537,16 @@ pub fn wrote(room: &Room, text: String) {
     if let Some(app) = running() {
         let todo = app.client.borrow_mut().write(room, text, now());
         app.carry_out(todo);
+    }
+}
+
+/// Whether the next reply goes to the channel too.
+pub fn also(room: &Room, on: bool) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.also(room, on);
+            vec![]
+        });
     }
 }
 
@@ -1250,8 +1274,12 @@ impl App {
                 | Hint::Save { .. } => {
                     after.push(hint);
                 }
+                Hint::KeepCalls(text) => {
+                    // Without any room left, it counts until the app ends.
+                    let _ = self.tuning.write(&text);
+                }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone => after.push(hint),
+                Hint::Microphone | Hint::Cue(..) | Hint::Tick => after.push(hint),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1261,6 +1289,8 @@ impl App {
         let call = self.client.borrow().call();
         let line = call.map(|call| (call.account, call.line()));
         window.show_line(line.filter(|_| !window.shows_call()));
+        let ringing = self.client.borrow().ringing();
+        window.show_ringing(ringing.as_ref());
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1290,6 +1320,15 @@ impl App {
                 }
                 Hint::Microphone => {
                     sound::ask(microphone);
+                    continue;
+                }
+                Hint::Cue(cue, volume) => {
+                    sound::play(cue, volume);
+                    continue;
+                }
+                Hint::Tick => {
+                    let mtm = window.window().mtm();
+                    UISelectionFeedbackGenerator::new(mtm).selectionChanged();
                     continue;
                 }
                 Hint::Save {

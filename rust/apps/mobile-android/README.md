@@ -100,7 +100,7 @@ an upload while the app is closed. It goes on at the next start.
    | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
    | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
    | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
-   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
+   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs) with its rows from [`message`](src/ui/message.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
 
    A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
    change builds a new screen, which takes the focus and the keyboard away.
@@ -118,6 +118,11 @@ its own. What Android needs around it is here already, and no call has gone thro
   of the trial.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
+- **A call that rings** is a card over every screen ([`ring`](src/ui/ring.rs)), and what is below it stays usable.
+  It rings only while the app is in front. Behind another app the notice does that. Android's silent mode and "Do not
+  disturb" apply, and during a phone call it doesn't ring at all.
+- [`sounds`](src/sounds.rs) plays the ringtone and the short sounds of a call. They are computed in
+  [`aulora-media`](../../crates/media/README.md), so there are no files.
 - A phone call interrupts the call. Another app that keeps the sound ends it.
 - Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
   the title.

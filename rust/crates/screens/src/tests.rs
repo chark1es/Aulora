@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use aulora_account::{
     Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
@@ -24,11 +26,17 @@ fn later(ticks: u64) -> Now {
     Now { ticks, ..NOW }
 }
 
+/// The same in every run, and never the same twice: two messages with one ID would be one.
 fn chance() -> Chance {
-    Chance {
-        unit: || 1.,
-        bytes: || Some(std::array::from_fn(|at| at as u8)),
+    fn bytes() -> Option<[u8; 64]> {
+        thread_local! {
+            static COUNT: Cell<u8> = const { Cell::new(0) };
+        }
+        let mut bytes = std::array::from_fn(|at| at as u8);
+        bytes[0] = COUNT.replace(COUNT.get().wrapping_add(1));
+        Some(bytes)
     }
+    Chance { unit: || 1., bytes }
 }
 
 fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {
@@ -160,10 +168,12 @@ fn rows(client: &mut Client) -> Vec<Row> {
         let leads = matches!(
             &row.tap,
             Some((
-                Action::People(
-                    _,
-                    people::Act::Open(people::Pane::Members | people::Pane::New)
-                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                Action::OpenThreads(_)
+                    | Action::People(
+                        _,
+                        people::Act::Open(people::Pane::Members | people::Pane::New)
+                    )
+                    | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
                 _
             ))
         );
