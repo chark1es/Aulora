@@ -79,7 +79,7 @@ async fn pixels(address: &str) -> Result<ImageData, JsValue> {
     canvas.set_width(width);
     canvas.set_height(height);
     pen.draw_image_with_html_image_element(&image, 0.0, 0.0)?;
-    pen.get_image_data(0, 0, width.cast_signed(), height.cast_signed())
+    pen.get_image_data(0.0, 0.0, width.into(), height.into())
 }
 
 fn canvas() -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
