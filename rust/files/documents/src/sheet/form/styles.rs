@@ -160,6 +160,8 @@ fn font(xml: &Xml, like: Option<usize>, p: &str, format: &CellFormat) -> String 
 struct Growing {
     list: &'static str,
     count: usize,
+    /// What has to stand between the items there are and the first one made.
+    before: Vec<String>,
     made: Vec<String>,
 }
 
@@ -168,8 +170,21 @@ impl Growing {
         Self {
             list,
             count: listed(xml, list, item).len(),
+            before: Vec::new(),
             made: Vec::new(),
         }
+    }
+
+    /// Excel shows the first two fills as none and as grey dots, whatever the file says
+    /// they are, so a colour must never be one of them.
+    fn fills(xml: &Xml) -> Self {
+        let p = xml.nodes[0].prefix();
+        let kept = ["none", "gray125"].iter().map(|pattern| {
+            format!("<{p}fill><{p}patternFill patternType=\"{pattern}\"/></{p}fill>")
+        });
+        let mut found = Self::new(xml, "fills", "fill");
+        found.before = kept.skip(found.count).collect();
+        found
     }
 
     /// The number of an item, which may have been added already.
@@ -179,7 +194,7 @@ impl Growing {
             self.made.push(made);
             self.made.len() - 1
         });
-        self.count + at
+        self.count + self.before.len() + at
     }
 
     fn write(&self, xml: &Xml, out: &mut Splices) -> Result<(), Refusal> {
@@ -188,10 +203,15 @@ impl Growing {
         }
         let list = xml.child(0, Ns::Sheet, self.list).ok_or(UNREADABLE)?;
         if let Some(count) = xml.find_attribute(list, Ns::None, "count") {
-            let now = self.count + self.made.len();
+            let now = self.count + self.before.len() + self.made.len();
             out.replace(count.span.clone(), format!(" count=\"{now}\""));
         }
-        append(xml, list, &self.made.concat(), out);
+        append(
+            xml,
+            list,
+            &(self.before.concat() + &self.made.concat()),
+            out,
+        );
         Ok(())
     }
 }
@@ -344,13 +364,16 @@ fn cell(
     format!("<{p}xf{}>{inner}</{p}xf>", attributed(xml, like, &sets))
 }
 
-/// Whether a format names an item of a list by a number past its end. One that names
-/// none has the first.
-fn beyond(xml: &Xml, items: &Growing, name: &str) -> bool {
+/// Whether a format names an item of a list by a number past its end. `unsaid` is what
+/// one that gives no number has.
+fn beyond(xml: &Xml, items: &Growing, name: &str, unsaid: Option<usize>) -> bool {
     let mut formats = ["cellXfs", "cellStyleXfs"]
         .into_iter()
         .flat_map(|list| listed(xml, list, "xf"));
-    formats.any(|xf| number::<usize>(xml, xf, name).unwrap_or(0) >= items.count)
+    formats.any(|xf| {
+        let own = number::<usize>(xml, xf, name).or(unsaid);
+        own.is_some_and(|own| own >= items.count)
+    })
 }
 
 /// Adds the formats that cells of these styles are to have, and gives each
@@ -372,7 +395,7 @@ pub(crate) fn restyled(
         }
         let own = listed(xml, "cellXfs", "xf");
         let mut fonts = Growing::new(xml, "fonts", "font");
-        let mut fills = Growing::new(xml, "fills", "fill");
+        let mut fills = Growing::fills(xml);
         let mut cells = Growing::new(xml, "cellXfs", "xf");
         let mut codes = Codes::new(xml);
         let now = formats(xml);
@@ -391,8 +414,10 @@ pub(crate) fn restyled(
         if !cells.made.is_empty() && highest as usize >= cells.count {
             return Err(NO_FORMAT);
         }
-        for (items, name) in [(&fonts, "fontId"), (&fills, "fillId")] {
-            if !items.made.is_empty() && beyond(xml, items, name) {
+        // Without a font's number it is the first one. Without a fill's it is none, which
+        // the first one always is.
+        for (items, name, unsaid) in [(&fonts, "fontId", Some(0)), (&fills, "fillId", None)] {
+            if !items.made.is_empty() && beyond(xml, items, name, unsaid) {
                 return Err(NO_LOOK);
             }
         }

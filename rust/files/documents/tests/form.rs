@@ -810,3 +810,99 @@ fn odd_columns_and_cells_are_refused_only_where_they_matter() {
         assert!(done(bytes, format("A1:C4", bold.clone())).is_ok());
     }
 }
+
+/// Excel shows the first two fills as none and as grey dots, whatever they are.
+#[test]
+fn a_colour_is_never_one_of_the_first_two_fills() {
+    let lists = |fills: &str, xf: &str| {
+        format!(
+            "<fonts count=\"1\"><font/></fonts>{fills}<borders count=\"1\"><border/></borders>\
+             <cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"1\">\
+             <xf {xf} xfId=\"0\"/></cellXfs>"
+        )
+    };
+    let cells = row(1, &[number("A1", 1.0)]);
+    let green = || CellFormat {
+        fill: Some("00c000".into()),
+        ..CellFormat::default()
+    };
+    let none = "<fill><patternFill patternType=\"none\"/></fill>";
+    let dots = "<fill><patternFill patternType=\"gray125\"/></fill>";
+    let own = "<fill><patternFill/></fill>";
+    for (fills, wanted) in [
+        ("<fills count=\"0\"/>".to_owned(), [none, dots].concat()),
+        (
+            format!("<fills count=\"1\">{own}</fills>"),
+            [own, dots].concat(),
+        ),
+        (
+            format!("<fills count=\"2\">{own}{own}</fills>"),
+            [own, own].concat(),
+        ),
+    ] {
+        let before = formatted(&cells, &lists(&fills, ""));
+        let after = done(&before, format("A1", green())).unwrap();
+        let styles = part(&after, "xl/styles.xml");
+        let wanted =
+            format!("<fills count=\"3\">{wanted}<fill><patternFill patternType=\"solid\">");
+        assert!(styles.contains(&wanted), "{wanted} in {styles}");
+        assert!(styles.contains(" fillId=\"2\""));
+        let last = model(&after).formats.pop().unwrap();
+        assert_eq!(last.fill.as_deref(), Some("00C000"));
+        // Nothing is filled up for an edit without a colour.
+        let bold = CellFormat {
+            bold: Some(true),
+            ..CellFormat::default()
+        };
+        let after = done(&before, format("A1", bold)).unwrap();
+        assert!(part(&after, "xl/styles.xml").contains(&fills));
+    }
+    // One that is named has to be there.
+    let one = format!("<fills count=\"1\">{own}</fills>");
+    let named = formatted(&cells, &lists(&one, "fillId=\"1\""));
+    assert_eq!(
+        done(&named, format("A1", green())),
+        Err("the workbook's formats name a font or fill that isn't there")
+    );
+}
+
+/// A formula that names a missing sheet reads the one that gets its name.
+#[test]
+fn a_sheet_that_a_formula_waits_for_has_everything_worked_out() {
+    let book = |formula: &str, workbook: &str| {
+        let rows = row(1, &[computed("A1", formula, 5.0)]);
+        let mut book = Book::new(vec![
+            ("Data", sheet("", &rows, "")),
+            ("Other", sheet("", "", "")),
+        ]);
+        book.workbook = workbook.into();
+        book.build()
+    };
+    let add = |name: &str| SheetEdit::AddSheet {
+        name: name.into(),
+        at: 0,
+    };
+    let rename = |sheet: &str, name: &str| SheetEdit::RenameSheet {
+        sheet: sheet.into(),
+        name: name.into(),
+    };
+    let after = |bytes: &[u8], edit| part(&done(bytes, edit).unwrap(), BOOK);
+    let plain = book("New!A1+1", "");
+    let marked = "</sheets><calcPr fullCalcOnLoad=\"1\"/>";
+    assert!(after(&plain, add("new")).contains(marked));
+    assert!(after(&plain, rename("Other", "New")).contains(marked));
+    // Nobody waits for these, though the second is named by its own new name.
+    assert!(!after(&plain, add("Newer")).contains("calcPr"));
+    assert!(!after(&book("Other!A1", ""), rename("Other", "OTHER")).contains("calcPr"));
+    // Through a name, and beside settings there are.
+    let names = "<definedNames><definedName name=\"N\">New!$A$1</definedName></definedNames>";
+    let said = |own: &str| format!("{names}<calcPr calcId=\"9\"{own}/>");
+    let through = after(&book("N", names), add("New"));
+    assert!(through.contains("</definedNames><calcPr fullCalcOnLoad=\"1\"/>"));
+    for own in ["", " fullCalcOnLoad=\"0\""] {
+        let found = after(&book("N", &said(own)), add("New"));
+        assert_eq!(found.matches("<calcPr").count(), 1);
+        assert_eq!(found.matches("fullCalcOnLoad=\"1\"").count(), 1);
+        assert!(found.contains("calcId=\"9\"") && !found.contains("=\"0\"/>"));
+    }
+}

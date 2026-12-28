@@ -140,7 +140,11 @@ impl Work<'_, '_, '_> {
             }
             SheetEdit::AddSheet { name, at } => {
                 self.ordered(None)?;
+                let awaited = self.awaited(name)?;
                 listing::add(&mut self.draft, &self.main, self.book, name, *at)?;
+                if awaited {
+                    listing::recalculated(&mut self.draft, &self.main)?;
+                }
                 let made = SheetModel {
                     name: name.clone(),
                     hidden: false,
@@ -378,6 +382,12 @@ impl Work<'_, '_, '_> {
         Ok(())
     }
 
+    /// Whether a formula names a sheet that isn't there by this name. Once one is, the
+    /// formula reads it, and Excel has to work it out again.
+    fn awaited(&self, name: &str) -> Result<bool, Refusal> {
+        listing::named(&self.draft, self.book, &self.texts()?, name, None)
+    }
+
     /// Takes the calculation chain away, which lists cells by where they were.
     /// Excel makes it again.
     fn unchained(&mut self) -> Result<(), Refusal> {
@@ -411,10 +421,16 @@ impl Work<'_, '_, '_> {
         if old == name {
             return Ok(());
         }
+        // Asked before anything is renamed, and answered after what may be refused.
+        let other = old.to_lowercase() != name.to_lowercase();
+        let awaited = if other { self.awaited(name) } else { Ok(false) };
         let all: Vec<usize> = (0..self.grids.len()).collect();
         let moved = self.recast(Recast::Rename(old, name), &all)?;
         listing::pivots(&mut self.draft, &self.main, old, Some(name))?;
         listing::rename(&mut self.draft, &self.main, at, name)?;
+        if awaited? {
+            listing::recalculated(&mut self.draft, &self.main)?;
+        }
         self.shape.model.sheets[at].name = name.to_owned();
         self.shape.cells[at].name = name.to_owned();
         self.retexted(&moved);

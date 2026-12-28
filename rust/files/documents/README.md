@@ -160,6 +160,14 @@ yet, so that nothing else changes with it: a list in Word, a number format in Ex
 slide's ID and relationships in PowerPoint, and every new part. Only where a format's
 place in its list is its number, there is no choice, and the edit is refused.
 
+A new colour in Excel is never fill 0 or 1, which Excel shows as none and as grey dots
+whatever the file says. A list with fewer than two gets those first.
+
+A sheet's name is the user's to choose. If a formula already names a sheet that isn't
+there, a new or renamed sheet of that name is the one it reads, as in Excel. The
+workbook then says that everything is to be worked out when it is opened. Until a
+program does that, the stored result stays, and a client shows the old one.
+
 ## Checks
 
 As for [the other edits](../README.md#independent-checks), in the same run.
