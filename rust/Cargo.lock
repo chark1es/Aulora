@@ -774,6 +774,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-feature",
  "aulora-preferences",
+ "aulora-prose",
  "aulora-storage",
  "aulora-tokens",
  "aulora-ui-gpui",
@@ -1018,6 +1019,16 @@ name = "aulora-preferences"
 version = "0.1.0"
 dependencies = [
  "aulora-tokens",
+]
+
+[[package]]
+name = "aulora-prose"
+version = "0.1.0"
+dependencies = [
+ "aulora-client-chat",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "gpui",
 ]
 
 [[package]]
