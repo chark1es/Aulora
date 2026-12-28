@@ -116,7 +116,7 @@ impl One {
         let ticks = cx.now.ticks;
         let rests = |last: u64| ticks < last + HUSH;
         let hushed = cue != Cue::Ring && cx.shared.last_cue.is_some_and(rests);
-        let cue = Some(cue).filter(|cue| settings.sounds.has(*cue) && !hushed);
+        let cue = (settings.sounds.has(cue) && !hushed).then_some(cue);
         if cue.is_some() {
             cx.shared.last_cue = Some(ticks);
         }

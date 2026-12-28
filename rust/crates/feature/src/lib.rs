@@ -313,15 +313,16 @@ pub fn hear_all<T: 'static>(
     }))
 }
 
-/// Everyone who is signed in. Nothing in an app without accounts.
+/// All accounts, to read. For the same: what belongs to the app and not to one of them.
 pub fn accounts(cx: &App) -> Option<&Accounts> {
     let backend = hub(cx)?.read(cx).backend.clone();
     backend.accounts(cx)
 }
 
-/// The clocks of this computer.
+/// The clocks of this computer, as the accounts count.
 pub fn now(cx: &App) -> Option<Now> {
-    Some(hub(cx)?.read(cx).backend.now(cx))
+    let backend = hub(cx)?.read(cx).backend.clone();
+    Some(backend.now(cx))
 }
 
 /// Lets all accounts decide something, and carries it out. The same as [`Access::run`] for one.

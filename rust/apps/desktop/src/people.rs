@@ -327,8 +327,7 @@ impl People {
             } else {
                 Presence::Offline
             };
-            let waiting = self.waiting.get(&account.number).copied();
-            let waiting = waiting.unwrap_or_else(|| account.waiting());
+            let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
                 name: account.name().to_owned().into(),
@@ -348,6 +347,12 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What waits for the person in this account. The same numbers wherever they are shown.
+    pub fn waiting(&self, account: &Account) -> Total {
+        let waiting = self.waiting.get(&account.number).copied();
+        waiting.unwrap_or_else(|| account.waiting())
     }
 
     /// What waits for the person in this account, from now on instead of what its lists say:

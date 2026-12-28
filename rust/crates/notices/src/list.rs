@@ -114,7 +114,7 @@ impl One {
             all.push(Entry {
                 who: item.who.clone(),
                 text,
-                at: Some(item.at).filter(|_| !item.late),
+                at: (!item.late).then_some(item.at),
                 new: !book.is_seen(&item.id, item.at),
                 quiet: !effective.wants(reason),
                 ..entry(item.id.clone(), item.kind, item.place.clone(), title)

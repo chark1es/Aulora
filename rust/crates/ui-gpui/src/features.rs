@@ -47,6 +47,14 @@ pub trait Feature: 'static {
     /// Someone looks for a phrase with the window's own field. [`Self::results`] opens next.
     fn search(&self, _server: &str, _phrase: &str, _cx: &mut App) {}
 
+    /// What is still on its way to this server, and is lost if the app ends now or someone
+    /// signs out: one whole sentence for the question that comes before that, such as "A card
+    /// is still being moved." Leave out what goes on after a restart, and what belongs to one
+    /// screen: see [`Screen::unsaved`].
+    fn busy(&self, _server: &str, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     /// Opens a view of its own for one tab. Two tabs on one route call this
     /// twice and should share a model. The shell is being updated, so use
     /// `host` only from events and rendering.
@@ -485,6 +493,13 @@ pub(super) fn search(page: Tab, server: &str, phrase: &str, cx: &mut App) {
     if let Some(feature) = typed(page).and_then(|route| feature_for(&route)) {
         feature.search(server, phrase, cx);
     }
+}
+
+/// What all features still have on its way to this server. See [`Feature::busy`].
+pub fn busy(server: &str, cx: &App) -> Vec<SharedString> {
+    let features = with(|registry| registry.features.clone());
+    let busy = features.iter().filter_map(|it| it.busy(server, cx));
+    busy.collect()
 }
 
 /// The homes of registered features, and the destinations they add to Jump on this server.

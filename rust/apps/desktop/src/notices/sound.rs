@@ -160,8 +160,8 @@ mod tests {
     use super::*;
 
     fn loudest(file: &[u8]) -> i16 {
-        let samples = file[44..].chunks_exact(2);
-        let samples = samples.map(|pair| i16::from_le_bytes([pair[0], pair[1]]));
+        let samples = file[44..].as_chunks::<2>().0.iter();
+        let samples = samples.map(|pair| i16::from_le_bytes(*pair));
         samples.map(i16::saturating_abs).max().unwrap()
     }
 

@@ -141,6 +141,19 @@ fn the_keyboard_alone_goes_from_the_list_to_the_message(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_list_of_channels_leads_there_and_says_how_much_waits(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    know(&mut stage, cx);
+    route(&stage, cx);
+    stage.tab_to("For you", cx);
+    mention(&mut stage, cx);
+    route(&stage, cx);
+    stage.tab_to("For you, 1 waiting", cx);
+    stage.press("enter", cx);
+    assert_eq!(route(&stage, cx), "for-you");
+}
+
+#[gpui::test]
 fn a_switch_answers_the_keyboard_and_says_what_it_is(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     know(&mut stage, cx);

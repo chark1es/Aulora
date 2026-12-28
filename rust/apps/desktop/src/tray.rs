@@ -156,14 +156,14 @@ fn marked(size: u32, badge: Badge) -> Vec<u8> {
     }
     let radius = size as f32 * 0.24;
     let middle = (size as f32 - radius, radius);
-    for (at, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+    for (at, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (at as u32 % size, at as u32 / size);
         let (x, y) = (x as f32 + 0.5 - middle.0, y as f32 + 0.5 - middle.1);
         let from_middle = x.hypot(y) / radius;
         // A gap around it, so that it stands apart from the peak.
         if from_middle < 1.3 {
             let filled = from_middle < 1. && (badge.count > 0 || from_middle > 0.55);
-            pixel.copy_from_slice(if filled { &[0xff; 4] } else { &[0; 4] });
+            *pixel = if filled { [0xff; 4] } else { [0; 4] };
         }
     }
     pixels

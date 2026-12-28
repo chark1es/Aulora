@@ -291,10 +291,26 @@ fn the_app_itself_hears_of_every_account(cx: &mut TestAppContext) {
         assert!(numbered(number + 1, cx).is_none());
         let count = decide(cx, |accounts, _| (accounts.all().len(), vec![]));
         assert_eq!(count, Some(1));
+        let all = accounts(cx).unwrap().all();
+        assert_eq!(all[0].number, number);
+        assert_eq!(now(cx).unwrap().unix, stage.access.now(cx).unix);
     });
     stage.play(cx, Played::sign_out);
     assert_eq!(bell.read_with(cx, |bell, _| bell.heard), 1);
     cx.update(|cx| assert!(numbered(number, cx).is_none()));
+}
+
+#[gpui::test]
+fn whoever_begins_late_finds_the_connection_at_the_account(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let epoch = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.access.workspace(cx).and_then(Account::epoch))
+    };
+    let first = epoch(cx).expect("it has been there since the start");
+    stage.play(cx, Played::cut);
+    assert_eq!(epoch(cx), None);
+    stage.play(cx, Played::reconnect);
+    assert_eq!(epoch(cx), Some(first + 1));
 }
 
 /// A file of six bytes, for a server that takes four at a time.
