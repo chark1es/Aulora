@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
-use aulora_api::{MAX_SERVER_FRAME, Server as Frame, attachments::MAX_THUMBNAIL};
+use aulora_api::{MAX_SERVER_FRAME, Server as Frame, SessionOver, attachments::MAX_THUMBNAIL};
 use aulora_api_client::{Fetch, Origin, Reply, Secret, sign_in::Method};
 use futures_util::{SinkExt as _, StreamExt as _};
 use reqwest::{
@@ -12,6 +12,7 @@ use reqwest::{
     redirect::Policy,
 };
 use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::CryptoProvider};
+use serde_json::Value;
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
@@ -60,7 +61,8 @@ pub enum End {
     /// The app closed it.
     Asked,
     Closed(Option<Refusal>),
-    Unauthorized,
+    /// With the reason, if the server said one.
+    Unauthorized(Option<SessionOver>),
 }
 
 impl Server {
@@ -158,7 +160,7 @@ impl Server {
             return End::Closed(None);
         };
         let Ok(mut bearer) = HeaderValue::from_str(&format!("Bearer {}", token.expose())) else {
-            return End::Unauthorized;
+            return End::Unauthorized(None);
         };
         bearer.set_sensitive(true);
         request.headers_mut().insert(AUTHORIZATION, bearer);
@@ -176,7 +178,11 @@ impl Server {
         let mut socket = match connected {
             Ok(Ok((socket, _))) => socket,
             Ok(Err(Error::Http(answer))) if answer.status() == StatusCode::UNAUTHORIZED => {
-                return End::Unauthorized;
+                // As much of the body as came with the head, which is all of it or nothing. The
+                // account asks once more without it.
+                let body = answer.body().as_deref().unwrap_or_default();
+                let body = serde_json::from_slice::<Value>(body).ok();
+                return End::Unauthorized(body.as_ref().and_then(SessionOver::of));
             }
             _ => return End::Closed(self.refused()),
         };

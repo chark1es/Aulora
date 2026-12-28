@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use aulora_api::{
-    Code, Command, Failure, Id, Query, Server,
+    Code, Command, Failure, Id, Query, Server, SessionOver,
     access::{Channels, Directs, GetJoining, Joining},
     bots::BotNames,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
@@ -22,7 +22,7 @@ use aulora_client_chat::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    Ask, Asked, Do, Gone, Refusal, Tickets, Timer,
+    Ask, Asked, Do, Gone, Lapse, Refusal, Tickets, Timer,
     counts::{self, Counts},
     lists::{Lists, Need, PEOPLE, Standing, WORKSPACE},
 };
@@ -41,6 +41,18 @@ pub struct Kept {
     /// down, so that the app still knows after a restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleting: bool,
+    /// The session is over, and somebody has to sign in again. The token stays, to ask whether
+    /// the account is gone for good meanwhile. The server takes it for nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lapsed: Option<Lapsed>,
+}
+
+/// An account that waits for its person to sign in again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lapsed {
+    pub why: Lapse,
+    /// What it was called, since nobody can ask any more.
+    pub name: String,
 }
 
 impl Kept {
@@ -106,6 +118,8 @@ pub struct Account {
     pub problem: Option<String>,
     /// The server ended this session.
     pub(crate) over: bool,
+    /// Why, if the server said it with what ended it.
+    pub(crate) reason: Option<SessionOver>,
     /// The operation that deletes the account, until it has an answer.
     deletion: Option<Id>,
     /// Nobody knows how that went, and the session goes on. So somebody has to ask.
@@ -131,6 +145,12 @@ pub struct Account {
 
 impl Account {
     pub(crate) fn new(number: u64, kept: Kept, random: fn() -> f64) -> Self {
+        let mut live = Connection::native(random);
+        if kept.lapsed.is_some() {
+            // Nothing is sent or kept for later until someone signs in again. There is nobody
+            // yet to whom it could say anything.
+            let _ = live.sign_out();
+        }
         Self {
             number,
             lists: Lists::new(kept.user.clone()),
@@ -142,11 +162,12 @@ impl Account {
             joining: None,
             problem: None,
             over: false,
+            reason: None,
             deletion: None,
             unclear: false,
             asking: false,
             deleted: false,
-            live: Connection::native(random),
+            live,
             socket: None,
             refused: None,
             _own: None,
@@ -163,7 +184,15 @@ impl Account {
     }
 
     pub fn name(&self) -> &str {
-        self.lists.name().unwrap_or(self.host())
+        let before = self.kept.lapsed.as_ref().map(|it| it.name.as_str());
+        self.lists.name().or(before).unwrap_or(self.host())
+    }
+
+    /// Why somebody has to sign in again. Nothing while there is a session. Without one an
+    /// account shows nothing but its name: its lists are empty, and nothing can be asked or
+    /// changed.
+    pub fn lapse(&self) -> Option<Lapse> {
+        self.kept.lapsed.as_ref().map(|it| it.why)
     }
 
     /// Every channel that can be searched, with the time of its last message. The busiest
@@ -230,6 +259,9 @@ impl Account {
 
     /// Nothing while all is well.
     pub fn status(&self) -> Option<Status> {
+        if self.kept.lapsed.is_some() {
+            return Some(Status::SignedOut);
+        }
         match (self.live.link(), self.refused) {
             (Link::Online, _) => match self.lists.standing() {
                 Standing::Outside => Some(Status::Outside),
@@ -268,6 +300,9 @@ impl Account {
     }
 
     pub(crate) fn received(&mut self, frame: Server, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        if let Server::SignInRequired { reason } = &frame {
+            self.reason = *reason;
+        }
         self.act(now, tickets, |live, now| live.received(frame, now))
     }
 
@@ -281,6 +316,23 @@ impl Account {
         self.socket = None;
         self.refused = refused;
         self.act(now, tickets, Connection::closed)
+    }
+
+    /// The server refused to open the live connection for this session.
+    pub(crate) fn refused(
+        &mut self,
+        reason: Option<SessionOver>,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        self.reason = reason;
+        self.act(now, tickets, |live, _| live.refused())
+    }
+
+    /// Asks whether a session that is over still has the same reason. The account can have
+    /// been deleted since, or have lost its place, and then nothing of it may stay here.
+    pub(crate) fn ask_why(&self, tickets: &mut Tickets) -> Do {
+        self.send(query(&GetMe {}), Asked::StillOver(self.number), tickets)
     }
 
     /// The server doesn't know the token any more.
@@ -665,14 +717,29 @@ impl Account {
         self.kept.deleting = true;
     }
 
-    /// Why it is gone, once it is [`Self::over`].
-    pub(crate) fn why(&self) -> Gone {
-        if self.deleted {
-            Gone::Deleted
-        } else if self.kept.deleting {
-            Gone::PerhapsDeleted
-        } else {
-            Gone::ByServer
+    /// What becomes of it, once it is [`Self::over`]: it is gone from this device, or it stays
+    /// for whoever signs in again. Only a server that says so takes a draft away.
+    pub(crate) fn fate(&self) -> Result<Lapse, Gone> {
+        match self.reason {
+            _ if self.deleted => Err(Gone::Deleted),
+            // Such a session was over before it could delete anything.
+            Some(SessionOver::PasswordChanged) => Ok(Lapse::PasswordChanged),
+            Some(SessionOver::RanOut) => Ok(Lapse::RanOut),
+            _ if self.kept.deleting => Err(Gone::PerhapsDeleted),
+            Some(SessionOver::Ended) => Err(Gone::ByServer),
+            None => Ok(Lapse::Unknown),
+        }
+    }
+
+    /// What to keep of it for the next sign-in.
+    pub(crate) fn lapsed(&self, why: Lapse) -> Kept {
+        Kept {
+            deleting: false,
+            lapsed: Some(Lapsed {
+                why,
+                name: self.name().to_owned(),
+            }),
+            ..self.kept.clone()
         }
     }
 
@@ -812,6 +879,7 @@ impl From<Session> for Kept {
             // `SignIn` never finishes without one in an app.
             token: session.token.unwrap_or_else(|| Secret::new("")),
             deleting: false,
+            lapsed: None,
         }
     }
 }

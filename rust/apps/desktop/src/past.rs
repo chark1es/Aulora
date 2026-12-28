@@ -661,7 +661,8 @@ mod tests {
     #[gpui::test]
     fn a_session_that_ends_changes_nothing_of_1x(cx: &mut TestAppContext) {
         let (left, stage) = used_both("ends", cx);
-        stage.hear(Server::SignInRequired { reason: None }, cx);
+        let reason = Some(aulora_api::SessionOver::Ended);
+        stage.hear(Server::SignInRequired { reason }, cx);
         cx.run_until_parked();
         assert!(cx.update(|cx| stage.people.read(cx).accounts().all().is_empty()));
         assert_eq!(there(&left), ALL);

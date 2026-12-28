@@ -696,7 +696,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
 }
 
 #[test]
-fn signing_out_clears_the_store_and_a_lost_session_doesnt() {
+fn a_store_goes_with_its_account_and_not_with_a_password() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     let account = phone.account;
     phone.act(&Action::SignOut(account));
@@ -704,7 +704,18 @@ fn signing_out_clears_the_store_and_a_lost_session_doesnt() {
     assert_eq!(phone.errands, all);
 
     let mut phone = Phone::with(vec![message(1, "theo")]);
-    phone.hear(Server::SignInRequired { reason: None });
-    let all = [format!("open {account}"), format!("close {account}")];
+    let reason = Some(SessionOver::Ended);
+    phone.hear(Server::SignInRequired { reason });
     assert_eq!(phone.errands, all);
+
+    // The next sign-in goes on with it.
+    for reason in [
+        None,
+        Some(SessionOver::PasswordChanged),
+        Some(SessionOver::RanOut),
+    ] {
+        let mut phone = Phone::with(vec![message(1, "theo")]);
+        phone.hear(Server::SignInRequired { reason });
+        assert_eq!(phone.errands, [format!("open {account}")], "{reason:?}");
+    }
 }

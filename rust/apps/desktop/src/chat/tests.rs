@@ -108,6 +108,7 @@ impl Stage {
             session: id("s1"),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         };
         let saved = Saved {
             accounts: vec![mira],

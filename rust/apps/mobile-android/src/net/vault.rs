@@ -307,6 +307,7 @@ mod tests {
             session: aulora_api::Id::new("s1").unwrap(),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         };
         let saved = |users: &[&str]| Saved {
             accounts: users.iter().map(|user| kept(user)).collect(),

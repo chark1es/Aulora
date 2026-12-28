@@ -427,7 +427,7 @@ impl Part for Desks {
                 }
                 out
             }
-            Told::Left { number, .. } => {
+            Told::Left { number, .. } | Told::Lapsed { number, .. } => {
                 self.desks.remove(number);
                 Outcome::default()
             }
