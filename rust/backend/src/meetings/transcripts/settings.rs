@@ -145,6 +145,28 @@ impl Config {
     }
 }
 
+/// Why no summary will be written, for whoever runs the server. It asks nobody, and
+/// an addon that is off or has no key is no problem.
+pub(crate) async fn summary_problem(state: &State) -> Result<Option<String>> {
+    let config = {
+        let mut db = state.pool().acquire().await?;
+        if !is_on(&mut db).await? {
+            return Ok(None);
+        }
+        load(&mut db).await?
+    };
+    let unreadable = endpoint::unreadable(state.env());
+    if !unreadable.is_empty() {
+        return Ok(Some(format!(
+            "{} has entries that aren't host or host:port: {}",
+            endpoint::ALLOWED,
+            unreadable.join(", ")
+        )));
+    }
+    let address = endpoint::check(state.env(), &config.base_url);
+    Ok(address.err().filter(|_| config.has_key()))
+}
+
 pub(super) fn routes() -> Router<State> {
     Router::new()
         .route(path::SETTINGS, post(change))

@@ -87,6 +87,10 @@ graphics card.
   and what it hears it tells the server inside the deployment, where the proxy refuses `/transcription/`.
 - Sound is never stored. Transcripts stay readable after `off`, and the model stays in the volume
   `transcriber`.
+- `doctor` asks it how it is while the addon is on, and says if its reports don't arrive.
+- **Summaries** are written by a service that an owner enters in the app. One in your own network has to be
+  in `SUMMARY_ALLOWED_HOSTS`, as `host:port`. One on this machine is `host.docker.internal:<port>`, and has to
+  listen on more than `127.0.0.1`. Nobody can allow the addresses where clouds keep their credentials.
 - It is the program of 1.x. Which one 2.0 will use isn't decided. Only the service `transcriber` in the
   Compose files knows it, so another one is exchanged there. `AULORA_TRANSCRIBER_IMAGE` tries another image
   that speaks the same protocol.

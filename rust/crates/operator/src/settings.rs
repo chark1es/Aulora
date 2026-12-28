@@ -69,8 +69,8 @@ const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
 const SAVES: &[To] = &[To::Backup, To::Owner];
 const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
-/// The import from 1.x compares how people signed in there and will here, and
-/// the key that browsers know.
+/// The import from 1.x compares how people signed in there and will here, the key
+/// that browsers know, and whether summaries can still be written.
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
@@ -811,8 +811,8 @@ pub const SETTINGS: &[Setting] = &[
         MEETINGS,
         "SUMMARY_ALLOWED_HOSTS",
         "",
-        SERVER,
-        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443.",
+        PEOPLE,
+        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine.",
     ),
     set(
         PUSH,

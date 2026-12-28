@@ -77,7 +77,8 @@ x-keys: &keys
   EKM_PROXY_URL: ${EKM_PROXY_URL:-}
   EKM_PROXY_TOKEN: ${EKM_PROXY_TOKEN:-}
 
-# How people sign in. The import from 1.x compares it with the old server.
+# How people sign in, and what else the import from 1.x compares with the old
+# server.
 x-people: &people
   AUTH_LOCAL_ENABLED: ${AUTH_LOCAL_ENABLED:-}
   AUTH_LOCAL_SIGNUP: ${AUTH_LOCAL_SIGNUP:-}
@@ -103,6 +104,7 @@ x-people: &people
   OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-}
   OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
   VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  SUMMARY_ALLOWED_HOSTS: ${SUMMARY_ALLOWED_HOSTS:-}
   AULORA_OPEN_REHEARSAL: ${AULORA_OPEN_REHEARSAL:-}
 
 x-backups: &backups
@@ -217,7 +219,6 @@ services:
       DOCUMENT_WORKER: ${DOCUMENT_WORKER:-}
       TRANSCRIBER_TOKEN: ${TRANSCRIBER_TOKEN:-}
       TRANSCRIBER_URL: ${TRANSCRIBER_URL:-}
-      SUMMARY_ALLOWED_HOSTS: ${SUMMARY_ALLOWED_HOSTS:-}
       PUSH_RELAY_URL: ${PUSH_RELAY_URL:-}
       PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}
       PUSH_RELAY_ENABLED: ${PUSH_RELAY_ENABLED:-}
@@ -255,6 +256,9 @@ services:
       AULORA_LICENSE_SERVER_URL: ${AULORA_LICENSE_SERVER_URL:-}
       AULORA_LICENSE_PUBLIC_KEY: ${AULORA_LICENSE_PUBLIC_KEY:-}
     networks: [data, front]
+    # Linux doesn't know this name by itself. A model that writes summaries is
+    # often on this machine, and only SUMMARY_ALLOWED_HOSTS lets it be used.
+    extra_hosts: ["host.docker.internal:host-gateway"]
     stop_grace_period: 30s
     depends_on:
       setup: { condition: service_completed_successfully }

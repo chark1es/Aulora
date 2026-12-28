@@ -12,8 +12,10 @@ mod summary;
 mod voice;
 
 pub(super) use endpoint::check as check_address;
+pub(crate) use service::ask_transcriber;
 pub use service::{TranscriberHealth, transcriber_health};
 pub(super) use session::{arrived, block, call_ended, check_addon, departed};
+pub(crate) use settings::summary_problem;
 pub(super) use voice::{guest_is_out, guest_opts_out, guest_ticket};
 
 use runtime::Runtime;

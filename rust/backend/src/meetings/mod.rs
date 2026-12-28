@@ -13,6 +13,7 @@ mod turn;
 mod watch;
 
 pub use transcripts::{TranscriberHealth, transcriber_health};
+pub(crate) use transcripts::{ask_transcriber, summary_problem};
 pub(crate) use watch::WatchEntry;
 pub use watch::{MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch};
 

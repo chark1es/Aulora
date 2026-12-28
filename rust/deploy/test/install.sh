@@ -149,6 +149,31 @@ ctl install --yes
 proxy_ready
 ctl backup
 
+step 'a model on this machine writes summaries once the operator lists it'
+python3 -I "$here/model.py" 18080 synthetic-key > "$work/model" &
+model=$!
+wait_for 10 'the model' grep -q listening "$work/model"
+session=$(cat "$work/session")
+address=http://host.docker.internal:18080/v1
+try_model() { python3 -I "$here/client.py" http://localhost:8080 try-summaries "$session" "$address" synthetic-key; }
+python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription on
+if try_model 2> "$work/errors"; then fail 'an address inside was allowed to everybody'; fi
+grep -q SUMMARY_ALLOWED_HOSTS "$work/errors" || { cat "$work/errors"; fail 'it was refused for another reason'; }
+echo SUMMARY_ALLOWED_HOSTS=host.docker.internal:18080 >> "$site/.env"
+ctl install --yes
+proxy_ready
+try_model
+grep -qx asked "$work/model" || fail 'the model was never asked'
+# The import from 1.x runs as the operator, and says whether the entry is missing.
+compose --profile operator config --format json |
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)["services"]["operator"]["environment"]["SUMMARY_ALLOWED_HOSTS"])' |
+  has -x host.docker.internal:18080
+aulora doctor > "$work/doctor" || { cat "$work/doctor"; fail 'the addon broke something'; }
+grep 'transcripts: .*auloractl transcriber on' "$work/doctor"
+python3 -I "$here/client.py" http://localhost:8080 addon "$session" transcription off
+aulora doctor | has '^off *transcripts: '
+kill "$model"
+
 step 'the doctor'
 aulora doctor || fail 'something is broken in a fresh installation'
 aulora jobs
