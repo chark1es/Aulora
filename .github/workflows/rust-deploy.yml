@@ -229,9 +229,13 @@ jobs:
           rust/pdf-pages/check.sh
           build() {
             for target in server tools proxy; do
-              docker build -q -f "$4/rust/deploy/Dockerfile" --target "$target" \
+              echo "$target of $1"
+              if ! docker build --progress=plain -f "$4/rust/deploy/Dockerfile" --target "$target" \
                 --build-arg AULORA_VERSION="$2" --build-arg FEATURES="$3" \
-                -t "$REGISTRY/aulora-$target:$1" "$4/rust"
+                -t "$REGISTRY/aulora-$target:$1" "$4/rust" > "$RUNNER_TEMP/build.log" 2>&1; then
+                tail -n 80 "$RUNNER_TEMP/build.log"
+                return 1
+              fi
             done
           }
           build previous "$PREVIOUS" '' "$SOURCE"

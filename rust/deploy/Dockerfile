@@ -11,9 +11,12 @@ ARG AULORA_VERSION=0.0.0-dev
 ARG AULORA_RELEASE_KEYS=
 # `rehearsal` adds a migration, so that CI can test an update that has one.
 ARG FEATURES=
-# The caches only make a second build on the same machine faster.
+# The caches only make a second build on the same machine faster. Cargo goes by the time of a
+# file and not by its content, so after a build of other sources it would take what those made
+# for these. Our own files are therefore new each time, and only the packages of others are kept.
 RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/cargo/registry \
-  AULORA_VERSION="$AULORA_VERSION" AULORA_RELEASE_KEYS="$AULORA_RELEASE_KEYS" \
+  find . -path ./target -prune -o -type f -exec touch {} + \
+  && AULORA_VERSION="$AULORA_VERSION" AULORA_RELEASE_KEYS="$AULORA_RELEASE_KEYS" \
     cargo build --release --locked -p aulora-backend --features "$FEATURES" \
   && cp target/release/aulora /aulora
 
