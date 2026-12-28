@@ -57,7 +57,9 @@ pub enum News {
         kind: String,
         data: Value,
     },
-    /// Purge what was held for the stream.
+    /// The stream is over. Only [`Code::Denied`] and [`Code::NotFound`] mean
+    /// that access is gone: then purge what was held for it. A server that
+    /// can't serve it for now is asked again, and nothing is told.
     Closed {
         stream: String,
         error: Failure,
@@ -95,6 +97,17 @@ struct Pending {
     after: Option<u64>,
 }
 
+/// A stream that someone follows.
+#[derive(Default)]
+struct Stream {
+    /// The last event told. Nothing until its snapshot comes.
+    cursor: Option<i64>,
+    /// How often in a row the server couldn't serve it.
+    tries: u32,
+    /// Ask for it again at this time.
+    after: Option<u64>,
+}
+
 pub struct Connection {
     link: Link,
     epoch: i64,
@@ -103,7 +116,7 @@ pub struct Connection {
     asked: Option<u64>,
     failures: u32,
     retry: Option<u64>,
-    streams: BTreeMap<String, Option<i64>>,
+    streams: BTreeMap<String, Stream>,
     pending: Vec<Pending>,
     /// 0 to 1, for jitter.
     random: fn() -> f64,
@@ -240,11 +253,8 @@ impl Connection {
     }
 
     fn back_off(&mut self, now: u64, out: &mut Effects) {
-        let ceiling = (FIRST_DELAY << self.failures.min(10)).min(LONGEST_DELAY);
+        self.retry = Some(now + pause(self.failures, self.random));
         self.failures += 1;
-        // Half fixed and half random, so that clients don't return together.
-        let delay = ceiling / 2 + (ceiling as f64 / 2. * (self.random)()) as u64;
-        self.retry = Some(now + delay);
         self.schedule(now, out);
     }
 
@@ -258,6 +268,7 @@ impl Connection {
                 self.pending
                     .iter()
                     .filter_map(|p| p.after)
+                    .chain(self.streams.values().filter_map(|s| s.after))
                     .chain([silence])
                     .min()
             }
@@ -286,6 +297,12 @@ impl Connection {
                     if self.asked.is_none() && now >= self.heard + QUIET {
                         self.ask(now, &mut out);
                     }
+                    for (name, stream) in &mut self.streams {
+                        if stream.after.is_some_and(|at| now >= at) {
+                            stream.after = None;
+                            out.push(subscribe(name, stream.cursor));
+                        }
+                    }
                     self.send_due(now, &mut out);
                 }
             }
@@ -305,7 +322,9 @@ impl Connection {
         if self.link == Link::SignedOut {
             return vec![];
         }
-        self.streams.insert(stream.into(), None);
+        let held = self.streams.entry(stream.into()).or_default();
+        held.cursor = None;
+        held.after = None;
         if self.link == Link::Online {
             vec![subscribe(stream, None)]
         } else {
@@ -417,8 +436,9 @@ impl Connection {
                 self.asked = None;
                 self.become_link(Link::Online, &mut out);
                 out.push(Effect::Tell(News::Welcome { epoch, user }));
-                for (stream, cursor) in &self.streams {
-                    out.push(subscribe(stream, *cursor));
+                for (name, stream) in &mut self.streams {
+                    stream.after = None;
+                    out.push(subscribe(name, stream.cursor));
                 }
                 // Whatever had no answer goes again under its own ID.
                 for p in &mut self.pending {
@@ -427,8 +447,8 @@ impl Connection {
                 self.send_due(now, &mut out);
             }
             Server::Snapshot { stream, head, data } => {
-                if let Some(cursor) = self.streams.get_mut(&stream) {
-                    *cursor = Some(head);
+                if let Some(held) = self.streams.get_mut(&stream) {
+                    held.cursor = Some(head);
                     out.push(Effect::Tell(News::Snapshot { stream, data }));
                 }
             }
@@ -438,11 +458,11 @@ impl Connection {
                 kind,
                 data,
             } => {
-                if let Some(cursor) = self.streams.get_mut(&stream) {
-                    match *cursor {
+                if let Some(held) = self.streams.get_mut(&stream) {
+                    match held.cursor {
                         Some(at) if seq <= at => {}
                         Some(at) if seq == at + 1 => {
-                            *cursor = Some(seq);
+                            held.cursor = Some(seq);
                             out.push(Effect::Tell(News::Event {
                                 stream,
                                 seq,
@@ -458,7 +478,8 @@ impl Connection {
                 }
             }
             Server::Ready { stream, .. } => {
-                if self.streams.contains_key(&stream) {
+                if let Some(held) = self.streams.get_mut(&stream) {
+                    held.tries = 0;
                     out.push(Effect::Tell(News::Ready { stream }));
                 }
             }
@@ -468,7 +489,13 @@ impl Connection {
                 }
             }
             Server::Closed { stream, error } => {
-                if self.streams.remove(&stream).is_some() {
+                let busy = matches!(error.code, Code::Unavailable | Code::RateLimited);
+                if busy && let Some(held) = self.streams.get_mut(&stream) {
+                    // The server asks for at least this long.
+                    let least = error.retry_after_ms.unwrap_or(0);
+                    held.after = Some(now + pause(held.tries, self.random).max(least));
+                    held.tries += 1;
+                } else if self.streams.remove(&stream).is_some() {
                     out.push(Effect::Tell(News::Closed { stream, error }));
                 }
             }
@@ -502,6 +529,13 @@ impl Connection {
             out.push(Effect::Tell(News::Failed { op, error }));
         }
     }
+}
+
+/// How long to wait after this many failures. Half of it is random, so that
+/// clients don't return together.
+fn pause(failures: u32, random: fn() -> f64) -> u64 {
+    let ceiling = (FIRST_DELAY << failures.min(10)).min(LONGEST_DELAY);
+    ceiling / 2 + (ceiling as f64 / 2. * random()) as u64
 }
 
 fn subscribe(stream: &str, cursor: Option<i64>) -> Effect {
@@ -669,6 +703,53 @@ mod tests {
         c.closed(4);
         c.nudge(5);
         assert!(sent(&c.received(welcome(2), 6)).is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_the_server_cant_serve_for_now_is_asked_for_again() {
+        let closed = |code, retry_after_ms| Server::Closed {
+            stream: "chat:a".into(),
+            error: Failure {
+                retry_after_ms,
+                ..failure(code, "")
+            },
+        };
+        let again = Client::Subscribe {
+            stream: "chat:a".into(),
+            cursor: Some(4),
+        };
+        let ready = Server::Ready {
+            stream: "chat:a".into(),
+            cursor: 4,
+        };
+        let mut c = online();
+        c.subscribe("chat:a");
+        c.received(snapshot(4), 0);
+        // Nobody hears of it, because it says nothing about access.
+        let out = c.received(closed(Code::Unavailable, None), 0);
+        assert!(told(&out).is_empty());
+        assert_eq!(wake(&out), FIRST_DELAY);
+        assert!(sent(&c.tick(FIRST_DELAY - 1)).is_empty());
+        assert_eq!(sent(&c.tick(FIRST_DELAY)), [again.clone()]);
+        assert!(sent(&c.tick(FIRST_DELAY)).is_empty());
+        // The pauses grow, are never shorter than the server asks for, and
+        // start over once it works.
+        let out = c.received(closed(Code::Unavailable, None), 1000);
+        assert_eq!(wake(&out), 2 * FIRST_DELAY);
+        let out = c.received(closed(Code::RateLimited, Some(9000)), 1000);
+        assert_eq!(wake(&out), 9000);
+        c.received(ready, 1000);
+        let out = c.received(closed(Code::Unavailable, None), 1000);
+        assert_eq!(wake(&out), FIRST_DELAY);
+        // A new connection asks at once, and only once.
+        c.closed(1001);
+        c.nudge(1002);
+        assert_eq!(sent(&c.received(welcome(2000), 1003)), [again]);
+        assert!(sent(&c.tick(3000)).is_empty());
+        // A refusal is still the end.
+        let out = c.received(closed(Code::Denied, None), 3000);
+        assert!(matches!(told(&out)[..], [News::Closed { .. }]));
+        assert!(sent(&c.tick(20_000)).is_empty());
     }
 
     #[test]
