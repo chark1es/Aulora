@@ -10,7 +10,7 @@ use std::{
 
 use super::{
     accessibility::{BUTTON, audit},
-    ensure,
+    ensure, leaves_out,
 };
 use crate::{
     android,
@@ -72,6 +72,9 @@ pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
 /// Somebody else does something on the server while the app is open: `act.mjs` of the iPhone's
 /// checks says who there is and what `args` are, as JSON. Returns what the server returned.
 pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
+    if leaves_out(command) {
+        return Ok("null".into());
+    }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
     let length = body.len();
     let ask = || {
@@ -857,7 +860,9 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     }
     press_button(phone, "Sign out")?;
     phone.find("Sign out of Ridgeline?")?;
-    press_button(phone, "Sign out")?;
+    if !leaves_out("sign out") {
+        press_button(phone, "Sign out")?;
+    }
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;
     open(phone)?;

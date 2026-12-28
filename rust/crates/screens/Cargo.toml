@@ -15,10 +15,12 @@ aulora-client-calls = { path = "../client-calls" }
 aulora-client-avatars = { path = "../client-avatars" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-client-clean = { path = "../client-clean" }
+aulora-client-connections = { path = "../client-connections" }
 aulora-client-emoji = { path = "../client-emoji" }
 aulora-client-files = { path = "../client-files" }
 aulora-client-notes = { path = "../client-notes" }
 aulora-client-notices = { path = "../notices" }
+aulora-connections = { path = "../connections" }
 aulora-conversation = { path = "../conversation" }
 aulora-from-1x = { path = "../from-1x" }
 aulora-from-1x-phone = { path = "../from-1x-phone" }

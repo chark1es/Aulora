@@ -682,7 +682,7 @@ impl Part for Desks {
             }
             Paper::NoteName(_) => Some((desk.naming.as_ref()?.text.clone(), true)),
             // They belong to other sections.
-            Paper::Board(_) | Paper::Setting(..) | Paper::People(_) => None,
+            Paper::Board(_) | Paper::Setting(..) | Paper::People(_) | Paper::Services(_) => None,
         });
         let (Some((known, writes)), Some(held)) = (known, self.held(at)) else {
             return Outcome::default();
@@ -716,7 +716,9 @@ impl Part for Desks {
                 }
                 Outcome::default()
             }
-            Paper::Board(_) | Paper::Setting(..) | Paper::People(_) => Outcome::default(),
+            Paper::Board(_) | Paper::Setting(..) | Paper::People(_) | Paper::Services(_) => {
+                Outcome::default()
+            }
         }
     }
 }

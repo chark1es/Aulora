@@ -44,6 +44,7 @@ const IDS: Ids = Ids {
     quote: 104,
     reaction: 105,
     replies: 106,
+    card: 107,
 };
 /// The first of the buttons that lie over the list.
 const FIRST_JUMP: jint = 150;
@@ -318,6 +319,10 @@ impl Talk {
             said.quote.and_then(|quote| quote.tap)
         } else if id == IDS.replies {
             said.replies.map(|(_, action)| action)
+        } else if id == IDS.card {
+            let text = env.new_cast_local_ref::<TextView>(view)?;
+            let text = text_of(env, &text)?;
+            message::pressed_card(&text, &said.cards).map(|card| card.tap.clone())
         } else {
             let text = env.new_cast_local_ref::<TextView>(view)?;
             let text = text_of(env, &text)?;
@@ -736,7 +741,7 @@ impl Screen for Talk {
 
     fn click(&self, env: &mut Env, _: &Host, id: jint, view: &View) -> Result<()> {
         let meant = self.touches.take();
-        let is_part = [IDS.quote, IDS.reaction, IDS.replies].contains(&id);
+        let is_part = [IDS.quote, IDS.reaction, IDS.replies, IDS.card].contains(&id);
         match id {
             SEND_BUTTON => self.app.send(env, &self.room),
             CANCEL_BUTTON => self.app.cancel(env, &self.room),
@@ -888,6 +893,8 @@ impl Screen for Talk {
         )?;
         let notes = (!said.notes.is_empty()).then(|| said.notes.join(" · "));
         part(env, &column, NOTES, notes.as_deref())?;
+        let cards = (self.number, IDS.card);
+        message::show_cards(env, host, cards, &column, &said.cards)?;
         let ids = (self.number, IDS.reaction);
         message::show_reactions(env, host, ids, &column, &said.reactions)?;
         let replies = said.replies.as_ref().map(|(words, _)| words.as_str());

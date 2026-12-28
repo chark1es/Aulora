@@ -57,6 +57,10 @@ pub(crate) struct Finding {
 impl Client {
     /// What was typed in the field above the list that is shown, such as [`Kind::Search`].
     pub fn searched(&self) -> &str {
+        if let Some(account) = self.finds_repositories() {
+            let desk = self.sections.services.of(account);
+            return desk.map_or("", |desk| &desk.find);
+        }
         if let Some(words) = self.searched_cards().or_else(|| self.searched_notes()) {
             return words;
         }
@@ -71,6 +75,12 @@ impl Client {
 
     /// The field above the list that is shown has this text now.
     pub fn search(&mut self, words: &str, now: Now) -> Vec<Do> {
+        if let Some(account) = self.finds_repositories() {
+            if let Some(desk) = self.sections.services.of_mut(account) {
+                words.clone_into(&mut desk.find);
+            }
+            return vec![];
+        }
         if self.searched_cards().is_some() {
             return self.search_cards(words, now);
         }

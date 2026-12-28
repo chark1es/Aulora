@@ -29,6 +29,7 @@ mod heap;
 mod model;
 mod net;
 mod notices;
+mod reminders;
 mod screen;
 mod screens;
 mod small;

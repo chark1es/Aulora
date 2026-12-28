@@ -91,7 +91,7 @@ fn whoever_can_not_call_is_told_why() {
 }
 
 /// Goes on until `find` has something. The engine has threads of its own.
-fn until<T>(phone: &mut Phone, what: &str, find: impl Fn(&mut Phone) -> Option<T>) -> T {
+pub(super) fn until<T>(phone: &mut Phone, what: &str, find: impl Fn(&mut Phone) -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
         phone.call(Client::calls_work);

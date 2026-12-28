@@ -33,7 +33,7 @@ use crate::{
     people,
     rows::List,
     sections::Fits,
-    signing_out, state,
+    services, signing_out, state,
     view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
     with_switch,
 };
@@ -317,6 +317,13 @@ impl<'a> Seen<'a> {
             self.open(Pane::Devices),
             "Open",
         );
+        list.tap(
+            "connections",
+            "Connected accounts",
+            "GitHub, Google Calendar and Google Drive",
+            services::open_connections(number),
+            "Open",
+        );
         list.heading("This phone");
         list.tap(
             "tuning",
@@ -517,8 +524,17 @@ impl Client {
         let talks = self.rooms.talks(account);
         let writes = talks
             .is_some_and(|talks| !talks.unsent().is_empty() || talks.written().next().is_some());
-        // Only what is for a board goes through the outbox of messages without being one.
-        let posts = talks.is_some_and(|talks| !talks.posted().is_empty());
+        // Two parts use the outbox of messages for something else: comments on GitHub and
+        // changes of events go through it, and what is for a board.
+        let services = self.sections.services.of(account);
+        let letters = services.map_or(&[][..], |desk| desk.services.letters());
+        let posted = talks.map_or(&[][..], |talks| talks.posted());
+        let comments = posted
+            .iter()
+            .filter(|one| letters.iter().any(|own| own.op == one.id));
+        let comments = comments.count();
+        let posts = posted.len() > comments;
+        let comments = comments > 0;
         let on_boards = match self.sections.board.has_unsaved(account) {
             Some(false) if posts => Some(true),
             other => other,
@@ -536,6 +552,8 @@ impl Client {
         let may_have_more = !has_none
             || !settings.changed_pages().is_empty()
             || self.sections.people.has_words(account)
+            || self.sections.services.has_words(account) != Some(false)
+            || comments
             || rescued.any(|(number, _)| *number == account);
         let in_notes = self.sections.notes.has_unsaved(account);
         match (has_messages, on_boards, in_notes) {

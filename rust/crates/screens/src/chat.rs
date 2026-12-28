@@ -26,8 +26,9 @@ use crate::{
     naming::Offer,
     people::Ink,
     reacting::in_words,
+    services::Card,
     text::{self, Mark},
-    view::{Action, Button, Face, Row, Shape, View},
+    view::{Action, Button, Face, Row, Shape, Typed, View},
 };
 
 pub(crate) const GONE: &str = "You can’t see this conversation any more.";
@@ -84,6 +85,10 @@ pub enum Does {
     Copy,
     /// A link in it.
     Open(String),
+    /// What a card below it does.
+    Follow(Box<Action>),
+    /// Shows others what a link in it leads to, after a question, or hides that.
+    ShowLink(String, bool),
     /// Goes to a channel that it names.
     Visit(Id),
     /// A file in it.
@@ -301,6 +306,8 @@ pub struct Said {
     pub reactions: Vec<Reaction>,
     /// How many have replied, and who. It opens the thread.
     pub replies: Option<(String, Action)>,
+    /// What the links in it lead to, below the files.
+    pub cards: Vec<Card>,
     /// It names this person.
     pub for_me: bool,
     pub state: State,
@@ -340,6 +347,10 @@ impl Said {
             out.push_str(&file);
         }
         let reactions = self.reactions.iter().map(|one| &one.spoken);
+        for card in &self.cards {
+            out.push_str(". ");
+            out.push_str(&card.spoken());
+        }
         let replies = self.replies.iter().map(|(words, _)| words);
         for words in self.notes.iter().chain(reactions).chain(replies) {
             out.push_str(". ");
@@ -486,6 +497,8 @@ fn said(
             reactions(room, message, may_react(message))
         }),
         replies: is_there.and_then(|message| replies(lists, room, message)),
+        // So does it with these.
+        cards: vec![],
         for_me: message.mentions_me || mentions.everyone || mentions.here,
         state: State::Here,
     })
@@ -516,6 +529,7 @@ fn unsent_row(lists: &Lists, me: &Id, unsent: &Unsent) -> Said {
         },
         reactions: vec![],
         replies: None,
+        cards: vec![],
         for_me: false,
         state: match &unsent.failed {
             Some(why) => State::Failed(why.clone()),
@@ -609,6 +623,7 @@ impl Client {
         }
         out.extend(self.follow_settings(now));
         out.extend(self.follow_threads());
+        out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
         self.follow_making(now);
         out.extend(self.follow_boards(now));
@@ -712,11 +727,15 @@ impl Client {
             Say::Rested => self.rested(account),
             // The phones ask about a file before they hand it over.
             Say::Send { .. } => {}
+            // Whoever posted it knows it. The others have none with this ID.
             Say::Written { id, result } => {
-                let now = self.now;
-                return self
-                    .with_boards(account, now, |boards, now| boards.written(&id, result, now));
+                let (now, own) = (self.now, result.clone());
+                let mut out =
+                    self.with_boards(account, now, |boards, now| boards.written(&id, own, now));
+                out.extend(self.posted(account, &id, result));
+                return out;
             }
+            // The services look at it with everything else, in `follow_services`.
             Say::Posted => return self.tell_posted(account),
             // The menu of a message asks for them, and the picker keeps its own.
             Say::Recent => {}
@@ -805,7 +824,16 @@ impl Client {
         let there = found.iter().filter(|message| message.deleted_at.is_none());
         let files = there.flat_map(|message| &message.attachments);
         let files: Vec<Id> = files.cloned().collect();
+        let words = found.iter().map(|message| {
+            let body = message
+                .body
+                .as_ref()
+                .filter(|_| message.deleted_at.is_none());
+            (message.id.clone(), body.cloned().unwrap_or_default())
+        });
+        let words: Vec<(Id, String)> = words.collect();
         let mut out = self.accounts.ask_names(room.account, people);
+        out.extend(self.see_links(room.account, words));
         if !files.is_empty() {
             let (accounts, now) = (&mut self.accounts, self.now);
             let describe = |talks: &mut Talks| talks.describe(accounts, &room.channel, files, now);
@@ -834,7 +862,11 @@ impl Client {
                 let may = row.is_some_and(|row| may_react(row.message));
                 let look = row.map_or(0, |row| self.look_of(room.account, &row.message.author));
                 let who = renamed.wrapping_add(look);
-                (key.seq, (key.revision, who, (files << 1) | u64::from(may)))
+                let cards = row.map_or(0, |row| self.cards_look(room.account, &row.message.id));
+                (
+                    key.seq,
+                    (key.revision, who, cards | (files << 1) | u64::from(may)),
+                )
             })
             .collect();
         // What waits stands after the newest message, and not after an old page.
@@ -1009,6 +1041,9 @@ impl Client {
             let going = talks.waits_for(&said.message);
             said.going = files::going(&self.coming, room.account, &going);
             return Some(said);
+        }
+        if said.text != Text::Deleted {
+            said.cards = self.cards(room.account, &said.message);
         }
         let row = line(self.talk(room)?, room).and_then(|line| line.row(at));
         if let Some(row) = row {
@@ -1269,6 +1304,8 @@ impl Client {
                 self.hints.push(Hint::Open(address.clone()));
                 vec![]
             }
+            Does::Follow(tap) => self.decide(tap, &Typed::default(), now),
+            Does::ShowLink(url, shows) => self.turn_link(room.account, message, url, *shows),
             Does::Visit(channel) => {
                 let other = Room {
                     account: room.account,
@@ -1390,6 +1427,15 @@ impl Client {
             for link in found.body.iter().flat_map(|body| text::links(body)) {
                 add(format!("Open {link}"), Does::Open(link), "Open");
             }
+            let cards = found.deleted_at.is_none();
+            let cards = cards.then(|| self.cards(room.account, message));
+            for card in cards.unwrap_or_default() {
+                add(
+                    format!("Open “{}”", card.title),
+                    Does::Follow(Box::new(card.tap)),
+                    "Open",
+                );
+            }
             // Only those that this person can see have a name here.
             let named = found.mentions.channels.iter();
             let named = named.filter(|id| found.deleted_at.is_none() && **id != room.channel);
@@ -1457,6 +1503,13 @@ impl Client {
             let is_own = own.is_some_and(|own| own.kept.user == found.author);
             if is_own && may(|rights, found| rights.edit(found).is_ok()) {
                 add("Edit".into(), Does::Edit, "Edit");
+            }
+            if is_own && found.deleted_at.is_none() {
+                for link in self.link_choices(room.account, message) {
+                    let spoken = if link.is_shown { "Hide" } else { "Show" };
+                    let does = Does::ShowLink(link.url, !link.is_shown);
+                    add(link.words, does, spoken);
+                }
             }
             if may(|rights, found| rights.pin(found).is_ok()) {
                 let pin = found.pinned_at.is_none();

@@ -44,6 +44,7 @@ mod rows;
 mod searches;
 mod sections;
 pub mod seeing;
+pub mod services;
 pub mod setting;
 mod sharing;
 pub mod stores;
@@ -59,6 +60,7 @@ use aulora_account::{
 };
 use aulora_api::{Id, chat::Unread, identity::Device};
 use aulora_client_chat::unread::{describe, label};
+use aulora_connections::Order;
 use aulora_conversation::{Slot, Talks};
 use aulora_notices::Notices;
 use aulora_settings::Page;
@@ -82,6 +84,7 @@ use self::{
     review::Review,
     rooms::Rooms,
     sections::{Outcome, Sections},
+    services::Zone,
     sharing::Sharing,
     stores::{Backs, Stored},
     view::{Action, Badge, Button, Face, Kind, Open, Row, Shape, Spot, Typed, View},
@@ -125,6 +128,8 @@ enum Pane {
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
+    /// Something about meetings, GitHub, or the accounts at other services.
+    Services(services::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -172,6 +177,7 @@ impl Pane {
             Self::Own(pane) => pane.lasts(),
             Self::People(pane) => pane.lasts(),
             Self::Channels(pane) => pane.lasts(),
+            Self::Services(pane) => pane.lasts(),
             Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
@@ -295,6 +301,12 @@ pub struct Client {
     /// The last message in view in each room.
     lasts: BTreeMap<Room, i64>,
     calling: Calling,
+    /// Where the phone is.
+    zone: Zone,
+    /// For the outbox of an account, until someone passes them on.
+    orders: Vec<(u64, Order)>,
+    /// The meetings whose door has opened to this person, until they are in.
+    entering: Vec<(u64, Id)>,
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     arriving: Arriving,
@@ -355,6 +367,9 @@ impl Client {
             also: BTreeSet::new(),
             lasts: BTreeMap::new(),
             calling: Calling::default(),
+            zone: Zone::default(),
+            orders: vec![],
+            entering: vec![],
             sharing: None,
             arriving: Arriving::default(),
             review: Review::default(),
@@ -396,6 +411,11 @@ impl Client {
             out.extend(self.sync(now));
             let told = self.accounts.told();
             if told.is_empty() {
+                // Only now: the connection may just have turned out to be gone, and then what
+                // this phone knows about a door can be old.
+                if self.enter_opened() {
+                    continue;
+                }
                 let ahead = self.look_ahead(now);
                 if ahead.is_empty() && self.rooms.says.is_empty() {
                     let notices = self.look_at_notices(now);
@@ -453,8 +473,12 @@ impl Client {
             rescued,
             closes,
             opens,
+            orders,
+            enters,
             posts,
         } = outcome;
+        self.orders.extend(orders);
+        self.entering.extend(enters);
         self.rooms.errands.extend(errands);
         self.rooms.chores.extend(chores);
         self.hints.extend(hints);
@@ -544,6 +568,11 @@ impl Client {
                 Backs::Settings(Some(back)) => {
                     let desks = &mut self.sections.setting;
                     let outcome = desks.back(&mut self.accounts, account, *back, now);
+                    self.take(outcome)
+                }
+                Backs::Services(back) => {
+                    let desks = &mut self.sections.services;
+                    let outcome = desks.back(&mut self.accounts, account, back, now);
                     self.take(outcome)
                 }
                 Backs::Settings(None) | Backs::Words(None) => vec![],
@@ -673,6 +702,8 @@ impl Client {
             .retain(|spot, _| spot.account().is_none_or(is_there));
         self.rescued.retain(|(number, _)| is_there(*number));
         self.coming.retain(is_there);
+        self.orders.retain(|(number, _)| is_there(*number));
+        self.entering.retain(|(number, _)| is_there(*number));
     }
 
     /// Someone goes away from a list. `top` is its first row in view, and how much of that
@@ -737,7 +768,9 @@ impl Client {
 
     pub fn no_browser(&mut self) -> Vec<Do> {
         self.sections.setting.no_browser();
-        self.accounts.no_browser()
+        let mut out = self.leave_visits(true, self.now);
+        out.extend(self.accounts.no_browser());
+        out
     }
 
     /// A window is shown, or none is any more.
@@ -855,6 +888,7 @@ impl Client {
             Action::Setting(number, act) => return self.setting_act(*number, act, now),
             Action::People(number, act) => return self.people_act(*number, act, now),
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
+            Action::Services(number, act) => return self.services_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
                 // Someone may have come to the page before its call from there.
@@ -1164,6 +1198,7 @@ impl Client {
             Pane::Notes(pane) => return self.notes_view(account, pane, notice),
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Services(pane) => return self.services_view(account, pane, notice),
             Pane::Reveal => return Some(self.reveal_view(account)),
             Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
@@ -1180,6 +1215,7 @@ impl Client {
             | Pane::Board(_)
             | Pane::People(_)
             | Pane::Channels(_)
+            | Pane::Services(_)
             | Pane::Before(_)
             | Pane::Reveal
             | Pane::Tuning

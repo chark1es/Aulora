@@ -34,14 +34,42 @@ impl One {
         if account.is_none_or(|account| account.lists().standing() == Standing::Outside) {
             return;
         }
-        let id = format!("{OWN}{route}");
-        self.sayings.retain(|one| one.id != id);
+        let saying = self.own(route, title, words);
+        self.sayings.retain(|one| one.id != saying.id);
+        self.offer(saying, cx);
+    }
+
+    fn own(&self, route: &str, title: &str, words: &str) -> Saying {
         let place = Place::Own {
             route: route.to_owned(),
         };
         let what = What::Own(words::cut(title), words::cut(words));
-        let saying = self.say(id, Kind::Own, Reason::Mention, place, what);
-        self.offer(saying, cx);
+        self.say(
+            format!("{OWN}{route}"),
+            Kind::Own,
+            Reason::Mention,
+            place,
+            what,
+        )
+    }
+
+    /// What [`One::tell`] would show at that moment, by this device's clock and by the server's.
+    /// Nothing if it would show nothing. It changes nothing, and leaves out the pause between two
+    /// sounds, because nobody knows what else comes then.
+    pub fn later(
+        &self,
+        account: &dyn Known,
+        shared: &Shared,
+        route: &str,
+        (title, words): (&str, &str),
+        (at, server): (i64, i64),
+    ) -> Option<Notice> {
+        let reason = Reason::Mention;
+        let is_silent = account.lists().standing() == Standing::Outside
+            || shared.settings.silences(reason, at, shared.zone)
+            || !self.is_wanted(reason, None, server);
+        let saying = (!is_silent).then(|| self.own(route, title, words))?;
+        Some(self.notice_of(&saying, account, shared))
     }
 
     /// What the app said about this place doesn't hold any more, also if it still waits.

@@ -8,8 +8,12 @@
 //! it adds one to [`Paper`], and a line to [`Sections::on`] and [`Sections::on_mut`].
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
-use aulora_api::access::{Section, SectionState};
+use aulora_api::{
+    Id,
+    access::{Section, SectionState},
+};
 use aulora_boards::Post;
+use aulora_connections::Order;
 
 use crate::{
     Errand, Numbers, Pane, board,
@@ -20,6 +24,7 @@ use crate::{
     paper::{At, Page, Paper, Typing},
     people,
     searches::Searches,
+    services,
     setting::Desks,
     threads::Threads,
     view::{Action, Row},
@@ -32,7 +37,10 @@ type Opens = fn(u64) -> Action;
 pub(crate) type Fits = fn(&Pane) -> bool;
 
 /// Those that this version has, in the order of their rows, with their names.
-const READY: [(Section, &str, Opens); 2] = [
+const READY: &[(Section, &str, Opens)] = &[
+    (Section::Meetings, "Meetings", services::open_meetings),
+    (Section::Calendar, "Calendar", services::open_calendar),
+    (Section::Github, "GitHub", services::open_github),
     (Section::Board, "Boards", |account| {
         Action::Board(account, board::Act::Open(board::Pane::List))
     }),
@@ -59,6 +67,10 @@ pub(crate) struct Outcome {
     /// Opens something in this account after that, such as what someone has just made. It
     /// takes nobody out of another workspace.
     pub opens: Vec<(u64, Pane)>,
+    /// For the outbox of an account, in order.
+    pub orders: Vec<(u64, Order)>,
+    /// Meetings whose door has opened to someone who waited there.
+    pub enters: Vec<(u64, Id)>,
     /// For the outbox that messages use, by their account.
     pub posts: Vec<(u64, Post)>,
 }
@@ -73,6 +85,8 @@ impl Outcome {
         self.rescued.extend(other.rescued);
         self.closes.extend(other.closes);
         self.opens.extend(other.opens);
+        self.orders.extend(other.orders);
+        self.enters.extend(other.enters);
         self.posts.extend(other.posts);
     }
 }
@@ -138,10 +152,11 @@ pub(crate) struct Sections {
     pub people: people::Desks,
     pub threads: Threads,
     pub searches: Searches,
+    pub services: services::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 6] {
+    fn all(&self) -> [&dyn Part; 7] {
         [
             &self.board,
             &self.notes,
@@ -149,10 +164,11 @@ impl Sections {
             &self.people,
             &self.threads,
             &self.searches,
+            &self.services,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 6] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 7] {
         [
             &mut self.board,
             &mut self.notes,
@@ -160,6 +176,7 @@ impl Sections {
             &mut self.people,
             &mut self.threads,
             &mut self.searches,
+            &mut self.services,
         ]
     }
 
@@ -170,6 +187,7 @@ impl Sections {
             Paper::Note(_) | Paper::NoteName(_) => &self.notes,
             Paper::Setting(..) => &self.setting,
             Paper::People(_) => &self.people,
+            Paper::Services(_) => &self.services,
         }
     }
 
@@ -179,6 +197,7 @@ impl Sections {
             Paper::Note(_) | Paper::NoteName(_) => &mut self.notes,
             Paper::Setting(..) => &mut self.setting,
             Paper::People(_) => &mut self.people,
+            Paper::Services(_) => &mut self.services,
         }
     }
 
