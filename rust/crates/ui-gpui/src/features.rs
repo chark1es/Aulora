@@ -68,6 +68,17 @@ pub trait Screen: 'static {
     }
     fn restore_draft(&self, _draft: &SharedString, _cx: &mut App) {}
 
+    /// The same work in words, for someone to copy if the new screen refuses the
+    /// draft. After that it is gone.
+    fn draft_in_words(&self, cx: &App) -> Option<SharedString> {
+        self.draft(cx)
+    }
+
+    /// Changes with every change to the unsaved work. People agree to lose
+    /// something, and it can change while the question is still open. Return 0
+    /// if there is never any work, or if [`Self::draft`] has all of it.
+    fn revision(&self, cx: &App) -> u64;
+
     /// Whether the screen holds work that would be lost with it. The shell
     /// asks before it closes or replaces such a screen, and the app before it
     /// ends. Say false for a draft that the feature keeps elsewhere. A screen
@@ -442,6 +453,9 @@ struct UnavailableView {
     focus: FocusHandle,
 }
 impl Screen for Unavailable {
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }

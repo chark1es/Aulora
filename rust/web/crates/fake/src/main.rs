@@ -48,6 +48,8 @@ enum Wake {
     Posted,
     Drop,
     SignedOut,
+    /// Ends the stream for this reason.
+    Close(Code),
 }
 
 struct World {
@@ -300,6 +302,16 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                     }
                     cursor = Some(at + frames.len() as i64);
                 }
+                Ok(Wake::Close(code)) => {
+                    cursor = None;
+                    let error = Failure {
+                        code,
+                        message: "The server couldn't finish that. Try again.".into(),
+                        retry_after_ms: None,
+                    };
+                    let stream = ROOM.into();
+                    send(&mut socket, &Server::Closed { stream, error }).await?;
+                }
                 Ok(Wake::SignedOut) => return send(&mut socket, &Server::SignInRequired).await,
                 _ => return Ok(()),
             },
@@ -420,6 +432,12 @@ async fn control(
         }
         "drop" => {
             let _ = shared.wakes.send(Wake::Drop);
+        }
+        "close" => {
+            let Ok(code) = serde_json::from_value(args["code"].clone()) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let _ = shared.wakes.send(Wake::Close(code));
         }
         "lose-next-answer" => world.lose_next_answer = true,
         "release" => world.release += 1,

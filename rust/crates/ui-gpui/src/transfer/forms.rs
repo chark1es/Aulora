@@ -1,9 +1,8 @@
 //! Move unfinished fields along with the tab, without saving their contents
 //! in the window layout or reusing a text field bound to the source window.
 use super::*;
-use std::hash::{Hash, Hasher};
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Hash)]
 pub(crate) enum Form {
     Board {
         adding: Option<aulora_board::Column>,
@@ -49,24 +48,48 @@ impl Form {
         }
     }
 
-    /// Tells this work from any other, to notice that it has changed.
-    pub(crate) fn mark(&self, into: &mut impl Hasher) {
+    /// What someone wrote in it, to copy.
+    fn in_words(&self) -> SharedString {
+        let join = |texts: &[SharedString]| {
+            let texts = texts.iter().map(|text| text.trim());
+            let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
+            SharedString::from(texts.join("\n"))
+        };
         match self {
-            Self::Board { fields, .. } => fields[1].hash(into),
-            Self::Notes(fields) => fields.hash(into),
+            Self::Board { fields, .. } => join(&fields[1..]),
+            Self::Notes(fields) => join(fields),
             Self::Schedule {
+                day,
                 length,
                 meeting,
-                fields,
+                fields: [_, title, place, start],
                 ..
-            } => (length, meeting, &fields[1..]).hash(into),
-            Self::Messages(edits) => edits.hash(into),
-            Self::Screen(draft) => draft.hash(into),
+            } => {
+                let kind = if *meeting { "Meeting" } else { "Event" };
+                let length = schedule::LENGTHS[*length].0;
+                let when = [&format!("{kind} on {day}"), start.trim(), length];
+                let when = when.into_iter().filter(|part| !part.is_empty());
+                let when = when.collect::<Vec<_>>().join(", ");
+                join(&[title.clone(), when.into(), place.clone()])
+            }
+            Self::Messages(edits) => {
+                let edits = edits.iter().map(|(_, edit)| edit.body().into());
+                join(&edits.collect::<Vec<SharedString>>())
+            }
+            Self::Screen(draft) => draft.clone(),
         }
     }
 }
 
 impl Shell {
+    /// The unsaved work of a tab, to copy.
+    pub(super) fn work_in_words(&self, tab: Tab, cx: &App) -> Option<SharedString> {
+        match self.views.screens.get(&tab) {
+            Some(screen) => screen.draft_in_words(cx),
+            None => Some(self.form(tab, cx)?.in_words()),
+        }
+    }
+
     pub(crate) fn composing_in(&self, tab: Tab, cx: &App) -> bool {
         self.views
             .editors

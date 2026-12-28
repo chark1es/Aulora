@@ -248,19 +248,32 @@ fn reported(window: &Window, cx: &App) -> Normal {
 struct Frame {
     normal: Cell<NormalBounds>,
     state: Cell<SavedState>,
+    /// See [`Windows::doubts`].
+    doubts: bool,
 }
 
 impl Frame {
     fn track(&self, window: &Window, cx: &App) {
-        let state = state_of(window);
         let mut bounds = self.normal.get();
         bounds.changed(
             reported(window, cx),
             window.viewport_size(),
-            state == SavedState::Windowed,
+            state_of(window) == SavedState::Windowed,
         );
         self.normal.set(bounds);
-        self.state.set(state);
+    }
+
+    /// False if the window seems to have got its normal size back, but may only
+    /// be minimized. Then look at it again once it has said whether it is in
+    /// sight. Everything else counts at once, since the window can close now.
+    fn track_state(&self, window: &Window) -> bool {
+        let state = state_of(window);
+        let normal = state == SavedState::Windowed && self.state.get() != state;
+        let clear = !(self.doubts && normal);
+        if clear {
+            self.state.set(state);
+        }
+        clear
     }
 }
 
@@ -279,6 +292,10 @@ struct Entry<V: 'static> {
 /// or scrolling doesn't write all the time.
 const SETTLE: Duration = Duration::from_secs(2);
 
+/// How long a window takes at most to say that it is no longer in sight. Less than
+/// [`SETTLE`], so that what is written is up to date.
+const SHOWN: Duration = Duration::from_millis(250);
+
 /// Writes on whichever thread it is called, one after the other.
 struct Writer {
     file: WindowFile,
@@ -296,7 +313,7 @@ impl Writer {
         // Also when there is nothing to write, or an older save could still
         // come after this one.
         last.0 = turn;
-        if windows == last.1 {
+        if windows == last.1 || self.file.is_kept() {
             return;
         }
         match self.file.save(&windows) {
@@ -320,12 +337,18 @@ pub struct Windows<V: 'static> {
     snapshot: fn(&V, &App) -> Option<String>,
     /// One for each window the platform is still creating.
     opening: RefCell<Vec<Option<SavedPlace>>>,
-    /// Whether the app goes on without a window.
+    /// Whether the app goes on without a window. A window that is still opening
+    /// isn't one yet, since it can fail.
     when_empty: RefCell<Option<WhenEmpty<V>>>,
+    /// Windows says that a window isn't maximized while it is minimized, and
+    /// only a moment later that nobody sees it. It comes back as it was. Other
+    /// systems tell the truth, also about a window behind others.
+    doubts: Cell<bool>,
 }
 
-/// Gets the last window's view, if a window has just closed.
-type WhenEmpty<V> = Rc<dyn Fn(Option<Entity<V>>, &mut App) -> bool>;
+/// Gets the last window's view, if a window has just closed, and whether another
+/// one is still opening. In that case the app goes on anyway for now.
+type WhenEmpty<V> = Rc<dyn Fn(Option<Entity<V>>, bool, &mut App) -> bool>;
 
 impl<V: 'static> Windows<V> {
     pub fn new(
@@ -346,6 +369,7 @@ impl<V: 'static> Windows<V> {
             snapshot,
             opening: RefCell::default(),
             when_empty: RefCell::default(),
+            doubts: Cell::new(cfg!(target_os = "windows")),
         });
         let group = windows.clone();
         cx.on_window_closed(move |cx, closed| {
@@ -361,9 +385,11 @@ impl<V: 'static> Windows<V> {
                 }
                 open
             });
+            let empty = entries.is_empty();
             drop(entries);
             group.changed(cx);
-            if group.is_deserted(cx) && !group.goes_on(view, cx) {
+            let waits = !group.is_deserted(cx);
+            if empty && !group.goes_on(view, waits, cx) && !waits {
                 cx.quit();
             }
         })
@@ -390,25 +416,34 @@ impl<V: 'static> Windows<V> {
 
     /// Asks `f` before quitting because no window is left. Without this the
     /// app ends with its last window.
-    pub fn when_empty(&self, f: impl Fn(Option<Entity<V>>, &mut App) -> bool + 'static) {
+    pub fn when_empty(&self, f: impl Fn(Option<Entity<V>>, bool, &mut App) -> bool + 'static) {
         self.when_empty.replace(Some(Rc::new(f)));
     }
 
-    fn goes_on(&self, view: Option<Entity<V>>, cx: &mut App) -> bool {
+    fn goes_on(&self, view: Option<Entity<V>>, waits: bool, cx: &mut App) -> bool {
         let when_empty = self.when_empty.borrow().clone();
-        when_empty.is_some_and(|f| f(view, cx))
+        when_empty.is_some_and(|f| f(view, waits, cx))
     }
 
+    /// The windows that are really there.
     pub fn handles(&self) -> Vec<AnyWindowHandle> {
         self.entries.borrow().iter().map(|it| it.handle).collect()
     }
 
-    /// Keeps a copy of the file, since the next save replaces what this start
+    /// Puts the file aside, since the next save replaces what this start
     /// couldn't use.
     pub fn set_aside(&self) {
-        if let Some(writer) = &self.writer {
-            writer.file.set_aside();
+        if let Some(writer) = &self.writer
+            && let Err(error) = writer.file.set_aside()
+        {
+            eprintln!("Could not put the saved windows aside: {error}");
         }
+    }
+
+    /// Whether the file stays as it is, because something in it could be neither
+    /// used nor put aside. Then this run saves no windows.
+    pub fn keeps_file(&self) -> bool {
+        self.writer.as_ref().is_some_and(|it| it.file.is_kept())
     }
 
     /// The windows as the last save left them.
@@ -419,6 +454,8 @@ impl<V: 'static> Windows<V> {
             .unwrap_or_default()
     }
 
+    /// With those that are still opening. Use it to keep to the most there can
+    /// be, and [`Self::handles`] for anything that needs a window.
     pub fn count(&self) -> usize {
         self.entries.borrow().len() + self.opening.borrow().len()
     }
@@ -481,7 +518,7 @@ impl<V: 'static> Windows<V> {
             opening.swap_remove(index);
         }
         drop(opening);
-        let deserted = self.is_deserted(cx) && !self.goes_on(None, cx);
+        let deserted = self.is_deserted(cx) && !self.goes_on(None, false, cx);
         if deserted {
             cx.quit();
         }
@@ -576,12 +613,26 @@ impl<V: 'static> Windows<V> {
         let frame = Rc::new(Frame {
             normal: Cell::new(NormalBounds::new(reported(window, cx))),
             state: Cell::new(state_of(window)),
+            doubts: self.doubts.get(),
         });
         view.update(cx, |_, cx| {
             let (moved, group) = (frame.clone(), self.clone());
             cx.observe_window_bounds(window, move |_, window, cx| {
                 moved.track(window, cx);
                 group.changed(cx);
+                if moved.track_state(window) {
+                    return;
+                }
+                let moved = moved.clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(SHOWN).await;
+                    let _ = cx.update(|window, _| {
+                        if window.visibility().is_visible() {
+                            moved.state.set(state_of(window));
+                        }
+                    });
+                })
+                .detach();
             })
             .detach();
             // The platform can report the move before the new display.
@@ -609,7 +660,10 @@ impl<V: 'static> Windows<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AnyWindowHandle, Context, Empty, IntoElement, Render, TestAppContext};
+    use gpui::{
+        AnyWindowHandle, Context, Empty, IntoElement, Render, TestAppContext, VisualTestContext,
+        WindowVisibility,
+    };
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -760,6 +814,71 @@ mod tests {
             settle(cx);
             let layout = scratch.file().load().unwrap().remove(0).layout;
             assert_eq!(layout.as_deref(), Some(saved));
+        }
+    }
+
+    /// Windows calls a minimized window neither maximized nor full screen.
+    #[gpui::test]
+    fn a_window_out_of_sight_keeps_the_state_it_comes_back_with(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("minimized");
+        let windows = scratch.windows(cx);
+        windows.doubts.set(true);
+        let handle = open(&windows, cx);
+        let toggle = |cx: &mut TestAppContext, width: f32| {
+            handle
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.simulate_window_resize(handle, size(px(width), px(1080.)));
+        };
+        let state = |cx: &mut TestAppContext| {
+            settle(cx);
+            scratch.file().load().unwrap()[0].state
+        };
+        toggle(cx, 1920.);
+        assert_eq!(state(cx), SavedState::FullScreen);
+        // The state changes first, and only then is it out of sight.
+        toggle(cx, 1000.);
+        let view = VisualTestContext::from_window(handle, cx);
+        view.simulate_visibility_change(WindowVisibility::Hidden);
+        assert_eq!(state(cx), SavedState::FullScreen);
+        view.simulate_visibility_change(WindowVisibility::Visible);
+        cx.simulate_window_resize(handle, size(px(1001.), px(1080.)));
+        assert_eq!(state(cx), SavedState::Windowed);
+    }
+
+    #[gpui::test]
+    fn a_window_that_closes_right_after_it_was_filled_reopens_filled(cx: &mut TestAppContext) {
+        for doubts in [true, false] {
+            let scratch = Scratch::new("filled-and-closed");
+            let windows = scratch.windows(cx);
+            windows.doubts.set(doubts);
+            let handle = open(&windows, cx);
+            handle
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.simulate_window_resize(handle, size(px(1920.), px(1080.)));
+            close(handle, cx);
+            let state = scratch.file().load().unwrap()[0].state;
+            assert_eq!(state, SavedState::FullScreen, "doubts: {doubts}");
+        }
+    }
+
+    /// macOS calls a window hidden as soon as others cover it, or on another Space.
+    #[gpui::test]
+    fn a_covered_window_is_saved_as_it_is(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("covered");
+        let windows = scratch.windows(cx);
+        windows.doubts.set(false);
+        let handle = open(&windows, cx);
+        let view = VisualTestContext::from_window(handle, cx);
+        view.simulate_visibility_change(WindowVisibility::Hidden);
+        for state in [SavedState::FullScreen, SavedState::Windowed] {
+            handle
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.simulate_window_resize(handle, size(px(1920.), px(1080.)));
+            settle(cx);
+            assert_eq!(scratch.file().load().unwrap()[0].state, state);
         }
     }
 

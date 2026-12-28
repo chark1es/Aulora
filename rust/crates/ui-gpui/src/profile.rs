@@ -207,6 +207,7 @@ impl Shell {
         let count = self.profile.read(cx).slots.len();
         self.fit_servers(count, cx);
         self.leave_servers(count, cx);
+        self.open_absent(cx);
         self.leave_samples(cx);
         // A server that went live has other things to find.
         self.lookup.dirty = true;
@@ -267,6 +268,11 @@ impl Shell {
                 self.forget_tab(tab);
             }
         }
+        // Its saved tabs can still wait for room.
+        let id = self.profile.read(cx).slots[slot].clone();
+        self.absent
+            .retain(|line| line.split(' ').next() != Some(&*id));
+        self.copies.forget(slot);
         self.views.closed[slot].clear();
         self.design_tail[slot].clear();
         let gone = |(server, _): &drafts::DraftKey| *server == slot;

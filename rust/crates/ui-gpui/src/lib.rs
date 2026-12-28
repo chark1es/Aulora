@@ -26,7 +26,7 @@ mod notes;
 mod overlay;
 mod schedule;
 pub mod settings;
-pub use commands::{CloseRequested, QuitRequested};
+pub use commands::{CloseRequested, QuitRequested, Which, Work};
 use overlay::{Menu, Opener, Popup};
 mod preview;
 pub mod profile;
@@ -252,6 +252,7 @@ pub struct Shell {
     query: Entity<input::TextInput>,
     search: Entity<input::TextInput>,
     lookup: lookup::Search,
+    copies: lookup::Copies,
     views: Views,
     shared_chat: Option<Entity<drafts::SharedChat>>,
     profile: Entity<profile::Profile>,
@@ -259,6 +260,8 @@ pub struct Shell {
     notes: Entity<Vec<aulora_notes::Notes>>,
     schedules: Entity<Vec<aulora_schedule::Schedule>>,
     move_pending: bool,
+    /// Unsaved work that someone has agreed to lose.
+    let_go: Vec<commands::Work>,
     /// The question about unsaved work is on screen, so don't ask it twice.
     asking: bool,
     /// The pane command came from an arrow key, which stops at the edge.
@@ -365,8 +368,11 @@ impl Shell {
         })
         .detach();
         cx.observe_window_activation(window, |this, w, cx| {
-            if !w.is_window_active() && this.menu().is_some() {
-                this.dismiss(w, cx);
+            if !w.is_window_active() {
+                this.lookup.left();
+                if this.menu().is_some() {
+                    this.dismiss(w, cx);
+                }
             }
             this.live_activation(w, cx);
         })
@@ -398,6 +404,7 @@ impl Shell {
             query: Self::observe_popups(window, cx),
             search: Self::search_field(window, cx),
             lookup: lookup::Search::default(),
+            copies: Default::default(),
             views: Views::default(),
             shared_chat: None,
             profile: cx.new(|_| profile::Profile::default()),
@@ -406,6 +413,7 @@ impl Shell {
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
             asking: false,
+            let_go: Vec::new(),
             arrow_pane: false,
             refocus: false,
             arrived: false,

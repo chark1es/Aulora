@@ -194,6 +194,28 @@ test.describe("local data", () => {
     expect(await left()).toEqual([]);
   });
 
+  test("the first words on a new device are kept, however fast the tab closes", async ({
+    page,
+    rust,
+  }) => {
+    await start(page);
+    // In one go, with a database that takes nothing once the account is open.
+    await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="modulepreload"]');
+      const module = await import(link.href);
+      await module.open_account("newcomer");
+      IDBObjectStore.prototype.put = () => {
+        throw new DOMException("The page is going away", "AbortError");
+      };
+      module.save_draft("my first words");
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    await page.reload();
+    await start(page);
+    await rust("open_account", "newcomer");
+    expect(await rust("draft")).toBe("my first words");
+  });
+
   test("a second tab doesn't touch the first one's data", async ({ page, context, rust }) => {
     await start(page);
     await rust("open_account", "tabs");

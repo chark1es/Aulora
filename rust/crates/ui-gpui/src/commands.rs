@@ -164,6 +164,9 @@ impl Shell {
         }
         if !self.workspace.close(tab) {
             self.views.finds.remove(&tab);
+            // It is only the place of an empty window now. An answer that its
+            // screen still waits for has nothing to change here.
+            self.views.mounts.remove(&tab);
             self.detached = true;
             return self.open_button.clone();
         }
@@ -439,6 +442,7 @@ impl Shell {
     }
     /// The part that needs no window.
     pub(super) fn show_server(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.open_waiting(index, cx);
         // First, because a new tab belongs to the server that is shown.
         let from = std::mem::replace(&mut self.server, index);
         let next = self.sessions.remove(&index).unwrap_or_else(|| {
@@ -499,3 +503,4 @@ mod keys;
 mod leave;
 pub use keys::{CloseRequested, QuitRequested};
 use leave::Leaving;
+pub use leave::{Which, Work};

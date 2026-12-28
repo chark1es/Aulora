@@ -14,6 +14,7 @@ mod capture_audio;
 mod commands;
 mod deep_link;
 mod menu;
+mod migration;
 mod pip_geometry;
 mod pip_window;
 mod tray;
@@ -128,10 +129,12 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .on_permission_request(|webview, kind| permission_response(&webview, kind))
         .manage(deep_link::DeepLinkState::default())
         .manage(updater::AppUpdateState::default())
+        .manage(migration::RecoveryDestination::default())
         .manage(capture_audio::AudioCaptureState::default())
         .manage(pip_window::PipFrameState::default())
         .invoke_handler(tauri::generate_handler![
@@ -158,6 +161,10 @@ pub fn run() {
             commands::system_audio_support,
             commands::start_audio_capture,
             commands::stop_audio_capture,
+            migration::write_profile_handoff,
+            migration::write_recovery_snapshot,
+            migration::choose_recovery_destination,
+            migration::write_recovery_archive,
             updater::app_version,
             updater::check_for_app_update,
             updater::download_app_update,

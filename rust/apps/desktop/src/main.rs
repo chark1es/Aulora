@@ -7,7 +7,7 @@ mod window;
 
 use async_channel::Sender;
 use aulora_preferences::{
-    MAX_WINDOWS, SavedWindow, ThemeFile, WindowFile, diagnostic_run, is_link, run_dir,
+    MAX_WINDOWS, SavedState, SavedWindow, ThemeFile, WindowFile, diagnostic_run, is_link, run_dir,
     run_in_memory,
 };
 use aulora_ui_gpui::{
@@ -22,7 +22,7 @@ use gpui::{
 };
 use instance::Handed;
 use std::{cell::Cell, path::Path, rc::Rc};
-use window::Windows;
+use window::{Opening, Windows};
 
 /// Names the app to the system, as its desktop entry in `packaging` does.
 /// Wayland lets only a window with a name ask to come to the front.
@@ -93,6 +93,24 @@ struct Moving {
     request: MoveToWindow,
 }
 
+fn window_options(state: SavedState, opening: &Opening) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(window::bounds_for(state, opening.bounds)),
+        display_id: opening.display,
+        window_min_size: Some(window::MIN_SIZE),
+        app_id: Some(APP_ID.into()),
+        titlebar: system_buttons().then(|| gpui::TitlebarOptions {
+            title: None,
+            appears_transparent: true,
+            // Centred in the 48 px title bar.
+            traffic_light_position: Some(gpui::point(px(18.), px(17.))),
+        }),
+        app_owns_titlebar_drag: true,
+        window_decorations: Some(WindowDecorations::Client),
+        ..Default::default()
+    }
+}
+
 fn open(
     desktop: Rc<Desktop>,
     saved: Option<SavedWindow>,
@@ -114,87 +132,78 @@ fn open(
     // A window handle alone does not keep its chat alive if it is closed
     // while the platform is still creating the destination window.
     let source = moving.as_ref().map(|m| m.source.clone());
-    let parked = desktop.parked();
     let request = moving.as_ref().map(|m| m.request.clone());
+    let moves = request.is_some();
     let group = desktop.clone();
     let accepted = Rc::new(Cell::new(false));
     let ready = accepted.clone();
-    let opened = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(window::bounds_for(state, opening.bounds)),
-            display_id: opening.display,
-            window_min_size: Some(window::MIN_SIZE),
-            app_id: Some(APP_ID.into()),
-            titlebar: system_buttons().then(|| gpui::TitlebarOptions {
-                title: None,
-                appears_transparent: true,
-                // Centred in the 48 px title bar.
-                traffic_light_position: Some(gpui::point(px(18.), px(17.))),
-            }),
-            app_owns_titlebar_drag: true,
-            window_decorations: Some(WindowDecorations::Client),
-            ..Default::default()
-        },
-        move |window, cx| {
-            let shell = Shell::open(window, cx);
-            if !group.is_diagnostic() {
-                // A test leaves the reader's own choice alone.
-                let theme = (!cfg!(test)).then(ThemeFile::for_this_run).flatten();
-                remember_theme(theme, &shell, group.windows.clone(), cx);
-                let peer = source.or_else(|| group.peer());
-                shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
+    let opened = cx.open_window(window_options(state, &opening), move |window, cx| {
+        let shell = Shell::open(window, cx);
+        if !group.is_diagnostic() {
+            // A test leaves the reader's own choice alone.
+            let theme = (!cfg!(test)).then(ThemeFile::for_this_run).flatten();
+            remember_theme(theme, &shell, group.windows.clone(), cx);
+            let peer = source.or_else(|| group.peer());
+            shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
+        }
+        let mut refused = vec![];
+        // Now, since the last window can have closed while this one opened.
+        if let Some(parked) = group.parked() {
+            refused = shell.update(cx, |s, cx| s.take_over(&parked, window, cx));
+            // The tab's window has closed, and the tab came with all the others.
+            ready.set(true);
+        } else if let Some(layout) = layout
+            && !shell.update(cx, |s, cx| s.restore_layout(&layout, window, cx))
+        {
+            report(
+                "windows",
+                "Could not use the saved layout, using the default".into(),
+            );
+            // A layout that moves between windows isn't in the file.
+            if request.is_none() {
+                group.windows.set_aside();
             }
-            let mut complete = true;
-            if let Some(parked) = parked {
-                complete = shell.update(cx, |s, cx| s.take_over(&parked, window, cx));
-            } else if let Some(layout) = layout
-                && !shell.update(cx, |s, cx| s.restore_layout(&layout, window, cx))
-            {
-                report(
-                    "windows",
-                    "Could not use the saved layout, using the default".into(),
-                );
-                // A layout that moves between windows isn't in the file.
-                if request.is_none() {
-                    group.windows.set_aside();
-                }
-            } else if let Some(request) = request {
-                let taken = shell.update(cx, |s, cx| s.receive_move(&request, cx));
-                ready.set(taken);
-            }
-            if system_buttons() {
-                shell.update(cx, |s, cx| s.use_system_buttons(cx));
-            }
-            group.windows.remember(&shell, opened_with, window, cx);
-            group.attach(&shell, complete, window, cx);
-            window
-                .subscribe(
-                    &shell,
-                    cx,
-                    move |shell, request: &MoveToWindow, window, cx| {
-                        if group.windows.count() >= MAX_WINDOWS {
-                            shell.update(cx, |s, cx| s.finish_move(request, false, window, cx));
-                            return;
-                        }
-                        open(
-                            group.clone(),
-                            None,
-                            &[],
-                            size(px(960.), px(760.)),
-                            Some(Moving {
-                                display: request.display.or_else(|| Some(window.display(cx)?.id())),
-                                window: window.window_handle(),
-                                source: shell,
-                                request: request.clone(),
-                            }),
-                            cx,
-                        );
-                    },
-                )
-                .detach();
-            shell
-        },
-    );
+        } else if let Some(request) = request {
+            let taken = shell.update(cx, |s, cx| s.receive_move(&request, cx));
+            ready.set(taken);
+        }
+        if moves && !ready.get() {
+            // The tab stays where it was, and this window goes again. Nothing may
+            // rely on it until then, as closing the other one would.
+            return shell;
+        }
+        if system_buttons() {
+            shell.update(cx, |s, cx| s.use_system_buttons(cx));
+        }
+        group.windows.remember(&shell, opened_with, window, cx);
+        group.attach(&shell, refused, window, cx);
+        window
+            .subscribe(
+                &shell,
+                cx,
+                move |shell, request: &MoveToWindow, window, cx| {
+                    if group.windows.count() >= MAX_WINDOWS {
+                        shell.update(cx, |s, cx| s.finish_move(request, false, window, cx));
+                        return;
+                    }
+                    open(
+                        group.clone(),
+                        None,
+                        &[],
+                        size(px(960.), px(760.)),
+                        Some(Moving {
+                            display: request.display.or_else(|| Some(window.display(cx)?.id())),
+                            window: window.window_handle(),
+                            source: shell,
+                            request: request.clone(),
+                        }),
+                        cx,
+                    );
+                },
+            )
+            .detach();
+        shell
+    });
     cx.spawn(async move |cx| {
         let result = opened.await;
         if let Err(error) = &result {
@@ -203,8 +212,16 @@ fn open(
         if cx.update(|cx| windows.finish_opening(place, cx)) {
             return;
         }
+        if result.is_err() {
+            desktop.failed();
+        }
         if let Some(moving) = moving {
-            let opened = result.is_ok() && accepted.get();
+            // The new window can have been closed again already. Then the tab is
+            // nowhere else, so its source keeps it.
+            let alive = result
+                .as_ref()
+                .is_ok_and(|handle| handle.update(cx, |_, _, _| ()).is_ok());
+            let opened = alive && accepted.get();
             let _ = moving.window.update(cx, |_, w, cx| {
                 moving
                     .source
@@ -236,9 +253,18 @@ fn system_buttons() -> bool {
 /// where the app was built, and would be removed together with the rest.
 fn in_source(path: &str) -> String {
     let parts: Vec<_> = path.split(['/', '\\']).collect();
-    let source = parts.iter().rposition(|part| *part == "src");
-    let from = source.map_or(parts.len() - 1, |at| at.saturating_sub(1));
-    parts[from..].join("/")
+    let Some(source) = parts.iter().rposition(|part| *part == "src") else {
+        return parts[parts.len() - 1].to_owned();
+    };
+    // Our own files have a path within the repository, and a dependency's
+    // folder ends in its version. Any other folder can have a person's name.
+    let own = ["apps", "crates"].contains(&parts[0]);
+    let versioned = |folder: &str| {
+        let version = folder.rsplit_once('-').map(|(_, version)| version);
+        version.is_some_and(|it| it.contains('.') && it.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let known = source > 0 && (own || versioned(parts[source - 1]));
+    parts[source - usize::from(known)..].join("/")
 }
 
 /// Leaves a report of a crash where the next start finds it.
@@ -415,6 +441,20 @@ mod tests {
     }
 
     #[test]
+    fn every_window_asks_for_its_name_and_its_saved_state() {
+        let bounds = gpui::Bounds::new(gpui::point(px(10.), px(20.)), DEFAULT_SIZE);
+        let opening = Opening {
+            bounds,
+            display: None,
+            place: None,
+        };
+        let options = window_options(SavedState::Maximized, &opening);
+        assert_eq!(options.app_id.as_deref(), Some(APP_ID));
+        let maximized = gpui::WindowBounds::Maximized(bounds);
+        assert_eq!(options.window_bounds, Some(maximized));
+    }
+
+    #[test]
     fn a_crash_says_where_without_saying_who_built_it() {
         let registry = "/home/eli/src/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
         let dependency = format!("{registry}/gpui-0.3.0/src/platform/window.rs");
@@ -427,6 +467,8 @@ mod tests {
                 "zbus-5.19.0/src/lib.rs",
             ),
             ("/home/eli/build.rs", "build.rs"),
+            ("/home/eli/src/main.rs", "src/main.rs"),
+            ("/home/eli-2/src/main.rs", "src/main.rs"),
         ] {
             let place = format!("{}:42", in_source(path));
             assert_eq!(place, format!("{kept}:42"));

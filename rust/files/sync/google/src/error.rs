@@ -2,7 +2,7 @@
 //!
 //! [err]: https://developers.google.com/workspace/drive/api/guides/handle-errors
 
-use aulora_sync::DriveError;
+use aulora_drive_sync::DriveError;
 use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]

@@ -31,6 +31,9 @@ impl Feature for SettingsFeature {
 
 struct SettingsScreen(Entity<SettingsView>);
 impl Screen for SettingsScreen {
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }

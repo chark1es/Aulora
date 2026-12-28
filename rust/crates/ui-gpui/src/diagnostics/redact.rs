@@ -15,47 +15,83 @@ pub fn redact(text: &str) -> String {
             out.push_str(piece);
             continue;
         }
-        // Already replaced, as in an entry that is now part of a report.
-        if DONE.iter().any(|done| word.contains(done)) {
-            out.push_str(piece);
+        // With quotes nothing has to be guessed, whatever is between them.
+        if let Some((before, words, after)) = quoted_path(&pieces[next - 1..]) {
+            let last = pieces[next + words - 2];
+            next += words - 1;
+            out.push_str(&scrub(before, &mut secret));
+            out.push_str("[path]");
+            out.push_str(after);
+            out.push_str(&last[last.trim_end_matches(char::is_whitespace).len()..]);
             secret = false;
             continue;
         }
-        // Keep the punctuation around a word, so the line still reads.
-        let (before, inner, mut after) = parts(word);
-        out.push_str(before);
-        let mut quoted = false;
-        if is_path(inner) && after.is_empty() {
+        let (before, inner, after) = parts(word);
+        if !is_done(word) && is_path(inner) && after.is_empty() {
             // `C:\Users\Jane Doe\a.txt` has a space inside.
-            let words = &pieces[next - 1..];
-            let end = up_to_quote(before, words);
-            quoted = end.is_some();
-            let more = end.map_or_else(|| rest_of_path(piece, &words[1..]), |(more, _)| more);
+            let more = rest_of_path(piece, &pieces[next..]);
             if more > 0 {
-                piece = words[more];
+                piece = pieces[next + more - 1];
                 word = piece.trim_end_matches(char::is_whitespace);
-                after = parts(word).2;
                 next += more;
-            }
-            if let Some((_, rest)) = end {
-                after = rest;
+                out.push_str(before);
+                out.push_str("[path]");
+                out.push_str(parts(word).2);
+                out.push_str(&piece[word.len()..]);
+                secret = false;
+                continue;
             }
         }
-        let space = &piece[word.len()..];
-        if secret && !inner.is_empty() {
-            out.push_str("[secret]");
-            // `Bearer` comes before the secret itself.
-            secret = is_scheme(inner);
-        } else if quoted {
-            out.push_str("[path]");
-        } else {
-            out.push_str(&replacement(inner));
-            secret = introduces_secret(inner);
-        }
-        out.push_str(after);
-        out.push_str(space);
+        out.push_str(&scrub(word, &mut secret));
+        out.push_str(&piece[word.len()..]);
     }
     out
+}
+
+/// One word without its private parts, such as `user=eli,token=abc`. `secret` says
+/// whether the word before announced a secret, and then whether this one does.
+fn scrub(word: &str, secret: &mut bool) -> String {
+    let inner = parts(word).1;
+    // Links, paths and addresses can have these separators, and go as a whole.
+    let private = assignment(inner).is_none() && replacement(inner) != inner;
+    let whole = !is_done(word) && (word.contains("://") || private);
+    let separates = |c: char| !whole && ",;&?".contains(c);
+    let announced = *secret;
+    // What follows a private value belongs to it, up to the next name.
+    let mut covers = announced.then_some("[secret]");
+    let mut out = String::with_capacity(word.len());
+    for part in word.split_inclusive(separates) {
+        // Already replaced, as in an entry that is now part of a report.
+        if is_done(part) {
+            out.push_str(part);
+            covers = None;
+            *secret = false;
+            continue;
+        }
+        // Keep the punctuation around it, so the line still reads.
+        let (before, inner, after) = parts(part);
+        out.push_str(before);
+        if !inner.is_empty() {
+            let new = match covers {
+                Some(kind) if announced || assignment(inner).is_none() => kind.to_owned(),
+                _ => replacement(inner),
+            };
+            covers = DONE.into_iter().find(|done| new.contains(done));
+            out.push_str(&new);
+            // `Bearer` comes before the secret itself.
+            *secret = if announced {
+                is_scheme(inner)
+            } else {
+                introduces_secret(inner)
+            };
+        }
+        out.push_str(after);
+    }
+    out
+}
+
+fn is_done(word: &str) -> bool {
+    DONE.iter().any(|done| word.contains(done))
 }
 
 /// The punctuation before a word, the word and the punctuation after it.
@@ -65,21 +101,24 @@ fn parts(word: &str) -> (&str, &str, &str) {
     (&word[..start], inner, &word[start + inner.len()..])
 }
 
-/// The word that ends a path which began with a quote, and that word's end from
-/// the closing quote on. The path is the first word, and both quotes are in one
-/// line. With them nothing has to be guessed.
-fn up_to_quote<'a>(before: &str, words: &[&'a str]) -> Option<(usize, &'a str)> {
-    let open = before.chars().next_back()?;
-    if !"\"'`".contains(open) {
-        return None;
-    }
+/// A path in quotes that begins in the first word, such as `'/home/eli/a b'` or
+/// `path="/home/eli/a b"`: what is before the path, how many words it takes, and
+/// the end from the closing quote on. Both quotes are in one line.
+fn quoted_path<'a>(words: &[&'a str]) -> Option<(&'a str, usize, &'a str)> {
+    let first = words.first()?;
+    let mut quotes = first.match_indices(['"', '\'', '`']);
+    let begins = |(at, quote): (usize, &'a str)| {
+        let from = at + quote.len();
+        is_path(first[from..].trim_end()).then_some((from, quote))
+    };
+    let (from, quote) = quotes.find_map(begins)?;
     for (i, piece) in words.iter().enumerate() {
         let word = piece.trim_end_matches(char::is_whitespace);
-        let start = if i == 0 { before.len() } else { 0 };
-        let end = word[start..].rfind(open).map(|at| &word[start + at..]);
+        let start = if i == 0 { from } else { 0 };
+        let end = word[start..].rfind(quote).map(|at| &word[start + at..]);
         // An apostrophe inside a name isn't the end.
         if let Some(rest) = end.filter(|rest| !rest.contains(char::is_alphanumeric)) {
-            return Some((i, rest));
+            return Some((&first[..from], i + 1, rest));
         }
         if piece.ends_with('\n') {
             return None;
@@ -150,6 +189,21 @@ fn names_secret(name: &str) -> bool {
     SECRETS.iter().any(|secret| name.ends_with(secret))
 }
 
+/// `key=value` and `key:value`, whose value alone may be private: the name without
+/// quotes, and where the value begins. The value can be missing.
+fn assignment(word: &str) -> Option<(&str, usize)> {
+    let (name, value) = word.split_once(['=', ':'])?;
+    let bare = name.trim_matches(['"', '\'', '`']);
+    let named = !bare.is_empty()
+        && !is_opaque(bare)
+        && bare
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        && !is_address(word)
+        && !(name.len() == 1 && value.starts_with(['\\', '/']));
+    named.then_some((bare, name.len() + 1))
+}
+
 fn replacement(word: &str) -> String {
     if word.is_empty() {
         return String::new();
@@ -157,23 +211,14 @@ fn replacement(word: &str) -> String {
     if word.contains("://") {
         return "[link]".into();
     }
-    // `key=value` and `key:value`, whose value alone may be private.
-    if let Some((name, value)) = word.split_once(['=', ':'])
-        && !value.is_empty()
-        && !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        && !is_address(word)
-        && !(name.len() == 1 && value.starts_with(['\\', '/']))
-    {
-        let mark = &word[name.len()..name.len() + 1];
-        let value = if names_secret(name) {
+    if let Some((name, at)) = assignment(word) {
+        let (before, value, after) = parts(&word[at..]);
+        let value = if names_secret(name) && !value.is_empty() {
             "[secret]".into()
         } else {
             replacement(value)
         };
-        return format!("{name}{mark}{value}");
+        return format!("{}{before}{value}{after}", &word[..at]);
     }
     let whole = word;
     let word = whole.trim_end_matches(['.', ':', '!', '?']);
@@ -293,6 +338,50 @@ mod tests {
                 "open \"[path]\": denied",
             ),
             ("no '/home/eli/a': gone", "no '[path]': gone"),
+            ("in '/home/eli/Doe, Jane Ann' now", "in '[path]' now"),
+            // What stands before the path has rules of its own.
+            (
+                "token=example,path=\"/home/eli/file\" gone",
+                "token=[secret],path=\"[path]\" gone",
+            ),
+            (
+                "Bearer path='/home/eli/a b' next",
+                "Bearer [secret]'[path]' next",
+            ),
+            (
+                "user=eli@example.com;password=a,b,path=`/home/eli/a b`",
+                "user=[address];password=[secret],[secret],path=`[path]`",
+            ),
+            (
+                "password=hunter2,path=\"/home/eli/a\"",
+                "password=[secret],path=\"[path]\"",
+            ),
+            (
+                "{\"from\":\"eli@example.com\",\"path\":\"/home/eli/a\"}",
+                "{\"from\":\"[address]\",\"path\":\"[path]\"}",
+            ),
+            (
+                "{\"url\":\"https://chat.example.com/x\",\"path\":\"/home/eli/a\"}",
+                "{\"[link]\"[path]\"}",
+            ),
+            // Paths and addresses can have commas themselves.
+            ("at /home/eli/Doe,Jane/x now", "at [path] now"),
+            ("path=/home/eli/Doe,Jane/x,n=1", "path=[path],[path],n=1"),
+            // Several values in one word, also without a path.
+            (
+                "user=eli,token=abc,mode=r",
+                "user=eli,token=[secret],mode=r",
+            ),
+            (
+                "{\"token\":\"abc\",\"n\":1}",
+                "{\"token\":\"[secret]\",\"n\":1}",
+            ),
+            ("to a.example.com,10.0.0.1", "to [host],[host]"),
+            ("token=abc,at=[path] ok", "token=[secret],at=[path] ok"),
+            (
+                "open path=\"/home/eli/Case Jane Doe\", mode=\"r\"",
+                "open path=\"[path]\", mode=\"r\"",
+            ),
             (
                 "in '/home/eli/a' or '/home/eli/O'Neil b', not \"here\"",
                 "in '[path]' or '[path]', not \"here\"",
@@ -323,8 +412,20 @@ mod tests {
         }
     }
 
+    /// An entry is redacted when it is written, and again in a report.
     #[test]
     fn redacting_twice_changes_nothing_more() {
+        for text in [
+            "token=example,path=\"/home/eli/Case Jane Doe\", mode=r",
+            "{\"token\":\"abc\",\"at\":\"/home/eli/a\"}",
+            "Authorization: Bearer abc.def in '/home/eli/Doe, Jane Ann'",
+        ] {
+            let once = redact(text);
+            for private in ["example", "abc", "eli", "Jane"] {
+                assert!(!once.contains(private), "{private} in {once}");
+            }
+            assert_eq!(redact(&once), once);
+        }
         let once = redact("token=abc at https://a.example/ from eli@example.com /tmp/x 10.0.0.1");
         assert_eq!(redact(&once), once);
     }

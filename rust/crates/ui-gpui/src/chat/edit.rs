@@ -43,7 +43,7 @@ impl Unfinished {
     }
 
     /// The whole message as edited. Clearing the quote removes its line.
-    fn body(&self) -> String {
+    pub(crate) fn body(&self) -> String {
         match &self.quote {
             Some(quote) if !quote.trim().is_empty() => format!("{quote}\n{}", self.text),
             _ => self.text.to_string(),

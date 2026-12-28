@@ -194,7 +194,7 @@ impl Shell {
     /// edited rows leave each view's scroll position alone. Without `edited`,
     /// this only looks at the new rows.
     pub(super) fn sync_lists(&mut self, key: DraftKey, edited: bool, cx: &App) {
-        self.lookup.messages_changed();
+        self.message_changed(key);
         if edited {
             for find in self.views.finds.values_mut() {
                 find.dirty = true;

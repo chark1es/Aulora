@@ -633,20 +633,17 @@ impl Shell {
     /// Goes on where a window that closed to the tray or the Dock left off:
     /// its servers, tabs and closed tabs, with what was typed into them. Call
     /// this after [`Self::join_desktop`] with the same shell, which brings the
-    /// call and the drafts. False if some of the work is only in the old shell,
-    /// which then has to stay.
+    /// call and the drafts. Returns the work that a new screen refused, in words.
+    /// What can't move at all isn't in it, nor what someone has let go: closing
+    /// the window asked about both.
     #[must_use]
     pub fn take_over(
         &mut self,
         parked: &Entity<Shell>,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Vec<SharedString> {
         let old = parked.read(cx);
-        let Some(layout) = old.window_layout(cx) else {
-            return !old.unsaved(cx);
-        };
-        let kept = old.unsaved(cx);
         let pack = |(server, tab): (usize, Tab)| {
             let mut cargo = old.pack(tab, cx);
             // Rows are counted for the server on screen. The layout has the
@@ -654,32 +651,40 @@ impl Shell {
             if server != old.server && matches!(cargo.scroll, Some(Scroll::Message(..))) {
                 cargo.scroll = None;
             }
-            cargo
+            if old.let_go.contains(&old.work_in(server, tab, cx)) {
+                cargo.form = None;
+                return (None, cargo);
+            }
+            let moves = old.unsaved_in(tab, cx) && !old.stuck_in(tab, cx);
+            let words = moves.then(|| old.work_in_words(tab, cx)).flatten();
+            (words, cargo)
         };
-        let work = |tab: &Tab| old.unsaved_in(*tab, cx);
-        let cargo: Vec<_> = old
-            .open_tabs()
-            .into_iter()
-            .map(|(server, tab)| (work(&tab), pack((server, tab))))
-            .collect();
-        if !self.apply_layout(&layout, usize::MAX, w, cx) {
-            return !kept;
+        let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
+        let (layout, waiting) = (old.window_layout(cx), old.absent.clone());
+        if !layout.is_some_and(|layout| self.apply_layout(&layout, usize::MAX, w, cx)) {
+            return cargo.into_iter().filter_map(|(words, _)| words).collect();
         }
         self.views.closed = parked.update(cx, |old, _| std::mem::take(&mut old.views.closed));
-        self.follow_profile(cx);
         // One layout, so both have their tabs in the same order.
         let tabs = self.open_tabs();
-        let mut complete = tabs.len() == cargo.len();
-        for ((_, tab), (work, cargo)) in tabs.into_iter().zip(cargo) {
+        let same = tabs.len() == cargo.len();
+        let mut refused = vec![];
+        for (i, (words, cargo)) in cargo.into_iter().enumerate() {
             let (route, form) = (cargo.route, cargo.form.clone());
-            if self.views.routes[&tab] == route {
+            let tab = tabs.get(i).filter(|_| same).map(|(_, tab)| *tab);
+            let tab = tab.filter(|tab| self.views.routes[tab] == route);
+            if let Some(tab) = tab {
                 self.unload(tab, cargo, cx);
             }
-            let has = form.as_ref().is_some_and(Form::unfinished);
-            complete &= !work || has && self.accepts(tab, route, &form, cx);
+            if !tab.is_some_and(|tab| self.accepts(tab, route, &form, cx)) {
+                refused.extend(words);
+            }
         }
+        // Only now, since these can open more tabs.
+        self.absent = waiting;
+        self.follow_profile(cx);
         cx.notify();
-        complete
+        refused
     }
 
     /// Opens a tab from another window. False leaves this one's tabs alone.
@@ -918,7 +923,10 @@ mod tests {
         focus: FocusHandle,
         draft: RefCell<Option<SharedString>>,
         keeps: bool,
-        dirty: Cell<bool>,
+    }
+    thread_local! {
+        /// Whether the pages hold unsaved work.
+        static DIRTY: Cell<bool> = const { Cell::new(true) };
     }
     struct Blank;
     impl Render for Blank {
@@ -948,7 +956,6 @@ mod tests {
                 focus: cx.focus_handle(),
                 draft: RefCell::new(self.gives.map(Into::into)),
                 keeps: self.keeps,
-                dirty: Cell::new(true),
             })
         }
     }
@@ -971,7 +978,10 @@ mod tests {
             self.draft.replace(Some(draft));
         }
         fn unsaved(&self, _: &App) -> bool {
-            self.dirty.get()
+            DIRTY.get()
+        }
+        fn revision(&self, _: &App) -> u64 {
+            u64::from(DIRTY.get())
         }
     }
 
@@ -1044,7 +1054,10 @@ mod tests {
             window
                 .update(&mut view.cx, |s, w, cx| {
                     s.join_desktop(Some(&parked), cx);
-                    assert!(!s.take_over(&parked, w, cx));
+                    // Closing asked about what can't move, so only the other
+                    // kind comes back.
+                    let refused: Vec<&str> = gives.into_iter().collect();
+                    assert_eq!(s.take_over(&parked, w, cx), refused);
                 })
                 .unwrap();
             first.change(|s, _, cx| {
@@ -1052,6 +1065,29 @@ mod tests {
                 assert_eq!(s.stuck(cx), gives.is_none());
             });
         }
+    }
+
+    /// What someone needs to enter it again.
+    #[test]
+    fn an_appointment_in_words_has_all_of_it() {
+        let (mut first, _) = pair();
+        first.change(|s, w, cx| {
+            s.visit(CALENDAR, false, false, false, w, cx);
+            let tab = s.workspace.current().active();
+            let view = s.views.schedules.get_mut(&tab).unwrap();
+            view.day = aulora_schedule::TODAY;
+            view.length = 2;
+            view.meeting = true;
+            let texts = ["", "Pack the maps", "Boat house", "14:00"];
+            for (field, text) in view.fields().into_iter().zip(texts) {
+                field.update(cx, |f, cx| f.restore(text.into(), cx));
+            }
+            let day = aulora_schedule::TODAY;
+            assert_eq!(
+                s.work_in_words(tab, cx).unwrap(),
+                format!("Pack the maps\nMeeting on {day}, 14:00, 2 h\nBoat house")
+            );
+        });
     }
 
     #[test]
@@ -1263,5 +1299,40 @@ mod tests {
         assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
         assert_eq!(second.routes(CHAT), [DESIGN, DESIGN, BOARD, THEO, NOTES]);
         assert_eq!(second.active(), (CHAT, DESIGN));
+
+        // Over something that takes no tab, it stays where it was.
+        first.hold(at(110., 70.));
+        first.view.update(|_, cx| {
+            let carry = cx.default_global::<Dragging>().0.take().unwrap();
+            await_entry(carry.tab, cx);
+        });
+        first.let_go(at(110., -50.));
+        let plain = Modifiers::default();
+        let bar = at(WIDTH / 2., 5.);
+        second
+            .view
+            .simulate_mouse_move(bar, None::<MouseButton>, plain);
+        first.view.executor().advance_clock(HANDOVER * 2);
+        first.view.run_until_parked();
+        assert!(asked.take().is_empty());
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(second.routes(CHAT), [DESIGN, DESIGN, BOARD, THEO, NOTES]);
+    }
+
+    /// Someone begins something in a tab while its new window opens.
+    #[test]
+    fn a_tab_with_new_work_stays_when_its_window_has_opened() {
+        let (mut first, mut second, tab) = stubborn(None, true);
+        DIRTY.set(false);
+        let asked = first.requests();
+        first.change(|s, _, cx| s.detach(tab, cx));
+        let request = asked.take().pop().unwrap();
+        second.change(|s, w, cx| {
+            assert!(s.restore_layout(&request.layout, w, cx));
+            assert!(s.receive_move(&request, cx));
+        });
+        DIRTY.set(true);
+        first.change(|s, w, cx| s.finish_move(&request, true, w, cx));
+        first.change(|s, _, cx| assert!(s.unsaved_in(tab, cx), "it is nowhere else"));
     }
 }

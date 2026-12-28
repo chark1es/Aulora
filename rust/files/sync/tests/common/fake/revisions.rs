@@ -6,7 +6,7 @@ use super::{
     Effect, Fake, Kind,
     state::{File, PinRequest, Rev, md5_hex},
 };
-use aulora_sync::{Call, DriveError, Reply, RevisionMeta, SyntheticDrive};
+use aulora_drive_sync::{Call, DriveError, Reply, RevisionMeta, SyntheticDrive};
 
 impl Rev {
     pub(super) fn entry(&self, now: i64) -> RevisionMeta {

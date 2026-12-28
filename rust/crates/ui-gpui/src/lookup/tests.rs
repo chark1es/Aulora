@@ -265,7 +265,14 @@ fn ask(v: &mut VisualTestContext, s: &Entity<Shell>, phrase: &'static str) {
 fn an_early_enter_never_opens_the_answer_to_something_else() {
     let (mut v, s) = crate::chat::long::long_shell(chat::LONG);
     let before = v.update(|_, cx| s.read(cx).open_tabs());
-    for change in ["another phrase", "no phrase", "another place"] {
+    v.update(|w, _| w.activate_window());
+    v.run_until_parked();
+    for change in [
+        "another phrase",
+        "no phrase",
+        "another place",
+        "another window",
+    ] {
         v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
         ask(&mut v, &s, "elevation comparison");
         v.update(|w, cx| {
@@ -277,6 +284,7 @@ fn an_early_enter_never_opens_the_answer_to_something_else() {
         match change {
             "another phrase" => ask(&mut v, &s, "loop"),
             "no phrase" => ask(&mut v, &s, ""),
+            "another window" => v.deactivate_window(),
             _ => v.update(|w, cx| w.focus(&s.read(cx).input.focus_handle(cx), cx)),
         }
         v.run_until_parked();
@@ -347,7 +355,7 @@ fn results_of_the_last_search_do_not_answer_the_next() {
 fn a_key_press_copies_no_messages_again() {
     let (mut v, s) = crate::chat::long::long_shell(chat::LONG);
     v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
-    let copied = |v: &mut VisualTestContext| v.update(|_, cx| s.read(cx).lookup.copied);
+    let copied = |v: &mut VisualTestContext| v.update(|_, cx| s.read(cx).copies.copied);
     ask(&mut v, &s, "l");
     let once = copied(&mut v);
     assert!(once >= chat::LONG);
@@ -359,5 +367,14 @@ fn a_key_press_copies_no_messages_again() {
     // A new message is found, too.
     v.update(|_, cx| s.update(cx, |s, cx| s.reader_message(true, cx)));
     v.run_until_parked();
-    assert_eq!(copied(&mut v), 2 * once + 1);
+    let changed = v.update(|_, cx| s.read(cx).design_len());
+    assert_eq!(copied(&mut v), once + changed, "only that conversation");
+    // Neither does a search that begins again, nor Find beside it.
+    keys(&mut v, "escape");
+    v.update(|w, cx| w.focus(&s.read(cx).search.focus_handle(cx), cx));
+    ask(&mut v, &s, "loop");
+    v.run_until_parked();
+    v.update(|w, cx| s.update(cx, |s, cx| s.open_find(Some("loop".into()), w, cx)));
+    v.run_until_parked();
+    assert_eq!(copied(&mut v), once + changed);
 }

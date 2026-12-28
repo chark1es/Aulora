@@ -1,0 +1,699 @@
+//! What people with rights over the workspace change here.
+use crate::{
+    channels::{NewChannel, Overrides},
+    copy, for_members,
+    roles::Roles,
+    workspace,
+};
+use aulora_api::{
+    Id,
+    access::{
+        AllowAddress, AllowedAddress, Allowlist, ArrangeCategories, Audit, AuditEntry, Ban, Bans,
+        Category, CreateCategory, CreateInvite, Cursor, DeleteCategory, DeleteInvite,
+        DisallowAddress, Expiry, GetSettings, Invite, InviteKind, InviteStatus, Invites,
+        Permission, RenameCategory, RevokeInvite, Scope, Settings, Unban, UpdateSettings,
+        UpdateWorkspace,
+    },
+};
+use aulora_web_identity::{MailPage, SignInPage, act, moment, run};
+use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_ui::{Choice, Confirm, Dialog, TextArea, TextField, Toggle};
+use leptos::{prelude::*, task::spawn_local};
+
+pub struct Admin;
+
+/// The pages, with the rights of which one is enough to see it.
+/// None at all means that only owners see it.
+const PAGES: [(&str, &str, &[Permission]); 8] = [
+    ("workspace", "Workspace", &[Permission::ManageWorkspace]),
+    ("channels", "Channels", &[Permission::ManageChannels]),
+    ("roles", "Roles", &[Permission::ManageRoles]),
+    (
+        "invites",
+        "Invites",
+        &[Permission::CreateInvites, Permission::DeleteInvites],
+    ),
+    ("bans", "Bans", &[Permission::Ban]),
+    ("audit", "Audit log", &[Permission::ViewAuditLog]),
+    ("mail", "Mail", &[]),
+    ("sign-in", "Sign-in", &[]),
+];
+
+fn may(rights: &[Permission]) -> bool {
+    if rights.is_empty() {
+        return workspace().is_owner();
+    }
+    rights.iter().any(|right| workspace().can(*right))
+}
+
+impl Feature for Admin {
+    fn name(&self) -> &'static str {
+        "admin"
+    }
+    fn label(&self) -> Option<&'static str> {
+        Some("Admin")
+    }
+    fn home(&self) -> Route {
+        Route::Admin(None)
+    }
+}
+
+impl View for Admin {
+    fn shown(&self, _: Shell) -> Signal<bool> {
+        Signal::derive(|| PAGES.iter().any(|(_, _, rights)| may(rights)))
+    }
+
+    fn view(&self, shell: Shell, place: Place) -> AnyView {
+        let section = match place.route.get_untracked() {
+            Route::Admin(Some(section)) => section.to_string(),
+            _ => String::new(),
+        };
+        for_members(shell, move || {
+            let page = PAGES.iter().find(|(name, ..)| *name == section);
+            let Some((name, title, rights)) = page.copied() else {
+                return menu();
+            };
+            view! {
+                <div class="page">
+                    <p>
+                        <a href=Route::Admin(None).to_string()>"Administration"</a>
+                    </p>
+                    <h1>{title}</h1>
+                    <Show
+                        when=move || may(rights)
+                        fallback=|| view! { <p>"Your roles don't allow this."</p> }
+                    >
+                        {match name {
+                            "workspace" => view! { <WorkspacePage shell /> }.into_any(),
+                            "channels" => view! { <ChannelsPage shell /> }.into_any(),
+                            "roles" => view! { <Roles shell /> }.into_any(),
+                            "invites" => view! { <InvitesPage shell /> }.into_any(),
+                            "bans" => view! { <BansPage shell /> }.into_any(),
+                            "mail" => view! { <MailPage shell /> }.into_any(),
+                            "sign-in" => view! { <SignInPage shell /> }.into_any(),
+                            _ => view! { <AuditPage shell /> }.into_any(),
+                        }}
+                    </Show>
+                </div>
+            }
+            .into_any()
+        })
+    }
+}
+
+fn menu() -> AnyView {
+    view! {
+        <div class="page">
+            <h1>"Administration"</h1>
+            <ul role="list" class="links">
+                {PAGES
+                    .iter()
+                    .map(|(name, title, rights)| {
+                        view! {
+                            <Show when=move || may(rights)>
+                                <li>
+                                    <a href=format!("/admin/{name}")>{*title}</a>
+                                </li>
+                            </Show>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn WorkspacePage(shell: Shell) -> impl IntoView {
+    let (name, description) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let filled = StoredValue::new(false);
+    Effect::new(move |_| {
+        // Once, so that someone else's change doesn't take away what is typed.
+        if let Some(about) = workspace().about().get().filter(|_| !filled.get_value()) {
+            filled.set_value(true);
+            name.set(about.name);
+            description.set(about.description);
+        }
+    });
+    let settings = RwSignal::new(None::<Settings>);
+    let domains = RwSignal::new(String::new());
+    spawn_local(async move {
+        match shell.http().ask(&GetSettings {}).await {
+            Ok(found) => {
+                domains.try_set(found.allowed_email_domains.join(", "));
+                settings.try_set(Some(found));
+            }
+            Err(failure) => shell.tell(failure.message),
+        }
+    });
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = UpdateWorkspace {
+            name: Some(name.get_untracked()),
+            description: Some(description.get_untracked()),
+            icon_seed: None,
+        };
+        run(shell, command, move |()| shell.say("Saved"));
+    };
+    const NONE: UpdateSettings = UpdateSettings {
+        signup_enabled: None,
+        invite_only: None,
+        allowed_email_domains: None,
+        voice_enabled: None,
+        video_enabled: None,
+        screen_share_enabled: None,
+        max_call_participants: None,
+        audit_days: None,
+    };
+    let change = move |command: UpdateSettings, apply: fn(&mut Settings, bool), on: bool| {
+        run(shell, command, move |()| {
+            settings.try_update(|settings| {
+                if let Some(settings) = settings {
+                    apply(settings, on);
+                }
+            });
+        });
+    };
+    let read = move |part: fn(&Settings) -> bool| {
+        Signal::derive(move || settings.with(|s| s.as_ref().is_some_and(part)))
+    };
+    let save_domains = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let list = domains.get_untracked();
+        let list = list
+            .split([',', ' '])
+            .map(str::trim)
+            .filter(|d| !d.is_empty());
+        let command = UpdateSettings {
+            allowed_email_domains: Some(list.map(str::to_owned).collect()),
+            ..NONE
+        };
+        run(shell, command, move |()| shell.say("Saved"));
+    };
+    view! {
+        <form on:submit=save>
+            <TextField label="Name" value=name />
+            <TextArea label="Description" value=description />
+            <button class="button primary" type="submit">
+                "Save"
+            </button>
+        </form>
+        <Show when=move || settings.with(Option::is_some)>
+            <section aria-label="Joining">
+                <h2>"Joining"</h2>
+                <Toggle
+                    label="People can create an account"
+                    checked=read(|s| s.signup_enabled)
+                    on_change=Callback::new(move |on| {
+                        let command = UpdateSettings { signup_enabled: Some(on), ..NONE };
+                        change(command, |s, on| s.signup_enabled = on, on);
+                    })
+                />
+                <Toggle
+                    label="Only people with an invite can join"
+                    checked=read(|s| s.invite_only)
+                    on_change=Callback::new(move |on| {
+                        let command = UpdateSettings { invite_only: Some(on), ..NONE };
+                        change(command, |s, on| s.invite_only = on, on);
+                    })
+                />
+                <form class="inline" on:submit=save_domains>
+                    <TextField
+                        label="Email domains that may create an account"
+                        hint="For example example.com, example.org. Empty allows every address."
+                        value=domains
+                        required=false
+                    />
+                    <button class="button" type="submit">
+                        "Save"
+                    </button>
+                </form>
+            </section>
+        </Show>
+    }
+}
+
+#[component]
+fn ChannelsPage(shell: Shell) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let making = RwSignal::new(false);
+    let add = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = CreateCategory {
+            name: name.get_untracked(),
+        };
+        run(shell, command, move |_| {
+            let _ = name.try_set(String::new());
+        });
+    };
+    let editing = RwSignal::new(None::<Category>);
+    let open = RwSignal::new(false);
+    let title = RwSignal::new(String::new());
+    let deleting = RwSignal::new(false);
+    let own = move || editing.with_untracked(|c| c.as_ref().map(|c| c.id.clone()));
+    let raise = move |id: &Id| {
+        let categories = workspace().categories().get_untracked();
+        let mut order: Vec<Id> = categories.into_iter().map(|c| c.id).collect();
+        if let Some(at) = order.iter().position(|c| c == id)
+            && at > 0
+        {
+            order.swap(at, at - 1);
+            run(shell, ArrangeCategories { categories: order }, |()| {});
+        }
+    };
+    let rename = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if let Some(category) = own() {
+            let name = title.get_untracked();
+            run(shell, RenameCategory { category, name }, move |()| {
+                open.try_set(false);
+            });
+        }
+    };
+    let row = move |category: Category| {
+        let (up, change) = (
+            format!("Move {} up", category.name),
+            format!("Change {}", category.name),
+        );
+        let (raised, edited) = (category.id.clone(), category.clone());
+        view! {
+            <li class="row">
+                <span>{category.name}</span>
+                <div class="actions">
+                    <button class="button" type="button" aria-label=up on:click=move |_| raise(&raised)>
+                        "Up"
+                    </button>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-label=change
+                        on:click=move |_| {
+                            title.set(edited.name.clone());
+                            editing.set(Some(edited.clone()));
+                            open.set(true);
+                        }
+                    >
+                        "Change"
+                    </button>
+                </div>
+            </li>
+        }
+    };
+    view! {
+        <p>"Open a channel to change it. Its menu has the channel settings."</p>
+        <button class="button" type="button" on:click=move |_| making.set(true)>
+            "New channel"
+        </button>
+        <NewChannel open=making />
+        <section aria-labelledby="categories-title">
+            <h2 id="categories-title">"Categories"</h2>
+            <ul role="list" class="rows">
+                {move || workspace().categories().get().into_iter().map(row).collect_view()}
+            </ul>
+            <form class="inline" on:submit=add>
+                <TextField label="New category" value=name />
+                <button class="button" type="submit">
+                    "Add"
+                </button>
+            </form>
+        </section>
+        <Dialog open title="Category">
+            <form class="inline" on:submit=rename>
+                <TextField label="Name" value=title />
+                <button class="button primary" type="submit">
+                    "Save"
+                </button>
+            </form>
+            {move || own().map(|id| view! { <Overrides scope=Scope::Category(id) /> })}
+            <button class="button danger" type="button" on:click=move |_| deleting.set(true)>
+                "Delete this category"
+            </button>
+        </Dialog>
+        <Confirm
+            open=deleting
+            title="Delete this category?"
+            text="Its channels stay, without a category."
+            action="Delete"
+            on_yes=Callback::new(move |()| {
+                if let Some(category) = own() {
+                    run(shell, DeleteCategory { category }, move |()| { let _ = open.try_set(false); });
+                }
+            })
+        />
+    }
+}
+
+/// 48 random hexadecimal digits, as the server wants them for a link.
+fn random_code() -> String {
+    let mut bytes = [0; 24];
+    let filled = window()
+        .crypto()
+        .is_ok_and(|crypto| crypto.get_random_values_with_u8_array(&mut bytes).is_ok());
+    if !filled {
+        return String::new();
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[component]
+fn InvitesPage(shell: Shell) -> impl IntoView {
+    let invites = RwSignal::new(Vec::<Invite>::new());
+    let next = RwSignal::new(None::<Cursor>);
+    let load = move |before: Option<Cursor>| {
+        let more = before.is_some();
+        spawn_local(async move {
+            match shell.http().ask(&Invites { before }).await {
+                Ok(page) => {
+                    invites.try_update(|invites| {
+                        if !more {
+                            invites.clear();
+                        }
+                        invites.extend(page.items);
+                    });
+                    next.try_set(page.next);
+                }
+                Err(failure) => shell.tell(failure.message),
+            }
+        });
+    };
+    load(None);
+    let email = RwSignal::new(String::new());
+    let expires = RwSignal::new("week".to_owned());
+    let expiries = Signal::derive(|| {
+        [("week", "After a week"), ("never", "Never")]
+            .map(|(id, text)| (id.to_owned(), text.to_owned()))
+            .to_vec()
+    });
+    // The server never has the code, so this is the only time it can be seen.
+    let made = RwSignal::new(None::<String>);
+    let make = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let code = random_code();
+        let address = email.get_untracked().trim().to_owned();
+        let mailed = !address.is_empty();
+        let command = CreateInvite {
+            kind: if mailed {
+                InviteKind::Email
+            } else {
+                InviteKind::Link
+            },
+            code: code.clone(),
+            max_uses: None,
+            expires: if expires.get_untracked() == "never" {
+                Expiry::Never
+            } else {
+                Expiry::Week
+            },
+            email: mailed.then_some(address),
+            note: None,
+        };
+        spawn_local(async move {
+            if act(shell, &command).await.is_some() {
+                let origin = window().location().origin().unwrap_or_default();
+                made.try_set(Some(format!("{origin}/invite/{code}")));
+                email.try_set(String::new());
+                load(None);
+            }
+        });
+    };
+    let row = move |invite: Invite| {
+        let what = match invite.kind {
+            InviteKind::Email => format!("For {}", invite.email.clone().unwrap_or_default()),
+            InviteKind::Link => format!("Link ending in {}", invite.hint),
+            InviteKind::Code => format!("Code ending in {}", invite.hint),
+        };
+        let active = invite.status == InviteStatus::Active;
+        let state = match invite.status {
+            InviteStatus::Active => "works",
+            InviteStatus::Revoked => "revoked",
+            InviteStatus::Expired => "expired",
+            InviteStatus::Exhausted => "used up",
+        };
+        let label = if active { "Revoke" } else { "Delete" };
+        let spoken = format!("{label}: {what}");
+        let id = invite.id;
+        view! {
+            <li class="row">
+                <div>
+                    <p>{what}</p>
+                    <p class="hint">
+                        {state} {format!(" · used {} times", invite.uses)}
+                        {invite.expires_at.map(|at| format!(" · until {}", moment(at)))}
+                    </p>
+                </div>
+                <Show when=move || workspace().can(Permission::DeleteInvites)>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-label=spoken.clone()
+                        on:click={
+                            let id = id.clone();
+                            move |_| {
+                                let invite = id.clone();
+                                if active {
+                                    run(shell, RevokeInvite { invite }, move |()| load(None));
+                                } else {
+                                    run(shell, DeleteInvite { invite }, move |()| load(None));
+                                }
+                            }
+                        }
+                    >
+                        {label}
+                    </button>
+                </Show>
+            </li>
+        }
+    };
+    view! {
+        <Show when=move || workspace().can(Permission::CreateInvites)>
+            <form on:submit=make>
+                <TextField
+                    label="Only for this address (optional)"
+                    hint="It gets a mail with the invite. Without one, everyone with the link can join."
+                    kind="email"
+                    value=email
+                    required=false
+                />
+                <Choice
+                    label="Stops working"
+                    options=expiries
+                    value=expires
+                    on_change=Callback::new(move |now| expires.set(now))
+                />
+                <button class="button primary" type="submit">
+                    "Make an invite"
+                </button>
+            </form>
+            <div role="status">
+                {move || {
+                    made.get()
+                        .map(|link| {
+                            let copied = link.clone();
+                            view! {
+                                <p>"Copy this link now. It's shown only once."</p>
+                                <p>
+                                    <code>{link}</code>
+                                </p>
+                                <button
+                                    class="button"
+                                    type="button"
+                                    on:click=move |_| copy(shell, copied.clone())
+                                >
+                                    "Copy link"
+                                </button>
+                            }
+                        })
+                }}
+            </div>
+        </Show>
+        <section aria-labelledby="invites-title">
+            <h2 id="invites-title">"Invites"</h2>
+            <ul role="list" class="rows">
+                {move || invites.get().into_iter().map(row).collect_view()}
+            </ul>
+            <Show when=move || next.with(Option::is_some)>
+                <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+                    "Show more"
+                </button>
+            </Show>
+        </section>
+        <Addresses shell />
+    }
+}
+
+/// Addresses that can join without an invite.
+#[component]
+fn Addresses(shell: Shell) -> impl IntoView {
+    let list = RwSignal::new(Vec::<AllowedAddress>::new());
+    let pattern = RwSignal::new(String::new());
+    let load = move || {
+        spawn_local(async move {
+            if let Ok(found) = shell.http().ask(&Allowlist {}).await {
+                list.try_set(found);
+            }
+        });
+    };
+    load();
+    let add = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = AllowAddress {
+            pattern: pattern.get_untracked(),
+            note: None,
+        };
+        run(shell, command, move |_| {
+            pattern.try_set(String::new());
+            load();
+        });
+    };
+    let row = move |entry: AllowedAddress| {
+        let label = format!("Remove {}", entry.pattern);
+        let id = entry.id;
+        view! {
+            <li class="row">
+                <span>{entry.pattern}</span>
+                <button
+                    class="button"
+                    type="button"
+                    aria-label=label
+                    on:click=move |_| {
+                        run(shell, DisallowAddress { entry: id.clone() }, move |()| load());
+                    }
+                >
+                    "Remove"
+                </button>
+            </li>
+        }
+    };
+    view! {
+        <section aria-labelledby="allowlist-title">
+            <h2 id="allowlist-title">"Can join without an invite"</h2>
+            <ul role="list" class="rows">
+                {move || list.get().into_iter().map(row).collect_view()}
+            </ul>
+            <form class="inline" on:submit=add>
+                <TextField
+                    label="Address or domain"
+                    hint="sam@example.com, or @example.com for everyone there."
+                    value=pattern
+                />
+                <button class="button" type="submit">
+                    "Add"
+                </button>
+            </form>
+        </section>
+    }
+}
+
+#[component]
+fn BansPage(shell: Shell) -> impl IntoView {
+    let bans = RwSignal::new(Vec::<Ban>::new());
+    let next = RwSignal::new(None::<Cursor>);
+    let load = move |before: Option<Cursor>| {
+        let more = before.is_some();
+        spawn_local(async move {
+            match shell.http().ask(&Bans { before }).await {
+                Ok(page) => {
+                    bans.try_update(|bans| {
+                        if !more {
+                            bans.clear();
+                        }
+                        bans.extend(page.items);
+                    });
+                    next.try_set(page.next);
+                }
+                Err(failure) => shell.tell(failure.message),
+            }
+        });
+    };
+    load(None);
+    let row = move |ban: Ban| {
+        let (named, user) = (ban.user.clone(), ban.user);
+        view! {
+            <li class="row">
+                <div>
+                    <p>{move || workspace().name(&named)}</p>
+                    <p class="hint">
+                        "Since " {moment(ban.at)}
+                        {ban.expires_at.map(|at| format!(" until {}", moment(at)))} " "
+                        {ban.reason}
+                    </p>
+                </div>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| {
+                        run(shell, Unban { user: user.clone() }, move |()| load(None));
+                    }
+                >
+                    "Lift the ban"
+                </button>
+            </li>
+        }
+    };
+    view! {
+        <Show when=move || bans.with(Vec::is_empty)>
+            <p>"Nobody is banned."</p>
+        </Show>
+        <ul role="list" class="rows">
+            {move || bans.get().into_iter().map(row).collect_view()}
+        </ul>
+        <Show when=move || next.with(Option::is_some)>
+            <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+                "Show more"
+            </button>
+        </Show>
+    }
+}
+
+#[component]
+fn AuditPage(shell: Shell) -> impl IntoView {
+    let entries = RwSignal::new(Vec::<AuditEntry>::new());
+    let next = RwSignal::new(None::<Cursor>);
+    let load = move |before: Option<Cursor>| {
+        spawn_local(async move {
+            let question = Audit {
+                actor: None,
+                action: None,
+                from: None,
+                until: None,
+                before,
+            };
+            match shell.http().ask(&question).await {
+                Ok(page) => {
+                    entries.try_update(|entries| entries.extend(page.items));
+                    next.try_set(page.next);
+                }
+                Err(failure) => shell.tell(failure.message),
+            }
+        });
+    };
+    load(None);
+    let row = |entry: AuditEntry| {
+        let actor = entry.actor;
+        view! {
+            <li>
+                <p>
+                    <strong>
+                        {move || {
+                            actor
+                                .as_ref()
+                                .map_or_else(|| "The server".to_owned(), |id| workspace().name(id))
+                        }}
+                    </strong> " " <code>{entry.action}</code> " " {entry.target}
+                </p>
+                <p class="hint">{moment(entry.at)}</p>
+            </li>
+        }
+    };
+    view! {
+        <ul role="list" class="rows">
+            {move || entries.get().into_iter().map(row).collect_view()}
+        </ul>
+        <Show when=move || next.with(Option::is_some)>
+            <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
+                "Show more"
+            </button>
+        </Show>
+    }
+}

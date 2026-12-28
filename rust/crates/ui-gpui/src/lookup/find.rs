@@ -121,7 +121,6 @@ impl Shell {
             return;
         };
         find.clear();
-        self.lookup.forget_copies();
         let target = find
             .origin
             .take()

@@ -129,6 +129,8 @@ export default defineSchema({
   bridgeFreeze: defineTable({
     phase: v.union(v.literal("draining"), v.literal("frozen")),
     drainingAt: v.number(),
+    /** Set shortly before the freeze: scheduled actions wait instead of starting. */
+    jobsPausedAt: v.optional(v.number()),
     frozenAt: v.optional(v.number()),
   }),
   /** Scheduled jobs taken out of the scheduler by the freeze; restored by a rollback. */
@@ -137,7 +139,7 @@ export default defineSchema({
     name: v.string(),
     scheduledTime: v.number(),
     argsCiphertext: v.string(),
-  }),
+  }).index("by_job", ["jobId"]),
   server: defineTable({
     name: v.string(),
     iconSeed: v.string(),
@@ -323,6 +325,11 @@ export default defineSchema({
     serverId: v.optional(v.string()),
     backupsEnabled: v.boolean(),
     /**
+     * When an owner last turned nightly backups on or off. Absent on settings
+     * from before the runner followed them, so nobody has seen that change yet.
+     */
+    backupsChangedAt: v.optional(v.number()),
+    /**
      * Per-provider auth toggles. Absent means "inherits the deployment
      * environment"; an explicit `false` hides a provider even when its
      * credentials are present. `local` gates email/password sign-in and takes
@@ -396,7 +403,20 @@ export default defineSchema({
     /** Opaque S3 key or label; never a credential. */
     location: v.optional(v.string()),
     message: v.optional(v.string()),
-  }).index("by_started", ["startedAt"]),
+  })
+    .index("by_started", ["startedAt"])
+    // Finds an open request without reading the history.
+    .index("by_trigger_status", ["trigger", "status"]),
+
+  /**
+   * One row: when the backup runner last checked in. A table of its own, so the
+   * check-ins don't refresh queries that read the settings or the run log.
+   */
+  backupRunner: defineTable({
+    seenAt: v.number(),
+    /** When it last left out a nightly backup because they are turned off. */
+    skippedAt: v.optional(v.number()),
+  }),
 
   /**
    * Key-version registry for server-side encryption. Rows record which key

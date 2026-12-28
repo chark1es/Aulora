@@ -239,6 +239,8 @@ impl SavedWindow {
 /// length before each record, as layouts may contain newlines.
 pub struct WindowFile {
     dir: PathBuf,
+    /// See [`Self::is_kept`].
+    kept: AtomicBool,
 }
 
 impl WindowFile {
@@ -249,22 +251,40 @@ impl WindowFile {
 
     /// For tests, which must stay out of the real config directory.
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            kept: AtomicBool::new(false),
+        }
     }
 
-    /// A copy of the file as it is now, for when something in it can't be used.
-    /// The next save would remove every trace of it.
-    pub fn set_aside(&self) {
-        // Without a file there is nothing to keep.
-        let _ = fs::copy(self.dir.join("window"), self.dir.join("window.old"));
+    /// Puts the file aside as `window.old`, for when something in it can't be
+    /// used. The next save would remove every trace of it. If this fails, the
+    /// file stays, and nothing is saved over it for the rest of this run.
+    pub fn set_aside(&self) -> io::Result<()> {
+        let moved = fs::rename(self.dir.join("window"), self.dir.join("window.old"));
+        match moved {
+            // Without a file there is nothing to keep.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => {
+                self.kept.store(true, Ordering::Relaxed);
+                Err(error)
+            }
+            Ok(()) => Ok(()),
+        }
     }
 
-    /// Sets the file aside if any of it is damaged.
+    /// Whether the file has something that could be neither used nor put aside,
+    /// so that it is left alone.
+    pub fn is_kept(&self) -> bool {
+        self.kept.load(Ordering::Relaxed)
+    }
+
+    /// Sets the file aside if any of it is damaged. See [`Self::is_kept`].
     pub fn load(&self) -> io::Result<Vec<SavedWindow>> {
         let result = self.read_windows();
         let whole = result.as_ref().is_ok_and(|(_, whole)| *whole);
         if !whole {
-            self.set_aside();
+            let _ = self.set_aside();
         }
         result.map(|(windows, _)| windows)
     }
@@ -303,6 +323,9 @@ impl WindowFile {
     /// Leaves out a window that couldn't be read back. Without any other, the
     /// file stays as it was.
     pub fn save(&self, windows: &[SavedWindow]) -> io::Result<()> {
+        if self.is_kept() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         let windows: Vec<_> = windows.iter().filter(|it| it.valid()).collect();
         if !(1..=MAX_WINDOWS).contains(&windows.len()) {
             return Err(invalid("window count, size, place or layout out of range"));
@@ -639,6 +662,26 @@ mod tests {
         data.pop();
         fs::write(&path, data).unwrap();
         assert!(file.load().is_err());
+    }
+
+    /// Something else has the name that it would be put aside under.
+    #[test]
+    fn a_file_that_can_not_be_put_aside_is_left_alone() {
+        let scratch = Scratch::new("kept");
+        let file = scratch.window();
+        let path = file.dir.join("window");
+        fs::create_dir_all(file.dir.join("window.old/in-the-way")).unwrap();
+        fs::write(&path, "2 damaged").unwrap();
+        assert!(file.load().is_err() && file.is_kept());
+        let window = SavedWindow {
+            width: 1000,
+            height: 700,
+            state: SavedState::Windowed,
+            place: None,
+            layout: None,
+        };
+        assert!(file.save(&[window]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2 damaged");
     }
 
     #[test]

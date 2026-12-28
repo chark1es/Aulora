@@ -240,6 +240,9 @@ fn signing_out_of_a_server_leaves_nothing_of_it_and_the_rest_alone() {
             let inbox = s.workspace.current().tabs()[0];
             assert_ne!(inbox, tab);
             s.command(Command::Close(inbox), w, cx);
+            // What Find remembers about its conversations.
+            s.message_changed((1, GENERAL));
+            assert!(s.copies.holds(1));
         })
     });
     v.run_until_parked();
@@ -268,6 +271,7 @@ fn signing_out_of_a_server_leaves_nothing_of_it_and_the_rest_alone() {
     let gone = |s: &Shell| {
         assert!(s.views.drafts.keys().all(|(slot, _)| *slot != 1));
         assert!(s.views.closed[1].is_empty() && !s.unsent());
+        assert!(!s.copies.holds(1));
     };
     v.update(|w, cx| {
         gone(s.read(cx));

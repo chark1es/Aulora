@@ -44,21 +44,34 @@ pub(super) struct Search {
     /// Enter was pressed meanwhile, so open the first result once it is there.
     /// Only for this phrase, and while the field has the keyboard.
     open: bool,
-    /// The long conversations of each server that were searched lately.
-    copies: HashMap<drafts::DraftKey, Snapshot>,
-    /// Counts what changed in messages, also without a new one.
-    edits: u64,
+}
+
+/// The conversations that were searched lately. They outlast a search, so that
+/// opening it again copies nothing.
+#[derive(Default)]
+pub(super) struct Copies {
+    kept: HashMap<drafts::DraftKey, Snapshot>,
+    /// Counts the changes in each conversation that its length doesn't show.
+    edits: HashMap<drafts::DraftKey, u64>,
     /// How many messages were copied.
     #[cfg(test)]
-    pub(super) copied: usize,
+    copied: usize,
+}
+
+impl Copies {
+    /// Nothing of a server that someone has left stays in memory.
+    pub(super) fn forget(&mut self, slot: usize) {
+        self.kept.retain(|(server, _), _| *server != slot);
+        self.edits.retain(|(server, _), _| *server != slot);
+    }
+    #[cfg(test)]
+    pub(super) fn holds(&self, slot: usize) -> bool {
+        let mut keys = self.kept.keys().chain(self.edits.keys());
+        keys.any(|(server, _)| *server == slot)
+    }
 }
 
 impl Search {
-    /// A message is new or has changed.
-    pub(super) fn messages_changed(&mut self) {
-        self.dirty = true;
-        self.edits += 1;
-    }
     /// Nobody waits for the results any more. What is on screen by then is out
     /// of date, so the next look at it searches again.
     fn stop(&mut self) {
@@ -67,9 +80,9 @@ impl Search {
         }
         self.open = false;
     }
-    /// The copies are large, and only typing needs them.
-    fn forget_copies(&mut self) {
-        self.copies.clear();
+    /// The window is no longer in front. Nothing opens behind its reader's back.
+    pub(super) fn left(&mut self) {
+        self.open = false;
     }
     pub(super) fn searching(&self) -> bool {
         self.scan.is_some()
@@ -168,9 +181,10 @@ impl Shell {
     fn hays(&mut self, route: Tab) -> Arc<Vec<Hay>> {
         let count = self.message_count(route);
         let first = (route == DESIGN).then(|| self.messages.first()).flatten();
-        let stamp = (count, first.map(|message| message.id), self.lookup.edits);
         let key = (self.server, route);
-        if let Some(copy) = self.lookup.copies.get(&key)
+        let edits = self.copies.edits.get(&key).copied().unwrap_or_default();
+        let stamp = (count, first.map(|message| message.id), edits);
+        if let Some(copy) = self.copies.kept.get(&key)
             && copy.stamp == stamp
         {
             return copy.hays.clone();
@@ -178,14 +192,22 @@ impl Shell {
         let hays = Arc::new(self.copy_messages(route, count));
         #[cfg(test)]
         {
-            self.lookup.copied += count;
+            self.copies.copied += count;
         }
         let copy = Snapshot {
             stamp,
             hays: hays.clone(),
         };
-        self.lookup.copies.insert(key, copy);
+        // They are large, so keep only those of one server.
+        self.copies.kept.retain(|(server, _), _| *server == key.0);
+        self.copies.kept.insert(key, copy);
         hays
+    }
+
+    /// A message of this conversation has changed or is new.
+    pub(super) fn message_changed(&mut self, key: drafts::DraftKey) {
+        self.lookup.dirty = true;
+        *self.copies.edits.entry(key).or_default() += 1;
     }
 
     fn copy_messages(&self, route: Tab, count: usize) -> Vec<Hay> {

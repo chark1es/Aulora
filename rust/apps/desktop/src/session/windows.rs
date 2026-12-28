@@ -11,7 +11,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
-            WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
+            WM_QUERYENDSESSION, WNDCLASSW,
         },
     },
     core::w,
@@ -37,11 +37,6 @@ unsafe extern "system" fn answer(
                 let _ = unsafe { ShutdownBlockReasonCreate(window, reason) };
             }
             LRESULT(isize::from(ends))
-        }
-        // Someone stopped the shutdown, so there is nothing to hold up.
-        WM_ENDSESSION if wparam.0 == 0 => {
-            super::settle();
-            LRESULT(0)
         }
         // SAFETY: the arguments are passed on as they came.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage

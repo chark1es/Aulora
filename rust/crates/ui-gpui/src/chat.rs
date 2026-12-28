@@ -253,7 +253,8 @@ impl Shell {
             timeline.insert(tab, index, &msg, cx);
         }
         self.messages.insert(index, msg);
-        self.lookup.messages_changed();
+        // Its place and the new length say what else a copy lacks.
+        self.lookup.dirty = true;
         cx.notify();
     }
     pub(super) fn design_len(&self) -> usize {

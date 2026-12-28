@@ -37,12 +37,16 @@ if (command === "export") {
 } else if (name === "server:publicConfig") {
   result = { clientVersion: { minClientVersion: state.minimum }, auth: { providers: [] } };
 } else if (name === "bridge:jobs") {
-  const phase = state.readiness.freeze.phase;
-  result = { jobs: state.jobs[phase] ?? [], isDone: true, cursor: "" };
+  // Each phase lists its scans in order. The last one repeats.
+  const scans = state.jobs[state.paused ? "pausing" : state.readiness.freeze.phase] ?? [[]];
+  result = { jobs: scans.length > 1 ? scans.shift() : scans[0], isDone: true, cursor: "" };
 } else if (name === "bridge:holdJobs") {
-  state.held = JSON.parse(json).ids;
-  state.jobs.frozen = [];
-  result = { held: state.held.length };
+  const { ids } = JSON.parse(json);
+  state.held.push(...ids);
+  state.jobs.frozen = [[]];
+  result = { held: ids.length };
+} else if (name === "bridge:pauseJobs") {
+  state.paused = true;
 } else if (name === "bridge:drain") {
   state.readiness.freeze.phase = "draining";
   result = { phase: "draining" };
@@ -50,6 +54,7 @@ if (command === "export") {
   result = { ended: 0, remaining: false };
 } else if (name === "bridge:freeze") {
   state.readiness.freeze.phase = "frozen";
+  state.paused = false;
   result = { phase: "frozen" };
 } else if (name === "bridge:unfreeze") {
   result = { restored: 0, remaining: false };
@@ -58,7 +63,7 @@ fs.writeFileSync(path, JSON.stringify(state));
 if (result !== null) console.log(JSON.stringify(result, null, 2));
 `;
 
-async function stack(run, changes = {}) {
+async function stack(run, { timeout = "30", ...changes } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "aulora-bridge-"));
   const engine = createServer((_request, response) => response.end("synthetic-engine"));
   await new Promise((resolve) => engine.listen(0, "127.0.0.1", resolve));
@@ -72,7 +77,15 @@ async function stack(run, changes = {}) {
       JSON.stringify({ version: "1.9.1", dependencies: { convex: "1.48.0" } }),
     );
     const statePath = join(directory, "state.json");
-    const state = { calls: [], jobs: {}, minimum: null, readiness: readinessFixture(), ...changes };
+    const state = {
+      calls: [],
+      held: [],
+      jobs: {},
+      minimum: null,
+      paused: false,
+      readiness: readinessFixture(),
+      ...changes,
+    };
     writeFileSync(statePath, JSON.stringify(state));
     writeSnapshot(join(directory, "snapshot.zip"));
     const bridge = (...args) =>
@@ -90,7 +103,7 @@ async function stack(run, changes = {}) {
             AULORA_SOURCE_REVISION: "c".repeat(40),
             AULORA_ENGINE_IMAGE: `engine@sha256:${"d".repeat(64)}`,
             BRIDGE_POLL_MS: "1",
-            BRIDGE_DRAIN_TIMEOUT: "0.05",
+            BRIDGE_DRAIN_TIMEOUT: timeout,
           },
         });
         child.stdout.on("data", (data) => {
@@ -133,9 +146,13 @@ test("drain is refused until the backfills finish", { skip }, async () => {
   );
 });
 
+function job(id, name = "notifications.js:dispatchForMessage", changes = {}) {
+  return { id, name, state: "pending", scheduledTime: 0, ...changes };
+}
+
 test("freeze waits for due jobs, then holds the later ones", { skip }, async () => {
-  const due = { id: "job1", name: "messages.js:next", state: "pending", scheduledTime: 0 };
-  const later = { ...due, id: "job2", scheduledTime: Date.now() + 86_400_000 };
+  const due = job("job1", "messages.js:next");
+  const later = job("job2", "messages.js:next", { scheduledTime: Date.now() + 86_400_000 });
   await stack(
     async ({ bridge, state }) => {
       const result = await bridge("freeze");
@@ -143,7 +160,7 @@ test("freeze waits for due jobs, then holds the later ones", { skip }, async () 
       assert.match(result.output, /messages.js:next/);
       assert.ok(!state().calls.includes("bridge:freeze"));
     },
-    { readiness: phase("draining"), jobs: { draining: [due] } },
+    { readiness: phase("draining"), jobs: { draining: [[due]] }, timeout: "0.05" },
   );
   await stack(
     async ({ bridge, state }) => {
@@ -151,7 +168,81 @@ test("freeze waits for due jobs, then holds the later ones", { skip }, async () 
       assert.equal(result.status, 0, result.output);
       assert.deepEqual(state().held, ["job2"]);
     },
-    { readiness: phase("draining"), jobs: { draining: [later], frozen: [later] } },
+    { readiness: phase("draining"), jobs: { draining: [[later]], frozen: [[later]] } },
+  );
+});
+
+test("freeze works on a server that always has a due job", { skip }, async () => {
+  const running = (id) => job(id, undefined, { state: "inProgress" });
+  // Every scan shows another message's job, and never none.
+  const jobs = {
+    draining: [[job("job1")], [job("job1"), job("job2")], [job("job3")], [job("job4")]],
+    pausing: [[running("job4")], [running("job4"), job("job5")], [job("job5"), running("job6")]],
+    frozen: [[job("job5"), job("job7", "roles.js:detachRole", { state: "failed" })]],
+  };
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 0, result.output);
+      const { calls, held } = state();
+      assert.ok(calls.indexOf("bridge:pauseJobs") < calls.indexOf("bridge:freeze"));
+      // Both the waiting job and the refused one are kept for a rollback.
+      assert.deepEqual(held, ["job5", "job7"]);
+    },
+    { readiness: phase("draining"), jobs },
+  );
+});
+
+test("freeze lets a deletion finish its further steps, within the time", { skip }, async () => {
+  const step = (id) => [job(id, "kanbanCleanup.js:cleanupBoard")];
+  const draining = [step("step1"), step("step1"), step("step2"), step("step3"), []];
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 0, result.output);
+      const before = state().calls.slice(0, state().calls.indexOf("bridge:pauseJobs"));
+      assert.equal(before.filter((name) => name === "bridge:jobs").length, draining.length);
+    },
+    { readiness: phase("draining"), jobs: { draining } },
+  );
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 0, result.output);
+      assert.match(result.output, /held unfinished: kanbanCleanup.js:cleanupBoard/);
+      assert.deepEqual(state().held, ["step2"]);
+    },
+    {
+      readiness: phase("draining"),
+      jobs: { draining: [step("step1"), step("step2")], frozen: [step("step2")] },
+      timeout: "3",
+    },
+  );
+});
+
+test("freeze does not begin while an action is still running", { skip }, async () => {
+  const running = job("job1", "transcriptionActions.js:summarize", { state: "inProgress" });
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("freeze");
+      assert.equal(result.status, 1);
+      assert.match(result.output, /transcriptionActions.js:summarize; run the command again/);
+      assert.ok(!state().calls.includes("bridge:freeze"));
+    },
+    { readiness: phase("draining"), jobs: { pausing: [[running]] }, timeout: "0.05" },
+  );
+});
+
+test("unfreeze first keeps what an interrupted freeze left behind", { skip }, async () => {
+  await stack(
+    async ({ bridge, state }) => {
+      const result = await bridge("unfreeze");
+      assert.equal(result.status, 0, result.output);
+      const { calls, held } = state();
+      assert.deepEqual(held, ["job1"]);
+      assert.ok(calls.indexOf("bridge:holdJobs") < calls.indexOf("bridge:unfreeze"));
+    },
+    { readiness: phase("frozen"), jobs: { frozen: [[job("job1")]] } },
   );
 });
 

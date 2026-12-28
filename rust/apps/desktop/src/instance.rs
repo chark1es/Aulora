@@ -29,6 +29,9 @@ const MAX_MESSAGE: usize = MAX_LINK + 64 + MAX_ACTIVATION;
 const MAX_ACTIVATION: usize = 256;
 /// How long one message may take, however slowly it comes in.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// How two builds talk to each other. It comes first in the file and in every
+/// message, so that a later build can tell what the other one understands.
+const FORMAT: &str = "1";
 /// How long the app has to take a message. It can be busy, for instance with
 /// opening its first window.
 const BUSY: Duration = Duration::from_secs(5);
@@ -49,12 +52,12 @@ pub struct Handed {
 }
 
 /// The other side of [`Handed`].
-struct Waiting {
+pub(crate) struct Waiting {
     decided: Arc<AtomicBool>,
     taken: mpsc::Receiver<()>,
 }
 
-fn handed(event: Event, activation: Option<String>) -> (Handed, Waiting) {
+pub(crate) fn handed(event: Event, activation: Option<String>) -> (Handed, Waiting) {
     let (taken, answer) = mpsc::sync_channel(1);
     let decided = Arc::new(AtomicBool::new(false));
     let handed = Handed {
@@ -84,7 +87,7 @@ impl Handed {
 
 impl Waiting {
     /// Waits for the answer. After a no, the other app never takes it.
-    fn taken_within(self, patience: Duration) -> bool {
+    pub(crate) fn taken_within(self, patience: Duration) -> bool {
         match self.taken.recv_timeout(patience) {
             Ok(()) => true,
             Err(mpsc::RecvTimeoutError::Disconnected) => false,
@@ -194,7 +197,7 @@ fn listen(address: &Path, events: Sender<Handed>) -> io::Result<()> {
     let port = listener.local_addr()?.port();
     options
         .open(address)?
-        .write_all(format!("{port} {token}\n").as_bytes())?;
+        .write_all(format!("{FORMAT} {port} {token}\n").as_bytes())?;
     thread::Builder::new()
         .name("instance".into())
         .spawn(move || {
@@ -235,7 +238,7 @@ fn read_line(mut stream: &TcpStream) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-/// Reads `token activation link\n`, where the last two can be `-`, passes the event on and answers `ok` once
+/// Reads `format token activation link\n`, where the last two can be `-`, passes the event on and answers `ok` once
 /// the app has taken it. The sender ends with that answer, so an app that is
 /// closing must not say `ok` to a link that it won't open.
 fn receive(mut stream: TcpStream, token: &str, events: &Sender<Handed>) -> io::Result<()> {
@@ -243,7 +246,10 @@ fn receive(mut stream: TcpStream, token: &str, events: &Sender<Handed>) -> io::R
     let Some(line) = read_line(&stream)? else {
         return Ok(());
     };
-    let (sent, rest) = line.split_once(' ').unwrap_or((&line, ""));
+    let Some((FORMAT, line)) = line.split_once(' ') else {
+        return Ok(());
+    };
+    let (sent, rest) = line.split_once(' ').unwrap_or((line, ""));
     if !same(sent, token) {
         return Ok(());
     }
@@ -279,7 +285,10 @@ fn same(a: &str, b: &str) -> bool {
 fn hand_over(address: &Path, link: Option<&str>, activation: Option<&str>) -> io::Result<()> {
     let saved = fs::read_to_string(address)?;
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
-    let (port, token) = saved.trim_end().split_once(' ').ok_or_else(bad)?;
+    let Some((FORMAT, saved)) = saved.trim_end().split_once(' ') else {
+        return Err(bad());
+    };
+    let (port, token) = saved.split_once(' ').ok_or_else(bad)?;
     let port = port.parse().map_err(|_| bad())?;
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&to, PATIENCE)?;
@@ -288,7 +297,7 @@ fn hand_over(address: &Path, link: Option<&str>, activation: Option<&str>) -> io
     // The app would refuse any other link anyway, so just show it.
     let link = link.filter(|link| link.len() <= MAX_LINK && !link.contains(['\n', '\r']));
     let (link, activation) = (link.unwrap_or("-"), activation.unwrap_or("-"));
-    let message = format!("{token} {activation} {link}\n");
+    let message = format!("{FORMAT} {token} {activation} {link}\n");
     stream.write_all(message.as_bytes())?;
     let mut answer = [0; 3];
     stream.read_exact(&mut answer)?;
@@ -385,7 +394,7 @@ mod tests {
         let scratch = Scratch::new("slow");
         let (_lock, received) = scratch.first();
         let saved = fs::read_to_string(scratch.0.join("instance")).unwrap();
-        let port: u16 = saved.split_once(' ').unwrap().0.parse().unwrap();
+        let port: u16 = saved.split(' ').nth(1).unwrap().parse().unwrap();
         let mut slow = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         let sending = thread::spawn(move || {
             for _ in 0..60 {
@@ -567,13 +576,19 @@ mod tests {
         let scratch = Scratch::new("token");
         let (_lock, received) = scratch.first();
         let saved = fs::read_to_string(scratch.0.join("instance")).unwrap();
-        let (port, token) = saved.trim_end().split_once(' ').unwrap();
+        let words: Vec<_> = saved.trim_end().split(' ').collect();
+        let [FORMAT, port, token] = words[..] else {
+            panic!("{} words", words.len());
+        };
         assert_eq!(token.len(), 32);
         let port: u16 = port.parse().unwrap();
         for message in [
             "aulora://open/RS/drive\n".to_owned(),
-            format!("{} aulora://open/RS/drive\n", "0".repeat(32)),
-            format!("{token}0 aulora://open/RS/drive\n"),
+            format!("{FORMAT} {} - aulora://open/RS/drive\n", "0".repeat(32)),
+            format!("{FORMAT} {token}0 - aulora://open/RS/drive\n"),
+            // The right one, in a format that this build doesn't know.
+            format!("2 {token} - aulora://open/RS/drive\n"),
+            format!("{token} - aulora://open/RS/drive\n"),
             "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(),
             "x".repeat(10_000),
         ] {

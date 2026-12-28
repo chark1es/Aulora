@@ -20,10 +20,9 @@ rtc:
   use_external_ip: true
   # node_ip: 203.0.113.10
 
-# Optional TURN fallback for networks that block UDP. Either enable this
-# (LiveKit then needs a TLS certificate for port 443) or run the compose
-# `turn` profile with coturn; the two are alternatives. Keep the media ports
-# above open either way.
+# Optional TURN fallback for networks that block UDP. LiveKit then needs a TLS
+# certificate for port 443. The coturn relay of the compose `turn` profile only
+# serves direct calls; streams never use it. Keep the media ports above open.
 # turn:
 #   enabled: true
 #   domain: chat.example.com
