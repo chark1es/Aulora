@@ -32,6 +32,8 @@ Clients follow the stream `meetings`. Each account gets what it may see, and hos
 A member makes a link. The guest gives a name, waits in the lobby, and is let in by someone who answers for
 the call: whoever made one of its links and is in it, or holds `ManageGuestAccess`.
 
+- **A meeting has its own guests.** Once an invite-only meeting has the call of a channel, a link to the channel
+  leads nowhere, and nobody lets its guests in. While the door of a meeting is closed, only its hosts let guests in.
 - **The client makes the code and the token,** and the server stores only hashes. A lost answer can
   therefore be asked for again, and no answer that the server keeps has a secret in it.
 - **Guests have routes of their own** in [`page.rs`](guests/page.rs), and no commands, queries or streams.

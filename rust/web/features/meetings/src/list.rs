@@ -8,16 +8,13 @@ use crate::{
 use aulora_api::{
     Id,
     access::{Addon, Permission},
-    meetings::{ListMeetings, Meeting, MeetingStatus},
+    meetings::{Meeting, MeetingStatus},
 };
-use aulora_client_connections::{day::Date, meeting::is_over};
+use aulora_client_connections::{day::Date, meeting::Past};
 use aulora_web_shell::{Part, Route, Shell, piece};
 use aulora_web_ui::{For, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
-
-/// How many older ones one answer brings.
-const PAGE: i64 = 50;
 
 /// Where a meeting takes place. Tracks it.
 pub fn place(meeting: &Meeting) -> String {
@@ -121,8 +118,8 @@ fn next(book: Book, id: Id) -> AnyView {
 
 /// Asks the server for them, a page at a time.
 fn past(book: Book) -> AnyView {
-    let shown = RwSignal::new(Vec::<Meeting>::new());
-    let (asked, more) = (RwSignal::new(false), RwSignal::new(true));
+    let shown = RwSignal::new(Past::default());
+    let asked = RwSignal::new(false);
     let (busy, problem) = (RwSignal::new(false), RwSignal::new(None::<String>));
     let load = move || {
         if busy.get_untracked() {
@@ -130,40 +127,29 @@ fn past(book: Book) -> AnyView {
         }
         busy.set(true);
         let now = book.now.get_untracked();
-        let last = shown.with_untracked(|shown| shown.last().map(|one| one.starts_at));
         spawn_local(async move {
-            let question = ListMeetings {
-                from: Some(0),
-                until: Some(last.unwrap_or(now)),
-                limit: Some(PAGE),
+            let failed = loop {
+                let question = shown.with_untracked(|shown| shown.question(now));
+                let answer = book.shell.http().ask(&question).await;
+                if shown.is_disposed() {
+                    return;
+                }
+                match answer {
+                    Err(failure) => break Some(failure.message),
+                    Ok(page) => {
+                        let again = shown.try_update(|shown| shown.take(page, now));
+                        if again != Some(true) {
+                            break None;
+                        }
+                    }
+                }
             };
-            let answer = book.shell.http().ask(&question).await;
-            if shown.is_disposed() {
-                return;
-            }
             busy.set(false);
             asked.set(true);
-            match answer {
-                Ok(found) => {
-                    let full = i64::try_from(found.len()).is_ok_and(|count| count >= PAGE);
-                    let mut new = false;
-                    shown.update(|shown| {
-                        for one in found {
-                            // One that began at the same moment comes twice.
-                            let known = shown.iter().any(|other| other.id == one.id);
-                            if !known && is_over(&one, now) {
-                                shown.push(one);
-                                new = true;
-                            }
-                        }
-                    });
-                    more.set(full && new);
-                    problem.set(None);
-                }
-                Err(failure) => problem.set(Some(failure.message)),
-            }
+            problem.set(failed);
         });
     };
+    let more = move || !asked.get() || problem.with(Option::is_some) || shown.with(Past::has_more);
     let row = move |one: Meeting| {
         let link = Route::Meeting(one.id.clone()).to_string();
         let cancelled = one.status == MeetingStatus::Cancelled;
@@ -178,7 +164,9 @@ fn past(book: Book) -> AnyView {
             </li>
         }
     };
-    let none = move || asked.get() && shown.with(Vec::is_empty) && problem.with(Option::is_none);
+    let none = move || {
+        asked.get() && shown.with(|shown| shown.all().is_empty()) && problem.with(Option::is_none)
+    };
     view! {
         <section class="of-day">
             <h2>"Earlier"</h2>
@@ -186,12 +174,12 @@ fn past(book: Book) -> AnyView {
                 <p>"There was none yet."</p>
             </Show>
             <ul role="list" class="rows" aria-label="Earlier meetings">
-                <For each=move || shown.get() key=|one: &Meeting| one.id.clone() children=row />
+                <For each=move || shown.with(|shown| shown.all().to_vec()) key=|one: &Meeting| one.id.clone() children=row />
             </ul>
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
-            <Show when=move || more.get()>
+            <Show when=more>
                 <button
                     class="button"
                     type="button"

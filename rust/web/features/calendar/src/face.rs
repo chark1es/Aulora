@@ -324,6 +324,7 @@ impl Face {
                 // One of the evening before can go on into this range.
                 from: Some(range.0 - DAY),
                 until: Some(range.1.min(now)),
+                after: None,
                 limit: Some(PAST),
             };
             // Without them the calendar still shows the rest.

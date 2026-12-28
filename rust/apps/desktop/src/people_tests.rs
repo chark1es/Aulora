@@ -17,10 +17,9 @@ fn page(people: &[Value]) -> Value {
 /// Whoever is shown is asked about a moment later, together with others. That moment passes on
 /// the clock of the computer, and the timer for it on that of the test.
 fn answer_later(stage: &mut Stage, query: &str, answer: &Value, cx: &mut TestAppContext) {
-    let path = format!("/{query}");
     stage.wait(query, cx, |this, cx| {
         cx.executor().advance_clock(Duration::from_millis(50));
-        this.asked.iter().any(|(_, to)| to.ends_with(&path))
+        this.is_asked(query, answer)
     });
     stage.answer(query, answer, cx);
 }

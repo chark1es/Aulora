@@ -222,7 +222,22 @@ impl Model {
         });
     }
 
-    /// What came of a change of a meeting, once.
+    /// The same for a change that has a form. The ID is for [`Model::ended`].
+    pub fn fill_in(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Services, &mut Accounts, Now) -> (Option<Id>, Step),
+    ) -> Option<Id> {
+        let mut sent = None;
+        self.drive(cx, |services, accounts, now| {
+            let (op, step) = call(services, accounts, now);
+            sent = op;
+            step
+        });
+        sent
+    }
+
+    /// What came of such a change, once.
     pub fn ended(&mut self, op: &Id) -> Option<Result<serde_json::Value, Failure>> {
         self.services.as_mut()?.ended(op)
     }

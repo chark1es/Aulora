@@ -123,6 +123,7 @@ async fn nobody_sees_a_meeting_that_does_not_concern_them() {
     let all = ListMeetings {
         from: None,
         until: None,
+        after: None,
         limit: None,
     };
     assert_eq!(hall.ask(&theo, &all).await.unwrap().len(), 2);
@@ -181,11 +182,50 @@ async fn a_long_list_has_no_gaps_for_what_is_hidden() {
     let list = |limit| ListMeetings {
         from: None,
         until: None,
+        after: None,
         limit: Some(limit),
     };
     let found = hall.ask(&sam, &list(1)).await.unwrap();
     assert_eq!(found[0].id, seen);
     assert_eq!(hall.ask(&mira, &list(70)).await.unwrap().len(), 70);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_lose_no_meeting_when_many_start_at_once() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    hall.plan(&mira, |_| {}).await;
+    // More than a page at one moment, and some before that.
+    hall.sql(
+        "INSERT INTO meetings (id, title, starts_at, lead_minutes, channel_id, invite_only,
+            created_by, status, created_at, updated_at)
+         SELECT 'p' || n, title, CASE WHEN n <= 60 THEN 5000 ELSE 5000 - n END, 5, 'voice', false,
+            'mira', 'ended', 1, 1
+         FROM meetings, generate_series(1, 65) n",
+    )
+    .await;
+    let (mut found, mut until, mut after) = (Vec::new(), 6000, None);
+    loop {
+        let list = ListMeetings {
+            from: Some(0),
+            until: Some(until),
+            after,
+            limit: Some(25),
+        };
+        let page = hall.ask(&mira, &list).await.unwrap();
+        let Some(last) = page.last() else { break };
+        (until, after) = (last.starts_at, Some(last.id.clone()));
+        found.extend(
+            page.into_iter()
+                .map(|meeting| (meeting.starts_at, meeting.id)),
+        );
+        assert!(found.len() <= 65, "a page came again");
+    }
+    assert_eq!(found.len(), 65);
+    assert!(found.is_sorted_by(|a, b| a > b));
     hall.close().await;
 }
 
