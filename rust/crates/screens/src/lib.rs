@@ -9,6 +9,7 @@ pub mod account;
 pub mod alerts;
 pub mod apart;
 pub mod asking;
+mod before;
 pub mod calling;
 pub mod channels;
 pub mod chat;
@@ -123,6 +124,8 @@ enum Pane {
     ForYou,
     /// The call that someone is in, by its account.
     Call(u64),
+    /// Before the call of this channel.
+    Before(Id),
     /// What someone chose for calls on this phone.
     Tuning,
     /// What others made that is in the app.
@@ -154,6 +157,7 @@ impl Pane {
             | Self::Rescued
             | Self::Search
             | Self::Pins(_)
+            | Self::Before(_)
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
@@ -1028,6 +1032,7 @@ impl Client {
         match pane {
             Pane::People(pane) => return self.people_view(account, pane, notice),
             Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            Pane::Before(channel) => return self.before_view(account, channel, notice),
             Pane::Tuning => return self.tuning_view(account, notice),
             Pane::Pins(room) => return self.pins_view(room, notice),
             Pane::Threads => return self.threads_view(account, notice),
@@ -1041,6 +1046,7 @@ impl Client {
             | Pane::Own(_)
             | Pane::People(_)
             | Pane::Channels(_)
+            | Pane::Before(_)
             | Pane::Tuning
             | Pane::Pins(_)
             | Pane::Threads

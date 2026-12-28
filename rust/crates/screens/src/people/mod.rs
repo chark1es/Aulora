@@ -734,6 +734,12 @@ impl Client {
                         let found = found.flat_map(|talks| &talks.search().messages);
                         wanted.people.extend(found.map(|one| one.author.clone()));
                     }
+                    crate::Pane::Before(channel) => {
+                        let call = self.call_in(account, channel).into_iter();
+                        let seats = call.flat_map(|call| &call.participants);
+                        let known = seats.filter(|row| row.guest.is_none());
+                        wanted.people.extend(known.map(|row| row.user.clone()));
+                    }
                     crate::Pane::Threads => {
                         let authors = self.sections.threads.authors(account);
                         wanted.people.extend(authors.cloned());
