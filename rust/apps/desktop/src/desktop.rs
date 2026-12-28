@@ -627,6 +627,10 @@ impl Desktop {
         features::register(DriveFeature);
         aulora_ui_connections::install();
         self.join_meetings(cx);
+        let choose = |host: &features::Host, chosen, cx: &mut App| {
+            aulora_ui_connections::choose_from_github(host, chosen, cx)
+        };
+        cx.set_global(aulora_desktop_board::FromGitHub(Box::new(choose)));
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {
