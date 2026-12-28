@@ -471,7 +471,7 @@ mod tests {
     }
 
     fn stage(world: Rc<RefCell<World>>) -> (Temporary, Fake) {
-        let place = Temporary::new();
+        let place = Temporary::create();
         let mut env = EnvFile::default();
         env.set("AULORA_VERSION", "2.0.0");
         env.set("S3_SECRET_KEY", "kept");
@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn a_restore_that_fails_leaves_the_server_running() {
-        let place = Temporary::new();
+        let place = Temporary::create();
         std::fs::write(place.0.compose(), "").unwrap();
         EnvFile::default().save(&place.0.env()).unwrap();
         let fake = Fake::new(|call| {

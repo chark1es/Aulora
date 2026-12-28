@@ -2,6 +2,7 @@
 # The bundled Vault for real: the root key moves in, old data stays readable, a
 # restart seals it, and the server can't start before somebody opens it. Runs on
 # the installation that backup.sh leaves, whose owner has a second factor.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 api=http://localhost:8080

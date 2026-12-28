@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `auloractl service` with a real systemd user session. launchd needs a Mac on
 # which somebody is logged in, so that part stays with the owner.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 

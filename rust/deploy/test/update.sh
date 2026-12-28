@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # From the previous image to the next, in every way that it can go wrong.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 from=${FROM:?} to=${TO:?}

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The guard of second factors on the real database, with a real factor.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 

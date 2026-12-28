@@ -212,7 +212,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     fn installed(automatic: bool) -> (Temporary, String) {
-        let place = Temporary::new();
+        let place = Temporary::create();
         let (private, public) = release::new_key().unwrap();
         let mut env = EnvFile::default();
         env.set("AULORA_VERSION", "2.0.0");

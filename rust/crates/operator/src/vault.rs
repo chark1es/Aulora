@@ -192,7 +192,7 @@ mod tests {
                 String::new()
             })
         });
-        let place = Temporary::new();
+        let place = Temporary::create();
         let mut env = EnvFile::default();
         env.set("AULORA_ENCRYPTION_KEY", "old-key");
         env.set("COMPOSE_PROFILES", "calls");

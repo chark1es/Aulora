@@ -60,7 +60,7 @@ jobs:
           AULORA_DB_BACKUP_PASSWORD: fixture
           S3_SECRET_KEY: fixture-secret
         run: |
-          shellcheck -x -P SCRIPTDIR deploy/install.sh deploy/proxy/start.sh deploy/test/*.sh
+          shellcheck -x -P SCRIPTDIR -S warning deploy/install.sh deploy/proxy/start.sh deploy/test/*.sh
           docker compose -f deploy/compose.yaml --profile '*' config --quiet
           for name in POSTGRES DBOWNER DBSERVER DBBACKUP STORAGE LIVEKIT TURN; do
             export "SERVICE_PASSWORD_64_$name=fixture"

@@ -190,7 +190,7 @@ impl Archive {
         for folder in folders {
             for entry in std::fs::read_dir(folder?.path())? {
                 let entry = entry?;
-                if !wanted.contains(entry.file_name().to_string_lossy().as_ref()) {
+                if !wanted.contains(&*entry.file_name().to_string_lossy()) {
                     std::fs::remove_file(entry.path())?;
                 }
             }

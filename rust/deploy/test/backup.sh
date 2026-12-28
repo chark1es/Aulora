@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Backups, damage, a trial, and the real thing. The features that store files
 # come later, so this test brings a table and files of its own.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 api=http://localhost:8080

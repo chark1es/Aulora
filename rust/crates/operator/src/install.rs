@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn a_new_installation_gets_its_own_secrets_and_a_token() {
         let fake = docker(Rc::new(Cell::new(true)));
-        let place = Temporary::new();
+        let place = Temporary::create();
         run(&fake, &place.0, &answers(&[])).unwrap();
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_SITE_URL"), Some("https://team.example.com"));
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn a_second_run_keeps_everything() {
         let fake = docker(Rc::new(Cell::new(true)));
-        let place = Temporary::new();
+        let place = Temporary::create();
         run(&fake, &place.0, &answers(&[])).unwrap();
         let first = place.0.load().unwrap();
         let again = Options {
@@ -668,7 +668,7 @@ mod tests {
     fn it_isnt_done_without_mail() {
         let works = Rc::new(Cell::new(false));
         let fake = docker(works.clone());
-        let place = Temporary::new();
+        let place = Temporary::create();
         let error = run(&fake, &place.0, &answers(&[])).unwrap_err();
         assert!(error.is::<Unfinished>());
         assert!(error.to_string().contains("refused the username"));
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn an_owners_password_doesnt_stay() {
         let fake = docker(Rc::new(Cell::new(true)));
-        let place = Temporary::new();
+        let place = Temporary::create();
         let options = answers(&[("OWNER_PASSWORD", "correct horse battery staple")]);
         run(&fake, &place.0, &options).unwrap();
         assert_eq!(place.0.load().unwrap().get("OWNER_PASSWORD"), None);
@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn a_dry_run_changes_nothing_and_shows_no_secret() {
         let fake = docker(Rc::new(Cell::new(true)));
-        let place = Temporary::new();
+        let place = Temporary::create();
         let mut options = answers(&[("SMTP_USER", "me"), ("SMTP_PASSWORD", "hunter2")]);
         options.dry_run = true;
         options.calls = true;
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn missing_and_misspelt_settings_are_named() {
         let fake = docker(Rc::new(Cell::new(true)));
-        let place = Temporary::new();
+        let place = Temporary::create();
         let nothing = Options {
             unattended: true,
             ..Options::default()
@@ -725,8 +725,8 @@ mod tests {
     #[test]
     fn a_certificate_turns_on_tls() {
         let fake = docker(Rc::new(Cell::new(true)));
-        let place = Temporary::new();
-        let source = Temporary::new();
+        let place = Temporary::create();
+        let source = Temporary::create();
         let (chain, key) = (source.0.path().join("c.pem"), source.0.path().join("k.pem"));
         std::fs::write(&chain, "-----BEGIN CERTIFICATE-----\n").unwrap();
         std::fs::write(&key, "not a key").unwrap();

@@ -1,9 +1,7 @@
 //! Against a real Postgres. Backups and restores need its tools, so
 //! `deploy/test` runs them in the real containers.
-#[path = "../../tests/support/mod.rs"]
-mod support;
-
 use super::{backup, database, host, jobs, restore::sealed_versions};
+use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
     Clock, Ctx, Env, Request, Result, Settings, access, execute, installation, modules, start,
     view::query,
@@ -16,7 +14,6 @@ use aulora_api::{
     },
 };
 use sqlx::PgPool;
-use support::{Fixture, KEY, call, server_with};
 
 async fn claimed() -> Option<Fixture> {
     let server = server_with(modules(), |_| {}).await?;
@@ -181,7 +178,7 @@ async fn a_server_without_the_owner_serves_only_its_own_version() {
     };
     let origin = "https://team.example";
     let begin = || start(place.server.clone(), place.settings(origin), modules());
-    begin().await.expect("the setup prepared everything");
+    drop(begin().await.expect("the setup prepared everything"));
     let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
     let owner = owner.unwrap().pool().await.unwrap();
     let change = async |sql: &str| {

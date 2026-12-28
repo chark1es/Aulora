@@ -304,7 +304,7 @@ pub mod fake {
     /// An empty folder of its own, removed at the end.
     pub struct Temporary(pub Folder);
     impl Temporary {
-        pub fn new() -> Self {
+        pub fn create() -> Self {
             use std::sync::atomic::{AtomicU32, Ordering};
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let name = format!(

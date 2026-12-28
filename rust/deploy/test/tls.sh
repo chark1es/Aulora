@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # The bundled proxy with a certificate, the addresses of 1.x, and LiveKit.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 export SITE_URL=https://team.example.com
 
 step 'a certificate from an authority of this job'
-cd "$work"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
   -subj '/CN=team.example.com' -addext 'subjectAltName=DNS:team.example.com,DNS:convex.example.com' \
-  -keyout key.pem -out chain.pem 2>/dev/null
-cd - > /dev/null
+  -keyout "$work/key.pem" -out "$work/chain.pem" 2>/dev/null
 answers > "$work/answers"
 cat >> "$work/answers" <<'SETTINGS'
 AULORA_HTTP_BIND=127.0.0.1:8080

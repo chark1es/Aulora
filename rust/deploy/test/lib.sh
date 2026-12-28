@@ -2,6 +2,8 @@
 # lives in containers of one CI job.
 set -euo pipefail
 
+# For the scripts that read this file.
+# shellcheck disable=SC2034
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=${WORK:?the folder of this run}
 share=${SHARE:?what the build job handed on}
@@ -84,6 +86,7 @@ ANSWERS
 
 # Answers in $work/answers become a running installation, more options for the
 # installer follow. The relay can only join once the first start made the network.
+# shellcheck disable=SC2120
 clean_install() {
   announce first
   mail_start

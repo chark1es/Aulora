@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # A clean installation: refusals first, then the real thing, then its edges.
+# shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 trap logs ERR
 

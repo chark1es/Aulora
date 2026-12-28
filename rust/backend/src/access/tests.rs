@@ -1,8 +1,6 @@
 //! What other features call. Commands are tested in `tests/access.rs`.
-#[path = "../../tests/support/mod.rs"]
-mod support;
-
 use super::*;
+use crate::support::{Fixture, Socket, call, server_with};
 use crate::{Error, execute, modules};
 use aulora_api::access::{
     AddChannelMember, Addon, BanUser, Channel, ChannelKind, CreateChannel, CreateInvite, EVERYONE,
@@ -12,7 +10,6 @@ use aulora_api::access::{
 use aulora_api::{Code, Command, Server};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::Duration;
-use support::{Fixture, Socket, call, server_with};
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()

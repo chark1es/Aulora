@@ -417,15 +417,17 @@ mod tests {
 
     #[test]
     fn relay_addresses() {
-        let target = |address| turn_target(address);
-        assert_eq!(target("turn:a.example"), Some(("a.example".into(), 3478)));
         assert_eq!(
-            target(" turn:a.example:5000?transport=udp"),
+            turn_target("turn:a.example"),
+            Some(("a.example".into(), 3478))
+        );
+        assert_eq!(
+            turn_target(" turn:a.example:5000?transport=udp"),
             Some(("a.example".into(), 5000))
         );
-        assert_eq!(target("turn:a.example?transport=tcp"), None);
-        assert_eq!(target("turns:a.example:5349"), None);
-        assert_eq!(target("stun:a.example"), None);
+        assert_eq!(turn_target("turn:a.example?transport=tcp"), None);
+        assert_eq!(turn_target("turns:a.example:5349"), None);
+        assert_eq!(turn_target("stun:a.example"), None);
     }
 
     #[tokio::test]

@@ -2,6 +2,9 @@
 // Unit tests share `tests/support`, which names this crate from outside.
 #[cfg(test)]
 extern crate self as aulora_backend;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 mod access;
 mod address;
