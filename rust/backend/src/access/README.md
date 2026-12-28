@@ -11,7 +11,9 @@ Who may do what in the workspace. The rules are those of 1.x
 | `allowed(..)`, with the same arguments | A query or stream, which sees one moment and takes no lock. |
 | `require_owner(db, user, now)` | What only owners may do. |
 | `require_addon(db, addon)` | An optional feature, apart from anyone's roles. |
-| `readers_of(db, channel, now)` | Everyone who sees a channel, for fan-out. |
+| `readers_of(db, channel, now)` | Everyone who can read a channel's messages, for fan-out. |
+| `viewers_of(db, channel, now)` | Everyone who sees that a channel exists. |
+| `readable_channels(db, user, now)` | Where someone can read messages. The scope of a search. |
 | `visible_channels(db, user, now)` | Every channel and conversation that someone sees, with their rights there. |
 | `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
 | `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
@@ -22,6 +24,8 @@ Who may do what in the workspace. The rules are those of 1.x
 
 - What someone can't see is `not_found`. What they see and may not do is `denied`.
 - A timeout refuses everything except reading. An archived channel refuses new content.
+- People see a private channel or conversation because they are in it, with or without
+  `ViewChannel`. Reading messages needs `ReadHistory`, so ask for that and not for `ViewChannel`.
 - Use `Permissions::has`, not `contains`. Only `has` knows about administrators.
 
 The names and topics of channels are sealed with `State::keys`, as in 1.x.
@@ -44,6 +48,8 @@ passed on as stored, so send only IDs.
   While one waits for a slow command, new commands queue behind it for at most 250 ms at a time,
   and then pass. Never make a network call in a transaction that has called `require` or `change`.
 - **Owners in private channels.** As in 1.x, nobody reads a private channel without being in it.
+- **Cleanup after an import.** `audit_days` starts as `None`, and then nothing is deleted. The import
+  or an owner sets it.
 - **The last owner.** Deleting an account and ending its membership share one transaction. The
   reservations and the repair job of 1.x aren't needed.
 - **Invite codes** are made by the client. The server stores a hash, also in the receipt, so a

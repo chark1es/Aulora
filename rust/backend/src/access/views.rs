@@ -403,6 +403,6 @@ impl Answer for Readers {
         let (user, now) = (view.caller.user.clone(), view.now);
         let scope = Scope::Channel(self.channel.clone());
         store::look(view.db(), &user, &scope, now).await?;
-        store::readers_of(view.db(), &self.channel, now).await
+        store::viewers_of(view.db(), &self.channel, now).await
     }
 }

@@ -74,12 +74,15 @@ impl Job for Sweep {
 
     async fn run(self, run: &Run) -> Result<()> {
         let now = run.state.now();
+        let mut db = run.state.pool().acquire().await?;
+        // Until the retention is known, an imported server keeps everything.
+        let Some(days) = settings::load(&mut db).await?.audit_days else {
+            return Ok(());
+        };
         sqlx::query("DELETE FROM bans WHERE expires_at <= $1")
             .bind(now)
-            .execute(run.state.pool())
+            .execute(&mut *db)
             .await?;
-        let mut db = run.state.pool().acquire().await?;
-        let days = settings::load(&mut db).await?.audit_days;
         if days == 0 {
             return Ok(());
         }

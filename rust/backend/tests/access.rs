@@ -673,7 +673,7 @@ async fn overrides_hand_out_only_what_their_author_has() {
     // What an owner set stays while a moderator changes something else.
     let scope = Scope::Channel(channel.clone());
     let high = entry(role("bosses"), administrator, none);
-    run(&server, "owner", set(&scope, &[high.clone()]))
+    run(&server, "owner", set(&scope, std::slice::from_ref(&high)))
         .await
         .unwrap();
     let low = entry(role("everyone"), none, send);
@@ -1729,7 +1729,7 @@ async fn the_log_is_filtered_paged_and_forgotten() {
         assert_eq!(found.items.len(), expected, "{filter:?}");
     }
 
-    // Kept for 180 days. Only an owner can change that.
+    // Only an owner decides how long it is kept.
     let days = |days| UpdateSettings {
         audit_days: Some(days),
         ..settings()
@@ -1745,9 +1745,21 @@ async fn the_log_is_filtered_paged_and_forgotten() {
         while run_next(&server.state).await.unwrap() {}
         count(&server, "SELECT count(*) FROM audit_log").await
     };
-    assert_eq!(sweep().await, 121);
-    assert_eq!(count(&server, "SELECT count(*) FROM bans").await, 0);
-    server.advance(180 * DAY - 60 * 60 * 1000 - 1000);
+    // An imported server has no retention yet, so nothing goes, however old.
+    server.advance(1000 * DAY);
+    let bans = "SELECT count(*) FROM bans";
+    assert_eq!((sweep().await, count(&server, bans).await), (121, 1));
+    // Changing something else doesn't decide it.
+    let other = UpdateSettings {
+        voice_enabled: Some(false),
+        ..settings()
+    };
+    run(&server, "boss", other).await.unwrap();
+    assert_eq!(sweep().await, 122);
+    // Now it is known. Only what is younger stays: the last two changes.
+    run(&server, "owner", days(180)).await.unwrap();
+    assert_eq!((sweep().await, count(&server, bans).await), (2, 0));
+    server.advance(180 * DAY);
     assert_eq!(sweep().await, 0);
     run(&server, "owner", days(0)).await.unwrap();
     server.advance(400 * DAY);

@@ -3,7 +3,7 @@ use super::{
     Permission, Permissions, Scope, audit,
     policy::{self, Person},
     require,
-    store::{Place, kind, participates},
+    store::{Place, enter, kind, participates},
     user_stream, views,
 };
 use crate::{Ctx, Error, Handle, Result, State, limit, stored_id};
@@ -44,17 +44,15 @@ pub(super) async fn load(
         let id = stored_id(id)?;
         // Conversations have no overrides.
         let permissions: Permissions = policy::resolve(person, &[], Some(&id));
-        if permissions.has(Permission::ViewChannel) {
-            let place = Place {
-                id,
-                kind: kind(&name)?,
-                category: None,
-                private: false,
-                archived,
-                joined: true,
-            };
-            seen.push((place, permissions));
-        }
+        let place = Place {
+            id,
+            kind: kind(&name)?,
+            category: None,
+            private: false,
+            archived,
+            joined: true,
+        };
+        seen.push((place, permissions));
     }
     views::channels(state, db, seen).await
 }
@@ -115,8 +113,7 @@ impl Handle for OpenDirect {
     async fn run(self, ctx: &mut Ctx) -> Result<Id> {
         let (user, now) = (ctx.user()?, ctx.now);
         // Shared is enough: this gives nobody rights in a place that existed.
-        let scope = Scope::Workspace;
-        let member = require(ctx.db(), &user, Permission::ViewChannel, &scope, now).await?;
+        let member = enter(ctx.db(), &user, &Scope::Workspace, now).await?;
         participates(&member, now)?;
         if member.is_bot() {
             return Err(Error::new(
@@ -224,7 +221,7 @@ impl Handle for PinDirect {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
         let scope = Scope::Channel(self.channel.clone());
-        let member = require(ctx.db(), &user, Permission::ViewChannel, &scope, now).await?;
+        let member = enter(ctx.db(), &user, &scope, now).await?;
         if !member.channel_kind().is_some_and(|kind| kind.is_direct()) {
             return Err(Error::invalid("Only conversations can be pinned."));
         }

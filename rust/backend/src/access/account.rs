@@ -7,7 +7,7 @@ use super::{
 use crate::{Cleanup, Ctx, Error, Result, identity::group_role_map, new_id};
 use aulora_api::{
     Code, Id,
-    access::{EVERYONE, Permission},
+    access::{EVERYONE, Permission, Settings},
 };
 use serde_json::json;
 use sqlx::PgConnection;
@@ -209,6 +209,11 @@ pub(crate) async fn claim_owner(ctx: &mut Ctx, user: &Id, workspace: &str) -> Re
     if claimed.rows_affected() == 0 {
         return Err(Error::conflict("This server already has an owner."));
     }
+    let settings = Settings {
+        audit_days: Some(settings::AUDIT_DAYS),
+        ..settings::load(ctx.db()).await?
+    };
+    settings::save(ctx.db(), &settings).await?;
     sqlx::query(
         "INSERT INTO roles (id, name, position, permissions) VALUES ($1, $1, 0, $2)
          ON CONFLICT DO NOTHING",
