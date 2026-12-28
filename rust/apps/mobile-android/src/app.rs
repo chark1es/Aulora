@@ -22,7 +22,7 @@ use crate::{
     android::*,
     client::{
         Chance, Client, Do, Now,
-        view::{Action, Kind, Shape, Typed, View as Described},
+        view::{Action, Kind, Shape, Spot, Typed, View as Described},
     },
     net::{self, Net},
     ui,
@@ -204,6 +204,15 @@ impl App {
     /// What a screen should show now.
     pub fn view(&self) -> Option<Described> {
         self.view.borrow().clone()
+    }
+
+    pub fn leave_spot(&self, spot: Spot, top: Option<(jlong, f32)>) {
+        self.client.borrow_mut().leave_spot(spot, top);
+    }
+
+    /// Where someone was in a list that they come back to.
+    pub fn spot(&self, spot: Spot) -> Option<(jlong, f32)> {
+        self.client.borrow().spot(spot)
     }
 
     /// What was typed before, for a field that may show it again.
