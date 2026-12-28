@@ -17,7 +17,9 @@ pub fn start() {
         Box::new(room::Room),
         Box::new(Pads),
         Box::new(SwitchedOff),
-        Box::new(aulora_web_calls::Calls),
+        Box::new(aulora_web_calls::Calls {
+            stage: calls::STAGE,
+        }),
     ];
     run(Options {
         begin: calls::begin,

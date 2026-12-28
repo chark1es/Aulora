@@ -116,6 +116,13 @@ const EVERYWHERE: Part = || {
     })
 };
 
+pub const STAGE: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::stage();
+        Some(draw)
+    })
+};
+
 pub fn begin(shell: Shell) {
     let facts = Facts {
         person: |id| match id.as_str() {

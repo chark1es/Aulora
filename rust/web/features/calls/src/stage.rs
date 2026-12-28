@@ -2,7 +2,7 @@
 //! is decided in `aulora-client-calls`. Here it is drawn, and each picture is asked
 //! for in the size that it has on the screen.
 use crate::{
-    desk::{Desk, Picture, Size, on_change},
+    desk::{Desk, Picture, Size, desk, on_change},
     text,
 };
 use aulora_api::{Id, calls::Participant};
@@ -21,7 +21,19 @@ fn change(stage: RwSignal<Stage>, act: impl FnOnce(&mut Stage)) {
     }
 }
 
-pub fn stage(desk: Desk, id: StoredValue<Id>, visible: Signal<bool>) -> AnyView {
+/// What the stage gets from the page that it is on, through the context.
+#[derive(Clone, Copy)]
+pub struct Opened {
+    pub call: StoredValue<Id>,
+    /// Whether the page is the one on the screen.
+    pub visible: Signal<bool>,
+}
+
+pub fn stage() -> AnyView {
+    let desk = desk();
+    let Some(Opened { call: id, visible }) = use_context() else {
+        return ().into_any();
+    };
     let stage = RwSignal::new(Stage::default());
     let me = desk.shell.user();
     on_change(move || {
@@ -79,24 +91,6 @@ pub fn stage(desk: Desk, id: StoredValue<Id>, visible: Signal<bool>) -> AnyView 
         </section>
     }
     .into_any()
-}
-
-/// What there is to say about somebody, in words.
-pub fn state(desk: Desk, row: &Participant) -> String {
-    let mut words = vec![];
-    if row.silenced {
-        words.push("Muted by a moderator");
-    } else if row.media.deafened {
-        words.push("Deafened");
-    } else if row.media.muted {
-        words.push("Muted");
-    } else if desk.voices.with(|all| all.contains_key(&row.identity)) {
-        words.push("Speaking");
-    }
-    if desk.weak.with(|all| all.contains_key(&row.identity)) {
-        words.push("Poor connection");
-    }
-    words.join(", ")
 }
 
 /// How large something is on the screen, in its real pixels.
@@ -191,7 +185,7 @@ fn place(desk: Desk, stage: RwSignal<Stage>, tile: Tile, visible: Signal<bool>) 
             .to_owned();
         }
         let row = row().filter(|_| !is_share);
-        row.map_or(String::new(), |row| state(desk, &row))
+        row.map_or(String::new(), |row| text::state(desk, &row))
     };
     let speaks = move || {
         let who = tile.with_value(|tile| tile.identity.clone());

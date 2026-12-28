@@ -3,7 +3,7 @@
 use crate::{
     desk::{Desk, desk, on_change},
     join::{administration, is_busy, leads_to_administration},
-    stage::{stage, state},
+    stage::Opened,
     text,
 };
 use aulora_api::{
@@ -11,7 +11,7 @@ use aulora_api::{
     calls::{CallStatus, Participant},
 };
 use aulora_client_calls::{Off, Target, stopped};
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Part, Place, Route, Shell, piece};
 use aulora_web_ui::{For, Show};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -27,7 +27,7 @@ enum Shown {
     Stopped,
 }
 
-pub fn page(shell: Shell, place: Place) -> AnyView {
+pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
     let desk = desk();
     let Route::Call(id) = place.route.get_untracked() else {
         return ().into_any();
@@ -95,7 +95,10 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                 }
                 Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
                 Shown::People => people(desk, id),
-                Shown::Stage => stage(desk, id, visible),
+                Shown::Stage => {
+                    provide_context(Opened { call: id, visible });
+                    piece(shell, stage, "stage")
+                }
                 Shown::Unknown => {
                     view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
                         .into_any()
@@ -163,7 +166,7 @@ fn person(desk: Desk, row: Participant) -> AnyView {
     view! {
         <li class="row">
             <span>{move || name()}</span>
-            <span class="hint">{move || row.with_value(|row| state(desk, row))}</span>
+            <span class="hint">{move || row.with_value(|row| text::state(desk, row))}</span>
         </li>
     }
     .into_any()

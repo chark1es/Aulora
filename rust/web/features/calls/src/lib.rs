@@ -18,6 +18,7 @@ mod tone;
 
 pub use desk::{Facts, Place as Room, begin};
 pub use line::{Engine, Line, Open, Opening, engine};
+pub use stage::stage;
 
 use aulora_api::Id;
 use aulora_web_client::Link;
@@ -28,7 +29,11 @@ use std::time::Duration;
 /// Leaves the network to the first screen, unless that has something of a call.
 const LATER: Duration = Duration::from_secs(3);
 
-pub struct Calls;
+/// `stage` is the part that draws [`stage`](stage()). It is for whoever is in a
+/// call, so it comes with the engine.
+pub struct Calls {
+    pub stage: Part,
+}
 
 impl Feature for Calls {
     fn name(&self) -> &'static str {
@@ -44,7 +49,7 @@ impl Feature for Calls {
 
 impl View for Calls {
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        page::page(shell, place)
+        page::page(shell, place, self.stage)
     }
 }
 

@@ -23,7 +23,7 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     frame::{Options, run},
-    part::{Draw, Later, Loading, Part, later},
+    part::{Draw, Later, Loading, Part, later, piece},
     session::pause,
     shell::{Phase, Shell, Storage},
     theme::ThemePicker,

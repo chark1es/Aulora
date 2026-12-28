@@ -1,6 +1,9 @@
 //! What is said about calls.
 use crate::desk::{Desk, Trouble};
-use aulora_api::{Id, calls::Call};
+use aulora_api::{
+    Id,
+    calls::{Call, Participant},
+};
 use aulora_client_calls::{Notice, Off, stopped};
 
 /// `Ana`, `Ana and Ben`, or `Ana, Ben and 2 others`.
@@ -20,6 +23,24 @@ pub fn name(desk: Desk, user: &Id, guest: Option<&String>) -> String {
         Some(typed) => format!("{typed} (guest)"),
         None => (desk.facts.person)(user),
     }
+}
+
+/// What there is to say about somebody, in words.
+pub fn state(desk: Desk, row: &Participant) -> String {
+    let mut words = vec![];
+    if row.silenced {
+        words.push("Muted by a moderator");
+    } else if row.media.deafened {
+        words.push("Deafened");
+    } else if row.media.muted {
+        words.push("Muted");
+    } else if desk.voices.with(|all| all.contains_key(&row.identity)) {
+        words.push("Speaking");
+    }
+    if desk.weak.with(|all| all.contains_key(&row.identity)) {
+        words.push("Poor connection");
+    }
+    words.join(", ")
 }
 
 /// Where a call is.
