@@ -80,7 +80,7 @@ pub(crate) fn restyle(
 /// The first and last of each stretch of columns the sheet lists, with its
 /// element. Each has to be one of the sheet's, and none may be in two.
 pub(crate) fn stretches(xml: &Xml, grid: &Grid) -> Result<Vec<(u32, u32, usize)>, Refusal> {
-    let mut found = Vec::new();
+    let mut found: Vec<(u32, u32, usize)> = Vec::new();
     for node in listed(xml, "cols", "col") {
         let ends = (number(xml, node, "min"), number(xml, node, "max"));
         let (Some(first), Some(last)) = ends else {

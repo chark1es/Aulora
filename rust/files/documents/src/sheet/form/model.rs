@@ -225,7 +225,7 @@ pub(crate) fn joined(all: impl Iterator<Item = ColumnModel>) -> Vec<ColumnModel>
 }
 
 fn rows(xml: &Xml) -> Vec<RowModel> {
-    let mut last = 0;
+    let mut last: u32 = 0;
     let all = listed(xml, "sheetData", "row").into_iter();
     let all = all.map(|n| {
         last = number(xml, n, "r").unwrap_or(last.saturating_add(1));
