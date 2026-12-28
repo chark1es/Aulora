@@ -1,0 +1,364 @@
+//! What people see of files. A list asks the policy once for each channel in it, not
+//! once for each file.
+use super::{
+    act::token,
+    change::KEPT_MS,
+    edit, format_of, from_log,
+    host::{actor, open_name},
+    log,
+    rights::{self, Hold},
+};
+use crate::{Answer, Error, Result, State, View, access, stored_id};
+use access::{Permission, Scope};
+use aulora_api::{
+    Id,
+    files::{
+        Conflict, Conflicts, Content, File, FilePlace, Format, History, List, Open, Opened, Page,
+        Person, Shelf, Version, Way,
+    },
+};
+use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use std::collections::HashMap;
+
+const PAGE: i64 = 50;
+
+const FILE: &str =
+    "SELECT f.id, f.name, f.format, d.owner, d.channel_id, d.created_at, d.deleted_at,
+        h.revision_id, v.length, v.author, v.created_at AS saved_at, p.editor AS mine,
+        (SELECT count(*) FROM file_conflicts c WHERE c.file_id = f.id AND c.resolved_by IS NULL)
+            AS conflicts,
+        ARRAY(SELECT q.user_id FROM file_people q WHERE q.file_id = f.id ORDER BY q.user_id)
+            AS people,
+        ARRAY(SELECT q.editor FROM file_people q WHERE q.file_id = f.id ORDER BY q.user_id)
+            AS editors
+    FROM files f JOIN file_details d ON d.file_id = f.id
+    JOIN file_heads h ON h.file_id = f.id JOIN file_revisions v ON v.id = h.revision_id
+    LEFT JOIN file_people p ON p.file_id = f.id AND p.user_id = $1
+    WHERE d.purged_at IS NULL";
+
+/// One reader, and what they may do in the channels seen so far.
+struct Eyes {
+    user: Id,
+    now: i64,
+    active: bool,
+    channels: HashMap<Id, Option<(bool, bool)>>,
+}
+
+impl Eyes {
+    /// Refuses whoever isn't a member.
+    async fn open(db: &mut PgConnection, user: &Id, now: i64) -> Result<Self> {
+        access::member(db, user, false, now).await?;
+        let active = match access::member(db, user, true, now).await {
+            Ok(_) => true,
+            Err(Error::Failure(_)) => false,
+            Err(e) => return Err(e),
+        };
+        Ok(Self {
+            user: user.clone(),
+            now,
+            active,
+            channels: HashMap::new(),
+        })
+    }
+
+    /// Whether they may edit and manage what is in a channel, if they see it.
+    async fn channel(&mut self, db: &mut PgConnection, id: &Id) -> Result<Option<(bool, bool)>> {
+        if let Some(known) = self.channels.get(id) {
+            return Ok(*known);
+        }
+        let scope = Scope::Channel(id.clone());
+        let see = Permission::ViewChannel;
+        let there = match access::allowed(db, &self.user, see, &scope, self.now).await {
+            Ok(there) => Some((
+                there.has(Permission::AttachFiles) && !there.is_archived(),
+                there.has(Permission::ManageMessages),
+            )),
+            Err(Error::Failure(_)) => None,
+            Err(e) => return Err(e),
+        };
+        self.channels.insert(id.clone(), there);
+        Ok(there)
+    }
+
+    /// `None` for a file that they may not know of.
+    async fn see(
+        &mut self,
+        state: &State,
+        db: &mut PgConnection,
+        row: &PgRow,
+    ) -> Result<Option<File>> {
+        let owner = stored_id(row.try_get("owner")?)?;
+        let channel: Option<String> = row.try_get("channel_id")?;
+        let channel = channel.map(stored_id).transpose()?;
+        let mine: Option<bool> = row.try_get("mine")?;
+        let there = match &channel {
+            Some(id) => self.channel(db, id).await?,
+            None => None,
+        };
+        let own = owner == self.user;
+        if !own && there.is_none() && mine.is_none() {
+            return Ok(None);
+        }
+        let (edits, manages) = there.unwrap_or_default();
+        let deleted_at: Option<i64> = row.try_get("deleted_at")?;
+        let can_manage = self.active && (own || manages);
+        if deleted_at.is_some() && !can_manage {
+            return Ok(None);
+        }
+        let id: String = row.try_get("id")?;
+        let sealed: String = row.try_get("name")?;
+        let names: Vec<String> = row.try_get("people")?;
+        let editors: Vec<bool> = row.try_get("editors")?;
+        let mut people = Vec::with_capacity(names.len());
+        for (user, edit) in names.into_iter().zip(editors) {
+            let user = stored_id(user)?;
+            if user != owner {
+                people.push(Person { user, edit });
+            }
+        }
+        Ok(Some(File {
+            name: open_name(state, &id, &sealed),
+            format: format_of(row.try_get("format")?)?,
+            place: channel.map_or(FilePlace::Private, FilePlace::Channel),
+            people,
+            revision: row.try_get("revision_id")?,
+            size: row.try_get("length")?,
+            saved_by: stored_id(row.try_get("author")?)?,
+            saved_at: row.try_get("saved_at")?,
+            created_at: row.try_get("created_at")?,
+            can_edit: self.active && deleted_at.is_none() && (own || edits || mine == Some(true)),
+            can_manage,
+            conflicts: u32::try_from(row.try_get::<i64, _>("conflicts")?).unwrap_or(u32::MAX),
+            deleted_at,
+            owner,
+            id: stored_id(id)?,
+        }))
+    }
+}
+
+/// One file as `user` sees it.
+pub(super) async fn one(
+    state: &State,
+    db: &mut PgConnection,
+    user: &Id,
+    file: &Id,
+    now: i64,
+) -> Result<File> {
+    let mut eyes = Eyes::open(db, user, now).await?;
+    let sql = format!("{FILE} AND d.deleted_at IS NULL AND f.id = $2");
+    let row = sqlx::query(&sql)
+        .bind(user.as_str())
+        .bind(file.as_str())
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(Error::not_found)?;
+    eyes.see(state, db, &row)
+        .await?
+        .ok_or_else(Error::not_found)
+}
+
+/// The place in a list after its last file.
+fn cursor(text: Option<&str>) -> Result<(i64, String)> {
+    let Some(text) = text else {
+        return Ok((i64::MAX, String::from("~")));
+    };
+    let read = text.split_once('.').and_then(|(at, id)| {
+        let id = Id::new(id)?;
+        Some((at.parse().ok()?, id.to_string()))
+    });
+    read.ok_or_else(|| Error::invalid("That isn't a page of this list."))
+}
+
+impl Answer for List {
+    async fn run(self, view: &mut View) -> Result<Page> {
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        page(
+            &state,
+            view.db(),
+            &user,
+            &self.place,
+            self.after.as_deref(),
+            now,
+        )
+        .await
+    }
+}
+
+pub(super) async fn page(
+    state: &State,
+    db: &mut PgConnection,
+    user: &Id,
+    shelf: &Shelf,
+    after: Option<&str>,
+    now: i64,
+) -> Result<Page> {
+    let mut eyes = Eyes::open(db, user, now).await?;
+    let (at, id) = cursor(after)?;
+    let (filter, keys): (&str, Vec<String>) = match shelf {
+        Shelf::Mine => (
+            "d.deleted_at IS NULL AND (d.owner = $1 OR p.user_id IS NOT NULL) AND $4 = $4",
+            Vec::new(),
+        ),
+        Shelf::Channel(id) => {
+            if eyes.channel(db, id).await?.is_none() {
+                return Err(Error::not_found());
+            }
+            (
+                "d.deleted_at IS NULL AND d.channel_id = ANY($4)",
+                vec![id.to_string()],
+            )
+        }
+        Shelf::Deleted => {
+            let seen = access::visible_channels(db, user, now).await?;
+            let managed = seen
+                .into_iter()
+                .filter(|(_, rights)| rights.has(Permission::ManageMessages));
+            (
+                "d.deleted_at > $5 AND (d.owner = $1 OR d.channel_id = ANY($4))",
+                managed.map(|(id, _)| id.to_string()).collect(),
+            )
+        }
+    };
+    // Every filter names the last two values, so that they can always be bound.
+    let sql = format!(
+        "{FILE} AND {filter} AND $5::bigint IS NOT NULL AND (v.created_at, f.id) < ($2, $3)
+         ORDER BY v.created_at DESC, f.id DESC LIMIT {PAGE}"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(user.as_str())
+        .bind(at)
+        .bind(id)
+        .bind(&keys)
+        .bind(now - KEPT_MS)
+        .fetch_all(&mut *db)
+        .await?;
+    let mut files = Vec::with_capacity(rows.len());
+    for row in &rows {
+        files.extend(eyes.see(state, db, row).await?);
+    }
+    let next = match rows.last() {
+        Some(last) if rows.len() as i64 == PAGE => {
+            let (at, id): (i64, String) = (last.try_get("saved_at")?, last.try_get("id")?);
+            Some(format!("{at}.{id}"))
+        }
+        _ => None,
+    };
+    Ok(Page { files, next })
+}
+
+/// What a tab can offer, and why not more.
+fn way(state: &State, file: &File) -> (Way, Option<String>) {
+    let because = |why: &str| Some(why.to_owned());
+    if file.name.is_none() {
+        return (
+            Way::Unsupported,
+            because("Its name can't be read any more."),
+        );
+    }
+    let editable = match file.format {
+        Format::Text => true,
+        Format::Png | Format::Jpeg | Format::Gif | Format::Webp => {
+            return (Way::View, because("Pictures are shown and not edited."));
+        }
+        format => edit::editor(state, format).is_some(),
+    };
+    match (editable, file.can_edit) {
+        (true, true) => (Way::EditOriginal, None),
+        (true, false) => (
+            Way::SaveCopy,
+            because("You can read this file, but not change it."),
+        ),
+        (false, _) => (
+            Way::View,
+            because("This server can't edit files of this kind yet."),
+        ),
+    }
+}
+
+impl Answer for Open {
+    async fn run(self, view: &mut View) -> Result<Opened> {
+        let (state, caller, now) = (view.state.clone(), view.caller.clone(), view.now);
+        let file = one(&state, view.db(), &caller.user, &self.file, now).await?;
+        let links: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM drive_links WHERE file_id = $1 ORDER BY id")
+                .bind(file.id.as_str())
+                .fetch_all(view.db())
+                .await?;
+        let (way, reason) = way(&state, &file);
+        Ok(Opened {
+            url: token(&state, &caller, &file.id, file.revision)?,
+            links: links.into_iter().map(stored_id).collect::<Result<_>>()?,
+            file,
+            way,
+            reason,
+        })
+    }
+}
+
+impl Answer for History {
+    async fn run(self, view: &mut View) -> Result<Vec<Version>> {
+        // The log reads in a moment of its own, and asks for access there.
+        let actor = actor(&view.caller, 0);
+        let found = log(&view.state).await?;
+        let found = found.history(&actor, self.file.as_str(), self.after).await;
+        found
+            .map_err(from_log)?
+            .into_iter()
+            .map(|version| {
+                Ok(Version {
+                    revision: version.id,
+                    parents: version.parents,
+                    author: stored_id(version.author)?,
+                    at: version.created_at,
+                    size: version.length,
+                    kept: version.retained,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The versions of a file that wait for a decision.
+pub(super) async fn open_conflicts(db: &mut PgConnection, file: &Id) -> Result<Vec<Conflict>> {
+    let rows: Vec<(i64, i64, i64, bool)> = sqlx::query_as(
+        "SELECT id, base, tip, branch IS NOT NULL FROM file_conflicts
+         WHERE file_id = $1 AND resolved_by IS NULL ORDER BY id",
+    )
+    .bind(file.as_str())
+    .fetch_all(db)
+    .await?;
+    let conflict = |(id, base, tip, from_drive)| Conflict {
+        id,
+        base,
+        tip,
+        from_drive,
+    };
+    Ok(rows.into_iter().map(conflict).collect())
+}
+
+impl Answer for Conflicts {
+    async fn run(self, view: &mut View) -> Result<Vec<Conflict>> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        rights::reads(view.db(), &user, self.file.as_str(), Hold::No, now).await?;
+        open_conflicts(view.db(), &self.file).await
+    }
+}
+
+impl Answer for Content {
+    async fn run(self, view: &mut View) -> Result<String> {
+        let (state, caller, now) = (view.state.clone(), view.caller.clone(), view.now);
+        let file = self.file.as_str();
+        rights::reads(view.db(), &caller.user, file, Hold::No, now).await?;
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM file_revisions WHERE id = $1 AND file_id = $2)",
+        )
+        .bind(self.revision)
+        .bind(file)
+        .fetch_one(view.db())
+        .await?;
+        if !known {
+            return Err(Error::not_found());
+        }
+        token(&state, &caller, &self.file, self.revision)
+    }
+}

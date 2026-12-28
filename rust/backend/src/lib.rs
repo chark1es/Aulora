@@ -10,6 +10,7 @@ mod base;
 mod command;
 mod env;
 mod error;
+mod files;
 mod http;
 mod hub;
 mod identity;
@@ -62,6 +63,7 @@ pub fn modules() -> Vec<Module> {
     vec![
         access::module(),
         attachments::module(),
+        files::module(),
         identity::module(),
         mail::module(),
     ]
@@ -160,6 +162,7 @@ struct Inner {
     settings: Settings,
     keys: Keyring,
     providers: identity::Cache,
+    files: files::Cache,
 }
 
 /// Shared by every request, socket and job.
@@ -188,6 +191,9 @@ impl State {
     }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
+    }
+    pub(crate) fn files(&self) -> &files::Cache {
+        &self.0.files
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -258,6 +264,7 @@ pub async fn start(
         settings,
         keys,
         providers: identity::Cache::default(),
+        files: files::Cache::default(),
     }));
     jobs::schedule(&state)
         .await

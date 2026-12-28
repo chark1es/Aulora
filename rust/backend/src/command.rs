@@ -99,26 +99,7 @@ impl Ctx {
     pub async fn commit(mut self) -> Result<()> {
         // A BTreeMap: every transaction locks its streams in the same order.
         for (stream, events) in std::mem::take(&mut self.events) {
-            let count = events.len() as i64;
-            let head = sqlx::query_scalar::<_, i64>(
-                "INSERT INTO stream_heads AS h (stream, head) VALUES ($1, $2)
-                 ON CONFLICT (stream) DO UPDATE SET head = h.head + $2 RETURNING head",
-            )
-            .bind(&stream)
-            .bind(count)
-            .fetch_one(&mut *self.tx)
-            .await?;
-            for (i, (kind, data)) in events.into_iter().enumerate() {
-                sqlx::query("INSERT INTO stream_events VALUES ($1, $2, $3, $4, $5)")
-                    .bind(&stream)
-                    .bind(head - count + 1 + i as i64)
-                    .bind(kind)
-                    .bind(data)
-                    .bind(self.now)
-                    .execute(&mut *self.tx)
-                    .await?;
-            }
-            hub::notify(&mut self.tx, &hub::Wake::Stream(stream)).await?;
+            publish(&mut self.tx, &stream, events, self.now).await?;
         }
         for wake in std::mem::take(&mut self.wakes) {
             hub::notify(&mut self.tx, &wake).await?;
@@ -126,6 +107,37 @@ impl Ctx {
         self.tx.commit().await?;
         Ok(())
     }
+}
+
+/// Appends events to one stream and wakes its readers on commit. [`Ctx::commit`] does
+/// this. It is here for a feature whose changes commit in transactions of their own.
+/// Call it last, and for several streams in the order of their names.
+pub(crate) async fn publish(
+    db: &mut PgConnection,
+    stream: &str,
+    events: Vec<(&'static str, Value)>,
+    now: i64,
+) -> Result<()> {
+    let count = events.len() as i64;
+    let head = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO stream_heads AS h (stream, head) VALUES ($1, $2)
+         ON CONFLICT (stream) DO UPDATE SET head = h.head + $2 RETURNING head",
+    )
+    .bind(stream)
+    .bind(count)
+    .fetch_one(&mut *db)
+    .await?;
+    for (i, (kind, data)) in events.into_iter().enumerate() {
+        sqlx::query("INSERT INTO stream_events VALUES ($1, $2, $3, $4, $5)")
+            .bind(stream)
+            .bind(head - count + 1 + i as i64)
+            .bind(kind)
+            .bind(data)
+            .bind(now)
+            .execute(&mut *db)
+            .await?;
+    }
+    hub::notify(db, &hub::Wake::Stream(stream.into())).await
 }
 
 /// Object keys in a fixed order, whatever order the client or a library used.
@@ -166,10 +178,15 @@ fn reused() -> Error {
 }
 
 fn check_epoch(call: &Call, now: i64) -> Result<()> {
-    if call.epoch > now + CLOCK_SKEW_MS {
+    in_epoch(call.epoch, now)
+}
+
+/// Whether a client may still start something new under this epoch.
+pub(crate) fn in_epoch(epoch: i64, now: i64) -> Result<()> {
+    if epoch > now + CLOCK_SKEW_MS {
         return Err(Error::invalid("The epoch is in the future."));
     }
-    if call.epoch <= now - EPOCH_MS {
+    if epoch <= now - EPOCH_MS {
         return Err(expired());
     }
     Ok(())
