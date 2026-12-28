@@ -199,7 +199,7 @@ impl Client {
         }
     }
 
-    pub(crate) fn stage(&self, account: u64, file: &Id, all: u64) -> Stage {
+    pub(crate) fn how_it_plays(&self, account: u64, file: &Id, all: u64) -> Stage {
         let own = self.playing.as_ref();
         let own = own.filter(|own| own.account == account && own.file == *file);
         match own.map(|own| &own.state) {

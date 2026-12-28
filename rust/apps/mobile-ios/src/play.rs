@@ -1,7 +1,7 @@
 //! A film or a sound of a message, with iOS's own player: its controls have the position, the
 //! volume and the speed, and its full screen. The client of `aulora-screens` decides when
 //! something plays. This one only pauses when it has to.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aulora_screens::playing::Track;
@@ -28,6 +28,8 @@ const TALLEST: f64 = 1.25;
 thread_local! {
     /// There is one at most.
     static NOW: RefCell<Weak<Player>> = const { RefCell::new(Weak::new()) };
+    /// Its number. Looks for an earlier one end by themselves.
+    static NUMBER: Cell<u64> = const { Cell::new(0) };
 }
 
 pub struct Player {
@@ -76,7 +78,8 @@ impl Player {
             shape,
         });
         NOW.set(Rc::downgrade(&this));
-        turn::pause(OFTEN, 0, look);
+        NUMBER.set(NUMBER.get() + 1);
+        turn::pause(OFTEN, NUMBER.get(), look);
         Some(this)
     }
 
@@ -101,15 +104,16 @@ impl Drop for Player {
     fn drop(&mut self) {
         // SAFETY: as above. iOS can keep it for longer than its screen, and it has to be quiet.
         unsafe { self.player.pause() };
-        if app::call().is_none() {
+        if app::call().is_none_or(|call| !call.is_on()) {
             sound::prepare();
         }
     }
 }
 
 /// Pauses it if it may not go on, and says so if it can't.
-fn look(_: u64) {
-    let Some(now) = NOW.with_borrow(Weak::upgrade) else {
+fn look(number: u64) {
+    let now = NOW.with_borrow(Weak::upgrade);
+    let Some(now) = now.filter(|_| number == NUMBER.get()) else {
         return;
     };
     // SAFETY: plain questions and orders to the main thread's own player.
@@ -123,7 +127,7 @@ fn look(_: u64) {
         // SAFETY: as above.
         unsafe { now.player.pause() };
     }
-    turn::pause(OFTEN, 0, look);
+    turn::pause(OFTEN, number, look);
 }
 
 /// Something has changed, such as that a call begins. That can't wait for the next look.

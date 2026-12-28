@@ -20,6 +20,7 @@ What is here draws that and carries it out, on the foundation of
 | [`emojis.rs`](src/emojis.rs) | All emojis, to react with one |
 | [`call.rs`](src/call.rs), [`sound.rs`](src/sound.rs) | The screen of a call, and the phone's sound for it: the microphone's question, interruptions, and where the sound goes |
 | [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
+| [`play.rs`](src/play.rs) | A film or a sound of a message, with iOS's own player |
 | [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
 | [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |

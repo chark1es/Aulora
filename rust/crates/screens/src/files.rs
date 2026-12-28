@@ -606,7 +606,7 @@ impl Client {
         let text = more.map(|more| format!("{}\n\n{more}", file.detail));
         let mut buttons = vec![];
         let mut status = None;
-        let stage = plays.then(|| self.stage(account, id, all));
+        let stage = plays.then(|| self.how_it_plays(account, id, all));
         let is_there = matches!(stage, Some(Stage::There));
         let play = Action::Play(account, id.clone());
         match stage {
