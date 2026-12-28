@@ -82,12 +82,33 @@ pub struct Import {
     pub base: i64,
 }
 
+/// An older revision of a linked Drive file, recovered beside the log's head.
+/// Like an import it is identified by the remote revision. Unlike one it never
+/// moves the head: it always waits on a branch for a person.
+#[derive(Clone, Debug, Serialize)]
+pub struct Capture {
+    pub file: String,
+    /// `capture:` then lower-case letters and digits.
+    pub save: String,
+    pub link: String,
+    pub drive_file: String,
+    pub remote_revision: String,
+    /// The push whose captures belong together. No other push's are extended.
+    pub branch: String,
+    /// Where the branch forks: what that push was made over.
+    pub base: i64,
+    /// The capture of the same branch that this one is proven to follow. Without
+    /// one it forks at the base, beside whatever else does.
+    pub after: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub enum Command {
     Create(Create),
     Save(Save),
     Resolve(Resolve),
     Import(Import),
+    Capture(Capture),
 }
 
 /// An object committed to the database before its upload.
@@ -127,12 +148,13 @@ fn save_id(text: &str) -> Result<(), Error> {
     }
 }
 
-fn import_id(text: &str) -> Result<(), Error> {
+/// A background job's ID, which no caller's save ID can be.
+fn job_id(text: &str, prefix: &str) -> Result<(), Error> {
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    match text.strip_prefix("sync:") {
-        Some(rest) if (1..=59).contains(&rest.len()) && rest.bytes().all(plain) => Ok(()),
+    match text.strip_prefix(prefix) {
+        Some(rest) if (1..=55).contains(&rest.len()) && rest.bytes().all(plain) => Ok(()),
         _ => Err(Error::Invalid(
-            "import IDs are sync: and lower-case letters or digits",
+            "import and capture IDs are their prefix and lower-case letters or digits",
         )),
     }
 }
@@ -152,6 +174,7 @@ impl Command {
             Self::Save(c) => &c.file,
             Self::Resolve(c) => &c.file,
             Self::Import(c) => &c.file,
+            Self::Capture(c) => &c.file,
         }
     }
 
@@ -161,6 +184,7 @@ impl Command {
             Self::Save(c) => &c.save,
             Self::Resolve(c) => &c.save,
             Self::Import(c) => &c.save,
+            Self::Capture(c) => &c.save,
         }
     }
 
@@ -169,8 +193,8 @@ impl Command {
             Self::Create(c) => c.epoch,
             Self::Save(c) => c.epoch,
             Self::Resolve(c) => c.epoch,
-            // Only a background job imports, and it has no session.
-            Self::Import(_) => 0,
+            // Only a background job imports or captures, and it has no session.
+            Self::Import(_) | Self::Capture(_) => 0,
         }
     }
 
@@ -187,7 +211,7 @@ impl Command {
     /// Whether the caller brings the bytes. A fork copies stored ones.
     pub(crate) fn carries_bytes(&self) -> bool {
         match self {
-            Self::Create(_) | Self::Save(_) | Self::Import(_) => true,
+            Self::Create(_) | Self::Save(_) | Self::Import(_) | Self::Capture(_) => true,
             Self::Resolve(r) => matches!(r.choice, Choice::Merged),
         }
     }
@@ -195,7 +219,8 @@ impl Command {
     pub(crate) fn validate(&self) -> Result<(), Error> {
         file_id(self.file())?;
         match self {
-            Self::Import(_) => import_id(self.save())?,
+            Self::Import(_) => job_id(self.save(), "sync:")?,
+            Self::Capture(_) => job_id(self.save(), "capture:")?,
             _ => save_id(self.save())?,
         }
         if let Self::Create(c) = self {

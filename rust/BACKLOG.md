@@ -69,30 +69,34 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
   41 of 1,134. Editing them would mean writing a whole new file.
 - A highlight is not added to a tagged file's structure tree.
 - Acrobat has not opened any output.
+- An annotation that was saved can't be removed or changed.
+- Text that only a font program explains reads as unknown.
 
-## Drive sync (M0d slice 3a)
+## Drive sync (M0d slices 3a, 3b and 4)
 
-The [sync engine](files/sync/README.md) has run only against its fake.
+The [sync engine](files/sync/README.md) has run only against its fake, and the
+[Google adapter](files/sync/google/README.md) only against a fake of the HTTP API. What
+Google itself [still has to show](files/sync/google/README.md#owed-live) needs the
+owner's accounts.
 
-- Slices 3b and 4 still owe what it records as `revision`, `interval`,
-  `inspection`, `retired_inspection` and `delivery`. Until then an `interval`,
-  `inspection` or `delivery` stops pushes. A `revision` stops them only while it
-  may be newer than the common pair. Drive purges unpinned revisions after 30
-  days, so an owed one is captured in time only once 3b exists.
-- A revision that was only listed, with a time not before the pair's, blocks its
-  link until it or a later one is imported. If neither comes, as when a client
-  set its time, only the capture in 3b ends the block.
-- No `Drive` adapter for Google exists.
-- Review and acknowledgement of a G8, linking an existing Aulora file, private
-  and workspace link approval, and disconnect are not built.
-- Each proof reads a link's whole observation ledger.
-- A final chunk that was recorded and then not sent, or whose session was found
-  inert, keeps its window open for good. Later edits that were head and never
-  imported then stay owed, which blocks nothing but fills the status.
-- The pre-check drains the Changes log before it asks again whether the grant was
-  disconnected, so one more read can go out on it. Nothing is written.
-- The fake's download is never stale, so no test has an old copy serve an
-  intermediate revision's bytes.
+- **Pins on busy files, for the owner.** A busy synthetic file costs
+  [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
+  p95, so its 180 slots last 16 to 30 such days. Only 2% of them went to a version
+  that Aulora had displaced. The rest were quick saves in Drive that the next one
+  there replaced. Choose between keeping every one of them, letting a
+  `modifiedTime` well outside each push excuse a pin (the council ruled times out as
+  proof on 21 December), and a lower cap for each day.
+- Two links to one Drive file count pins apart, so both can take the 180th.
+- A head that every read hides can be pinned and captured, then imported again.
+  Its bytes are then in the log twice, on a branch nobody needs.
+- The adapter does not combine redundant reads, and holds a chunk in memory twice.
+- Linking an existing Aulora file, approval of a workspace link by a manager, and
+  unlinking are not built.
+- The simulations drive no supplied bytes and no disconnect. Those have only their
+  named cases.
+- Each proof reads a link's whole observation ledger. An observation also makes a
+  log commit that began before it start again, which has not been measured on a
+  busy file.
 
 ## Checkpoint B harness problems
 
