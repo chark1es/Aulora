@@ -561,6 +561,7 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
+            News::Delayed { .. } => {}
             News::Welcome { epoch, .. } => self.0.epoch.set(Some(*epoch)),
             News::Link(_) | News::OtherAccount { .. } => {}
         }

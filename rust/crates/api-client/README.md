@@ -100,8 +100,9 @@ know the account before connecting, say so with `belongs_to`.
 `check`: they send an operation once and just as it is, and the store decides about another try.
 `command` is for everything that needn't survive a restart, and tries again by itself.
 
-**`News::Closed`** means lost access only with `Denied` or `NotFound`. Purge nothing for any other
-code.
+**`News::Closed`** means that access is gone for certain, so purge what was held for that stream.
+**`News::Delayed`** is every other reason. Keep everything: the connection asks again by itself, and
+`Ready` says when the stream is caught up.
 
 ## Signing in
 
