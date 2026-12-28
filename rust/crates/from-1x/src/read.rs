@@ -1,6 +1,10 @@
 //! The two files, read with care: a damaged entry costs only itself, and a file that can't be
 //! read says so.
-use std::{fs, io::Read as _, path::Path};
+use std::{
+    fs,
+    io::{self, Read as _},
+    path::Path,
+};
 
 use aulora_api::Id;
 use aulora_api_client::Origin;
@@ -96,12 +100,11 @@ pub enum Found<T> {
 }
 
 fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
-    let Ok(file) = fs::File::open(path) else {
-        return if path.exists() {
-            Found::Unreadable
-        } else {
-            Found::Nothing
-        };
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Nothing,
+        // Such as without the right to look into the folder.
+        Err(_) => return Found::Unreadable,
     };
     let mut bytes = vec![];
     match file.take(most + 1).read_to_end(&mut bytes) {

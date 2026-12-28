@@ -153,6 +153,8 @@ impl Past {
 
     /// The settings for calls, for `Settings::from_1x` of `aulora-media`: the file of 1.x
     /// without its other parts. It has no devices, and whoever reads it checks every value.
+    /// Empty if there is a file that can't be read: then nobody knows whether this person had
+    /// hidden their room, and has to ask before a camera shows it.
     pub fn voice(&self) -> Option<&str> {
         let voice = self.choices.voice.as_deref();
         voice.filter(|_| self.waits(Part::Voice))

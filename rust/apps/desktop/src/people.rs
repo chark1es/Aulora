@@ -560,13 +560,23 @@ impl People {
         cx.notify();
     }
 
-    /// How 1.x looked, once, if nobody has chosen anything here yet.
-    pub fn take_past_theme(&mut self) -> Option<aulora_tokens::Theme> {
+    /// Takes over a part of what somebody chose in 1.x, once. Whoever has a choice of 2.0
+    /// already calls it too, and leaves what it returns.
+    pub fn take_past<T>(&mut self, part: Part, what: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
         let past = self.past.as_mut()?;
-        let theme = past.theme()?;
-        if let Err(error) = past.chosen(Part::Theme) {
+        let found = what(past);
+        // Without anything there, a later 1.x can still leave something.
+        if found.is_some()
+            && let Err(error) = past.chosen(part)
+        {
             record(Level::Warning, "from 1.x", error.kind().to_string());
         }
+        found
+    }
+
+    /// How 1.x looked, if nobody has chosen anything here yet.
+    pub fn take_past_theme(&mut self) -> Option<aulora_tokens::Theme> {
+        let theme = self.take_past(Part::Theme, Past::theme)?;
         Some(match theme {
             aulora_from_1x::Theme::System => aulora_tokens::Theme::System,
             aulora_from_1x::Theme::Dark => aulora_tokens::Theme::Dark,

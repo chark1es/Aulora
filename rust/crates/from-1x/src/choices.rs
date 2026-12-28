@@ -63,14 +63,20 @@ fn sounds(value: &Value) -> Option<Sounds> {
     })
 }
 
-/// A file like that of 1.x with nothing else in it, because that is what reads it.
+/// A file like that of 1.x with nothing else in it, because that is what reads it. Empty if it
+/// isn't what 1.x writes.
 fn voice(value: &Value) -> Option<String> {
-    let voice = value["voice"].as_object()?;
+    let voice = match &value["voice"] {
+        Value::Null => return None,
+        Value::Object(voice) => voice,
+        _ => return Some(String::new()),
+    };
     let file = json!({"format": value["format"], "version": value["version"], "voice": voice});
     Some(file.to_string())
 }
 
-/// A file that is missing or damaged is no fault: then nothing was chosen.
+/// Without the file nobody chose anything. One that can't be read says at least that somebody
+/// can have hidden their room in calls.
 pub(crate) fn choices(folder: &Path) -> Choices {
     let found = file(folder, "choices.json", MOST, |value| {
         is(value, "aulora-choices-handoff").then(|| Choices {
@@ -86,6 +92,10 @@ pub(crate) fn choices(folder: &Path) -> Choices {
     });
     match found {
         Found::Here(choices) => choices,
-        Found::Nothing | Found::Unreadable => Choices::default(),
+        Found::Nothing => Choices::default(),
+        Found::Unreadable => Choices {
+            voice: Some(String::new()),
+            ..Choices::default()
+        },
     }
 }

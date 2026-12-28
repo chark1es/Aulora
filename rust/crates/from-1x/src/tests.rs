@@ -242,4 +242,19 @@ fn what_somebody_chose_is_offered_once() {
     assert!(room.open().sounds().is_none());
     room.leave("choices.json", "{");
     assert!(room.open().sounds().is_none() && !room.open().is_unreadable());
+    // Somebody can have hidden their room, and that must not be taken for nothing.
+    assert_eq!(room.open().voice(), Some(""));
+    room.leave("choices.json", [0xff, 0xfe, 0x00]);
+    assert_eq!(room.open().voice(), Some(""));
+    room.leave(
+        "choices.json",
+        r#"{"format": "aulora-choices-handoff", "version": 2}"#,
+    );
+    assert_eq!(room.open().voice(), Some(""));
+    chose["voice"] = json!("quiet");
+    room.leave("choices.json", chose.to_string());
+    assert_eq!(room.open().voice(), Some(""));
+    let mut past = room.open();
+    past.chosen(Part::Voice).unwrap();
+    assert_eq!(room.open().voice(), None, "it is asked once");
 }
