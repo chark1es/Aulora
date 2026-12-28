@@ -237,6 +237,7 @@ const kinds = {
   ".css": "text/css; charset=utf-8",
   ".wasm": "application/wasm",
   ".svg": "image/svg+xml",
+  ".png": "image/png",
   ".ttf": "font/ttf",
   ".webmanifest": "application/manifest+json",
 };

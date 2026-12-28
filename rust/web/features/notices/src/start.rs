@@ -1,0 +1,131 @@
+//! What the first screen has of it: hardly more than the wish to load the rest.
+use aulora_api::{Id, chat::Unread};
+use aulora_client_chat::unread::Total;
+use aulora_web_client::Link;
+use aulora_web_shell::{Draw, Part, Shared, Shell, pause, piece};
+use js_sys::Reflect;
+use leptos::{prelude::*, task::spawn_local};
+use std::{cell::Cell, collections::BTreeMap, time::Duration};
+use wasm_bindgen::JsValue;
+
+/// Leaves the network to the first screen.
+const LATER: Duration = Duration::from_secs(2);
+
+/// Where the functions of this crate are that `build.sh` cuts off.
+#[derive(Clone, Copy)]
+pub struct Parts {
+    pub engine: Part,
+    pub channel: Part,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Start {
+    parts: Parts,
+    unread: StoredValue<Option<Signal<BTreeMap<Id, Unread>>>>,
+    loading: StoredValue<bool>,
+    /// Of the page. What the part makes lives as long as this.
+    owner: StoredValue<Option<Owner>>,
+    /// Draws what is above every view, once the part is here.
+    pub above: Shared<Option<Draw>>,
+    /// What waits in the chat, by what this person chose. Nothing before it is known.
+    pub chat: Shared<Option<Total>>,
+    /// Someone clicked on a notification: `wake=<ID>` or `notice=<ID>`.
+    pub open: Shared<Option<String>>,
+}
+
+thread_local! {
+    static START: Cell<Option<Start>> = const { Cell::new(None) };
+}
+
+pub(crate) fn begun() -> Start {
+    START.get().expect("begin ran first")
+}
+
+impl Start {
+    pub fn unread(&self) -> Option<Signal<BTreeMap<Id, Unread>>> {
+        self.unread.get_value()
+    }
+
+    pub fn owner(&self) -> Option<Owner> {
+        self.owner.get_value()
+    }
+}
+
+/// The service worker opens a page like this if there was none. It is taken out of the address,
+/// so that a reload doesn't go there again.
+fn clicked() -> Option<String> {
+    let place = window().location();
+    let hash = place.hash().ok()?;
+    let wake = hash.strip_prefix('#').filter(|own| own.starts_with("wake="))?;
+    let path = place.pathname().ok()?;
+    if let Ok(history) = window().history() {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+    Some(wake.to_owned())
+}
+
+/// Once, after the workspace's `begin` and before the chat's.
+pub fn begin(shell: Shell, parts: Parts) {
+    let start = Start {
+        parts,
+        unread: StoredValue::new(None),
+        loading: StoredValue::new(false),
+        owner: StoredValue::new(Owner::current()),
+        above: Shared::new(None),
+        chat: Shared::new(None),
+        open: Shared::new(clicked()),
+    };
+    START.set(Some(start));
+    shell.hear_worker(move |kind, event| {
+        if kind == "open" {
+            let open = Reflect::get(&event.data(), &"open".into()).ok();
+            start.open.set(open.and_then(|open| open.as_string()));
+        }
+    });
+    let (account, link) = (shell.account(), shell.link());
+    Effect::new(move |_| {
+        // After a failure, the next connection tries again.
+        let ready = link.get() == Link::Online && account.with(Option::is_some);
+        if !ready || start.loading.get_value() {
+            return;
+        }
+        start.loading.set_value(true);
+        spawn_local(async move {
+            if start.open.with_untracked(Option::is_none) {
+                pause(LATER).await;
+            }
+            match (parts.engine)().await {
+                Some(run) => drop(run(shell, None)),
+                None => start.loading.set_value(false),
+            }
+        });
+    });
+}
+
+/// The chat counts what is unread. It says so here, because it uses this crate.
+pub fn feed(unread: Signal<BTreeMap<Id, Unread>>) {
+    begun().unread.set_value(Some(unread));
+}
+
+/// What waits in the chat, without what this person doesn't want to hear of. Nothing in the
+/// first seconds, and then count everything.
+pub fn in_chat() -> Option<Total> {
+    begun().chat.get()
+}
+
+/// Notices and one question, above every view.
+pub fn above(shell: Shell) -> AnyView {
+    let above = begun().above;
+    (move || above.get().map(|draw| draw(shell, None))).into_any()
+}
+
+/// Which channel [`crate::channel`] is about.
+#[derive(Clone)]
+pub(crate) struct Which(pub Id);
+
+/// How much this person hears of one channel or conversation. Draw it in a dialog.
+#[component]
+pub fn ChannelNotices(shell: Shell, channel: Id) -> impl IntoView {
+    provide_context(Which(channel));
+    piece(shell, begun().parts.channel, "stack")
+}
