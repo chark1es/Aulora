@@ -277,10 +277,10 @@ impl Window {
         self.card.replace(card);
     }
 
-    /// Whether the call's own screen is in front.
-    pub fn shows_call(&self) -> bool {
-        let top = self.deck.front().and_then(|stack| stack.screens().pop());
-        top.is_some_and(|top| top.downcast_ref::<CallScreen>().is_some())
+    /// The call's own screen, if it is in front.
+    pub fn call(&self) -> Option<Retained<CallScreen>> {
+        let top = self.deck.front()?.screens().pop()?;
+        top.downcast::<CallScreen>().ok()
     }
 
     /// Shows a sheet that iOS has made over everything else.

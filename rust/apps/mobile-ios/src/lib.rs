@@ -43,6 +43,8 @@ mod paper;
 #[cfg(target_os = "ios")]
 mod pick;
 #[cfg(target_os = "ios")]
+mod picture;
+#[cfg(target_os = "ios")]
 pub mod push;
 #[cfg(target_os = "ios")]
 mod ring;

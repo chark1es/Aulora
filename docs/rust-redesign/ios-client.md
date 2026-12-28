@@ -114,8 +114,9 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
    50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
    done well for 2.0, the owner decides on this one point.
 
-Two rules for the pictures of calls, from a freeze on the desktop. The first part draws none, so the second part has to
-follow them, with a test for each that forces the bad order:
+Two rules for the pictures of calls, from a freeze on the desktop. `aulora_screens::seeing` keeps both, for both phones,
+with a test for each that forces the bad order. On an iPhone the pictures go from the engine's threads straight to iOS,
+through a renderer that Apple made for that, and the main thread only hears when one is turned:
 
 - **The callback for a picture (`PlaneSink`) never waits for the main thread**, for example with `dispatch_sync`. It runs
   while the engine holds the picture's tile. If the main thread calls the engine at that moment, both wait for good.

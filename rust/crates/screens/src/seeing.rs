@@ -111,6 +111,23 @@ impl Pose {
             mirror: planes.mirror,
         }
     }
+
+    /// Turns a picture upright, as the first four numbers of an affine transform, where a point
+    /// becomes `(a * x + c * y, b * x + d * y)` and `y` grows downwards. It turns clockwise
+    /// first, and then swaps left and right for a mirror.
+    pub fn matrix(self) -> [f64; 4] {
+        let [a, b, c, d] = match self.rotation {
+            Rotation::None => [1., 0., 0., 1.],
+            Rotation::Quarter => [0., 1., -1., 0.],
+            Rotation::Half => [-1., 0., 0., -1.],
+            Rotation::ThreeQuarters => [0., -1., 1., 0.],
+        };
+        if self.mirror {
+            [-a, b, -c, d]
+        } else {
+            [a, b, c, d]
+        }
+    }
 }
 
 /// Tells the main thread how the picture of one tile stands, which changes when somebody turns
@@ -322,6 +339,25 @@ mod tests {
             rotation: Rotation::from_degrees(degrees),
             mirror: false,
         }
+    }
+
+    #[test]
+    fn a_picture_is_turned_upright_and_then_mirrored() {
+        // Where a point at the right edge goes.
+        let right = |pose: Pose| {
+            let [a, b, _, _] = pose.matrix();
+            (a as i32, b as i32)
+        };
+        let turns = [0, 90, 180, 270].map(|degrees| right(pose(degrees)));
+        // To the right, down, to the left and up: that is clockwise.
+        assert_eq!(turns, [(1, 0), (0, 1), (-1, 0), (0, -1)]);
+        let mirrored = |degrees| {
+            right(Pose {
+                mirror: true,
+                ..pose(degrees)
+            })
+        };
+        assert_eq!((mirrored(0), mirrored(90)), ((-1, 0), (0, 1)));
     }
 
     struct Gray;

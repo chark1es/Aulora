@@ -918,6 +918,18 @@
    "note": "This package names its licence and brings no text, so this is the licence’s own. It names as its authors: Mads Marquart."
   },
   {
+   "name": "objc2-av-foundation",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     20
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
    "name": "objc2-core-foundation",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
@@ -931,6 +943,30 @@
   },
   {
    "name": "objc2-core-graphics",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     20
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
+   "name": "objc2-core-media",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     20
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
+   "name": "objc2-core-video",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "texts": [
@@ -967,6 +1003,18 @@
   },
   {
    "name": "objc2-image-io",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     20
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
+   "name": "objc2-quartz-core",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "texts": [

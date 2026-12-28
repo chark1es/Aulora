@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
     Client, Place,
     calling::{Call, Sound},
@@ -40,6 +41,7 @@ use objc2_ui_kit::{
 
 use crate::scene::{self, Window};
 use crate::{
+    call::CallScreen,
     emojis::Grid,
     face,
     files::{Done, Files, Purpose},
@@ -773,6 +775,19 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// The screen of that call, if it is in front.
+pub fn call_screen() -> Option<Retained<CallScreen>> {
+    let window = running()?.window.borrow().clone();
+    window?.call()
+}
+
+/// These pictures of the call are on the screen now, in these sizes in pixels.
+pub fn see(wanted: &[(TileKey, (u32, u32))], sink: impl FnMut(&TileKey) -> PlaneSink) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().see(wanted, sink);
+    }
+}
+
 /// Something else has the phone's sound, or doesn't any more.
 pub fn sound(sound: Sound) {
     if let Some(app) = running() {
@@ -1281,7 +1296,7 @@ impl App {
         window.draw(open, |account| self.client.borrow().has(account));
         let call = self.client.borrow().call();
         let line = call.map(|call| (call.account, call.line()));
-        window.show_line(line.filter(|_| !window.shows_call()));
+        window.show_line(line.filter(|_| window.call().is_none()));
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
         for hint in after {
