@@ -15,6 +15,7 @@ on:
     paths:
       - "rust/apps/mobile-ios/device/**"
       - "rust/apps/mobile-android/device/server/people.mjs"
+      - "rust/apps/mobile-android/device/server/photo.mjs"
       - "rust/web/tests/certificate.sh"
       - "rust/web/tests/real/stage.mjs"
       - ".github/workflows/rust-ios-server.yml"
