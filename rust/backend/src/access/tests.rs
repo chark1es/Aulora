@@ -1,15 +1,17 @@
 //! What other features call. Commands are tested in `tests/access.rs`.
 use super::*;
 use crate::{
-    Error, execute, modules,
-    support::{Fixture, Socket, call, server_with},
+    Env, Error, Settings, State, execute, modules,
+    support::{self, Fixture, Socket, call, server_with},
 };
 use aulora_api::access::{
     AddChannelMember, Addon, BanUser, Channel, ChannelKind, CreateChannel, CreateInvite, EVERYONE,
-    InviteKind, OpenDirect, Override, PinDirect, SetOverrides, SetPrivate, Target, UpdateChannel,
-    UpdateSettings, UserSnapshot, WorkspaceSnapshot,
+    InviteKind, OpenDirect, Override, PinDirect, RedeemInvite, SetOverrides, SetPrivate, Target,
+    UpdateChannel, UpdateSettings, UserSnapshot, WorkspaceSnapshot,
 };
 use aulora_api::{Code, Command, Server};
+use aulora_crypto::{ResealStore, SealedRow, StoreError, reseal};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::Duration;
 
@@ -55,9 +57,19 @@ async fn claimed(env: &[(&str, &str)]) -> Option<Fixture> {
 }
 
 async fn run<C: Command>(server: &Fixture, user: &str, command: &C) -> Result<C::Output> {
+    run_on(&server.state, server, user, command).await
+}
+
+/// The same on another server process with this database.
+async fn run_on<C: Command>(
+    state: &State,
+    server: &Fixture,
+    user: &str,
+    command: &C,
+) -> Result<C::Output> {
     let (caller, _) = server.sign_in(user).await;
     let op = format!("op-{}", rand::random::<u64>());
-    let output = execute(&server.state, &caller, &call(&op, server.now(), command)).await?;
+    let output = execute(state, &caller, &call(&op, server.now(), command)).await?;
     Ok(serde_json::from_value(output)?)
 }
 
@@ -344,6 +356,190 @@ async fn require_tells_hidden_from_forbidden() {
         Code::Denied
     );
     may(&server, "owner", ManageChannels, &open).await.unwrap();
+    server.close().await;
+}
+
+fn typed(code: &str) -> CreateInvite {
+    CreateInvite {
+        kind: InviteKind::Code,
+        code: code.into(),
+        max_uses: Some(0),
+        expires: Default::default(),
+        email: None,
+        note: None,
+    }
+}
+
+fn redeem(code: &str) -> RedeemInvite {
+    RedeemInvite { code: code.into() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_code_is_keyed_also_after_an_import() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    // Nobody has made an invite, so there is no secret yet either.
+    let refused = run(&server, "a", &redeem("welcome-team")).await;
+    assert_eq!(code(refused), Code::NotFound);
+    // Two processes that need it first agree on one.
+    let make = async || {
+        let mut ctx = begin(&server).await;
+        let state = ctx.state.clone();
+        let key = CodeKey::load_or_make(state.keys(), ctx.db()).await.unwrap();
+        ctx.commit().await.unwrap();
+        key
+    };
+    let (key, same) = tokio::join!(make(), make());
+    let plain = codes::digest("welcome-team");
+    assert_eq!(key.mac(&plain), same.mac(&plain));
+
+    run(&server, "owner", &typed("welcome-team")).await.unwrap();
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT code_mac FROM invites")
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap();
+    assert_ne!(stored, plain);
+    assert_eq!(stored, key.mac(&plain));
+    for wrong in ["welcome-teams", "welcome"] {
+        let refused = run(&server, "b", &redeem(wrong)).await;
+        assert_eq!(code(refused), Code::NotFound, "{wrong}");
+    }
+    assert!(run(&server, "a", &redeem("Welcome Team")).await.unwrap());
+
+    // What 1.x stored for `aulora2026`. The importer has only this.
+    let old = "f1ada2b452077c563ec4bf170188b58691b556c1629980694e6c850bf9beffba";
+    let old: Vec<u8> = sqlx::query_scalar("SELECT decode($1, 'hex')")
+        .bind(old)
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at, max_uses)
+         VALUES ('old', 'code', $1, '2026', 'owner', 1, 0)",
+    )
+    .bind(key.mac(&old))
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    assert!(run(&server, "b", &redeem("aulora-2026")).await.unwrap());
+    server.close().await;
+}
+
+/// The one row of `invite_secret`, for a sweep to the active key.
+struct Sweep(sqlx::PgPool);
+
+impl ResealStore for Sweep {
+    async fn cursor(&self, _: &str) -> std::result::Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+    async fn page(
+        &self,
+        after: Option<&str>,
+        _: usize,
+    ) -> std::result::Result<Vec<SealedRow>, StoreError> {
+        if after.is_some() {
+            return Ok(vec![]);
+        }
+        let sealed = sqlx::query_scalar("SELECT sealed FROM invite_secret")
+            .fetch_one(&self.0)
+            .await?;
+        Ok(vec![SealedRow {
+            id: "secret".into(),
+            context: codes::context(),
+            sealed,
+        }])
+    }
+    async fn replace(
+        &self,
+        _: &str,
+        old: &str,
+        new: &str,
+    ) -> std::result::Result<bool, StoreError> {
+        let done = sqlx::query("UPDATE invite_secret SET sealed = $2 WHERE sealed = $1")
+            .bind(old)
+            .bind(new)
+            .execute(&self.0)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+    async fn save_cursor(&self, _: &str, _: &str) -> std::result::Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_outlives_the_key_that_was_active_when_it_was_made() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    let first = &server.state;
+    run(&server, "owner", &typed("before-it")).await.unwrap();
+    assert!(run(&server, "a", &redeem("before-it")).await.unwrap());
+    let sealed = async || -> String {
+        sqlx::query_scalar("SELECT sealed FROM invite_secret")
+            .fetch_one(first.pool())
+            .await
+            .unwrap()
+    };
+    let before = sealed().await;
+    assert!(before.starts_with("aulora-sse-v1.1."));
+
+    // The operator moves to another key. This process goes on, and a second
+    // one starts with the new settings.
+    let next = STANDARD.encode([1; 32]);
+    let retired = format!(r#"{{"1":{{"AULORA_ENCRYPTION_KEY":"{}"}}}}"#, support::KEY);
+    let rotated = first
+        .env()
+        .with("AULORA_ENCRYPTION_KEY", &next)
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2");
+    let both = rotated.with("AULORA_RETIRED_KEYS", &retired);
+    crate::keys::rotate_to(first, &both).await.unwrap();
+    let restart = async |env: Env| {
+        let settings = Settings {
+            env,
+            ..first.settings().clone()
+        };
+        let started = crate::start(first.pool().clone(), settings, modules()).await;
+        started.unwrap().1
+    };
+    let second = restart(both).await;
+    run_on(&second, &server, "owner", &typed("after-it"))
+        .await
+        .unwrap();
+    // A member uses nothing up, so `false` means that the code was found.
+    let finds = async |state: &State| {
+        for known in ["before-it", "after-it"] {
+            let found = run_on(state, &server, "a", &redeem(known)).await;
+            assert!(!found.unwrap(), "{known}");
+        }
+        let wrong = run_on(state, &server, "a", &redeem("neither")).await;
+        assert_eq!(code(wrong), Code::NotFound);
+        // So that the limit on guesses stays out of this.
+        server.advance(60 * 60 * 1000);
+    };
+    finds(first).await;
+    finds(&second).await;
+    assert_eq!(sealed().await, before);
+
+    // Without the old key nobody is told that a code is wrong, and the secret
+    // isn't replaced, because every invite depends on it.
+    let forgetful = restart(rotated).await;
+    let unsure = run_on(&forgetful, &server, "a", &redeem("before-it")).await;
+    assert_eq!(code(unsure), Code::Unavailable);
+    let unsure = run_on(&forgetful, &server, "owner", &typed("lost-it")).await;
+    assert_eq!(code(unsure), Code::Unavailable);
+    assert_eq!(sealed().await, before);
+
+    // Sealed again under the new key, it needs the old one no more.
+    let report = reseal(second.keys(), &Sweep(first.pool().clone()), 10)
+        .await
+        .unwrap();
+    assert_eq!(report.resealed, 1);
+    assert!(sealed().await.starts_with("aulora-sse-v1.2."));
+    for state in [first, &second, &forgetful] {
+        finds(state).await;
+    }
     server.close().await;
 }
 
@@ -939,6 +1135,50 @@ async fn owners_addons_the_logo_and_the_log_answer_other_features() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    drop(db);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_people_at_once_get_the_same_answers_as_one_by_one() {
+    let Some(server) = claimed(&[]).await else {
+        return;
+    };
+    let names = ["owner", "mira", "theo", "banned", "bot", "stranger"];
+    for name in &names[1..4] {
+        join(&server, name).await;
+    }
+    server.sign_in("bot").await;
+    server.sign_in("stranger").await;
+    let mut ctx = begin(&server).await;
+    let grants = Permissions::of(&[Permission::ViewKanban]);
+    save_bot(&mut ctx, &id("bot"), grants, None).await.unwrap();
+    ctx.commit().await.unwrap();
+    let now = server.now();
+    sqlx::raw_sql(&format!(
+        "INSERT INTO roles (id, name, position, permissions) VALUES ('admin', 'admin', 1, {});
+         INSERT INTO member_roles VALUES ('mira', 'admin');
+         UPDATE members SET timeout_until = {} WHERE user_id = 'theo';
+         INSERT INTO bans (user_id, at) VALUES ('banned', 1);",
+        1_i64 << 22,
+        now + 1
+    ))
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let asked: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    let found = members_among(&mut db, &asked, now).await.unwrap();
+    let ids: Vec<&str> = found.iter().map(|member| member.user().as_str()).collect();
+    assert_eq!(ids, ["bot", "mira", "owner", "theo"]);
+    for member in &found {
+        let alone = effective(&mut db, member.user(), &Scope::Workspace, now).await;
+        assert_eq!(member.permissions, alone.unwrap().permissions);
+        for permission in [Permission::ViewKanban, Permission::CommentKanban] {
+            let one = allowed(&mut db, member.user(), permission, &Scope::Workspace, now).await;
+            assert_eq!(member.may(permission, now), one.is_ok(), "{member:?}");
+        }
+    }
     drop(db);
     server.close().await;
 }

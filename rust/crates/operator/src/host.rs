@@ -1,0 +1,353 @@
+//! The machine: Docker, the network and the folder of an installation. Tests
+//! replace all of it with [`Machine`].
+use crate::env_file::EnvFile;
+use anyhow::{Context, anyhow, bail, ensure};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, SystemTime},
+};
+
+const MAX_DOWNLOAD: usize = 4 * 1024 * 1024;
+
+pub trait Machine {
+    /// Runs Docker in the installation's folder and returns what it printed.
+    /// `input` goes to its standard input, so that it is in no process list.
+    fn docker(&self, args: &[&str], input: Option<&str>) -> anyhow::Result<String>;
+    /// The same, with its output on the screen.
+    fn show(&self, args: &[&str]) -> anyhow::Result<()>;
+    /// Follows redirects over HTTPS only.
+    fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>>;
+    fn say(&self, text: &str);
+    fn pause(&self, time: Duration);
+    /// Milliseconds since 1970.
+    fn now(&self) -> i64;
+}
+
+pub struct Host {
+    folder: PathBuf,
+}
+
+impl Host {
+    pub fn new(folder: impl Into<PathBuf>) -> Self {
+        Self {
+            folder: folder.into(),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("docker");
+        command.args(args);
+        if self.folder.is_dir() {
+            command.current_dir(&self.folder);
+        }
+        command
+    }
+}
+
+fn no_docker(e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        anyhow!("Docker isn't installed. See https://docs.docker.com/engine/install/")
+    } else {
+        anyhow!("Docker can't be started: {e}")
+    }
+}
+
+impl Machine for Host {
+    fn docker(&self, args: &[&str], input: Option<&str>) -> anyhow::Result<String> {
+        let mut child = self
+            .command(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(no_docker)?;
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            stdin.write_all(input.as_bytes())?;
+        }
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            let problem = String::from_utf8_lossy(&output.stderr);
+            let lines: Vec<&str> = problem.trim().lines().collect();
+            let last = lines[lines.len().saturating_sub(8)..].join("\n");
+            bail!("docker {} failed:\n{last}", args.first().unwrap_or(&""));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    fn show(&self, args: &[&str]) -> anyhow::Result<()> {
+        let status = self
+            .command(args)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(no_docker)?;
+        ensure!(
+            status.success(),
+            "docker {} failed, see above",
+            args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
+        );
+        Ok(())
+    }
+
+    fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        if let Some(path) = url.strip_prefix("file://") {
+            return std::fs::read(path).with_context(|| format!("{path} can't be read"));
+        }
+        ensure!(
+            url.starts_with("https://"),
+            "{url} must start with https://"
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let client = reqwest::Client::builder()
+                .https_only(true)
+                .timeout(Duration::from_secs(30))
+                .user_agent("Aulora")
+                .build()?;
+            let mut reply = client.get(url).send().await?.error_for_status()?;
+            let mut body = Vec::new();
+            while let Some(chunk) = reply.chunk().await? {
+                body.extend_from_slice(&chunk);
+                ensure!(body.len() <= MAX_DOWNLOAD, "the file at {url} is too large");
+            }
+            Ok(body)
+        })
+    }
+
+    fn say(&self, text: &str) {
+        println!("{text}");
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
+    fn now(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |time| time.as_millis() as i64)
+    }
+}
+
+/// The folder with `.env`, `compose.yaml` and what an update remembers.
+#[derive(Clone, Debug)]
+pub struct Folder(PathBuf);
+
+impl Folder {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self(path.into())
+    }
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+    pub fn env(&self) -> PathBuf {
+        self.0.join(".env")
+    }
+    pub fn compose(&self) -> PathBuf {
+        self.0.join("compose.yaml")
+    }
+    pub fn state(&self) -> PathBuf {
+        self.0.join("state")
+    }
+    /// The settings. Fails where nothing is installed.
+    pub fn load(&self) -> anyhow::Result<EnvFile> {
+        ensure!(
+            self.env().is_file() && self.compose().is_file(),
+            "there is no installation in {}. Use --dir, or run auloractl install",
+            self.0.display()
+        );
+        EnvFile::load(&self.env())
+    }
+    pub fn create(&self) -> anyhow::Result<()> {
+        for folder in [self.0.clone(), self.state()] {
+            std::fs::create_dir_all(&folder)
+                .with_context(|| format!("{} can't be created", folder.display()))?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
+    /// One `auloractl` at a time changes an installation. The operating system
+    /// lets go of the lock if the process dies.
+    pub fn lock(&self) -> anyhow::Result<Lock> {
+        self.create()?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.state().join("lock"))?;
+        file.try_lock()
+            .map_err(|_| anyhow!("another auloractl is changing this installation"))?;
+        Ok(Lock(file))
+    }
+}
+
+/// Held until it is dropped. Closing the file alone would not do: a process that
+/// is just being started has a copy of it until its own program runs, and the
+/// lock would last as long.
+pub struct Lock(std::fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Reads one answer from the terminal.
+pub fn ask(question: &str, default: Option<&str>) -> anyhow::Result<String> {
+    let mut out = std::io::stdout();
+    match default {
+        Some(default) if !default.is_empty() => write!(out, "{question} [{default}]: ")?,
+        _ => write!(out, "{question}: ")?,
+    }
+    out.flush()?;
+    let mut line = String::new();
+    ensure!(std::io::stdin().read_line(&mut line)? > 0, "no answer");
+    let line = line.trim();
+    Ok(if line.is_empty() {
+        default.unwrap_or_default().to_owned()
+    } else {
+        line.to_owned()
+    })
+}
+
+/// Reads a password without showing it, where the terminal can do that.
+pub fn ask_secret(question: &str) -> anyhow::Result<String> {
+    let quiet = |on: bool| {
+        cfg!(unix)
+            && Command::new("stty")
+                .arg(if on { "-echo" } else { "echo" })
+                .stdin(Stdio::inherit())
+                .status()
+                .is_ok_and(|status| status.success())
+    };
+    let hidden = quiet(true);
+    let label = if hidden {
+        question.to_owned()
+    } else {
+        format!("{question} (it will be visible)")
+    };
+    let answer = ask(&label, None);
+    if hidden {
+        quiet(false);
+        println!();
+    }
+    answer
+}
+
+/// Records what was asked and answers from a script.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    type Answer = Box<dyn Fn(&str) -> anyhow::Result<String>>;
+
+    pub struct Fake {
+        pub calls: RefCell<Vec<String>>,
+        pub said: RefCell<Vec<String>>,
+        pub clock: Cell<i64>,
+        answer: Answer,
+        pub pages: RefCell<std::collections::BTreeMap<String, Vec<u8>>>,
+    }
+
+    impl Fake {
+        /// `answer` gets the arguments of each call, joined by spaces.
+        pub fn new(answer: impl Fn(&str) -> anyhow::Result<String> + 'static) -> Self {
+            Self {
+                calls: RefCell::default(),
+                said: RefCell::default(),
+                clock: Cell::new(1_800_000_000_000),
+                answer: Box::new(answer),
+                pages: RefCell::default(),
+            }
+        }
+        pub fn count(&self, part: &str) -> usize {
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|call| call.contains(part))
+                .count()
+        }
+        /// Where the first call with this part is in the order.
+        pub fn position(&self, part: &str) -> usize {
+            self.calls
+                .borrow()
+                .iter()
+                .position(|call| call.contains(part))
+                .unwrap_or_else(|| panic!("{part} was never called: {:#?}", self.calls.borrow()))
+        }
+    }
+
+    impl Machine for Fake {
+        fn docker(&self, args: &[&str], _: Option<&str>) -> anyhow::Result<String> {
+            let call = args.join(" ");
+            self.calls.borrow_mut().push(call.clone());
+            (self.answer)(&call)
+        }
+        fn show(&self, args: &[&str]) -> anyhow::Result<()> {
+            self.docker(args, None).map(drop)
+        }
+        fn fetch(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+            let pages = self.pages.borrow();
+            pages.get(url).cloned().context("no such page")
+        }
+        fn say(&self, text: &str) {
+            self.said.borrow_mut().push(text.into());
+        }
+        fn pause(&self, time: Duration) {
+            self.clock.set(self.clock.get() + time.as_millis() as i64);
+        }
+        fn now(&self) -> i64 {
+            self.clock.get()
+        }
+    }
+
+    /// An empty folder of its own, removed at the end.
+    pub struct Temporary(pub Folder);
+    impl Temporary {
+        pub fn create() -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let name = format!(
+                "auloractl-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let folder = Folder::new(std::env::temp_dir().join(name));
+            folder.create().unwrap();
+            Self(folder)
+        }
+    }
+    impl Drop for Temporary {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::Temporary;
+
+    #[test]
+    fn a_lock_ends_even_if_a_starting_process_has_a_copy_of_it() {
+        let place = Temporary::create();
+        let lock = place.0.lock().unwrap();
+        assert!(place.0.lock().is_err());
+        // What a child has between its start and its own program.
+        let copy = lock.0.try_clone().unwrap();
+        drop(lock);
+        place.0.lock().unwrap();
+        drop(copy);
+    }
+}

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 /// Leaves out an event when the same one follows in this batch. Each is read
 /// from now, so the last one says everything that the earlier ones would.
-fn superseded(events: &[Event], at: usize) -> bool {
+pub(crate) fn superseded(events: &[Event], at: usize) -> bool {
     let event = &events[at];
     events[at + 1..]
         .iter()

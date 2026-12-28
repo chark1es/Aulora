@@ -12,13 +12,18 @@ jobs are skipped when nothing they cover changed:
 | Infrastructure tests | `infra`, `install.sh`, `install.ps1`, `packages/core` | `test:infra` |
 | Workflow validation | `.github` | actionlint (pinned Docker image) with shellcheck |
 | Image build | `infra`, `.dockerignore`, `bun.lock`, `package.json` | each image builds for amd64, without pushing |
+| Backup runner on real volumes | the same as Image build | published 1.9.1 fails to write to a new volume and a private `.env`; the PR's image works, also for a requested backup on a real Convex backend |
+| Call between two relayed members | the same as Image build | the bundled relay carries data between two relayed callers, which 1.9.1 refused, and still refuses other private addresses |
+| Updater on real Compose versions | the same as Image build | the updater reads the right image with Compose 2.24.0, 2.38.2 and a recent one |
+| Update from 1.9.1 | the same as Image build | a server on the published 1.9.1 updates to the PR's code, with `update.sh --apply` and with `--restart` |
 | Desktop, Android, iOS | their native project paths, the `build-native` label | native compile |
 | Secret scan | always | gitleaks over the PR's commits only |
 
 Pushes to `main`, merge groups, manual runs and workflow calls (releases, mobile
-OTA) ignore the filters and run every check except the image build, so `main` and
-every release commit are fully verified. The native builds for Windows, macOS,
-Linux, Android and the iOS simulator are slow, so they run on a PR only when it
+OTA) ignore the filters and run every check except the image build, the backup
+runner, the call relay and the two update checks, so `main` and every release commit are
+otherwise fully verified. The native builds for Windows, macOS, Linux, Android
+and the iOS simulator are slow, so they run on a PR only when it
 has the `build-native` label or touches the matching native paths, when you start
 CI manually from the Actions tab (`native` input), or when another workflow calls
 CI with `native: true`. Release automation calls CI with `native: false`: its
@@ -35,6 +40,9 @@ block force pushes and branch deletion. Review approvals are a maintainer choice
 The same checks run after merges and for merge groups, without the native builds.
 There is no `release` branch to protect: releases are tags, and the repository
 should not keep a branch of that name.
+
+`bridge-rehearsal.yml` only starts by hand. It takes a disposable 1.9.1 server through the
+[move to 2.0](rust-redesign/bridge-rehearsal.md) on the real Compose stack.
 
 The separate [CLA bot](cla-bot.md) records contributor acceptance and publishes the `CLA` commit status on pull requests. After enabling it, require that status alongside `Required checks`. Its privileged job runs default-branch code without executing the PR's code.
 

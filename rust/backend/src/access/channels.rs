@@ -529,6 +529,8 @@ impl Handle for ArchiveChannel {
             .execute(ctx.db())
             .await?;
         channel_changed(ctx, self.channel.as_str());
+        // Nobody may talk in an archived channel, so its call ends.
+        ctx.access_changed(None);
         let action = if self.archived {
             "channel.archive"
         } else {

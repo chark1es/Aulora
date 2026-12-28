@@ -1,6 +1,6 @@
 //! What can be scripted to go wrong, on the n-th call of a kind.
 
-use aulora_sync::DriveError;
+use aulora_drive_sync::DriveError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

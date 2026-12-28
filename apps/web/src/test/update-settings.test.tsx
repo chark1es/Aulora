@@ -88,7 +88,10 @@ describe("desktop settings updates", () => {
     expect(invoke).not.toHaveBeenCalledWith("install_app_update", undefined);
     await act(async () => finish?.());
     await user.click(screen.getByRole("button", { name: "Restart to finish" }));
-    expect(invoke).toHaveBeenCalledWith("install_app_update", undefined);
+    // The unsent-work snapshot is written before the install.
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("install_app_update", undefined);
+    });
     expect(screen.getByText("Settings update dot")).toBeInTheDocument();
   });
 

@@ -1,7 +1,7 @@
 //! A file whose sides differ, and its copy.
 
 use super::{World, pdf};
-use aulora_sync::Grantee;
+use aulora_drive_sync::Grantee;
 
 pub fn user(name: &str) -> Grantee {
     Grantee::User(format!("{name}@example.test"))

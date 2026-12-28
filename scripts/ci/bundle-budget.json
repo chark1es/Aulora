@@ -26,6 +26,10 @@
       "raw": 34496,
       "gzip": 13120
     },
+    "assets/binary.js": {
+      "raw": 512,
+      "gzip": 320
+    },
     "assets/call-addons-access.js": {
       "raw": 960,
       "gzip": 448
@@ -73,6 +77,10 @@
     "assets/deepfilter.wasm": {
       "raw": 6732992,
       "gzip": 1770304
+    },
+    "assets/desktop-handoff.js": {
+      "raw": 896,
+      "gzip": 512
     },
     "assets/DesktopContextMenuPolicy.js": {
       "raw": 5632,
@@ -150,6 +158,10 @@
       "raw": 94528,
       "gzip": 25408
     },
+    "assets/legacy-storage.js": {
+      "raw": 3456,
+      "gzip": 1408
+    },
     "assets/LegacyRecoveryNotice.js": {
       "raw": 5632,
       "gzip": 2432
@@ -210,6 +222,14 @@
       "raw": 240640,
       "gzip": 74112
     },
+    "assets/recovery.js": {
+      "raw": 7936,
+      "gzip": 3520
+    },
+    "assets/RecoveryDialog.js": {
+      "raw": 4864,
+      "gzip": 2176
+    },
     "assets/RedeemScreen.js": {
       "raw": 3456,
       "gzip": 1536
@@ -257,6 +277,14 @@
     "assets/SignInScreen.js": {
       "raw": 16832,
       "gzip": 7104
+    },
+    "assets/startup.js": {
+      "raw": 10816,
+      "gzip": 4928
+    },
+    "assets/storage-scope.js": {
+      "raw": 896,
+      "gzip": 512
     },
     "assets/Switch.js": {
       "raw": 2432,
@@ -385,6 +413,11 @@
       "match": "deepfilter",
       "contentMarkers": ["deepfilter"],
       "reason": "The Voice isolation runtime is fetched only once the user has downloaded its model."
+    },
+    {
+      "match": "recovery",
+      "contentMarkers": ["aulora-recovery-snapshot"],
+      "reason": "The export of unsent messages loads when a person opens it, or on desktop."
     },
     {
       "match": "hush-worklet",

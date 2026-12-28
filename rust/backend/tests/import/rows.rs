@@ -284,6 +284,14 @@ async fn verification_notices_every_kind_of_change() {
             "difference",
         ),
         (
+            // Flips one byte of the stored code, and back again.
+            "UPDATE invites SET code_mac = set_byte(code_mac, 0, get_byte(code_mac, 0) # 255)
+             WHERE id = 'i1'",
+            "UPDATE invites SET code_mac = set_byte(code_mac, 0, get_byte(code_mac, 0) # 255)
+             WHERE id = 'i1'",
+            "difference",
+        ),
+        (
             "DELETE FROM import_rows WHERE source = 'invites' AND id = 'i1'",
             "INSERT INTO import_rows VALUES ('access', 'invites', 'i1', 'stored')",
             "difference",

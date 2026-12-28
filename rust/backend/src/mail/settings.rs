@@ -6,6 +6,7 @@ use aulora_api::{
     identity::{ChangeMail, GetMailSettings, MailProvider, MailSettings, Source, Tls},
 };
 use aulora_crypto::{Context, scope};
+use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
 /// Never printed: it holds the relay's password.
@@ -114,6 +115,28 @@ pub(crate) async fn configured(state: &State, db: &mut PgConnection) -> Result<C
         Some(row) => from_row(state, &row),
         None => from_env(state)?.ok_or_else(missing),
     }
+}
+
+/// Tells whether the way to the relay is still the same. It is a digest with
+/// the password in it, so seal it before you store it. `None` without a relay
+/// or with settings that can't be used, which [`super::reach`] explains.
+pub(crate) async fn fingerprint(state: &State, db: &mut PgConnection) -> Result<Option<String>> {
+    let config = match configured(state, db).await {
+        Ok(config) => config,
+        Err(Error::Database(e)) => return Err(e.into()),
+        Err(_) => return Ok(None),
+    };
+    let way = match &config.relay {
+        Relay::Smtp {
+            host,
+            port,
+            tls,
+            credentials,
+        } => serde_json::to_string(&(host, port, tls, credentials))?,
+        Relay::Resend { key } => serde_json::to_string(key)?,
+    };
+    let digest = Sha256::digest(way.as_bytes());
+    Ok(Some(digest.iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 fn from_row(state: &State, row: &Row) -> Result<Config> {
@@ -329,5 +352,75 @@ impl Answer for GetMailSettings {
             has_resend_key: false,
             tested_at: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::send::{self, Seen};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    /// What a relay hears when it is only looked at.
+    async fn heard(sign_in: bool) -> Vec<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = Config {
+            sender: Sender::parse("Aulora <aulora@team.example>").unwrap(),
+            relay: Relay::Smtp {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+                tls: Tls::None,
+                credentials: Some(("aulora".into(), "synthetic".into())),
+            },
+            revision: None,
+        };
+        let relay = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut read = BufReader::new(read).lines();
+            write.write_all(b"220 relay.example\r\n").await.unwrap();
+            let mut words = Vec::new();
+            while let Ok(Some(line)) = read.next_line().await {
+                let word = line.split(' ').next().unwrap_or_default();
+                let reply: &[u8] = match word {
+                    "EHLO" => b"250-relay.example\r\n250 AUTH PLAIN\r\n",
+                    "AUTH" => b"235 welcome\r\n",
+                    // Some hang up without a goodbye.
+                    "QUIT" => b"",
+                    _ => b"250 ok\r\n",
+                };
+                // Never the password.
+                words.push(if word == "AUTH" {
+                    word.into()
+                } else {
+                    line.clone()
+                });
+                if reply.is_empty() {
+                    break;
+                }
+                write.write_all(reply).await.unwrap();
+            }
+            words
+        });
+        let seen = if sign_in {
+            Seen::SignedIn
+        } else {
+            Seen::Greets
+        };
+        let looked = send::reach(&config, "team.example", sign_in).await;
+        assert_eq!(looked, Ok(seen));
+        relay.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_look_at_the_relay_signs_in_only_if_asked() {
+        assert_eq!(heard(false).await, ["EHLO team.example", "NOOP", "QUIT"]);
+        assert_eq!(
+            heard(true).await,
+            ["EHLO team.example", "AUTH", "NOOP", "QUIT"]
+        );
     }
 }
