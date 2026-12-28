@@ -761,6 +761,12 @@ impl Client {
         wakes.into_iter().flatten().min()
     }
 
+    /// When it is tried again to tell a server where this phone is.
+    #[cfg(test)]
+    pub(crate) fn reach_wake(&self) -> Option<u64> {
+        self.alerts.as_ref()?.reach.wake()
+    }
+
     /// Something was to happen by now.
     pub(crate) fn notices_due(&mut self, now: Now) -> Vec<Do> {
         let due = |alerts: &Alerts| alerts.wake.is_some_and(|at| at <= now.ticks);

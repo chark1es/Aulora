@@ -59,6 +59,11 @@ pub fn module() -> Module {
             "silent addresses",
             include_str!("../../migrations/0620_silent_addresses.sql"),
         )
+        .migration(
+            621,
+            "phones with two accounts",
+            include_str!("../../migrations/0621_phones_with_two_accounts.sql"),
+        )
         .sealed("devices", "address", devices::ADDRESS, "id")
         .job::<spread::Deliver>()
         .job::<spread::Ring>()

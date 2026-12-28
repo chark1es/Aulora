@@ -26,6 +26,11 @@ fn may_send(only: Option<&str>, settings: &PushSettings) -> bool {
     only.is_none_or(|key| settings.web_key.as_deref() == Some(key))
 }
 
+/// The address of the server, out of the lasting name of an account there.
+fn server_of(name: &str) -> &str {
+    name.split_once(' ').map_or(name, |(server, _)| server)
+}
+
 /// How long until something that failed is tried again. It doubles each time.
 const AGAIN: u64 = 30_000;
 const LONGEST: u32 = 7;
@@ -64,8 +69,8 @@ impl Known {
 struct Line {
     asking: Option<u64>,
     settings: Option<PushSettings>,
-    /// On its way to the server.
-    sending: Option<(u64, PushTarget)>,
+    /// On its way to the server, with the other accounts' devices that it names.
+    sending: Option<(u64, PushTarget, Vec<Id>)>,
     /// The server has this one, or refused it.
     sent: Option<PushTarget>,
     is_refused: bool,
@@ -263,8 +268,23 @@ impl Reach {
             .collect();
         self.lines
             .retain(|number, _| all.iter().any(|(own, ..)| own == number));
-        self.known
-            .keep(&all.iter().map(|(_, name, _)| name.clone()).collect());
+        let names: BTreeSet<String> = all.iter().map(|(_, name, _)| name.clone()).collect();
+        // Whoever has left this phone may have done so without a network. The server hears it
+        // from the others there, who name themselves again.
+        let left = self
+            .known
+            .devices
+            .keys()
+            .filter(|name| !names.contains(*name));
+        let left: BTreeSet<String> = left.map(|name| server_of(name).to_owned()).collect();
+        self.known.keep(&names);
+        for (number, name, _) in &all {
+            if left.contains(server_of(name))
+                && let Some(line) = self.lines.get_mut(number)
+            {
+                line.sent = None;
+            }
+        }
         let by = self.unified.by();
         if by != self.by {
             // Whoever it was hears that it is over, and the other one has another address.
@@ -285,12 +305,21 @@ impl Reach {
         let only = self.unified.only().map(str::to_owned);
         let mut out = vec![];
         let mut needs = false;
+        // Accounts at one server register one after the other. Two at once couldn't name each
+        // other, and the second would take the address from the first.
+        let is_sending = |number: &u64| {
+            let line = self.lines.get(number);
+            line.is_some_and(|line| line.sending.is_some())
+        };
+        let sending = all.iter().filter(|(number, ..)| is_sending(number));
+        let mut busy: BTreeSet<&str> = sending.map(|(_, name, _)| server_of(name)).collect();
         for (number, name, online) in &all {
             let line = self.lines.entry(*number).or_default();
-            if !online || line.after.is_some_and(|at| at > now.ticks) {
+            // Also offline, or `wake` would name a moment that has passed, again and again.
+            line.after = line.after.filter(|at| *at > now.ticks);
+            if !online || line.after.is_some() {
                 continue;
             }
-            line.after = None;
             let Some(settings) = &line.settings else {
                 if line.asking.is_none()
                     && let Some((ticket, dos)) = accounts.ask(*number, &GetPushSettings {})
@@ -305,16 +334,22 @@ impl Reach {
                     needs = true;
                     continue;
                 };
-                if line.sending.is_some() || line.ending.is_some() || line.sent == self.address {
+                let server = server_of(name);
+                if busy.contains(server) || line.ending.is_some() || line.sent == self.address {
                     continue;
                 }
+                let others = self.known.devices.iter();
+                let others = others.filter(|(own, _)| *own != name && server_of(own) == server);
+                let beside: Vec<Id> = others.map(|(_, device)| device.clone()).collect();
                 let device = RegisterDevice {
                     platform: platform.to_owned(),
                     target: target.clone(),
+                    beside: beside.clone(),
                 };
                 let request = Request::post(REGISTER_DEVICE, &device);
                 if let Some((ticket, dos)) = accounts.call(*number, request) {
-                    line.sending = Some((ticket, target.clone()));
+                    line.sending = Some((ticket, target.clone(), beside));
+                    busy.insert(server);
                     out.extend(dos);
                 }
             } else if !wanted
@@ -387,13 +422,15 @@ impl Reach {
             let server = settings.server.clone();
             self.known.servers.insert(name.to_owned(), server);
             line.settings = Some(settings);
-        } else if line.sending.as_ref().is_some_and(|(own, _)| *own == ticket) {
-            let target = line.sending.take().map(|(_, target)| target);
+        } else if let Some((_, target, beside)) = line.sending.take_if(|(own, ..)| *own == ticket) {
             line.is_refused = false;
             match answer {
                 Ok(text) => {
                     line.tries = 0;
-                    line.sent = target;
+                    // Somebody whom it named can have left meanwhile. Then it is said again.
+                    let devices = &self.known.devices;
+                    let is_here = |one: &Id| devices.values().any(|own| own == one);
+                    line.sent = beside.iter().all(is_here).then_some(target);
                     if let Ok(found) = serde_json::from_str::<Registered>(text) {
                         self.known.devices.insert(name.to_owned(), found.device);
                     }
@@ -401,7 +438,7 @@ impl Reach {
                 Err(failure) if failure.code == Code::Unavailable => line.later(now),
                 // It would say the same again.
                 Err(_) => {
-                    line.sent = target;
+                    line.sent = Some(target);
                     line.is_refused = true;
                 }
             }
