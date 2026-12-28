@@ -1654,7 +1654,8 @@ async fn a_real_message_wakes_and_a_deleted_one_does_not() {
         ..say("general", "a reply", nobody())
     };
     world.run("theo", reply).await.unwrap();
-    assert_eq!(woken().await, ["mira", "zoe"]);
+    // Mira began the thread. Zoe doesn't follow it, and hears only of what is in the channel.
+    assert_eq!(woken().await, ["mira"]);
     // The line about a pin and an edit are quiet.
     let pin = chat::Pin {
         message: first.clone(),

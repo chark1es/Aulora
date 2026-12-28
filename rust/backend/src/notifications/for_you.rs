@@ -47,7 +47,8 @@ fn deed_name(deed: Deed) -> Result<String> {
 }
 
 /// Puts something on the list of these people, in the transaction in which it happened. It is
-/// new again if it was there already. Name generously: who may not see it doesn't.
+/// new again if it was there already. Name generously: who may not see it doesn't, and
+/// a deleted account gets nothing.
 pub(crate) async fn add(ctx: &mut Ctx, entry: &Entry<'_>, people: &[Id]) -> Result<()> {
     let mut users: Vec<&str> = people
         .iter()
@@ -66,7 +67,7 @@ pub(crate) async fn add(ctx: &mut Ctx, entry: &Entry<'_>, people: &[Id]) -> Resu
         "INSERT INTO for_you (id, user_id, kind, subject, channel_id, deed, actor, at)
          SELECT w.id, w.user_id, $3, $4, $5, $6, $7, $8
          FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(id, user_id, place)
-         JOIN users u ON u.id = w.user_id ORDER BY w.place
+         JOIN users u ON u.id = w.user_id AND u.disabled_at IS NULL ORDER BY w.place
          ON CONFLICT (user_id, kind, subject) DO UPDATE SET channel_id = excluded.channel_id,
             deed = excluded.deed, actor = excluded.actor, at = excluded.at, seen_at = NULL
          RETURNING id, user_id",
