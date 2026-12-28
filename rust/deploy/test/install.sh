@@ -15,6 +15,16 @@ if ctl install --yes --set WORKSPACE_NAME=x 2> "$work/errors"; then fail 'it acc
 grep -q 'AULORA_SITE_URL is missing' "$work/errors"
 grep -q 'SMTP_HOST is missing' "$work/errors"
 
+step 'a job that fails before the start is quoted'
+# Compose alone would say that `setup` "didn't complete successfully".
+if ctl install --yes --answers "$work/answers" --set AULORA_MIGRATION_DATABASE_URL=nonsense \
+  2> "$work/errors"; then
+  fail 'it started without a database'
+fi
+cat "$work/errors"
+grep -q "AULORA_MIGRATION_DATABASE_URL isn't a valid Postgres address" "$work/errors"
+sed -i '/^AULORA_MIGRATION_DATABASE_URL=/d' "$site/.env"
+
 step 'without mail the setup is not complete'
 code=0
 ctl install --yes --answers "$work/answers" --set SMTP_HOST=nowhere.invalid \

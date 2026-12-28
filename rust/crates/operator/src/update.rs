@@ -8,7 +8,7 @@
 use crate::{
     env_file::{EnvFile, write_private},
     files::{self, Files},
-    host::{Folder, Machine},
+    host::{Folder, Machine, download},
     import,
     release::{self, MANIFEST_URL, Release},
 };
@@ -122,6 +122,24 @@ impl Updater<'_> {
         self.machine
             .docker(&[&["compose"][..], args].concat(), None)
     }
+    /// Starts services, and quotes the log if one doesn't start.
+    fn up(&self, more: &[&str]) -> anyhow::Result<()> {
+        let result = self.compose(&[&["up", "-d"][..], more].concat());
+        result.map(drop).map_err(|e| self.explained(e))
+    }
+    /// Compose says only that a job "didn't complete successfully". Why, is in
+    /// the log of the jobs that run once before the others, or of the server.
+    pub fn explained(&self, error: anyhow::Error) -> anyhow::Error {
+        let mut said = String::new();
+        for name in ["setup", "certificate", "server"] {
+            let log = ["logs", "--no-color", "--no-log-prefix", "--tail=15", name];
+            let log = self.compose(&log).unwrap_or_default();
+            if !log.trim().is_empty() {
+                said.push_str(&format!("\n{name}:\n{}", log.trim()));
+            }
+        }
+        error.context(format!("not everything started. The last words:{said}\n"))
+    }
     fn operator(&self, args: &[&str]) -> anyhow::Result<String> {
         self.compose(&[&["run", "--rm", "-T", "operator"][..], args].concat())
     }
@@ -163,7 +181,7 @@ impl Updater<'_> {
         }
         self.step(&format!("Downloading version {}", release.version));
         for image in release.images.values() {
-            self.machine.show(&["pull", "--quiet", image])?;
+            download(self.machine, &["pull", "--quiet", image])?;
         }
         let tools = &release.images["tools"];
         // Nothing of ours reaches this container, and it reaches nothing.
@@ -258,7 +276,7 @@ impl Updater<'_> {
         let schema_changed = Some(self.operator(&["schema"])?) != journal.schema;
         self.step("The new version is well. Starting everything else");
         self.end_trial()?;
-        self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.up(&["--remove-orphans"])?;
         self.gate()?;
         let last = Last {
             from: journal.from,
@@ -283,7 +301,7 @@ impl Updater<'_> {
         files::write(&journal.files, self.folder.path())?;
         env.save(&self.folder.env())?;
         self.step("Migrating the database and starting the new server");
-        self.compose(&["up", "-d", "server"]).map(drop)
+        self.up(&["server"])
     }
 
     /// Waits until the server is ready and lets people in.
@@ -329,7 +347,7 @@ impl Updater<'_> {
     }
 
     fn undo_stop(&self) -> anyhow::Result<()> {
-        self.compose(&["up", "-d"])?;
+        self.up(&[])?;
         self.maintenance(false);
         std::fs::remove_file(self.journal_path())?;
         Ok(())
@@ -349,7 +367,7 @@ impl Updater<'_> {
             self.step("Restoring the database");
             self.operator(&["restore", backup, "--rewind"])?;
         }
-        self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.up(&["--remove-orphans"])?;
         self.end_trial()?;
         self.gate()?;
         self.maintenance(false);
@@ -431,7 +449,7 @@ impl Updater<'_> {
             self.step(&format!("Restoring the backup {}", last.backup));
             self.operator(&["restore", &last.backup, "--replace"])?;
         }
-        self.compose(&["up", "-d", "--remove-orphans"])?;
+        self.up(&["--remove-orphans"])?;
         self.gate()?;
         self.maintenance(false);
         std::fs::remove_file(self.last_path())?;
@@ -464,7 +482,7 @@ impl Updater<'_> {
         }
         // Its report says what was wrong. The old data is untouched if it fails.
         let restored = self.machine.show(&args);
-        self.compose(&["up", "-d"])?;
+        self.up(&[])?;
         self.gate()?;
         self.maintenance(false);
         restored.context("the server runs with the data that it had before")?;
@@ -485,12 +503,15 @@ impl Updater<'_> {
 
 /// Fetches a manifest with its signature and checks them.
 pub fn fetch(machine: &dyn Machine, url: &str, key: Option<&str>) -> anyhow::Result<Release> {
-    let manifest = machine
-        .fetch(url)
-        .context("the release page can't be reached")?;
-    let signature = machine
-        .fetch(&format!("{url}.sig"))
-        .context("the release has no signature")?;
+    // Twice, because a connection can break for once.
+    let fetch = |url: &str| {
+        machine.fetch(url).or_else(|_| {
+            machine.pause(Duration::from_secs(3));
+            machine.fetch(url)
+        })
+    };
+    let manifest = fetch(url).context("the release page can't be reached")?;
+    let signature = fetch(&format!("{url}.sig")).context("the release has no signature")?;
     Ok(release::verify(&manifest, &signature, &release::keys(key))?)
 }
 
@@ -656,6 +677,51 @@ mod tests {
             assert_eq!(restored, usize::from(migrates));
             assert!(updater.journal().unwrap().is_none());
             assert!(updater.last().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_job_that_fails_is_quoted() {
+        let place = Temporary::create();
+        let fake = Fake::new(|call| {
+            ensure!(
+                !call.contains("up -d"),
+                "setup didn't complete successfully"
+            );
+            Ok(if call.contains("logs") && call.ends_with("setup") {
+                "Error: the disk is full\n"
+            } else {
+                ""
+            }
+            .into())
+        });
+        let error = format!("{:#}", updater(&place, &fake).up(&["server"]).unwrap_err());
+        assert!(error.contains("the disk is full"), "{error}");
+        assert!(error.contains("didn't complete"), "{error}");
+        assert!(!error.contains("certificate"), "{error}");
+    }
+
+    #[test]
+    fn a_download_is_tried_again_and_not_forever() {
+        let place = Temporary::create();
+        for (failures, fetched) in [(1, true), (2, true), (9, false)] {
+            let left = Rc::new(std::cell::Cell::new(failures));
+            let fake = Fake::new(move |call| {
+                if call.starts_with("pull") && left.get() > 0 {
+                    left.set(left.get() - 1);
+                    bail!("connection reset by peer");
+                }
+                Ok(if call.ends_with(" files") {
+                    r#"{"compose.yaml":"new"}"#
+                } else {
+                    ""
+                }
+                .into())
+            });
+            std::fs::write(place.0.compose(), "old").unwrap();
+            EnvFile::default().save(&place.0.env()).unwrap();
+            let result = updater(&place, &fake).download(release::example("2.1.0"));
+            assert_eq!(result.is_ok(), fetched, "{failures} failures");
         }
     }
 

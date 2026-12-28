@@ -4,7 +4,7 @@ use crate::{
     check,
     env_file::EnvFile,
     files,
-    host::{Folder, Machine, ask, ask_secret},
+    host::{Folder, Machine, ask, ask_secret, download},
     import, push,
     release::{self, Release},
     settings,
@@ -507,29 +507,16 @@ impl Installer<'_> {
     fn start(&self) -> anyhow::Result<()> {
         if self.options.local_images.is_none() {
             self.machine.say("Downloading the images");
-            self.machine.show(&["compose", "pull", "--quiet"])?;
+            download(self.machine, &["compose", "pull", "--quiet"])?;
         }
         self.machine.say("Starting. The first time takes a minute");
-        if let Err(e) = self.machine.show(&["compose", "up", "-d"]) {
-            // The reason is in the log of the setup or the server.
-            let args = [
-                "compose",
-                "logs",
-                "--no-color",
-                "--tail=20",
-                "setup",
-                "server",
-            ];
-            let log = self.machine.docker(&args, None).unwrap_or_default();
-            return Err(e.context(format!(
-                "the server didn't start. Its log ends with:\n{log}"
-            )));
-        }
         let updater = Updater {
             machine: self.machine,
             folder: self.folder,
             progress: &|_| {},
         };
+        let started = self.machine.show(&["compose", "up", "-d"]);
+        started.map_err(|e| updater.explained(e))?;
         updater.gate()
     }
 

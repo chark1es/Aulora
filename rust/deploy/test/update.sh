@@ -21,6 +21,15 @@ sed -i 's/A rehearsal/A rehearsaI/' "$work/release.json"
 if ctl update --yes 2> "$work/errors"; then fail 'it took an altered release'; fi
 grep -q "isn't signed" "$work/errors"
 
+step 'a download that breaks off is tried again'
+announce next
+docker stop registry
+ctl update --download > "$work/download.log" 2>&1 &
+downloading=$!
+wait_for 60 'the first failure' grep -q 'Trying again' "$work/download.log"
+docker start registry
+wait "$downloading" || { cat "$work/download.log"; fail 'one failure was enough to give up'; }
+
 step 'a version that never gets well is undone, with its migration'
 announce broken
 if ctl update --yes 2> "$work/errors"; then fail 'a broken version was accepted'; fi

@@ -37,6 +37,21 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
+/// Fetches images. One lost connection among gigabytes is no reason to give up,
+/// and Docker keeps the layers that it has already.
+pub fn download(machine: &dyn Machine, args: &[&str]) -> anyhow::Result<()> {
+    for seconds in [5, 20] {
+        if machine.show(args).is_ok() {
+            return Ok(());
+        }
+        machine.say(&format!(
+            "The download failed. Trying again in {seconds} seconds"
+        ));
+        machine.pause(Duration::from_secs(seconds));
+    }
+    machine.show(args)
+}
+
 pub struct Host {
     folder: PathBuf,
 }

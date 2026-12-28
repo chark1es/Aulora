@@ -1,7 +1,7 @@
 //! The move from 1.x. The server's own importer does the work, in a container
 //! that sees the export and the database while nothing else writes to either.
 use crate::{
-    host::{Folder, Machine},
+    host::{Folder, Machine, download},
     push,
     update::{Stage, Updater},
 };
@@ -75,6 +75,16 @@ pub fn run(
         ensure!(file.is_file(), "there is no {}", file.display());
     }
 
+    // Here and not by the way, because the commands below would try it only once.
+    // Images that were built on this machine are nowhere else.
+    let ours = env.get("AULORA_TOOLS_IMAGE").unwrap_or_default();
+    if ours.contains("@sha256:") {
+        let images = ["postgres", "minio", "operator"];
+        download(
+            machine,
+            &[&["compose", "pull", "--quiet"][..], &images].concat(),
+        )?;
+    }
     let running = ["compose", "ps", "--status", "running", "-q", "server"];
     let running = !machine.docker(&running, None)?.is_empty();
     machine.say("Stopping the server and the backups, so that nothing else writes");
