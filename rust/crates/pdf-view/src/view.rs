@@ -187,7 +187,7 @@ impl PdfView {
         self.go(new.0 + part * new.1 - line, cx);
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         // macOS reports the arrow keys with the function modifier, and `+` can need Shift.
         let modifiers = Modifiers {
@@ -202,6 +202,8 @@ impl PdfView {
         // A line of the last screen stays in view.
         let screen = (high - STEP).max(STEP);
         match stroke.key.as_str() {
+            // It presses a button that has the keyboard.
+            "space" if !self.focus.is_focused(w) => return,
             "up" => self.go(top - STEP, cx),
             "down" => self.go(top + STEP, cx),
             "pageup" => self.go(top - screen, cx),
