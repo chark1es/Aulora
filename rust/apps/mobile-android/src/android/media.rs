@@ -53,9 +53,6 @@ bind! { CaptionStyle => "android.view.accessibility.CaptioningManager$CaptionSty
         back { sig = jint, name = "backgroundColor", get = back },
     },
 }
-bind! { Locale => "java.util.Locale",
-    methods { fn get_language_of_three { sig = () -> JString, name = "getISO3Language" } },
-}
 bind! { AccessibilityManager => "android.view.accessibility.AccessibilityManager",
     methods { fn is_touch_exploration_enabled() -> jboolean },
 }
