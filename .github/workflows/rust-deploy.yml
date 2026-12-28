@@ -76,6 +76,7 @@ jobs:
           S3_SECRET_KEY: fixture-secret
         run: |
           shellcheck -x -P SCRIPTDIR -S warning deploy/install.sh deploy/proxy/*.sh deploy/test/*.sh
+          bash deploy/test/check.sh
           docker compose -f deploy/compose.yaml --profile '*' config --quiet
           for name in POSTGRES DBOWNER DBSERVER DBBACKUP STORAGE LIVEKIT TURN; do
             export "SERVICE_PASSWORD_64_$name=fixture"

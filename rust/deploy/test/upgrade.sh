@@ -54,7 +54,11 @@ if [ "$files" = yes ]; then
   client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file is another one now'
 fi
 # Only the version may have changed among the settings.
-changed=$(diff <(grep -v '^#' "$work/env.before" | sort) <(grep -v '^#' "$site/.env" | sort) | sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')
+grep -v '^#' "$work/env.before" | sort > "$work/settings.before"
+grep -v '^#' "$site/.env" | sort > "$work/settings.after"
+# 1 says that they differ, which they have to. 2 is a fault.
+diff "$work/settings.before" "$work/settings.after" > "$work/settings.changed" || [ $? = 1 ]
+changed=$(sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' "$work/settings.changed" | sort -u | tr '\n' ' ')
 [ "$changed" = 'AULORA_PROXY_IMAGE AULORA_SERVER_IMAGE AULORA_TOOLS_IMAGE AULORA_VERSION ' ] ||
   fail "the update changed: $changed"
 aulora doctor || fail 'something is broken after the update'
