@@ -49,6 +49,9 @@ struct Line {
     /// Someone wants to come into a call, and the engine hasn't shown anything of it yet. It
     /// reads that in a thread of its own, a moment later.
     asked: bool,
+    /// They left again before that. The engine reads both, and shows for a moment that they join,
+    /// which is over by the time that anybody looks.
+    gone: bool,
     /// What the engine knows of `video_reduction_enabled`.
     reduces: bool,
 }
@@ -60,6 +63,11 @@ impl Line {
         let mut view = self.view.borrow().clone();
         if self.asked && is_over(&view) {
             view.phase = Phase::Joining;
+        }
+        if self.gone {
+            // Whatever else is in there stays, such as the calls that ring.
+            (view.phase, view.elsewhere) = (Phase::Idle, None);
+            (view.call, view.participants) = (None, vec![]);
         }
         view
     }
@@ -248,8 +256,12 @@ impl Calls {
         }
         let present = self.line.as_ref().map(|line| line.number);
         if present != Some(number) {
+            // Also while the engine is only just leaving one that nobody saw.
+            let is_busy = |line: &Line| {
+                line.view().phase != Phase::Idle || line.view.borrow().phase != Phase::Idle
+            };
             if let Some(line) = &self.line
-                && line.view().phase != Phase::Idle
+                && is_busy(line)
             {
                 return Err(Unsent::Busy(line.number));
             }
@@ -267,10 +279,14 @@ impl Calls {
                 // What there is to show until the engine has read this is from before it.
                 line.used = false;
                 line.asked = true;
+                line.gone = false;
             } else if matches!(
                 command,
                 Command::Leave | Command::EndForEveryone | Command::Dismiss
             ) {
+                // `work` hasn't seen anything of it, so nobody was let in yet. One that it has seen
+                // is over once the engine says so, and whoever ends the app waits for that.
+                line.gone |= line.asked && matches!(command, Command::Leave);
                 line.asked = false;
             }
             line.engine.send(command);
@@ -394,6 +410,7 @@ impl Calls {
             view,
             used: false,
             asked: false,
+            gone: false,
             reduces: true,
         });
         Ok(())
