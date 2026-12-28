@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_settings::secret;
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Shell};
-use aulora_web_ui::{Show, TextField, Toggle};
+use aulora_web_ui::{Show, TextField, Toggle, empties};
 use aulora_web_workspace::{
     asked::{Asked, NO_CHANCE, Once, Pick, Sure, button, list, options, origin, random, row},
     workspace,
@@ -52,8 +52,9 @@ impl Page {
             days: days.next().unwrap_or(MCP_DAYS[0]),
             token: token.clone(),
         };
+        let empty = empties(self.name);
         self.found.then(command, move |_| {
-            self.name.try_set(String::new());
+            empty();
             let origin = origin();
             let texts = vec![
                 ("For Claude Code", secret::claude_code(&origin, &token)),

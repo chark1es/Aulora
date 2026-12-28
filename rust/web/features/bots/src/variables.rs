@@ -3,7 +3,7 @@
 use crate::bot::Page;
 use aulora_api::bots::{SetEnv, Setting, Variable};
 use aulora_client_settings::bot::{BAD_VARIABLE, is_variable};
-use aulora_web_ui::{Show, TextField};
+use aulora_web_ui::{Show, TextField, empties};
 use aulora_web_workspace::asked::{button, row};
 use leptos::prelude::*;
 
@@ -43,9 +43,11 @@ pub fn part(page: Page) -> AnyView {
             }],
             remove: vec![],
         };
+        let sent = [name, value].map(empties);
         page.source.then(command, move |_| {
-            name.try_set(String::new());
-            value.try_set(String::new());
+            for empty in sent {
+                empty();
+            }
             page.shell.say("Saved");
         });
     };

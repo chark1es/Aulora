@@ -7,7 +7,7 @@ use aulora_api::access::{
 use aulora_client_settings::words::right;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Confirm, Dialog, Show, TextField, Toggle};
+use aulora_web_ui::{Confirm, Dialog, Show, TextField, Toggle, empties};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
@@ -25,9 +25,8 @@ pub(crate) fn Roles(shell: Shell) -> impl IntoView {
             mentionable: false,
             position: None,
         };
-        run(shell, command, move |_| {
-            let _ = name.try_set(String::new());
-        });
+        let empty = empties(name);
+        run(shell, command, move |_| empty());
     };
     // Only roles below one's own can move, and the server knows which.
     let raise = move |role: &Role| {
