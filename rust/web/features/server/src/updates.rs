@@ -1,5 +1,7 @@
 //! Another version of the server: looking for it, and installing it.
-use aulora_api::operations::{GetUpdates, RequestUpdate, UpdateAction, UpdatePhase, Updates};
+use aulora_api::operations::{
+    GetUpdates, RequestUpdate, UpdateAction, UpdatePhase, UpdateProvider, Updates,
+};
 use aulora_client_settings::words;
 use aulora_web_identity::moment;
 use aulora_web_shell::Shell;
@@ -12,12 +14,8 @@ fn busy(found: &Updates) -> bool {
 }
 
 fn draw(found: Updates) -> AnyView {
-    let automatic = words::automatic(&found);
-    let latest = match found.latest_version {
-        Some(latest) if latest != found.current_version => format!("{latest} is there."),
-        Some(_) => "It is the newest one.".into(),
-        None => "Nobody has looked for a newer one yet.".into(),
-    };
+    let how = words::how_updates_come(&found);
+    let latest = words::newest_version(&found);
     let looked = found.checked_at.map(moment);
     let looked = looked.unwrap_or_else(|| "Never".into());
     let step = found
@@ -28,8 +26,8 @@ fn draw(found: Updates) -> AnyView {
         fact("Now", step),
         fact("Last looked", looked),
     ];
-    if let Some(words) = automatic {
-        facts.push(fact("Automatic", words));
+    if let Some(how) = how {
+        facts.push(fact("New versions", how));
     }
     let nobody = "Nothing on this server carries out updates. Whoever runs it has to do that.";
     let problems = [
@@ -71,7 +69,9 @@ pub fn page(shell: Shell) -> AnyView {
         ready.and_then(|(can, phase)| can.then_some(phase))
     });
     let idle = move || matches!(phase.get(), Some(UpdatePhase::Idle | UpdatePhase::Ready));
-    let downloads = move || found.with(words::downloads) == Some(true);
+    // Coolify downloads and installs in one step.
+    let is_host = |found: &Updates| found.provider == UpdateProvider::Host;
+    let downloads = move || found.with(is_host) == Some(true);
     let ready = move || phase.get() == Some(UpdatePhase::Ready);
     let install = move |_| {
         sure.ask(
