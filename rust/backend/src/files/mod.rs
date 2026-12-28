@@ -11,6 +11,8 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod live;
+mod native;
 mod picked;
 mod restore;
 mod rights;
@@ -73,17 +75,29 @@ pub fn module() -> Module {
             "edits on the server",
             include_str!("../../migrations/1311_file_edits.sql"),
         )
+        .migration(
+            1312,
+            "google documents",
+            include_str!("../../migrations/1312_google_files.sql"),
+        )
+        .migration(
+            1313,
+            "edits of google documents",
+            include_str!("../../migrations/1313_google_edits.sql"),
+        )
         .command::<api::Rename>()
         .command::<api::Move>()
         .command::<api::Share>()
         .command::<api::Delete>()
         .command::<api::Undelete>()
+        .command::<api::RemoveGoogle>()
         .query::<api::List>()
         .query::<api::Search>()
         .query::<api::Open>()
         .query::<api::History>()
         .query::<api::Conflicts>()
         .query::<api::Content>()
+        .query::<api::GetGoogleFiles>()
         .query::<api::GetTerms>()
         .query::<api::PreviewDisconnect>()
         .query::<api::GetNotices>()
@@ -102,6 +116,8 @@ pub fn module() -> Module {
 pub(crate) struct Cache {
     log: OnceCell<Log>,
     sync: OnceCell<drive::Syncing>,
+    /// The same adapter as in `sync`, so that both share its quota.
+    google: OnceLock<Arc<aulora_google_drive::GoogleDrive>>,
     grants: OnceLock<Arc<dyn Grants>>,
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
     changes: OnceLock<Arc<Semaphore>>,
@@ -109,6 +125,10 @@ pub(crate) struct Cache {
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
+    /// Google documents as somebody saw them.
+    docs: Mutex<VecDeque<live::KeptDoc>>,
+    windows: Mutex<VecDeque<live::KeptWindow>>,
+    decks: Mutex<VecDeque<live::KeptDeck>>,
 }
 
 /// A version, and how its name says that it is shown.

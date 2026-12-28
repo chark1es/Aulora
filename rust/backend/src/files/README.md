@@ -13,6 +13,8 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
+| [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
+| [`live`](live/README.md) | Google Docs, Sheets and Slides read and edited in Google |
 | [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
@@ -144,7 +146,7 @@ somebody who lost access. The link carries the ID of that text, and an old one i
 What somebody picked is theirs alone. `GetPicked` asks Drive for each name and says whether the file can be
 linked, copied or neither. A pick ends after a day, and `Link` and `Import` refuse a file without one.
 `Import` makes a copy that has nothing to do with Drive afterwards. A repeat of it gets the first answer, also
-if the file in Drive is another one by then. Google Docs, Sheets and Slides are neither linked nor copied.
+if the file in Drive is another one by then. Google Docs, Sheets and Slides have [actions of their own](#google-docs-sheets-and-slides).
 
 The engine's jobs run in the server's queue: `files.drive` once a minute, and `files.drive.now` after a
 save or a decision. The engine has claims and a journal of its own, so two turns at once do no harm.
@@ -157,6 +159,22 @@ The adapter has HTTP connections of its own. An upload to Drive must never be se
 and the server's shared client can't promise that.
 
 `AULORA_DRIVE_ENDPOINT` names a stand-in for Google in tests. It works only for `http://127.0.0.1:`.
+
+## Google Docs, Sheets and Slides
+
+They stay in Drive. **A look and a copy never write to one.** Only [an edit](live/README.md) by the person
+does. A person puts picked ones into a list of their own. Nobody else sees that list, and every request
+goes out with that person's access.
+
+- **A look** (`ViewGoogle`) shows what Google writes as an Office file. The bytes are shown like any other
+  Office file, kept in memory for some minutes and never stored.
+- **A copy** (`CopyGoogle`) is a new file here, as Word, Excel, PowerPoint or PDF. Whoever may read that file
+  reads what the document held at that moment. They see that it is a copy, and not of which document.
+- **Fetched again** (`RefreshCopy`), the copy gets a new version, if the document has changed since. The person
+  who made it asks for that. If somebody has changed the copy meanwhile, both versions wait for a decision.
+- **Google exports at most 10 MB**, and nothing if the document's owner forbids copies. A Doc can still be read and edited, see below.
+
+What counts as a change is `modifiedTime`. The bytes can't tell: two exports of one document are never the same.
 
 ## Search
 

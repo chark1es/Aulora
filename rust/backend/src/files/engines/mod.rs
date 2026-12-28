@@ -8,7 +8,9 @@ mod process;
 mod view;
 mod worker;
 
+pub(super) use fit::{align, nearly};
 pub use guard::WorkerHealth;
+pub(super) use view::split;
 pub use worker::document_worker;
 
 use super::edit::{Change, Changed, Editor, Refusal};
