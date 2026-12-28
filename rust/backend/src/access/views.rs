@@ -278,7 +278,9 @@ pub(super) async fn channels(
             "SELECT c.id, c.name, c.topic, c.position,
                 CASE WHEN c.dm_key IS NULL THEN '{}'
                 ELSE ARRAY(SELECT user_id FROM channel_members m WHERE m.channel_id = c.id
-                    ORDER BY user_id) END
+                    -- Whom it was with, also after a bot has left.
+                    UNION SELECT f.bot_id FROM bot_farewells f
+                    WHERE f.channel_id = c.id AND c.kind = 'dm' ORDER BY 1) END
              FROM channels c WHERE c.id = ANY($1)",
         )
         .bind(wanted)

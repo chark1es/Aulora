@@ -5,7 +5,7 @@ use aulora_api::{
     Id,
     chat::{Message, Quote, React, System},
 };
-use aulora_client_chat::unread::label;
+use aulora_client_chat::{lines, unread::label};
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
 use aulora_web_ui::{For, Show, icon, icons};
@@ -151,11 +151,9 @@ fn quoted(room: Room, quote: Quote) -> impl IntoView {
 /// A line that the server wrote.
 fn happened(room: Room, author: &Id, system: &System) -> AnyView {
     let author = author.clone();
-    let what = match system.kind.as_str() {
-        "pin" => "pinned a message",
+    let what = lines::happened(system)
         // Another feature draws its own later.
-        _ => "did something that this version can't show",
-    };
+        .unwrap_or("did something that this version can't show");
     let link = system.target.clone().filter(|_| system.kind == "pin");
     view! {
         <p class="happened">
