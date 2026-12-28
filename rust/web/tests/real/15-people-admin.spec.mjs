@@ -1,0 +1,195 @@
+// Ways in, ways out, and the log of all that.
+import {
+  OWNER,
+  PASSWORD,
+  authenticator,
+  expect,
+  heading,
+  stage,
+  test,
+  view,
+} from "./people.mjs";
+
+const field = (page, name) => view(page).getByRole("textbox", { name, exact: true });
+const press = (page, name) => view(page).getByRole("button", { name, exact: true }).click();
+const pick = (page, name, label) =>
+  view(page).getByRole("combobox", { name, exact: true }).selectOption({ label });
+const line = (page, text) => view(page).getByRole("listitem").filter({ hasText: text });
+/** What someone reads next to a new number: no two tests make the same. */
+const unique = (name) => `${name}-${Date.now().toString(36)}`;
+
+test("a code of one's own lets in as many people as someone says", async ({ owner }) => {
+  const page = await owner.open("/admin/invites");
+  await pick(page, "Who can join with it", "Everyone with a code of my own");
+  await field(page, "The code").fill("no spaces");
+  await press(page, "Make an invite");
+  await expect(view(page).getByText(/^Use only letters, digits/)).toBeVisible();
+  const code = unique("summer");
+  await field(page, "The code").fill(code);
+  await field(page, "How many people can use it").fill("3");
+  await field(page, "Note").fill("For the trail crew");
+  await press(page, "Make an invite");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("pre").first()).toHaveText(code);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  const row = line(page, "“For the trail crew”").first();
+  await expect(row).toContainText("used 0 of 3 times");
+
+  // Somebody else revokes it, and the list follows.
+  const { items } = await owner.ask("access.invites", { before: null });
+  const invite = items.find((one) => one.note === "For the trail crew" && one.status === "active");
+  expect(invite.maxUses).toBe(3);
+  await owner.run("access.revoke_invite", { invite: invite.id });
+  await expect(row).toContainText(/revoked/i);
+});
+
+test("someone is banned for a week with a reason, and the log says so", async ({
+  owner,
+  member,
+}) => {
+  const theo = await member(unique("Theo"));
+  const page = await owner.open(`/people/${theo.user}`);
+  await press(page, "Ban");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "For how long" }).selectOption({ label: "A week" });
+  await dialog.getByRole("textbox", { name: "Reason" }).fill("Keeps moving the signs");
+  await dialog.getByRole("button", { name: "Ban", exact: true }).click();
+  await expect(heading(page)).toHaveText("People");
+  const { items } = await owner.ask("access.bans", { before: null });
+  const ban = items.find((one) => one.user === theo.user);
+  expect(ban.expiresAt - ban.at).toBe(7 * 24 * 60 * 60 * 1000);
+
+  await page.goto("/admin/bans");
+  const row = line(page, "“Keeps moving the signs”").first();
+  await expect(row).toContainText("until");
+
+  await page.goto("/admin/audit");
+  await pick(page, "About", "People");
+  const entry = line(page, "Banned someone").first();
+  await expect(entry).toContainText(OWNER.name);
+  await expect(entry).toContainText("Reason: “Keeps moving the signs”");
+  await expect(entry).toContainText("Until: ");
+
+  await page.goto("/admin/bans");
+  await row.getByRole("button", { name: /^Lift the ban/ }).click();
+  await expect(view(page).getByText("“Keeps moving the signs”")).toHaveCount(0);
+});
+
+test("the log is searched by group, person and day", async ({ owner }) => {
+  const role = unique("mapmaker");
+  await owner.run("access.create_role", { name: role, permissions: "0" });
+  const page = await owner.open("/admin/audit");
+  await expect(line(page, `Name: “${role}”`).first()).toBeVisible();
+  await pick(page, "About", "Webhooks");
+  await expect(view(page).getByText(`Name: “${role}”`)).toHaveCount(0);
+  await pick(page, "About", "Roles");
+  await expect(line(page, `Name: “${role}”`).first()).toBeVisible();
+  await field(page, "Done by").fill(OWNER.name.slice(0, 4));
+  await view(page).getByRole("button", { name: OWNER.name }).first().click();
+  await expect(view(page).getByText(/^Only what .* did/)).toBeVisible();
+  await expect(line(page, `Name: “${role}”`).first()).toBeVisible();
+  // Nothing has happened after a day in the future.
+  await view(page).getByLabel("From", { exact: true }).fill("2099-01-01");
+  await expect(view(page).getByText("Nothing like that is in the log.")).toBeVisible();
+});
+
+test("an owner decides how long the log is kept", async ({ owner }) => {
+  const { auditDays } = await owner.ask("access.settings");
+  const page = await owner.open("/admin/audit");
+  try {
+    const days = field(page, "Days");
+    await days.fill("many");
+    await days.press("Enter");
+    await expect(view(page).getByText(/^Enter a number of days/)).toBeVisible();
+    await days.fill("400");
+    await days.press("Enter");
+    await expect.poll(async () => (await owner.ask("access.settings")).auditDays).toBe(400);
+  } finally {
+    await owner.run("access.update_settings", { auditDays: auditDays ?? 0 });
+  }
+});
+
+test("someone is kept out of a channel, and let in again", async ({ owner, member, newChannel }) => {
+  const channel = await newChannel("workshop");
+  const [theo, nina] = [await member(unique("Theo")), await member(unique("Nina"))];
+  const names = await owner.ask("people.by_id", { users: [theo.user, nina.user] });
+  const name = names.find((one) => one.user === theo.user).name;
+  const theirs = await theo.open(`/chat/${channel}`);
+  await expect(heading(theirs)).toHaveText(/^workshop/);
+
+  const page = await owner.open(`/chat/${channel}`);
+  await view(page).getByRole("button", { name: "Channel menu" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Channel settings" }).click();
+  // Meanwhile somebody else keeps another person out. Both stay out.
+  await owner.run("access.block_users", { channel, users: [nina.user] });
+  await dialog.getByRole("textbox", { name: "Keep someone out" }).fill(name);
+  await dialog.getByRole("button", { name, exact: true }).click();
+  await expect(heading(theirs)).not.toHaveText(/^workshop/);
+  const out = async () => {
+    const scope = { type: "channel", id: channel };
+    const all = await owner.ask("access.overrides", { scope });
+    return all.length;
+  };
+  await expect.poll(out).toBe(2);
+  await dialog.getByRole("button", { name: `Let them in again: ${name}` }).click();
+  await expect.poll(out).toBe(1);
+});
+
+test("the reason for a right is a role or an exception", async ({ owner, member, newChannel }) => {
+  const channel = await newChannel("archive");
+  const theo = await member("Theo Park");
+  // Bit 20 is `PinMessages`.
+  const role = await owner.run("access.create_role", {
+    name: "librarian",
+    permissions: String(1 << 20),
+  });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  const page = await owner.open(`/people/${theo.user}`);
+  await press(page, "What they may do, and why");
+  const dialog = page.getByRole("dialog");
+  const pins = dialog.getByRole("listitem").filter({ hasText: "Pin messages" });
+  await expect(pins).toContainText("Pin messages: Yes");
+  await expect(pins).toContainText("From the role librarian.");
+  // It is gone while they look.
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await expect(pins).toContainText("Pin messages: No");
+  await owner.run("access.block_users", { channel, users: [theo.user] });
+  const { name } = await owner.ask("access.channel", { channel });
+  await dialog.getByRole("combobox", { name: "Where" }).selectOption({ label: name });
+  await expect(dialog.getByText(/^They can't see this channel/)).toBeVisible();
+});
+
+test("an owner helps someone who lost their second factor", async ({ owner, member }) => {
+  const nora = await member("Nora Finch");
+  const { secret } = await nora.post("/v2/auth/factor/enroll", {});
+  await nora.post("/v2/auth/factor/enable", { code: authenticator(secret) });
+  const signIn = () => nora.post("/v2/auth/sign-in", { email: nora.email, password: PASSWORD });
+  const page = await owner.open(`/people/${nora.user}`);
+  await press(page, "They lost their second factor");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Remove it" }).click();
+  // It asks who they are if they signed in a while ago.
+  const proof = page.getByLabel("Password", { exact: true });
+  const done = page.getByText("They can sign in with their password now");
+  await expect(proof.or(done)).toBeVisible();
+  if (await proof.isVisible()) {
+    await proof.fill(PASSWORD);
+    await proof.press("Enter");
+  }
+  await expect(done).toBeVisible();
+  expect((await signIn()).user).toBe(nora.user);
+});
+
+test("the page for signing in says which workspace it is", async ({ owner, page }) => {
+  const name = "Ridgeline";
+  await page.goto("/");
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible();
+  // Without that answer it still signs people in.
+  await stage(owner.context, "hold", { path: "/v2/setup" });
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible();
+  await stage(owner.context, "hold");
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
+});

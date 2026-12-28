@@ -50,10 +50,13 @@ copy is a second file. Files that can't be cleaned aren't in it. Ask about each 
 
 ## When a file can't be cleaned
 
-It is never cleaned by half. The file stands above the message field and isn't uploaded yet, with the question in
-`WARNING` and the two answers `SEND` and `REMOVE`. Nothing is chosen beforehand. The message waits for the answer only
-if somebody sends it, and then the question gets the focus. The answer counts for this one file. Nobody is asked about
-a file that is no picture or film. Music or a voice that can't be read for sure is `Other`, and goes as it is.
+It is never cleaned by half, and the crate looks at its own result: a file that would no longer be what it was, such as
+a film that lost its pictures, counts as one that can't be cleaned.
+
+The file stands above the message field and isn't uploaded yet, with the question in `WARNING` and the two answers
+`SEND` and `REMOVE`. Nothing is chosen beforehand. The message waits for the answer only if somebody sends it, and then
+the question gets the focus. The answer counts for this one file. Nobody is asked about a file that is no picture or
+film. Music or a voice that can't be read for sure is `Other`, and goes as it is.
 
 1.x draws a picture again to get rid of its place. If that fails, it sends the picture as it is and says nothing. It
 never cleans a film.

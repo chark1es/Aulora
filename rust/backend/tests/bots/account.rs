@@ -129,3 +129,25 @@ async fn a_token_from_1x_goes_on_working() {
     assert_eq!(exchange(&server, &old).await.0, 200);
     server.close().await;
 }
+
+/// Since the move from 1.x its program ran nowhere. Now it does again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_stood_still_is_back_with_its_first_sign_in() {
+    let Some(server) = workspace_with(&[]).await else {
+        return;
+    };
+    let bot = run(&server, "admin", new_bot("Helper")).await.unwrap();
+    switch(&server, &bot, true).await;
+    let token = give_token(&server, &bot).await;
+    sql(&server, "UPDATE bots SET stands_still = true").await;
+    assert!(look(&server, &bot).await.stands_still);
+    // Whoever switched it off knows that it is silent, and it can't sign in.
+    switch(&server, &bot, false).await;
+    assert!(!look(&server, &bot).await.stands_still);
+    assert_eq!(exchange(&server, &token).await.0, 403);
+    switch(&server, &bot, true).await;
+    assert!(look(&server, &bot).await.stands_still);
+    assert_eq!(exchange(&server, &token).await.0, 200);
+    assert!(!look(&server, &bot).await.stands_still);
+    server.close().await;
+}

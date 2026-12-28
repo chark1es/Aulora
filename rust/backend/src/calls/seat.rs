@@ -11,7 +11,7 @@ use aulora_api::{
     Id,
     calls::{
         CallStatus, DeclineCall, EndCall, EndedBecause, LeaveCall, ReportConnected,
-        STAYS_PER_MINUTE, SeatState, SetMedia, StayInCall,
+        STAYS_PER_MINUTE, SeatState, SetDecodes, SetMedia, StayInCall, VideoCodec,
     },
 };
 use serde_json::json;
@@ -155,6 +155,24 @@ impl Handle for SetMedia {
         match hold(ctx, &self.call, self.generation).await? {
             Ok((call, seat)) => apply(ctx, call, seat, &self).await?,
             Err(state) => return Ok(state),
+        }
+        Ok(SeatState::Held)
+    }
+}
+
+impl Handle for SetDecodes {
+    async fn run(self, ctx: &mut Ctx) -> Result<SeatState> {
+        let (mut call, seat) = match hold(ctx, &self.call, self.generation).await? {
+            Ok(held) => held,
+            Err(state) => return Ok(state),
+        };
+        // As they are stored, so that the same list in another order is the same.
+        let mut decodes = VideoCodec::USED.to_vec();
+        decodes.retain(|codec| self.decodes.contains(codec));
+        if decodes != seat.decodes {
+            let seat = Seat { decodes, ..seat };
+            store::put_seat(ctx.db(), &seat).await?;
+            store::save(ctx, &mut call).await?;
         }
         Ok(SeatState::Held)
     }

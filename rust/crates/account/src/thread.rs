@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -37,6 +37,11 @@ use crate::{
 /// The thread's name, as the system shows it.
 pub const THREAD: &str = "network";
 
+/// How many bytes of one server's frames may wait for the main thread. A server that sends more
+/// than the app can take loses its connection. The next one goes on from the last event that
+/// the app has seen, so nothing is lost. No server that is well comes near it.
+const MOST_WAITING: usize = 64 * 1024 * 1024;
+
 /// Where the sign-ins rest between two runs of the app. Only the thread uses it, so it may
 /// take its time.
 pub trait Vault {
@@ -50,8 +55,23 @@ pub trait Vault {
 /// The main thread's end.
 pub struct Net {
     orders: UnboundedSender<Do>,
-    events: Receiver<Event>,
+    events: Receiver<Posted>,
     posted: Arc<AtomicBool>,
+}
+
+/// An event on its way to the main thread.
+type Posted = (Event, Option<Held>);
+
+/// Counts as waiting until the main thread takes it.
+struct Held {
+    waiting: Arc<AtomicUsize>,
+    size: usize,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.waiting.fetch_sub(self.size, SeqCst);
+    }
 }
 
 impl Net {
@@ -115,13 +135,24 @@ impl Net {
     pub fn events(&self) -> Vec<Event> {
         // First, so that whatever comes from now on wakes the main thread again.
         self.posted.store(false, SeqCst);
-        self.events.try_iter().collect()
+        self.events.try_iter().map(|(event, _)| event).collect()
+    }
+
+    /// The same, but not more than this many, and whether others may wait. Then nobody wakes the
+    /// main thread for them: it has to ask again by itself, and can do something else before.
+    pub fn some_events(&self, most: usize) -> (Vec<Event>, bool) {
+        self.posted.store(false, SeqCst);
+        let events = self.events.try_iter().map(|(event, _)| event);
+        let events: Vec<_> = events.take(most).collect();
+        // If the other thread was quicker, it has just woken the main thread for them.
+        let more = events.len() == most && !self.posted.swap(true, SeqCst);
+        (events, more)
     }
 }
 
 /// The background thread's end.
 struct Desk {
-    events: Sender<Event>,
+    events: Sender<Posted>,
     /// Whether the main thread already knows that there is something.
     posted: Arc<AtomicBool>,
     wake: Box<dyn Fn() -> bool + Send>,
@@ -129,7 +160,19 @@ struct Desk {
 
 impl Desk {
     fn tell(&self, event: Event) {
-        if self.events.send(event).is_err() || self.posted.swap(true, SeqCst) {
+        self.post((event, None));
+    }
+
+    /// A frame of a connection for which so many bytes are `waiting`. False if that is too much.
+    fn received(&self, event: Event, size: usize, waiting: &Arc<AtomicUsize>) -> bool {
+        let before = waiting.fetch_add(size, SeqCst);
+        let waiting = waiting.clone();
+        self.post((event, Some(Held { waiting, size })));
+        before + size <= MOST_WAITING
+    }
+
+    fn post(&self, posted: Posted) {
+        if self.events.send(posted).is_err() || self.posted.swap(true, SeqCst) {
             return;
         }
         if !(self.wake)() {
@@ -333,7 +376,9 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                     let Some(server) = server else {
                         return drop(owed);
                     };
-                    let received = |frame| desk.tell(Event::Received { socket, frame });
+                    let held = Arc::default();
+                    let received =
+                        |frame, size| desk.received(Event::Received { socket, frame }, size, &held);
                     match server.live(&token, waiting, received).await {
                         End::Asked => owed.cancel(),
                         End::Closed(refused) => owed.pay(Event::Closed { socket, refused }),
@@ -501,6 +546,59 @@ mod tests {
     }
 
     #[test]
+    fn whoever_takes_a_part_is_told_that_there_is_more() {
+        let wakes = Arc::<AtomicUsize>::default();
+        let counted = wakes.clone();
+        let net = start(move || {
+            counted.fetch_add(1, SeqCst);
+            true
+        });
+        for ticket in 1..=5 {
+            net.order(keep(ticket));
+        }
+        let timer = Timer::Live(1);
+        net.order(Do::Wake { timer, after: 100 });
+        thread::sleep(Duration::from_millis(400));
+        let (first, more) = net.some_events(4);
+        assert_eq!((first.len(), more), (4, true));
+        // It has said that it asks again, so nobody wakes it.
+        net.order(keep(6));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(wakes.load(SeqCst), 1);
+        let (rest, more) = net.some_events(4);
+        assert_eq!((rest.len(), more), (3, false));
+        net.order(keep(7));
+        let end = Instant::now() + Duration::from_secs(20);
+        while wakes.load(SeqCst) < 2 {
+            assert!(Instant::now() < end, "nobody woke the main thread");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(net.some_events(4).0.len(), 1);
+    }
+
+    #[test]
+    fn only_so_much_of_one_connection_waits() {
+        let (events, told) = channel();
+        let desk = Desk {
+            events,
+            posted: Arc::default(),
+            wake: Box::new(|| true),
+        };
+        let (one, other) = (Arc::default(), Arc::default());
+        let frame = |size, waiting: &Arc<AtomicUsize>| {
+            desk.received(Event::Woke(Timer::Live(1)), size, waiting)
+        };
+        assert!(frame(MOST_WAITING - 1, &one) && frame(1, &one));
+        assert!(!frame(1, &one));
+        // Another server has nothing to do with that.
+        assert!(frame(1, &other));
+        // The app has taken all of them.
+        assert_eq!(told.try_iter().count(), 4);
+        assert_eq!((one.load(SeqCst), other.load(SeqCst)), (0, 0));
+        assert!(frame(1, &one));
+    }
+
+    #[test]
     fn a_wake_that_failed_is_tried_again_with_the_next_event() {
         let tries = Arc::<AtomicUsize>::default();
         let counted = tries.clone();
@@ -529,11 +627,11 @@ mod tests {
         drop(owe(1));
         assert!(matches!(
             told.try_recv(),
-            Ok(Event::Closed { socket: 1, .. })
+            Ok((Event::Closed { socket: 1, .. }, _))
         ));
         owe(2).pay(Event::Unauthorized { socket: 2 });
         let paid = told.try_recv();
-        assert!(matches!(paid, Ok(Event::Unauthorized { socket: 2 })));
+        assert!(matches!(paid, Ok((Event::Unauthorized { socket: 2 }, _))));
         owe(3).cancel();
         assert!(told.try_recv().is_err());
     }

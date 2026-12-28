@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_chat::unread::label;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{For, Show};
+use aulora_web_ui::{For, Show, icon, icons};
 use aulora_web_workspace::{body, workspace};
 use leptos::prelude::*;
 
@@ -111,7 +111,7 @@ pub fn row(room: Room, line: Line, actions: Actions, number: i64) -> AnyView {
                     }
                     on:click=move |_| actions.open(message.get_untracked())
                 >
-                    "⋯"
+                    {icon(icons::MORE)}
                 </button>
             </Show>
         </div>

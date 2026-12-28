@@ -2,6 +2,7 @@
 //! with a message is on its row, for whoever points at it or has it in focus. All tabs share the
 //! conversation, and each has its own place in the list.
 pub(super) mod files;
+mod plays;
 
 use super::emoji::{self, Done, Palette};
 use crate::{
@@ -30,6 +31,7 @@ use gpui::{
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
     time::{Duration, Instant},
 };
@@ -127,6 +129,10 @@ pub struct Lane {
     /// The file whose question has the keyboard, after someone has pressed Send.
     asked: Option<u64>,
     question: FocusHandle,
+    /// Sound and video that someone has opened here, by their files.
+    plays: BTreeMap<Id, plays::Opened>,
+    /// The button that began each of them, or what has taken its place.
+    play_keys: BTreeMap<Id, FocusHandle>,
     palette: Option<Choosing>,
     editing: Option<Editing>,
     /// The next frame gives the keyboard to the field for editing.
@@ -211,6 +217,7 @@ impl Lane {
                 this.follow_draft(cx);
                 this.follow_edits(cx);
                 this.know_everyone(cx);
+                this.follow_plays(cx);
                 // Names arrive one after the other.
                 if this.naming.is_some() {
                     this.suggest(cx);
@@ -219,6 +226,7 @@ impl Lane {
             }),
             composer.observe(cx, |this, cx| this.typed(cx)),
             cx.on_release(move |this, cx| {
+                this.close_plays(cx);
                 let (number, channel, view) = (this.number, this.channel.clone(), this.view);
                 closing.update(cx, |people, cx| {
                     people.with(number, &channel, cx, |talk, now| talk.hide(view, now));
@@ -256,6 +264,8 @@ impl Lane {
             choosing: None,
             asked: None,
             question: cx.focus_handle(),
+            plays: BTreeMap::new(),
+            play_keys: BTreeMap::new(),
             palette: None,
             editing: None,
             begins: false,

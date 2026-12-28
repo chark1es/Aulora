@@ -22,6 +22,8 @@ desktop has its own screens.
 | [`calling`](src/calling.rs) | The call that someone is in |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
 | [`sharing`](src/sharing.rs) | Where something from another app goes |
+| [`alerts`](src/alerts.rs), [`reach`](src/reach.rs) | Notices of the system, and whether a server can wake this phone |
+| [`foryou`](src/foryou.rs) | The list of everything that waits for someone |
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -217,7 +219,35 @@ Most screens of boards are ordinary lists, questions and texts. An app has to dr
 Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
 a screen reader, and `Head::spoken` the name of a column.
 
+A touched notice about a card opens the card on its board, and none comes for a card that is open in front.
+
 **A calendar.** `Shape::day` asks for that of the phone and says where it begins. `choose_day` takes the chosen day.
 
 **Photos and files for a card.** `Hint::Choose` asks to let someone choose. Then it goes as for a message, except that
 `attach_to_card` takes the place of `attach`. `ask_about`, `picked`, `lost` and `read` are the same.
+
+## Notices
+
+[`aulora-client-notices`](../notices/README.md) decides what is said. An app switches it on with `use_notices`, before
+anything else, and hands in what `Alert::Keep` had last. After every call it does what `alerts()` returns, in that order.
+
+| Tell it | When |
+| --- | --- |
+| `allowed` | At every start, whenever the app comes to the front, and after the system's question |
+| `reachable_at` | Apple or Google said where they find this phone, or another place |
+| `woken` | A push came, with its `serverId` and `messageId`. `Alert::Done` is its end |
+| `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
+| `tapped_push` | They touched a text that the system showed for a push by itself |
+| `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
+| `zone` | The local time is another one |
+
+**Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
+system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
+or Apple hear nothing of this phone.
+
+**Where this phone is registered** follows by itself: with every server that has a relay, at each start and after each
+sign-in. It ends there when someone switches notices off here or in the system. Signing out ends the session, and with
+it the registration. When nobody is left, `Alert::DropAddress` says so to Apple or Google.
+
+**On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
+`Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.

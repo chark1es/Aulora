@@ -2,6 +2,7 @@
 import {
   clientVersionState,
   debugLog,
+  majorMove,
   resetProviderToken,
   type ServerProfile,
   setProviderTokenIdentity,
@@ -21,6 +22,7 @@ import { clearSessionToken, readSessionToken } from "../lib/session-token";
 import { storageScope } from "../lib/storage-scope";
 import { useAccountScope } from "../lib/use-account-scope";
 import { useLastDefined } from "../lib/use-last-defined";
+import { useMovedServer } from "../lib/use-moved-server";
 import { useServerRecovery } from "../lib/use-server-recovery";
 import { useStuckTimeout } from "../lib/use-stuck-timeout";
 import { restoreWebPushDevice, revokeWebPushDevice } from "../lib/web-push";
@@ -237,14 +239,23 @@ export function SessionGate({ profile, authClient, client, connection }: Session
     // clearing it here would restart every rebuild at the shortest delay.
   }, [stuck, waiting, rejectedSession, connection]);
 
+  // A server that has moved can be out of reach at its old API address.
+  const moved = useMovedServer(
+    profile.baseUrl,
+    setupConfig === undefined ||
+      majorMove(CLIENT_VERSION, clientVersion, setupConfig.version) === "waiting",
+  );
+  const policy = moved?.policy ?? clientVersion;
+
   // Compatibility gate: a too-old client must not reach the sign-in form or
   // talk to a backend it cannot understand. Placed after every hook so the
   // hook order stays stable when the config query resolves.
-  if (clientVersion !== null && clientVersionState(CLIENT_VERSION, clientVersion) === "required") {
+  if (policy !== null && clientVersionState(CLIENT_VERSION, policy) === "required") {
     return (
       <ClientVersionRequired
-        policy={clientVersion}
-        serverVersion={setupConfig?.version}
+        policy={policy}
+        serverVersion={moved?.version ?? setupConfig?.version}
+        address={profile.baseUrl}
         onSwitchServer={switchServer}
       />
     );

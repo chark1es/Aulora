@@ -3,6 +3,7 @@
 
 use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
+use aulora_client_notices::{Cue, Place};
 
 use crate::{
     asking::{Ask, Pick},
@@ -99,6 +100,20 @@ pub enum Action {
     Board(u64, board::Act),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
+    /// Everything that waits for someone in a workspace.
+    OpenForYou(u64),
+    /// Where an entry of that leads.
+    GoTo(u64, Place),
+    /// Marks everything there as seen.
+    SeeAll(u64),
+    /// Brings the system's question about notices, or its settings if it can't ask again.
+    AllowNotices,
+    /// They don't want to be asked about notices in the list of channels.
+    NoNotices,
+    /// The system's settings for the notices of this app.
+    OpenNoticeSettings,
+    /// Shows a notice of this kind, so that someone sees and hears what it is like.
+    TryNotice(Cue),
     /// Asks before something happens, in the workspace of this account.
     Ask(u64, Box<Ask>),
     /// Lets someone choose one out of several there.
@@ -150,6 +165,7 @@ pub enum Spot {
     Devices(u64),
     Licences(u64),
     Search(u64),
+    ForYou(u64),
     /// Where something from another app goes.
     Sharing,
 }
@@ -162,7 +178,8 @@ impl Spot {
             Self::Channels(number)
             | Self::Devices(number)
             | Self::Licences(number)
-            | Self::Search(number) => Some(number),
+            | Self::Search(number)
+            | Self::ForYou(number) => Some(number),
         }
     }
 }

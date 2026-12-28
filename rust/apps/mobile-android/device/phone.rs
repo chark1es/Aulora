@@ -26,11 +26,11 @@ use crate::{
     callbacks::keyboard::{ABSURD, KEYBOARD},
 };
 
-pub const APP: &str = "dev.spwnd.aulora.rustspike";
-pub const ACTIVITY: &str = "dev.spwnd.aulora.rustspike/.SpikeActivity";
+pub const APP: &str = "dev.spwnd.aulora.preview";
+pub const ACTIVITY: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.SpikeActivity";
 /// The app itself. The other one is the trial of M7.
-pub const MAIN: &str = "dev.spwnd.aulora.rustspike/.MainActivity";
-const KEYBOARD_ID: &str = "dev.spwnd.aulora.rustspike.device/.ScriptedKeyboard";
+pub const MAIN: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.MainActivity";
+const KEYBOARD_ID: &str = "dev.spwnd.aulora.device/.ScriptedKeyboard";
 
 // Values of public constants in the Android SDK.
 pub const ACTION_FOCUS: jint = 0x1;

@@ -77,6 +77,46 @@ impl Finder {
     }
 }
 
+/// A field to find one person by name. `choose` gets whoever is clicked.
+pub(crate) fn find(label: &'static str, hint: &'static str, choose: Callback<Id>) -> AnyView {
+    let finder = Finder::new();
+    let found = move || {
+        // Nobody wants a list of everybody before the first letter.
+        let typed = finder.search.with(|text| !text.trim().is_empty());
+        let mut people = finder.people.get();
+        people.truncate(if typed { 5 } else { 0 });
+        let shared = workspace().shared_names(&people);
+        let people = people.into_iter().map(|id| {
+            let name = workspace().told_apart(&id, &shared);
+            view! {
+                <li>
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| {
+                            choose.run(id.clone());
+                            finder.search.set(String::new());
+                        }
+                    >
+                        {name}
+                    </button>
+                </li>
+            }
+        });
+        people.collect_view()
+    };
+    view! {
+        <TextField label value=finder.search required=false hint />
+        <p class="problem" role="alert">
+            {move || finder.problem.get()}
+        </p>
+        <ul role="list" class="actions" aria-label=format!("{label}: people with this name")>
+            {found}
+        </ul>
+    }
+    .into_any()
+}
+
 /// The members of the workspace as checkboxes, without oneself.
 #[component]
 pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {

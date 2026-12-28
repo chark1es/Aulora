@@ -12,7 +12,8 @@ const SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, v.language,
         ARRAY(SELECT channel_id FROM bot_channels c WHERE c.user_id = b.user_id
             ORDER BY channel_id) AS channels,
         b.token_hint, b.created_by, b.created_at, b.revision, b.deployed, b.status,
-        b.status_message, b.status_at
+        b.status_message, b.status_at,
+        b.stands_still AND u.disabled_at IS NULL AS stands_still
      FROM bots b JOIN users u ON u.id = b.user_id
      JOIN bot_revisions v ON v.bot_id = b.id AND v.revision = b.revision
      LEFT JOIN members m ON m.user_id = b.user_id
@@ -77,6 +78,7 @@ impl FromRow<'_, PgRow> for Stored {
             status: status(row.try_get("status")?).ok_or_else(|| unknown("status"))?,
             status_message: row.try_get("status_message")?,
             status_at: row.try_get("status_at")?,
+            stands_still: row.try_get("stands_still")?,
         }))
     }
 }

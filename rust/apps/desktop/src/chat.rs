@@ -137,6 +137,18 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The thread that is open beside the messages. Nothing at all while a picture is in the
+    /// place of both.
+    pub fn within(&self) -> Option<Vec<String>> {
+        if self.viewing.is_some() {
+            return None;
+        }
+        Some(match &self.side {
+            Some(Side::Thread(root, _)) => vec![root.to_string()],
+            Some(Side::Pins(_)) | None => vec![],
+        })
+    }
+
     fn open_thread(&mut self, root: Id, cx: &mut Context<Self>) {
         self.enters = true;
         let open = matches!(&self.side, Some(Side::Thread(shown, _)) if *shown == root);

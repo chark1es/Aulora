@@ -10,6 +10,7 @@ use aulora_api::{
 };
 use aulora_boards::{BoardSpot, Spot};
 use aulora_client_board::Step;
+use aulora_client_notices::Place;
 
 use serde::Serialize;
 
@@ -356,6 +357,25 @@ fn whoever_may_only_look_is_offered_nothing_else() {
     // A tap that was on its way when the right went.
     phone.does_board(Act::Step(id("c1"), Step::Down));
     assert!(phone.left("board.move_card").is_empty());
+}
+
+#[test]
+fn a_notice_about_a_card_leads_to_it_on_its_board() {
+    let mut phone = Phone::new();
+    phone.client.use_notices(None, 0);
+    let place = Place::Card {
+        board: Some(id("b")),
+        card: id("c1"),
+    };
+    let touch = Action::GoTo(phone.account, place);
+    // Whoever can't see boards finds it in the list at least.
+    phone.may("noAccess", &[]);
+    phone.act(&touch);
+    assert_eq!(stack(&mut phone.client)[1..], ["For you"]);
+    phone.act(&Action::Back);
+    phone.may("available", &[Permission::ViewKanban]);
+    phone.act(&touch);
+    assert_eq!(stack(&mut phone.client)[1..], ["Board", "Card"]);
 }
 
 #[test]
