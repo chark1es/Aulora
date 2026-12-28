@@ -27,9 +27,11 @@ use std::{
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
 /// What a migration writes by itself, and how to see that nobody used it.
-const SEEDED: [(&str, &str); 2] = [
+const SEEDED: [(&str, &str); 4] = [
     ("workspace", "id IS NOT NULL"),
     ("setup", "claimed_at IS NOT NULL OR token_hash IS NOT NULL"),
+    ("bot_event_places", "last > 0 OR pruned > 0"),
+    ("bot_runner", "seen_at IS NOT NULL"),
 ];
 const OWN: [&str; 5] = [
     "_sqlx_migrations",

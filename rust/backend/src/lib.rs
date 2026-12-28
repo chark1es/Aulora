@@ -7,6 +7,7 @@ mod access;
 mod address;
 mod base;
 mod board;
+mod bots;
 mod calendar;
 mod calls;
 mod chat;
@@ -37,6 +38,7 @@ mod socket;
 #[path = "../tests/support/mod.rs"]
 mod support;
 mod view;
+mod webhooks;
 
 pub use address::{Address, Proxies};
 pub use calls::{Admission, CallInfo, CallMoment, CallWatch, Silencer, Unheard, without_speak};
@@ -91,6 +93,8 @@ pub fn modules() -> Vec<Module> {
         connections::module(),
         github::module(),
         calendar::module(),
+        bots::module(),
+        webhooks::module(),
     ]
 }
 

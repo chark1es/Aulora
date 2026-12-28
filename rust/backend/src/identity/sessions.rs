@@ -138,6 +138,31 @@ pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<us
     Ok(ended.len())
 }
 
+/// A session for a bot that has shown its token. The caller has locked the bot's
+/// row in `users` and checked that it may act. No person proved anything, so it
+/// isn't extended and never counts as confirmed.
+pub(crate) async fn start_for_bot(ctx: &mut Ctx, bot: &Id, life: i64) -> Result<(String, i64)> {
+    let (now, session, token) = (ctx.now, ctx.new_id(), secret());
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(session.as_str())
+    .bind(bot.as_str())
+    .bind(token_hash(&token))
+    .bind(now)
+    .bind(now + life)
+    .execute(ctx.db())
+    .await?;
+    Ok((token, now + life))
+}
+
+/// Ends every session of a bot. The command has to set `REVOKES`.
+pub(crate) async fn end_for_bot(ctx: &mut Ctx, bot: &Id) -> Result<()> {
+    end(ctx, bot, Which::All).await?;
+    Ok(())
+}
+
 /// Sessions that nobody used for a month end like any other.
 pub(super) async fn end_expired(run: &Run) -> Result<()> {
     loop {

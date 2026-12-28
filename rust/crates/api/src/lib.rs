@@ -8,6 +8,7 @@ use serde_json::Value;
 #[macro_use]
 pub mod access;
 pub mod board;
+pub mod bots;
 pub mod calendar;
 pub mod calls;
 pub mod chat;
@@ -19,6 +20,7 @@ pub mod identity;
 pub mod notes;
 pub mod notifications;
 pub mod people;
+pub mod webhooks;
 pub use frame::{Client, Server};
 pub use id::Id;
 
