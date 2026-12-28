@@ -17,6 +17,7 @@ desktop has its own screens.
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
+| [`pictures`](src/pictures.rs) | Which pictures of messages are loaded, and which leave the memory |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
@@ -60,7 +61,7 @@ An app asks for `chores()` after every call, as for `errands()`, and does them i
 wait for the disk. `owner` in them names the account's folder for copies of picked files.
 
 `chores::Helper` does all of that, and hands back what it means for the client: `carry_out` for each chore, `take` for a
-picked file, `collect` for something that is being loaded.
+picked file, with the small picture of it if the app made one, `collect` for something that is being loaded.
 
 **Adding.** `Field::may_attach` says whether to offer it.
 
@@ -75,7 +76,8 @@ picked file, `collect` for something that is being loaded.
 number for `take_out` and, if `can_retry`, for `try_again`.
 
 **Showing.** `Said::files` has the files of a message. `Does::OpenFile` opens one on a screen, whose `Shape::picture`
-names the picture to draw. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
+names the picture to draw. `File::preview` says what to load for a picture among the messages, and `pictures::Pictures`
+keeps those that are shown. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
 for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and

@@ -15,6 +15,7 @@ use aulora_api::{Id, attachments::Variant, identity::Device};
 use aulora_screens::{
     Client,
     chat::{Board, Hint, Room, Said},
+    pictures::{Key, Pictures},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
@@ -30,7 +31,6 @@ use crate::{
     android::*,
     files::{Chosen, Done, Files, Saving},
     net::{self, PhoneKeys},
-    pictures::{Key, Pictures},
     ui,
 };
 

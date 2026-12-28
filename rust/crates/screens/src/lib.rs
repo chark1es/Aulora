@@ -14,6 +14,7 @@ mod finding;
 mod licences;
 pub mod naming;
 pub mod panes;
+pub mod pictures;
 mod rooms;
 pub mod stores;
 pub mod text;

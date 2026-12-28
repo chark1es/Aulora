@@ -3,13 +3,16 @@
 use std::rc::Rc;
 
 use aulora_api::attachments::Variant;
-use aulora_screens::view::{self, Action, Kind, Typed};
+use aulora_screens::{
+    pictures::Key,
+    view::{self, Action, Kind, Typed},
+};
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
 use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
-use crate::{android::*, app::App, pictures::Key};
+use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
 const LARGE: jint = 2048;
