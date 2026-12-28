@@ -127,7 +127,7 @@ test("an account is connected, and nothing is used before the answer", async ({ 
   const asked = await plays(page, { start: go, collect: () => pending("mira") });
 
   await start(page, "/settings");
-  await view(page).getByRole("link", { name: "Manage connected accounts" }).click();
+  await view(page).getByRole("link", { name: "Connected accounts" }).click();
   await expect(heading(page)).toHaveText("Connected accounts");
   await expect(section(page, "GitHub")).toContainText("Not connected");
   // What they agree to is there before they go.

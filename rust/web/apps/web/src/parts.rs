@@ -37,9 +37,6 @@ part!(
     feature!(aulora_web_identity::Recovery)
 );
 part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
-pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
-    connections: CONNECTIONS,
-};
 part!(connections, draw_connections, CONNECTIONS, |shell, _| {
     aulora_web_connections::page(shell)
 });
@@ -65,6 +62,14 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
+/// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    groups: &[aulora_web_identity::Group {
+        section: "connections",
+        title: "Connected accounts",
+        part: CONNECTIONS,
+    }],
+};
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
     card: CARD,
     settings: BOARD_SETTINGS,

@@ -13,7 +13,7 @@ use aulora_client_connections::{
     words::count,
 };
 use aulora_web_identity::act;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::Shell;
 use aulora_web_ui::{Show, once_drawn};
 use aulora_web_workspace::workspace;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -256,7 +256,7 @@ fn asks(visit: Visit, pending: aulora_api::connections::Pending) -> AnyView {
     .into_any()
 }
 
-/// `/settings/connections`.
+/// What is below the title at `/settings/connections`.
 pub fn page(shell: Shell) -> AnyView {
     let links = links();
     let visit = Visit::new(shell);
@@ -305,11 +305,7 @@ pub fn page(shell: Shell) -> AnyView {
     };
     let failed = move || links.problem().is_some();
     view! {
-        <div class="page settings">
-            <p>
-                <a href=Route::Settings(None).to_string()>"Settings"</a>
-            </p>
-            <h1>"Connected accounts"</h1>
+        <div class="group">
             <p class="problem" role="alert">
                 {move || visit.problem.get()}
             </p>
