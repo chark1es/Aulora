@@ -17,6 +17,7 @@ mod keys;
 pub mod limit;
 mod mail;
 mod module;
+mod notifications;
 mod outbound;
 mod people;
 mod roles;
@@ -69,6 +70,7 @@ pub fn modules() -> Vec<Module> {
         access::module(),
         identity::module(),
         mail::module(),
+        notifications::module(),
         people::module(),
     ]
 }

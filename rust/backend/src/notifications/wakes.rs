@@ -1,0 +1,294 @@
+//! Who hears about a notice, and why.
+use super::{preferences::wishes, spread::Stored, spread::parse_kind};
+use crate::{
+    Answer, Error, Result, View,
+    access::{self, Permission, Scope},
+    people::{Standing, standings},
+    stored_id,
+};
+use aulora_api::{
+    Id,
+    notifications::{self as api, Effective, GetWake, NoticeKind, Woken},
+};
+use sqlx::PgConnection;
+use std::collections::{HashMap, HashSet};
+
+/// A browser that asks what its empty push was about gets nothing older.
+const RECENT_MS: i64 = 10 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reason {
+    Message,
+    Mention,
+    Everyone,
+    Here,
+    Call,
+}
+
+impl Reason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Mention => "mention",
+            Self::Everyone => "everyone",
+            Self::Here => "here",
+            Self::Call => "call",
+        }
+    }
+    pub fn parse(name: &str) -> Result<Self> {
+        [
+            Self::Message,
+            Self::Mention,
+            Self::Everyone,
+            Self::Here,
+            Self::Call,
+        ]
+        .into_iter()
+        .find(|reason| reason.name() == name)
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("a stored reason is unknown")))
+    }
+    fn wire(self) -> api::Reason {
+        match self {
+            Self::Message => api::Reason::Message,
+            Self::Mention => api::Reason::Mention,
+            Self::Everyone | Self::Here => api::Reason::Broadcast,
+            Self::Call => api::Reason::Call,
+        }
+    }
+}
+
+pub(super) struct Candidate {
+    pub user: String,
+    pub reason: Reason,
+    /// Whose preferences apply.
+    pub place: Option<Id>,
+}
+
+/// The next people with a device whom the notice may concern, by ID. A short
+/// page is the last one.
+pub(super) async fn page(
+    db: &mut PgConnection,
+    notice: &Stored,
+    limit: i64,
+) -> Result<Vec<Candidate>> {
+    let to = &notice.audience;
+    let mut targets: Vec<String> = to.channels.iter().map(Id::to_string).collect();
+    if !to.categories.is_empty() {
+        let categories: Vec<&str> = to.categories.iter().map(Id::as_str).collect();
+        let more: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM channels WHERE category_id = ANY($1) ORDER BY position, id",
+        )
+        .bind(categories)
+        .fetch_all(&mut *db)
+        .await?;
+        targets.extend(more);
+    }
+    let source = notice.channel.as_ref().map(Id::to_string);
+    let mut joined = targets.clone();
+    if to.members {
+        joined.extend(source.clone());
+    }
+    let people: Vec<String> = to.people.iter().map(Id::to_string).collect();
+    let users: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT d.user_id FROM devices d
+         WHERE d.kind IS NOT NULL AND d.session_id IS NOT NULL
+         AND ($1::text IS NULL OR d.user_id > $1) AND d.user_id IS DISTINCT FROM $2
+         AND ($3 OR d.user_id = ANY($4) OR EXISTS (SELECT 1 FROM channel_members m
+            WHERE m.user_id = d.user_id AND m.channel_id = ANY($5)))
+         ORDER BY d.user_id LIMIT $6",
+    )
+    .bind(&notice.reached)
+    .bind(&notice.sender)
+    .bind(to.everyone || to.here)
+    .bind(&people)
+    .bind(&joined)
+    .bind(limit)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut inside: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut asked = targets.clone();
+    asked.extend(source.clone());
+    for (user, channel) in sqlx::query_as::<_, (String, String)>(
+        "SELECT user_id, channel_id FROM channel_members
+         WHERE user_id = ANY($1) AND channel_id = ANY($2)",
+    )
+    .bind(&users)
+    .bind(&asked)
+    .fetch_all(db)
+    .await?
+    {
+        inside.entry(user).or_default().insert(channel);
+    }
+    let named: HashSet<&String> = people.iter().collect();
+    users
+        .into_iter()
+        .map(|user| {
+            let channels = inside.remove(&user).unwrap_or_default();
+            let in_source = source.as_ref().is_some_and(|id| channels.contains(id));
+            let target = targets.iter().find(|id| channels.contains(*id));
+            let reason = if notice.kind == NoticeKind::Ring {
+                Reason::Call
+            } else if named.contains(&user) || target.is_some() {
+                Reason::Mention
+            } else if to.everyone {
+                Reason::Everyone
+            } else if to.here {
+                Reason::Here
+            } else {
+                Reason::Message
+            };
+            // As in 1.x: whoever is only in a mentioned channel hears of it by
+            // the preferences that they set there.
+            let elsewhere = target.filter(|_| !in_source && !named.contains(&user));
+            Ok(Candidate {
+                user,
+                reason,
+                place: match elsewhere {
+                    Some(id) => Some(stored_id(id.clone())?),
+                    None => notice.channel.clone(),
+                },
+            })
+        })
+        .collect()
+}
+
+pub(super) struct Reached {
+    pub reason: Reason,
+    pub place: Option<Id>,
+}
+
+/// Whether someone may see at this moment what the notice is about.
+async fn sees(
+    db: &mut PgConnection,
+    user: &Id,
+    kind: NoticeKind,
+    channel: Option<&Id>,
+    now: i64,
+) -> Result<bool> {
+    let scope = channel.map_or(Scope::Workspace, |id| Scope::Channel(id.clone()));
+    let permission = match kind {
+        NoticeKind::Message => Some(Permission::ReadHistory),
+        NoticeKind::Card => Some(Permission::ViewKanban),
+        _ => None,
+    };
+    let member = match permission {
+        Some(permission) => access::allowed(db, user, permission, &scope, now).await,
+        None => access::look(db, user, &scope, now).await,
+    };
+    match member {
+        Ok(_) => Ok(true),
+        Err(Error::Failure(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Those of these people whose devices should be woken now.
+pub(super) async fn wanted(
+    db: &mut PgConnection,
+    notice: &Stored,
+    people: &HashMap<String, Reached>,
+    now: i64,
+) -> Result<HashSet<String>> {
+    let users: Vec<String> = people.keys().cloned().collect();
+    let places: Vec<String> = people
+        .values()
+        .filter_map(|reached| reached.place.as_ref().map(Id::to_string))
+        .collect();
+    let standings = standings(db, &users, now).await?;
+    let mut wishes = wishes(db, &users, &places).await?;
+    let mut wanted = HashSet::new();
+    for (name, reached) in people {
+        let user = stored_id(name.clone())?;
+        let standing = standings.get(&user).copied().unwrap_or_default();
+        let own = wishes.remove(&user).unwrap_or_default();
+        let place = reached.place.as_ref().and_then(|id| own.places.get(id));
+        let reason = reached.reason.wire();
+        let silent = notice.withdrawn.contains(name)
+            || !hears(reached.reason, standing)
+            || !Effective::of(&own.workspace, place, now).wants(reason)
+            || (standing.dnd && own.dnd.silences(reason));
+        if !silent && sees(db, &user, notice.kind, notice.channel.as_ref(), now).await? {
+            wanted.insert(name.clone());
+        }
+    }
+    Ok(wanted)
+}
+
+/// Whoever is at a device sees it there. A call rings everywhere, because the
+/// phone may be nearer. `@here` is only for those who are there.
+fn hears(reason: Reason, standing: Standing) -> bool {
+    match reason {
+        Reason::Call => true,
+        Reason::Here => standing.present && !standing.at_device,
+        _ => !standing.at_device,
+    }
+}
+
+type Row = (String, String, Option<String>, i64);
+
+impl Answer for GetWake {
+    async fn run(self, view: &mut View) -> Result<Option<Woken>> {
+        let (caller, now) = (view.caller.clone(), view.now);
+        // A named wake can come from another device of the same person, but an
+        // empty push was for the device that asks.
+        let row = sqlx::query_as::<_, Row>(
+            "SELECT n.kind, n.subject, n.channel_id, n.created_at
+             FROM wakes w JOIN notices n ON n.id = w.notice_id JOIN devices d ON d.id = w.device_id
+             WHERE d.user_id = $1 AND w.state = 'sent' AND NOT $1 = ANY(n.withdrawn)
+             AND CASE WHEN $2::text IS NULL THEN d.session_id = $3 AND n.created_at > $4
+                ELSE n.id = $2 END
+             ORDER BY n.created_at DESC, n.id DESC LIMIT 1",
+        )
+        .bind(caller.user.as_str())
+        .bind(self.wake.as_ref().map(Id::as_str))
+        .bind(caller.session.as_str())
+        .bind(now - RECENT_MS)
+        .fetch_optional(view.db())
+        .await?;
+        let Some((kind, subject, channel, at)) = row else {
+            return Ok(None);
+        };
+        let kind = parse_kind(&kind)?;
+        let channel = channel.map(stored_id).transpose()?;
+        if !sees(view.db(), &caller.user, kind, channel.as_ref(), now).await? {
+            return Ok(None);
+        }
+        Ok(Some(Woken {
+            kind,
+            subject: stored_id(subject)?,
+            channel,
+            at,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_decides_who_hears_what() {
+        let away = Standing::default();
+        let idle = Standing {
+            present: true,
+            ..away
+        };
+        let busy = Standing {
+            at_device: true,
+            ..idle
+        };
+        let hears = |standing| {
+            [
+                Reason::Message,
+                Reason::Mention,
+                Reason::Everyone,
+                Reason::Here,
+                Reason::Call,
+            ]
+            .map(|reason| super::hears(reason, standing))
+        };
+        assert_eq!(hears(away), [true, true, true, false, true]);
+        assert_eq!(hears(idle), [true; 5]);
+        assert_eq!(hears(busy), [false, false, false, false, true]);
+    }
+}

@@ -1,0 +1,376 @@
+//! What wakes someone's devices, and which devices there are.
+//!
+//! A wake carries no content. It says that something happened, and the client
+//! asks its own server what it was, see [`GetWake`].
+use crate::{Command, Id, Query};
+use serde::{Deserialize, Serialize};
+
+/// `POST` a [`RegisterDevice`] and get a [`Registered`]. Not a command, because
+/// a push address is a secret and receipts keep a digest of their arguments.
+pub const REGISTER_DEVICE: &str = "/v2/push/device";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    #[default]
+    All,
+    /// Mentions, calls and what else is meant for this person.
+    Mentions,
+    Nothing,
+}
+
+/// Silences everything for a while. The level stays as it is, so nothing has
+/// to be remembered for the time after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "at", rename_all = "camelCase")]
+pub enum Mute {
+    Forever,
+    Until(i64),
+}
+
+impl Mute {
+    pub const fn applies(self, now: i64) -> bool {
+        match self {
+            Self::Forever => true,
+            Self::Until(at) => at > now,
+        }
+    }
+}
+
+/// What someone set for the workspace, a channel or a conversation. What is
+/// `None` in a channel follows the workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Preference {
+    pub level: Option<Level>,
+    pub mute: Option<Mute>,
+    /// Whether `@everyone` and `@here` are left out.
+    pub no_broadcasts: Option<bool>,
+}
+
+/// What Do Not Disturb silences on this person's devices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Dnd {
+    /// Only `@everyone` and `@here`, as in 1.x.
+    #[default]
+    Broadcasts,
+    AllButCalls,
+    Everything,
+}
+
+/// Why something concerns a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reason {
+    /// It was said in a channel that they are in.
+    Message,
+    /// They are named, or it is only for them.
+    Mention,
+    /// `@everyone` or `@here`, and nothing else names them.
+    Broadcast,
+    Call,
+}
+
+/// What applies in one place. The server decides about wakes with it. Clients
+/// use the same for sounds, alerts and badges, so that all of them agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effective {
+    pub level: Level,
+    pub muted: bool,
+    pub no_broadcasts: bool,
+}
+
+impl Effective {
+    /// A muted workspace silences its channels too.
+    pub fn of(workspace: &Preference, place: Option<&Preference>, now: i64) -> Self {
+        let own = place.copied().unwrap_or_default();
+        Self {
+            level: own.level.or(workspace.level).unwrap_or_default(),
+            muted: [own.mute, workspace.mute]
+                .into_iter()
+                .flatten()
+                .any(|mute| mute.applies(now)),
+            no_broadcasts: own
+                .no_broadcasts
+                .or(workspace.no_broadcasts)
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn wants(&self, reason: Reason) -> bool {
+        if self.muted || (reason == Reason::Broadcast && self.no_broadcasts) {
+            return false;
+        }
+        match self.level {
+            Level::All => true,
+            Level::Mentions => reason != Reason::Message,
+            Level::Nothing => false,
+        }
+    }
+}
+
+impl Dnd {
+    /// Whether this is silent while the person has chosen Do Not Disturb.
+    pub fn silences(self, reason: Reason) -> bool {
+        match self {
+            Self::Broadcasts => reason == Reason::Broadcast,
+            Self::AllButCalls => reason != Reason::Call,
+            Self::Everything => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPreference {
+    pub channel: Id,
+    pub preference: Preference,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    pub workspace: Preference,
+    pub dnd: Dnd,
+    /// Only channels and conversations with a setting of their own, by ID.
+    pub channels: Vec<ChannelPreference>,
+    pub next: Option<Id>,
+}
+
+/// How a device can be woken.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum PushTarget {
+    /// What a browser's `PushSubscription` holds.
+    Web {
+        endpoint: String,
+        #[serde(default)]
+        keys: Option<PushKeys>,
+    },
+    Ios {
+        token: String,
+    },
+    Android {
+        token: String,
+    },
+    UnifiedPush {
+        endpoint: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+/// For the session that sends it, which has one device. Send it at every start:
+/// it also says that the device is still in use.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegisterDevice {
+    /// Such as `web`, `ios` or `linux`.
+    pub platform: String,
+    pub target: PushTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Registered {
+    pub device: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushDevice {
+    pub id: Id,
+    pub platform: String,
+    /// The name that the device gave when it signed in.
+    pub name: Option<String>,
+    pub created_at: i64,
+    pub seen_at: i64,
+    /// Registered by the session that asks.
+    pub current: bool,
+    /// Whether anything can wake it.
+    pub push: bool,
+}
+
+/// How this server wakes devices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSettings {
+    /// The `applicationServerKey` for browsers. `None` if Web Push is off.
+    pub web_key: Option<String>,
+    /// Whether phones can be woken.
+    pub relay: bool,
+    /// The `serverId` in the wakes of this server.
+    pub server: String,
+}
+
+/// What a wake was about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeKind {
+    Message,
+    /// A call that rings now.
+    Ring,
+    MissedCall,
+    Meeting,
+    /// A card on the board.
+    Card,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Woken {
+    pub kind: NoticeKind,
+    /// The message, call, meeting or card. Its own feature has the content.
+    pub subject: Id,
+    pub channel: Option<Id>,
+    pub at: i64,
+}
+
+macro_rules! requests {
+    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal) -> $output:ty {
+        $($(#[$field_note:meta])* $field:ident: $type:ty,)*
+    })*) => {$(
+        $(#[$note])*
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        pub struct $name {
+            $($(#[$field_note])* pub $field: $type,)*
+        }
+        impl $kind for $name {
+            const NAME: &'static str = $wire;
+            type Output = $output;
+        }
+    )*};
+}
+
+// `channel` is a channel or a conversation, and without one it is the whole
+// workspace. After each of the first three the caller's other devices get the
+// event `notifications` on `user:<id>`, with the channel's ID.
+requests! { Command:
+    /// Without a level, a channel follows the workspace and the workspace is
+    /// at [`Level::All`].
+    SetLevel("notifications.set_level") -> () {
+        channel: Option<Id>,
+        level: Option<Level>,
+    }
+    SetMute("notifications.set_mute") -> () {
+        channel: Option<Id>,
+        mute: Option<Mute>,
+    }
+    SetBroadcasts("notifications.set_broadcasts") -> () {
+        channel: Option<Id>,
+        no_broadcasts: Option<bool>,
+    }
+    SetDnd("notifications.set_dnd") -> () {
+        silences: Dnd,
+    }
+    /// Stops the wakes of one device. It stays signed in.
+    RevokeDevice("notifications.revoke_device") -> () {
+        device: Id,
+    }
+}
+
+requests! { Query:
+    GetPreferences("notifications.preferences") -> Preferences {
+        after: Option<Id>,
+    }
+    /// The caller's own, last used first.
+    Devices("notifications.devices") -> Vec<PushDevice> {}
+    GetPushSettings("notifications.push") -> PushSettings {}
+    /// What woke the device. A phone sends the `messageId` of the wake. A
+    /// browser gets an empty push and asks for its newest one of the last
+    /// minutes with `None`. `None` comes back if the caller can't see it any more.
+    GetWake("notifications.wake") -> Option<Woken> {
+        wake: Option<Id>,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_000;
+
+    fn level(level: Level) -> Preference {
+        Preference {
+            level: Some(level),
+            ..Preference::default()
+        }
+    }
+
+    #[test]
+    fn a_channel_goes_before_the_workspace() {
+        let everywhere = level(Level::Nothing);
+        assert_eq!(Effective::of(&everywhere, None, NOW).level, Level::Nothing);
+        let here = Effective::of(&everywhere, Some(&level(Level::Mentions)), NOW);
+        assert_eq!(here.level, Level::Mentions);
+        let follows = Effective::of(&everywhere, Some(&Preference::default()), NOW);
+        assert_eq!(follows.level, Level::Nothing);
+        let unset = Effective::of(&Preference::default(), None, NOW);
+        assert!(unset.wants(Reason::Message) && unset.wants(Reason::Broadcast));
+        let quiet = Preference {
+            no_broadcasts: Some(true),
+            ..Preference::default()
+        };
+        let loud = Preference {
+            no_broadcasts: Some(false),
+            ..Preference::default()
+        };
+        assert!(!Effective::of(&quiet, None, NOW).wants(Reason::Broadcast));
+        assert!(Effective::of(&quiet, None, NOW).wants(Reason::Message));
+        assert!(Effective::of(&quiet, Some(&loud), NOW).wants(Reason::Broadcast));
+    }
+
+    #[test]
+    fn a_mute_ends_and_the_level_was_never_gone() {
+        let muted = |mute| Preference {
+            mute: Some(mute),
+            ..level(Level::Mentions)
+        };
+        let until = muted(Mute::Until(NOW + 1));
+        assert!(!Effective::of(&until, None, NOW).wants(Reason::Call));
+        let after = Effective::of(&until, None, NOW + 1);
+        assert!(after.wants(Reason::Mention) && !after.wants(Reason::Message));
+        let forever = muted(Mute::Forever);
+        assert!(!Effective::of(&forever, None, i64::MAX).wants(Reason::Mention));
+        // Muting the workspace is for all of it.
+        let channel = Effective::of(&until, Some(&level(Level::All)), NOW);
+        assert!(!channel.wants(Reason::Mention));
+    }
+
+    #[test]
+    fn each_level_and_do_not_disturb_have_their_reasons() {
+        use Reason::{Broadcast, Call, Mention, Message};
+        let wanted = |chosen| {
+            let place = Effective::of(&level(chosen), None, NOW);
+            [Message, Mention, Broadcast, Call].map(|reason| place.wants(reason))
+        };
+        assert_eq!(wanted(Level::All), [true; 4]);
+        assert_eq!(wanted(Level::Mentions), [false, true, true, true]);
+        assert_eq!(wanted(Level::Nothing), [false; 4]);
+        let silent = |dnd: Dnd| [Message, Mention, Broadcast, Call].map(|r| dnd.silences(r));
+        assert_eq!(silent(Dnd::Broadcasts), [false, false, true, false]);
+        assert_eq!(silent(Dnd::AllButCalls), [true, true, true, false]);
+        assert_eq!(silent(Dnd::Everything), [true; 4]);
+    }
+
+    #[test]
+    fn a_target_is_what_a_browser_makes_of_it() {
+        let json = serde_json::json!({
+            "platform": "web",
+            "target": {
+                "type": "web",
+                "endpoint": "https://push.example.com/1",
+                "expirationTime": null,
+                "keys": {"p256dh": "a", "auth": "b"},
+            },
+        });
+        let wire: RegisterDevice = serde_json::from_value(json).unwrap();
+        assert!(matches!(wire.target, PushTarget::Web { keys: Some(_), .. }));
+        let bare = serde_json::json!({"type": "unifiedPush", "endpoint": "https://a.example"});
+        assert!(serde_json::from_value::<PushTarget>(bare).is_ok());
+    }
+}

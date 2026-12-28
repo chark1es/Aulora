@@ -1,0 +1,1037 @@
+//! Notices, from the transaction that sends one to the requests that leave.
+use super::{Audience, Notice, notify, withdraw};
+use crate::{
+    Ctx, Delivering, HttpClient, Outbound, Reply, Request, Result, Sending, State, Undelivered,
+    Unreachable, execute, modules, new_id, query, run_next,
+    support::{Fixture, call, server_with},
+};
+use aulora_api::{
+    Client, Code, Command, Id, Query, Server, access as rights, notifications::*, people,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
+use ring::{
+    rand::SystemRandom,
+    signature::{
+        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
+        UnparsedPublicKey,
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 24 * 60 * MINUTE;
+const RELAY: &str = "http://push-relay:8790/v1/wake";
+
+fn id(name: &str) -> Id {
+    Id::new(name).unwrap()
+}
+
+/// What an address answers.
+#[derive(Clone, Copy)]
+enum Answer {
+    Status(u16),
+    /// The relay reports this status of the push service.
+    Relayed(u16),
+    NotSent,
+    /// The connection breaks after the request has left.
+    Broken,
+    Silent,
+}
+
+struct Seen {
+    to: String,
+    headers: HashMap<&'static str, String>,
+    body: Vec<u8>,
+    public: bool,
+}
+
+/// Every push service and the relay. Whatever isn't set up accepts everything.
+#[derive(Default)]
+struct Services {
+    seen: Mutex<Vec<Seen>>,
+    answers: Mutex<HashMap<String, Answer>>,
+}
+
+impl Services {
+    /// By the push address. For phones that is the token.
+    fn set(&self, to: &str, answer: Answer) {
+        self.answers.lock().unwrap().insert(to.into(), answer);
+    }
+
+    /// Whom requests went to since the last time, sorted.
+    fn take(&self) -> Vec<String> {
+        let mut to: Vec<String> = std::mem::take(&mut *self.seen.lock().unwrap())
+            .into_iter()
+            .map(|seen| seen.to)
+            .collect();
+        to.sort();
+        to
+    }
+
+    fn note(&self, request: Request) -> Answer {
+        let mut to = request.url.clone();
+        if request.url == RELAY {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            to = body["token"].as_str().unwrap().into();
+        }
+        let to = to
+            .trim_start_matches("https://push.example.com/")
+            .to_owned();
+        let answer = self.answers.lock().unwrap().get(&to).copied();
+        self.seen.lock().unwrap().push(Seen {
+            to,
+            headers: request.headers.into_iter().collect(),
+            body: request.body,
+            public: request.public,
+        });
+        answer.unwrap_or(Answer::Status(201))
+    }
+}
+
+impl HttpClient for Services {
+    fn send(&self, request: Request) -> Sending<'_> {
+        Box::pin(async move { self.deliver(request).await.map_err(|_| Unreachable) })
+    }
+
+    fn deliver(&self, request: Request) -> Delivering<'_> {
+        let answer = self.note(request);
+        Box::pin(async move {
+            let (status, body) = match answer {
+                Answer::Status(status) => (status, String::new()),
+                Answer::Relayed(status) => {
+                    let body = json!({"error": "delivery-failed", "status": status});
+                    (502, body.to_string())
+                }
+                Answer::NotSent => return Err(Undelivered::NotSent),
+                Answer::Broken => return Err(Undelivered::Unknown),
+                Answer::Silent => std::future::pending::<(u16, String)>().await,
+            };
+            Ok(Reply {
+                status,
+                location: None,
+                body: body.into_bytes(),
+            })
+        })
+    }
+}
+
+struct World {
+    server: Fixture,
+    services: Arc<Services>,
+    /// The public half of the keys that this run made.
+    key: Vec<u8>,
+}
+
+/// Keys that exist only for one test.
+fn vapid_keys() -> (Vec<u8>, String) {
+    let random = SystemRandom::new();
+    let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
+    let document = EcdsaKeyPair::generate_pkcs8(algorithm, &random).unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(algorithm, document.as_ref(), &random).unwrap();
+    // The secret number has a fixed place in what `ring` writes.
+    let secret = URL.encode(&document.as_ref()[36..68]);
+    (pair.public_key().as_ref().to_vec(), secret)
+}
+
+/// `owner`, `mira`, `theo` and `zoe` have joined `general`. `ada` is a member
+/// who hasn't. `vault` is private to mira and theo, and `side` has only ada.
+async fn world() -> Option<World> {
+    let services = Arc::new(Services::default());
+    let (key, secret) = vapid_keys();
+    let server = server_with(modules(), |settings| {
+        settings.outbound = Outbound::new(services.clone());
+        settings.env = settings
+            .env
+            .with("VAPID_PUBLIC_KEY", &URL.encode(&key))
+            .with("VAPID_PRIVATE_KEY", &secret)
+            .with("VAPID_SUBJECT", "mailto:push@example.com")
+            .with("PUSH_RELAY_URL", "http://push-relay:8790/")
+            .with("PUSH_RELAY_TOKEN", "synthetic")
+            .with("AULORA_SERVER_ID", "server-1");
+    })
+    .await?;
+    for name in ["owner", "mira", "theo", "zoe", "ada", "stranger"] {
+        server.sign_in(name).await;
+    }
+    // ViewChannel and ReadHistory.
+    let everyone = 1 | (1 << 21);
+    sqlx::raw_sql(&format!(
+        "UPDATE workspace SET id = 'w', claimed_at = 1;
+         INSERT INTO roles (id, name, position, permissions) VALUES
+            ('everyone', 'everyone', 0, {everyone});
+         INSERT INTO members (user_id, owner, joined_at) VALUES ('owner', true, 1),
+            ('mira', false, 2), ('theo', false, 3), ('zoe', false, 4), ('ada', false, 5);
+         INSERT INTO categories VALUES ('team', 'team', 0);
+         INSERT INTO channels (id, kind, private, category_id, created_at) VALUES
+            ('general', 'text', false, null, 1), ('vault', 'text', true, null, 1),
+            ('side', 'text', false, 'team', 1);
+         INSERT INTO channel_members VALUES ('general', 'owner', 1), ('general', 'mira', 1),
+            ('general', 'theo', 1), ('general', 'zoe', 1), ('vault', 'mira', 1),
+            ('vault', 'theo', 1), ('side', 'ada', 1);"
+    ))
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    Some(World {
+        server,
+        services,
+        key,
+    })
+}
+
+fn web(name: &str) -> PushTarget {
+    PushTarget::Web {
+        endpoint: format!("https://push.example.com/{name}"),
+        keys: Some(PushKeys {
+            p256dh: "synthetic".into(),
+            auth: "synthetic".into(),
+        }),
+    }
+}
+
+fn message(subject: &str, to: Audience) -> Notice {
+    Notice {
+        kind: NoticeKind::Message,
+        subject: id(subject),
+        channel: Some(id("general")),
+        from: Some(id("owner")),
+        to,
+    }
+}
+
+fn members() -> Audience {
+    Audience {
+        members: true,
+        ..Audience::default()
+    }
+}
+
+fn naming(names: &[&str]) -> Audience {
+    Audience {
+        people: names.iter().map(|name| id(name)).collect(),
+        ..members()
+    }
+}
+
+fn everyone() -> Audience {
+    Audience {
+        everyone: true,
+        ..members()
+    }
+}
+
+async fn drain(state: &State) {
+    while run_next(state).await.unwrap() {}
+}
+
+impl World {
+    /// Registers a device in this session, and answers with its status and ID.
+    async fn register(&self, token: &str, target: PushTarget) -> (u16, String) {
+        let wire = RegisterDevice {
+            platform: "test".into(),
+            target,
+        };
+        let reply = reqwest::Client::new()
+            .post(format!("http://{}{REGISTER_DEVICE}", self.server.address))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(serde_json::to_string(&wire).unwrap())
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status().as_u16();
+        let body: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+        let device = body["device"].as_str().unwrap_or_default().to_owned();
+        (status, device)
+    }
+
+    /// Signs someone in on a device with an address, and returns the token.
+    async fn device(&self, user: &str, target: PushTarget) -> String {
+        let (_, token) = self.server.sign_in(user).await;
+        assert_eq!(self.register(&token, target).await.0, 200);
+        token
+    }
+
+    /// One browser for each of them, with their name as its address.
+    async fn browsers(&self, users: &[&str]) {
+        for user in users {
+            self.device(user, web(user)).await;
+        }
+    }
+
+    async fn send(&self, notice: Notice) {
+        let mut ctx = Ctx::begin(&self.server.state, None).await.unwrap();
+        notify(&mut ctx, &notice).await.unwrap();
+        ctx.commit().await.unwrap();
+    }
+
+    /// Sends a notice, does all the work and tells who was woken.
+    async fn wakes(&self, notice: Notice) -> Vec<String> {
+        self.send(notice).await;
+        drain(&self.server.state).await;
+        self.services.take()
+    }
+
+    async fn run<C: Command>(&self, user: &str, command: C) -> Result<C::Output> {
+        let (caller, _) = self.server.sign_in(user).await;
+        let op = new_id(self.server.now()).to_string();
+        let call = call(&op, self.server.now(), &command);
+        let output = execute(&self.server.state, &caller, &call).await?;
+        Ok(serde_json::from_value(output)?)
+    }
+
+    async fn ask<Q: Query>(&self, token: &str, question: Q) -> Result<Q::Output> {
+        let mut db = self.server.state.pool().acquire().await?;
+        let caller = crate::Caller::authenticate(&mut db, token, self.server.now()).await?;
+        drop(db);
+        let args = serde_json::to_value(question)?;
+        let output = query(&self.server.state, &caller, Q::NAME, args).await?;
+        Ok(serde_json::from_value(output)?)
+    }
+
+    async fn sql(&self, text: &str) {
+        sqlx::raw_sql(text)
+            .execute(self.server.state.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn count(&self, text: &str) -> i64 {
+        sqlx::query_scalar(text)
+            .fetch_one(self.server.state.pool())
+            .await
+            .unwrap()
+    }
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T>) -> Code {
+    result.unwrap_err().code()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_wake_says_what_happened() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira"]).await;
+    let ios = PushTarget::Ios {
+        token: "apns-1".into(),
+    };
+    world.device("theo", ios).await;
+    let unified = PushTarget::UnifiedPush {
+        endpoint: "https://push.example.com/up-1".into(),
+    };
+    world.device("zoe", unified).await;
+    world.send(message("secret-message", members())).await;
+    drain(&world.server.state).await;
+    let notice: String = sqlx::query_scalar("SELECT id FROM notices")
+        .fetch_one(world.server.state.pool())
+        .await
+        .unwrap();
+    let seen = std::mem::take(&mut *world.services.seen.lock().unwrap());
+    assert_eq!(seen.len(), 3);
+    for one in &seen {
+        let headers: Vec<&String> = one.headers.values().collect();
+        let all = format!(
+            "{} {headers:?} {}",
+            one.to,
+            String::from_utf8_lossy(&one.body)
+        );
+        for private in ["secret-message", "general", "mira", "theo", "owner"] {
+            assert!(
+                one.to == private || !all.contains(private),
+                "{private}: {all}"
+            );
+        }
+    }
+    let to = |name: &str| seen.iter().find(|one| one.to == name).unwrap();
+    // A browser gets nothing but a proof of who sends it.
+    let browser = to("mira");
+    assert!(browser.body.is_empty() && browser.public);
+    assert_eq!(browser.headers["content-length"], "0");
+    let authorization = &browser.headers["authorization"];
+    let (token, key) = authorization
+        .strip_prefix("vapid t=")
+        .and_then(|rest| rest.split_once(", k="))
+        .unwrap();
+    assert_eq!(key, URL.encode(&world.key));
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &world.key)
+        .verify(signed.as_bytes(), &URL.decode(signature).unwrap())
+        .unwrap();
+    let claims = URL.decode(signed.split_once('.').unwrap().1).unwrap();
+    let claims: Value = serde_json::from_slice(&claims).unwrap();
+    let expected = json!({
+        "aud": "https://push.example.com",
+        "exp": world.server.now() / 1000 + 12 * 60 * 60,
+        "sub": "mailto:push@example.com",
+    });
+    assert_eq!(claims, expected);
+    // The relay refuses every field that isn't one of these.
+    for (name, platform) in [("apns-1", "ios"), ("up-1", "unifiedpush")] {
+        let phone = to(name);
+        assert_eq!(phone.headers["authorization"], "Bearer synthetic");
+        let body: Value = serde_json::from_slice(&phone.body).unwrap();
+        let address = match name {
+            "up-1" => "https://push.example.com/up-1",
+            other => other,
+        };
+        let expected = json!({
+            "v": 1, "kind": "message", "serverId": "server-1", "channelId": "-",
+            "messageId": notice, "platform": platform, "token": address,
+        });
+        assert_eq!(body, expected);
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_reaches_those_who_may_read_it_now() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let all = ["owner", "mira", "theo", "zoe", "ada", "stranger"];
+    world.browsers(&all).await;
+    // Whoever has joined, without the author.
+    assert_eq!(
+        world.wakes(message("m1", members())).await,
+        ["mira", "theo", "zoe"]
+    );
+    // Named without having joined, and never someone outside.
+    let named = Audience {
+        people: vec![id("ada"), id("stranger"), id("owner")],
+        ..Audience::default()
+    };
+    assert_eq!(world.wakes(message("m2", named)).await, ["ada"]);
+    let called = Audience {
+        channels: vec![id("side")],
+        ..Audience::default()
+    };
+    assert_eq!(world.wakes(message("m3", called)).await, ["ada"]);
+    let called = Audience {
+        categories: vec![id("team")],
+        ..Audience::default()
+    };
+    assert_eq!(world.wakes(message("m4", called)).await, ["ada"]);
+    let loud = world.wakes(message("m5", everyone())).await;
+    assert_eq!(loud, ["ada", "mira", "theo", "zoe"]);
+    // In a private channel, naming someone lets nobody in.
+    let private = Notice {
+        channel: Some(id("vault")),
+        ..message(
+            "m6",
+            Audience {
+                everyone: true,
+                ..naming(&["ada", "zoe"])
+            },
+        )
+    };
+    assert_eq!(world.wakes(private).await, ["mira", "theo"]);
+
+    // It counts who may read when it is delivered, not when it was sent.
+    world.send(message("m7", members())).await;
+    let kick = rights::Kick { user: id("mira") };
+    world.run("owner", kick).await.unwrap();
+    world
+        .sql(
+            "INSERT INTO overrides (channel_id, user_id, allow, deny)
+        VALUES ('general', 'theo', 0, 1 << 21)",
+        )
+        .await;
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["zoe"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_is_undone_wakes_nobody() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira"]).await;
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    notify(&mut ctx, &message("m1", members())).await.unwrap();
+    drop(ctx);
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+    assert_eq!(world.count("SELECT count(*) FROM notices").await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preferences_decide_what_is_worth_a_wake() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira", "ada"]).await;
+    let plain = || message("plain", members());
+    let named = || message("named", naming(&["mira"]));
+    let loud = || message("loud", everyone());
+    let general = || Some(id("general"));
+    let level = |channel, level| SetLevel { channel, level };
+    let mute = |channel, mute| SetMute { channel, mute };
+
+    world
+        .run("mira", level(None, Some(Level::Mentions)))
+        .await
+        .unwrap();
+    assert!(world.wakes(plain()).await.is_empty());
+    assert_eq!(world.wakes(named()).await, ["mira"]);
+    // The channel goes before the workspace, and follows it again without one.
+    world
+        .run("mira", level(general(), Some(Level::All)))
+        .await
+        .unwrap();
+    assert_eq!(world.wakes(plain()).await, ["mira"]);
+    world.run("mira", level(general(), None)).await.unwrap();
+    assert!(world.wakes(plain()).await.is_empty());
+
+    let until = Mute::Until(world.server.now() + MINUTE);
+    world
+        .run("mira", mute(general(), Some(until)))
+        .await
+        .unwrap();
+    assert!(world.wakes(named()).await.is_empty());
+    world.server.advance(MINUTE);
+    // The level from before the mute is still there.
+    assert_eq!(world.wakes(named()).await, ["mira"]);
+    assert!(world.wakes(plain()).await.is_empty());
+    world
+        .run("mira", mute(None, Some(Mute::Forever)))
+        .await
+        .unwrap();
+    assert!(world.wakes(named()).await.is_empty());
+    world.run("mira", mute(None, None)).await.unwrap();
+
+    let broadcasts = |channel, no_broadcasts| SetBroadcasts {
+        channel,
+        no_broadcasts,
+    };
+    world
+        .run("mira", broadcasts(None, Some(true)))
+        .await
+        .unwrap();
+    assert_eq!(world.wakes(loud()).await, ["ada"]);
+    world
+        .run("mira", broadcasts(general(), Some(false)))
+        .await
+        .unwrap();
+    assert_eq!(world.wakes(loud()).await, ["ada", "mira"]);
+
+    // Whoever is only in the mentioned channel hears of it by its preferences.
+    let side = || Notice {
+        to: Audience {
+            channels: vec![id("side")],
+            ..Audience::default()
+        },
+        ..plain()
+    };
+    world
+        .run("ada", level(general(), Some(Level::Nothing)))
+        .await
+        .unwrap();
+    assert_eq!(world.wakes(side()).await, ["ada"]);
+    world
+        .run("ada", level(Some(id("side")), Some(Level::Nothing)))
+        .await
+        .unwrap();
+    assert!(world.wakes(side()).await.is_empty());
+
+    let (_, token) = world.server.sign_in("mira").await;
+    let own = world
+        .ask(&token, GetPreferences { after: None })
+        .await
+        .unwrap();
+    assert_eq!(own.workspace.level, Some(Level::Mentions));
+    assert_eq!(own.channels.len(), 1);
+    assert_eq!(own.channels[0].preference.no_broadcasts, Some(false));
+    // Nobody learns about a channel by choosing something for it.
+    let hidden = level(Some(id("vault")), Some(Level::All));
+    assert_eq!(code(world.run("ada", hidden).await), Code::NotFound);
+    let past = Mute::Until(world.server.now());
+    let past = world.run("mira", mute(None, Some(past))).await;
+    assert_eq!(code(past), Code::Invalid);
+    let outside = world.run("stranger", level(None, None)).await;
+    assert_eq!(code(outside), Code::Denied);
+    world.server.close().await;
+}
+
+fn ring(names: &[&str]) -> Notice {
+    Notice {
+        kind: NoticeKind::Ring,
+        from: Some(id("owner")),
+        to: Audience {
+            people: names.iter().map(|name| id(name)).collect(),
+            ..Audience::default()
+        },
+        ..message("call-1", members())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn do_not_disturb_silences_what_was_chosen() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira"]).await;
+    let choice = people::Choice::Dnd;
+    world
+        .run("mira", people::SetStatus { choice })
+        .await
+        .unwrap();
+    let woken = async || {
+        [
+            world.wakes(message("m", naming(&["mira"]))).await.len(),
+            world.wakes(message("m", everyone())).await.len(),
+            world.wakes(ring(&["mira"])).await.len(),
+        ]
+    };
+    assert_eq!(woken().await, [1, 0, 1]);
+    for (silences, expected) in [
+        (Dnd::AllButCalls, [0, 0, 1]),
+        (Dnd::Everything, [0, 0, 0]),
+        (Dnd::Broadcasts, [1, 0, 1]),
+    ] {
+        world.run("mira", SetDnd { silences }).await.unwrap();
+        assert_eq!(woken().await, expected);
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_at_a_device_is_left_alone() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira", "theo"]).await;
+    let (_, token) = world.server.sign_in("mira").await;
+    let mut socket = world.server.connect(&token).await;
+    socket.send(&Client::Ping).await;
+    assert_eq!(socket.next().await, Some(Server::Pong));
+    let here = || {
+        let to = Audience {
+            here: true,
+            ..Audience::default()
+        };
+        message("here", to)
+    };
+    assert_eq!(world.wakes(message("m1", members())).await, ["theo"]);
+    assert!(world.wakes(here()).await.is_empty());
+    // A call rings everywhere.
+    assert_eq!(world.wakes(ring(&["mira"])).await, ["mira"]);
+    // She walks away, and the browser stays open.
+    socket.send(&Client::Activity { active: false }).await;
+    socket.send(&Client::Ping).await;
+    assert_eq!(socket.next().await, Some(Server::Pong));
+    assert_eq!(
+        world.wakes(message("m2", members())).await,
+        ["mira", "theo"]
+    );
+    assert_eq!(world.wakes(here()).await, ["mira"]);
+    let choice = people::Choice::Invisible;
+    world
+        .run("mira", people::SetStatus { choice })
+        .await
+        .unwrap();
+    assert!(world.wakes(here()).await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_broadcast_wakes_each_device_once_with_two_workers() {
+    let Some(world) = world().await else {
+        return;
+    };
+    // More than two pages, and some people have two devices.
+    let state = &world.server.state;
+    let mut ctx = Ctx::begin(state, None).await.unwrap();
+    for n in 0..230 {
+        let user = format!("u{n:03}");
+        sqlx::query("INSERT INTO users (id, created_at) VALUES ($1, 1)")
+            .bind(&user)
+            .execute(ctx.db())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO members (user_id, joined_at) VALUES ($1, 9)")
+            .bind(&user)
+            .execute(ctx.db())
+            .await
+            .unwrap();
+        for device in 0..=usize::from(n % 10 == 0) {
+            let name = format!("{user}-{device}");
+            let sealed = state
+                .keys()
+                .seal_string(
+                    &super::devices::context(&name),
+                    &format!("https://push.example.com/{name}"),
+                )
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO devices (id, user_id, session_id, platform, kind, address,
+                    address_hash, created_at, seen_at)
+                 VALUES ($1, $2, $1, 'test', 'web', $3, sha256(convert_to($1, 'UTF8')), 1, $4)",
+            )
+            .bind(&name)
+            .bind(&user)
+            .bind(sealed)
+            .bind(world.server.now())
+            .execute(ctx.db())
+            .await
+            .unwrap();
+        }
+    }
+    ctx.commit().await.unwrap();
+    world.send(message("m1", everyone())).await;
+    let worker = async || {
+        // Two that find nothing at the same moment would stop too early.
+        for _ in 0..200 {
+            drain(state).await;
+            if world
+                .count("SELECT count(*) FROM notices WHERE NOT done")
+                .await
+                == 0
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the broadcast never ended");
+    };
+    tokio::join!(worker(), worker(), worker());
+    let mut woken = world.services.take();
+    assert_eq!(woken.len(), 253);
+    woken.dedup();
+    assert_eq!(woken.len(), 253);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_that_dies_repeats_nothing() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira", "theo"]).await;
+    world.services.set("mira", Answer::Silent);
+    world.services.set("theo", Answer::Silent);
+    world.send(message("m1", members())).await;
+    let state = world.server.state.clone();
+    let first = tokio::spawn(async move {
+        loop {
+            if !run_next(&state).await.unwrap_or(true) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    });
+    for _ in 0..400 {
+        if world.services.seen.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    first.abort();
+    // Another worker takes the job over. The requests had left.
+    world.server.advance(2 * MINUTE);
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["mira", "theo"]);
+    let open = "SELECT count(*) FROM notices WHERE NOT done";
+    assert_eq!(world.count(open).await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_surely_failed_is_tried_again() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira", "theo", "zoe"]).await;
+    world.services.set("mira", Answer::Status(503));
+    world.services.set("theo", Answer::NotSent);
+    world.services.set("zoe", Answer::Broken);
+    let first = world.wakes(message("m1", members())).await;
+    assert_eq!(first, ["mira", "theo", "zoe"]);
+    // Not at once, but soon.
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+    world.server.advance(3_000);
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["mira", "theo"]);
+    // Someone who lost access in between isn't tried again.
+    let kick = rights::Kick { user: id("theo") };
+    world.run("owner", kick).await.unwrap();
+    world.services.set("mira", Answer::Status(201));
+    world.server.advance(MINUTE);
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["mira"]);
+    world.server.advance(DAY / 2);
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+
+    // It ends after a number of tries.
+    world.services.set("mira", Answer::Status(503));
+    world.services.set("zoe", Answer::Status(201));
+    world.send(message("m2", members())).await;
+    let mut tries = 0;
+    for _ in 0..30 {
+        drain(&world.server.state).await;
+        let woken = world.services.take();
+        tries += woken.iter().filter(|name| *name == "mira").count();
+        world.server.advance(100 * MINUTE);
+    }
+    assert_eq!(tries, 12);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_is_gone_is_forgotten() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira", "theo"]).await;
+    let android = |token: &str| PushTarget::Android {
+        token: token.into(),
+    };
+    world.device("zoe", android("fcm-gone")).await;
+    world.device("zoe", android("fcm-odd")).await;
+    world.services.set("mira", Answer::Status(410));
+    world.services.set("theo", Answer::Status(403));
+    world.services.set("fcm-gone", Answer::Relayed(404));
+    world.services.set("fcm-odd", Answer::Relayed(400));
+    assert_eq!(world.wakes(message("m1", members())).await.len(), 4);
+    // What is wrong with the server's own settings costs nobody their device.
+    let again = world.wakes(message("m2", members())).await;
+    assert_eq!(again, ["fcm-odd", "theo"]);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_ends_with_its_call() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let mira = world.device("mira", web("mira")).await;
+    world.browsers(&["theo"]).await;
+    world.send(ring(&["mira", "theo"])).await;
+    // Theo answered on another device before anything left.
+    let withdrawn = async |people: Option<&[Id]>| {
+        let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+        withdraw(&mut ctx, &[id("call-1")], people).await.unwrap();
+        ctx.commit().await.unwrap();
+    };
+    withdrawn(Some(&[id("theo")])).await;
+    drain(&world.server.state).await;
+    let seen = std::mem::take(&mut *world.services.seen.lock().unwrap());
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (seen[0].to.as_str(), &*seen[0].headers["ttl"]),
+        ("mira", "60")
+    );
+    let asked = world.ask(&mira, GetWake { wake: None }).await.unwrap();
+    let expected = Woken {
+        kind: NoticeKind::Ring,
+        subject: id("call-1"),
+        channel: Some(id("general")),
+        at: world.server.now(),
+    };
+    assert_eq!(asked, Some(expected));
+    withdrawn(None).await;
+    assert_eq!(
+        world.ask(&mira, GetWake { wake: None }).await.unwrap(),
+        None
+    );
+
+    // A worker that comes too late lets it be.
+    world.send(ring(&["mira"])).await;
+    world.server.advance(MINUTE);
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_tells_only_its_own_person_and_only_while_they_may_know() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let mira = world.device("mira", web("mira")).await;
+    let phone = PushTarget::Ios {
+        token: "apns-1".into(),
+    };
+    let phone = world.device("mira", phone).await;
+    let theo = world.device("theo", web("theo")).await;
+    let to = Audience {
+        people: vec![id("mira")],
+        ..Audience::default()
+    };
+    world.wakes(message("m1", to)).await;
+    let notice: String = sqlx::query_scalar("SELECT id FROM notices")
+        .fetch_one(world.server.state.pool())
+        .await
+        .unwrap();
+    let named = || GetWake {
+        wake: Some(id(&notice)),
+    };
+    let found = world.ask(&phone, named()).await.unwrap().unwrap();
+    assert_eq!((found.kind, found.subject), (NoticeKind::Message, id("m1")));
+    assert_eq!(world.ask(&theo, named()).await.unwrap(), None);
+    assert_eq!(
+        world.ask(&theo, GetWake { wake: None }).await.unwrap(),
+        None
+    );
+    assert!(
+        world
+            .ask(&mira, GetWake { wake: None })
+            .await
+            .unwrap()
+            .is_some()
+    );
+    world
+        .sql("UPDATE roles SET permissions = 1 WHERE id = 'everyone'")
+        .await;
+    assert_eq!(world.ask(&phone, named()).await.unwrap(), None);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_belongs_to_one_session_and_ends_with_it() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let mira = world.device("mira", web("shared")).await;
+    let list = async |token: &str| world.ask(token, Devices {}).await.unwrap();
+    let first = list(&mira).await;
+    assert_eq!(first.len(), 1);
+    assert!(first[0].current && first[0].push);
+    // Again, as at every start of the app.
+    world.server.advance(MINUTE);
+    let (_, same) = world.register(&mira, web("shared")).await;
+    let again = list(&mira).await;
+    assert_eq!((again.len(), again[0].id.as_str()), (1, same.as_str()));
+    assert_eq!(again[0].seen_at, world.server.now());
+    assert_eq!(again[0].created_at, first[0].created_at);
+    let stored: String = sqlx::query_scalar("SELECT address FROM devices")
+        .fetch_one(world.server.state.pool())
+        .await
+        .unwrap();
+    assert!(aulora_crypto::is_sealed(&stored));
+
+    // Theo signs in on the same browser. Mira's news don't go there any more.
+    let theo = world.device("theo", web("shared")).await;
+    assert!(list(&mira).await.is_empty());
+    assert_eq!(
+        world.wakes(message("m1", naming(&["mira"]))).await,
+        ["shared"]
+    );
+    let named = Audience {
+        people: vec![id("mira")],
+        ..Audience::default()
+    };
+    assert!(world.wakes(message("m2", named)).await.is_empty());
+
+    let device = list(&theo).await.remove(0).id;
+    let revoke = || RevokeDevice {
+        device: device.clone(),
+    };
+    assert_eq!(code(world.run("mira", revoke()).await), Code::NotFound);
+    world.run("theo", revoke()).await.unwrap();
+    assert!(list(&theo).await.is_empty());
+
+    // Signing out ends it, also in the middle of a delivery.
+    assert_eq!(world.register(&theo, web("shared")).await.0, 200);
+    world.send(message("m3", members())).await;
+    let reply = reqwest::Client::new()
+        .post(format!(
+            "http://{}{}",
+            world.server.address,
+            aulora_api::identity::path::SIGN_OUT
+        ))
+        .header("authorization", format!("Bearer {theo}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(reply.status().is_success());
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+    assert_eq!(world.register(&theo, web("shared")).await.0, 401);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_registrations_at_once_leave_one_device() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (_, mira) = world.server.sign_in("mira").await;
+    let (_, theo) = world.server.sign_in("theo").await;
+    let answers = tokio::join!(
+        world.register(&mira, web("shared")),
+        world.register(&mira, web("shared")),
+        world.register(&theo, web("shared")),
+        world.register(&theo, web("other")),
+    );
+    let answers = [answers.0.0, answers.1.0, answers.2.0, answers.3.0];
+    assert_eq!(answers, [200; 4]);
+    let shared = "SELECT count(*) - count(DISTINCT session_id) FROM devices";
+    assert_eq!(world.count(shared).await, 0);
+    assert!(world.count("SELECT count(*) FROM devices").await <= 2);
+    let inside = PushTarget::Web {
+        endpoint: "https://10.0.0.1/x".into(),
+        keys: None,
+    };
+    assert_eq!(world.register(&mira, inside).await.0, 400);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_revives_and_forgets() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira"]).await;
+    world.send(message("m1", members())).await;
+    // The job gave up, for example because the database was away.
+    world
+        .sql("UPDATE jobs SET state = 'dead' WHERE kind = 'notifications.deliver'")
+        .await;
+    drain(&world.server.state).await;
+    assert!(world.services.take().is_empty());
+    world.server.advance(5 * MINUTE);
+    drain(&world.server.state).await;
+    assert_eq!(world.services.take(), ["mira"]);
+    world.server.advance(DAY);
+    drain(&world.server.state).await;
+    assert_eq!(world.count("SELECT count(*) FROM notices").await, 0);
+    assert_eq!(world.count("SELECT count(*) FROM devices").await, 1);
+    world.server.advance(180 * DAY);
+    drain(&world.server.state).await;
+    assert_eq!(world.count("SELECT count(*) FROM devices").await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_settings_nothing_is_kept_or_promised() {
+    let Some(server) = server_with(modules(), |_| {}).await else {
+        return;
+    };
+    let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
+    notify(&mut ctx, &message("m1", Audience::default()))
+        .await
+        .unwrap();
+    ctx.commit().await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM notices")
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+    let (caller, _) = server.sign_in("mira").await;
+    let settings = query(&server.state, &caller, GetPushSettings::NAME, json!({}))
+        .await
+        .unwrap();
+    let expected = json!({"webKey": null, "relay": false, "server": crate::support::ORIGIN});
+    assert_eq!(settings, expected);
+    server.close().await;
+}
