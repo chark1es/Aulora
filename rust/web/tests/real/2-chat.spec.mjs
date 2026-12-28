@@ -166,6 +166,32 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
 });
 
+test("blanks at the end are neither sent nor saved", async ({ owner, member, newChannel }) => {
+  await member("Theo Park");
+  const id = await newChannel("blanks");
+  const page = await owner.open(`/chat/${id}`);
+  const newest = async () => {
+    const question = { channel: id, from: { type: "newest" } };
+    return (await owner.ask("chat.history", question)).messages.map((one) => one.body);
+  };
+  // Choosing a name leaves a space for the next word.
+  await composer(page).pressSequentially("Look, @the");
+  await expect(view(page).getByRole("listbox", { name: "Suggestions" })).toBeVisible();
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("Look, @Theo Park ");
+  await composer(page).press("Enter");
+  await expect.poll(newest).toEqual(["Look, @Theo Park"]);
+  await choose(page, "Look,", "Edit");
+  await page.getByRole("textbox", { name: "Text" }).fill("  indented \n\n");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect.poll(newest).toEqual(["  indented"]);
+  // Nothing but blanks is no message.
+  await composer(page).fill(" \n ");
+  await composer(page).press("Enter");
+  await write(page, "the end");
+  await expect.poll(newest).toEqual(["  indented", "the end"]);
+});
+
 test("unread messages are marked, and reading moves the mark", async ({
   owner,
   member,
@@ -224,6 +250,26 @@ test("a slow answer about what is unread doesn't lose the place", async ({
   await page.keyboard.press("End");
   await expect(row(page, "line 30")).toBeInViewport();
   await expect.poll(async () => (await read()).unread).toBe(0);
+});
+
+test("counts that come after the list of channels has changed stop nothing", async ({
+  owner,
+  newChannel,
+}) => {
+  await newChannel("before");
+  await stage(owner.context, "hold", { path: "/v2/query/chat.unread" });
+  const asked = owner.context.waitForEvent("request", (one) => one.url().endsWith("/chat.unread"));
+  const page = await owner.open("/chat");
+  await asked;
+  const id = await newChannel("after");
+  const link = page.locator(`a[href="/chat/${id}"]:visible`);
+  await expect(link).toHaveCount(1);
+  await stage(owner.context, "hold");
+  // The client still asks, sends and hears.
+  await link.click();
+  await write(page, "still here");
+  await expect(row(page, "still here")).toBeVisible();
+  await expect.poll(async () => (await owner.ask("chat.unread", { channels: [id] }))[0].read).toBeGreaterThan(0);
 });
 
 test("the mark stands over the first missed message, and nothing missed is spoken", async ({

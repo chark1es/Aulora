@@ -277,7 +277,7 @@ Use a transactional store per native account. Encrypt records, journal, search i
 
 ## Voice, video and meetings
 
-**Proposed 2.0 scope** includes desktop and web audio/video, browser guests and foreground audio on both phones. Include device selection, Bluetooth, interruptions, mute, join, leave, reconnect, TURN and desktop PiP. Qualify desktop screen/system audio sharing separately. Scheduling grants no room access. Add explicit host mute, removal and room lock with server checks, audit and rejoin tests.
+**Proposed 2.0 scope** includes desktop and web audio/video, browser guests and calls on both phones with everything that 1.x has: sound that goes on when the phone is locked or another app is in front, others' cameras and shared screens, the own camera, PiP and sharing the phone's screen. Include device selection, Bluetooth, interruptions, mute, join, leave, reconnect, TURN and desktop PiP. Qualify desktop screen/system audio sharing separately. Scheduling grants no room access. Add explicit host mute, removal and room lock with server checks, audit and rejoin tests.
 
 **D6 retires [peer mesh](../../apps/docs/content/self-hosting.md).** Self-hosted LiveKit carries all media, including two-party calls and shares. Without it advertise calling disabled, disable join and ringing, and refuse room grants. Test chat in that configuration. During outages report unavailability and never fall back to direct media.
 
@@ -287,7 +287,7 @@ Use a transactional store per native account. Encrypt records, journal, search i
 - On access loss deny reissue, persist the revocation and call [`UpdateParticipant` or `RemoveParticipant`](https://docs.livekit.io/reference/other/roomservice-api/) to narrow permissions or eject. Retry failures, reconcile joins and reject stale seats. Test original and refreshed stale tokens before and after expiry. A valid token can briefly rejoin. For strict exclusion, move authorized peers to a new room generation and stop media in the old one. Block release if revoked users can receive new protected media.
 - Prototype the [Rust SDK](https://github.com/livekit/rust-sdks) and [mobile audio](https://github.com/livekit/rust-sdks/blob/main/examples/mobile/src/lib.rs) on real devices. Rust owns seats, ringing, capture and audio focus. Keep only the latest decoded frame per visible tile. Measure BGRA copies, drops, memory and battery. Keep audio independent of rendering.
 
-**Media estimates** in person-weeks. The first three are proposed post-2.0 extensions. The browser SDK is included in M9.
+**Media estimates** in person-weeks. The first one is part of 2.0 now, as is the service with its notification on Android. Neither is in the totals of M6 and M8 yet, and nobody has estimated PiP and sharing the screen of a phone. CallKit, PushKit and ConnectionService are post-2.0 extensions. The browser SDK is included in M9.
 
 | Work | Effort |
 | --- | --- |
@@ -655,8 +655,8 @@ These are **planning floors**. The tables below map [audited capabilities](featu
 | M1 | D01–D02, D04–D07 | Feature rail, server switcher, optional server list, Chat tabs, recursive splits, theme, diagnostics, menus, links and window restoration |
 | M2 | A01–A16, O07–O08, I02, I04–I05, I13 | Identity, access policies, SMTP, encryption, sync, installer foundation, Compose, Coolify baseline, proxy, migrations and bridge import (16–26 weeks) |
 | M2 legacy protocol | Part of A04–A05 | Additional **2–4 weeks** for the read-only adapter, captured old-client fixtures and 401 recovery |
-| M6 and M8 | M01–M06, M08–M11 | Native adaptations of all required [matrix rows](#m6-m8-and-m9-work-breakdown), review mode and in-place store upgrades. Test the foreground-only boundary in both builds. |
-| Post-2.0 mobile media, pending Q16 | M06 (advanced capture), M07 | Camera, screen capture, PiP, background calling and OS integration. See [media estimates](#voice-video-and-meetings). |
+| M6 and M8 | M01–M06, M08–M11 | Native adaptations of all required [matrix rows](#m6-m8-and-m9-work-breakdown), review mode and in-place store upgrades. Test in both builds that a call goes on when the app isn't in front, and that nothing else keeps the app running. |
+| Post-2.0 mobile media | M07 (system calling) | OS integration such as CallKit. Camera, screen capture, PiP and calls in the background are part of M6 and M8 now, because 1.x has them. See [the iPhone's plan](ios-client.md#calls) and [media estimates](#voice-video-and-meetings). |
 | M9 | N04, V15, H06 | Web Push, browser PiP, visitor lobby and guest calls plus web adaptations of all required rows below |
 | M10 | All required rows | Final bridge, distribution and coordinated acceptance |
 
@@ -718,7 +718,7 @@ M0 measures feasibility. M1–M5 implement shared behavior and desktop delivery.
 
 ### M6, M8 and M9 work breakdown
 
-Price the [release matrix](feature-audit.md#platform-release-matrix) after shared behavior and desktop delivery. Split the first two matrix rows into their component features. Each estimate includes platform views, integration and acceptance tests. Dashes exclude deferred or unsupported work. Rows deferred or unsupported across all three targets add zero here, including D4 editing, other file editing, native system audio capture, mobile background calling and peer mesh.
+Price the [release matrix](feature-audit.md#platform-release-matrix) after shared behavior and desktop delivery. Split the first two matrix rows into their component features. Each estimate includes platform views, integration and acceptance tests. Dashes exclude deferred or unsupported work. Rows deferred or unsupported across all three targets add zero here, including D4 editing, other file editing, native system audio capture, system calling on phones and peer mesh. Camera, PiP, sharing and calls in the background on phones aren't priced here yet.
 
 | Platform work and required matrix coverage | M6 iOS | M8 Android | M9 GPUI web | M9 Leptos |
 | --- | --- | --- | --- | --- |

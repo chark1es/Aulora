@@ -1,0 +1,193 @@
+//! Parts of the client that come after the first screen. Each is loaded when
+//! someone opens it, or a little later in the background, so that it also
+//! opens without a connection.
+use crate::{Badge, Feature, Place, Route, Shell, View, shell::heading_focused};
+use aulora_api::Config;
+use aulora_web_client::Link;
+use leptos::{prelude::*, task::spawn_local};
+use std::{pin::Pin, time::Duration};
+
+/// Leaves the network to the first screen.
+const BACKGROUND: Duration = Duration::from_secs(3);
+
+const FAILED: &str = "This part of Aulora couldn't be loaded. Check your connection and try again. \
+                      If the server has just been updated, reload the page.";
+
+/// Draws something of a part. Only a feature's view has a place.
+pub type Draw = fn(Shell, Option<Place>) -> AnyView;
+/// `None` if the part couldn't be loaded. Asking again tries again.
+pub type Loading = Pin<Box<dyn Future<Output = Option<Draw>>>>;
+pub type Part = fn() -> Loading;
+
+#[derive(Clone, Copy)]
+enum State {
+    Loading,
+    Here(Draw),
+    Failed,
+}
+
+/// A feature whose views are in a part. What the rail needs is not.
+pub struct Later<F>(pub F, pub Part);
+
+impl<F: Feature> Feature for Later<F> {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn label(&self) -> Option<&'static str> {
+        self.0.label()
+    }
+    fn home(&self) -> Route {
+        self.0.home()
+    }
+    fn available(&self, config: &Config) -> bool {
+        self.0.available(config)
+    }
+}
+
+impl<F: View> View for Later<F> {
+    fn badge(&self, shell: Shell) -> Signal<Badge> {
+        self.0.badge(shell)
+    }
+    fn shown(&self, shell: Shell) -> Signal<bool> {
+        self.0.shown(shell)
+    }
+    fn pane(&self, shell: Shell) -> Option<AnyView> {
+        self.0.pane(shell)
+    }
+    fn view(&self, shell: Shell, place: Place) -> AnyView {
+        later(shell, self.label().unwrap_or("Aulora"), self.1, Some(place))
+    }
+}
+
+/// Draws a part once it is here. Until then, and if it can't be loaded, it says
+/// so under `title`.
+pub fn later(shell: Shell, title: &'static str, part: Part, place: Option<Place>) -> AnyView {
+    let state = RwSignal::new(State::Loading);
+    let load = move |again: bool| {
+        state.set(State::Loading);
+        spawn_local(async move {
+            let found = part().await;
+            // The heading or the button goes away, and the focus with it.
+            let focused = again || heading_focused();
+            // Its view can be gone by now.
+            let gone = state
+                .try_set(found.map_or(State::Failed, State::Here))
+                .is_some();
+            if gone || place.is_some_and(|place| !place.visible.get_untracked()) {
+                return;
+            }
+            if focused {
+                shell.arrive();
+            } else {
+                shell.retitle();
+            }
+        });
+    };
+    load(false);
+    let around = move |inside: AnyView| {
+        if place.is_some() {
+            view! { <div class="page">{inside}</div> }.into_any()
+        } else {
+            view! { <main class="starting">{inside}</main> }.into_any()
+        }
+    };
+    (move || match state.get() {
+        // It isn't drawn again for what it reads on its way.
+        State::Here(draw) => untrack(|| draw(shell, place)),
+        State::Loading => around(
+            view! {
+                <h1>{title}</h1>
+                <p role="status">"Loading…"</p>
+            }
+            .into_any(),
+        ),
+        State::Failed => around(
+            view! {
+                <h1>{title}</h1>
+                <p role="alert">{FAILED}</p>
+                <p>
+                    <button class="button primary" type="button" on:click=move |_| load(true)>
+                        "Try again"
+                    </button>
+                    " "
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| shell.worker().update()
+                    >
+                        "Reload"
+                    </button>
+                </p>
+            }
+            .into_any(),
+        ),
+    })
+    .into_any()
+}
+
+/// Draws a part inside a view that is there already, such as a card beside its
+/// board. What it needs is in the context. Until it is here, `class` holds its
+/// place.
+pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
+    let state = RwSignal::new(State::Loading);
+    let load = move || {
+        state.set(State::Loading);
+        spawn_local(async move {
+            let found = part().await;
+            // Its view can be gone by now.
+            state.try_set(found.map_or(State::Failed, State::Here));
+        });
+    };
+    load();
+    (move || match state.get() {
+        State::Here(draw) => untrack(|| draw(shell, None)),
+        State::Loading => view! {
+            <div class=class>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </div>
+        }
+        .into_any(),
+        State::Failed => view! {
+            <div class=class>
+                <p role="alert">{FAILED}</p>
+                <button class="button" type="button" on:click=move |_| load()>
+                    "Try again"
+                </button>
+            </div>
+        }
+        .into_any(),
+    })
+    .into_any()
+}
+
+/// Loads every part once someone is connected, one after the other. After a
+/// failure, the next connection goes on.
+pub(crate) fn load_all(shell: Shell, parts: Vec<Part>) {
+    let left = StoredValue::new(parts);
+    let running = StoredValue::new(false);
+    let link = shell.link();
+    Effect::new(move |_| {
+        if link.get() != Link::Online || running.get_value() || left.with_value(Vec::is_empty) {
+            return;
+        }
+        running.set_value(true);
+        set_timeout(
+            move || {
+                spawn_local(async move {
+                    while let Some(part) = left.with_value(|left| left.last().copied()) {
+                        if part().await.is_none() {
+                            break;
+                        }
+                        left.update_value(|left| {
+                            left.pop();
+                        });
+                    }
+                    running.set_value(false);
+                });
+            },
+            BACKGROUND,
+        );
+    });
+}

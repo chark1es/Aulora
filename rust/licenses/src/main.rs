@@ -137,6 +137,9 @@ const REVIEWED: &[&str] = &[
     "LiveKit server",
     "Unicode emoji data",
     "gemoji",
+    "Firebase Cloud Messaging",
+    "Google Play services",
+    "Gradle and the Android Gradle Plugin",
 ];
 /// Parts that we want and nobody has reviewed yet. None may be in anything we distribute.
 const PLANNED: &[&str] = &[];

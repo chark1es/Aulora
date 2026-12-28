@@ -47,16 +47,19 @@ impl SessionFile {
         let parent = self.0.parent().ok_or_else(invalid)?;
         fs::create_dir_all(parent)?;
         let mut name = self.0.as_os_str().to_owned();
-        name.push(format!(".{}.tmp", std::process::id()));
+        // Always the same one, so that a save that was cut short leaves at most one
+        // behind, and the next save replaces it.
+        name.push(".tmp");
         let temp = PathBuf::from(name);
         // Each platform saves serially on its lifecycle thread. A stale
-        // temporary file from an interrupted save is never used for loading.
+        // temporary file is never used for loading.
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&temp)?;
-        let result = file.write_all(&data);
+        // Before the rename, or a phone that goes off could be left with an empty file.
+        let result = file.write_all(&data).and_then(|()| file.sync_all());
         drop(file);
         let result = result.and_then(|()| fs::rename(&temp, &self.0));
         if result.is_err() {

@@ -1,7 +1,7 @@
 // From an empty server to everyone's own account. This file runs first, because
 // a server is claimed only once.
 import { createHmac } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import {
   CODE,
   OWNER,
@@ -11,6 +11,7 @@ import {
   heading,
   mailed,
   stage,
+  test,
   test as withPeople,
   view,
 } from "./people.mjs";
@@ -132,6 +133,23 @@ withPeople("someone signs up, and a wrong code doesn't let them in", async ({ ow
   await field(page, "Code from the mail").fill(`${code.slice(0, 4)} ${code.slice(4)}`);
   await press(page, "Continue");
   await expect(heading(page)).toHaveText("Chat");
+});
+
+test("a field that someone is in keeps the focus when the step has just changed", async ({ page }) => {
+  await start(page);
+  await press(page, "Forgot your password?");
+  await expect(title(page)).toHaveText("Choose a new password");
+  await expect(title(page)).toBeFocused();
+  // All of this before the page draws its next frame.
+  const focused = await page.evaluate(async () => {
+    [...document.querySelectorAll("button")].find((one) => one.textContent === "Back").click();
+    for (let i = 0; i < 1000 && !document.querySelector("input[type=password]"); i++) await null;
+    document.querySelector("input[type=email]").focus();
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    return document.activeElement.type;
+  });
+  expect(focused).toBe("email");
+  await expect(title(page)).toHaveText("Sign in to Aulora");
 });
 
 withPeople("a second factor is set up, asked for and replaced by a backup code", async ({ member, page }) => {

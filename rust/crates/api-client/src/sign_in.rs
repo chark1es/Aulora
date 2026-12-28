@@ -324,6 +324,12 @@ impl SignIn {
         Some(Effect::Open { page, visit })
     }
 
+    /// Whether this address is the way back from the visit that is waited for.
+    pub fn is_way_back(&self, address: &str) -> bool {
+        let visit = self.visit.as_ref();
+        visit.is_some_and(|visit| visit.returned(address).is_some())
+    }
+
     /// The system opened `address` in the app, or the page began at it. Anyone can make
     /// it do that, so an address that isn't the way back from this visit changes
     /// nothing.
@@ -352,14 +358,17 @@ impl SignIn {
         }
     }
 
+    /// Whether an answer to this request still counts. If not, the person gave it up.
+    /// In a browser the answer can have signed someone in all the same, through its
+    /// cookie, and then that session has to end.
+    pub fn expects(&self, ticket: Ticket) -> bool {
+        matches!(&self.waiting, Some((last, _)) if *last == ticket)
+    }
+
     /// The answer to a request, or `None` if nothing answered. Only the last request
     /// counts, because the person may have gone elsewhere since an earlier one.
     pub fn reply(&mut self, ticket: Ticket, reply: Option<Reply>) -> Option<Effect> {
-        if self
-            .waiting
-            .as_ref()
-            .is_none_or(|(last, _)| *last != ticket)
-        {
+        if !self.expects(ticket) {
             return None;
         }
         let (_, purpose) = self.waiting.take()?;
@@ -565,6 +574,24 @@ mod tests {
         assert_eq!(*flow.step(), Step::Ways);
         assert!(flow.problem().is_some());
         assert!(flow.code("123456").is_none());
+    }
+
+    #[test]
+    fn an_answer_that_was_given_up_counts_for_nobody() {
+        let mut flow = ready();
+        let (first, ..) = sent(flow.password("a@example.org", "secret"));
+        let factor = json!({"type": "factor", "challenge": "c1", "expiresAt": NOW});
+        flow.reply(first, answer(200, factor));
+        assert!(!flow.expects(first), "it is answered");
+        let (late, ..) = sent(flow.code("123456"));
+        assert!(flow.expects(late));
+        assert!(flow.back());
+        assert!(!flow.expects(late));
+        let (other, ..) = sent(flow.password("b@example.org", "secret"));
+        assert!(flow.expects(other) && !flow.expects(late));
+        assert!(flow.reply(late, answer(200, session())).is_none());
+        assert_eq!(*flow.step(), Step::Ways);
+        done(flow.reply(other, answer(200, session())));
     }
 
     #[test]

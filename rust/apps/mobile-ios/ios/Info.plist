@@ -27,8 +27,9 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- The oldest iOS that the app runs on. Every build reads it from here. -->
 	<key>MinimumOSVersion</key>
-	<string>16.0</string>
+	<string>18.0</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -46,6 +47,19 @@
 			</array>
 		</dict>
 	</dict>
+	<!-- iOS shows this once, when someone first takes a photo, and ends the app without it. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Aulora uses the camera when you take a photo for a message.</string>
+	<!-- The sheet for saving a file offers the photo library, and iOS ends the app without this. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Aulora adds a picture to your photos only when you choose to save it there.</string>
+	<!-- simulator.sh copies them beside the program. -->
+	<key>UIAppFonts</key>
+	<array>
+		<string>dmsans-400.ttf</string>
+		<string>dmsans-600.ttf</string>
+		<string>spacegrotesk-600.ttf</string>
+	</array>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

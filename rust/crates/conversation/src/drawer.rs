@@ -1,0 +1,297 @@
+//! Everything that works on an account's store, for an app that keeps the store in a thread
+//! of its own. [`Talks`](crate::Talks) hands out jobs, and takes back what came of them.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use aulora_api::{
+    Failure, Id,
+    chat::{ArchivePage, SendMessage, Window},
+};
+use aulora_client_chat::{
+    Unsent,
+    outbox::{Answer, Next as Leaving},
+};
+use aulora_storage::{Hit, Store};
+use serde_json::Value;
+
+use crate::{
+    Archives, Edge, Found, Keep, Kept, Next, Post, Shelf, Slot, Unfinished,
+    files::{Fresh, Waiting},
+};
+
+/// Work for [`Drawer::run`]. Do it in the order in which it was handed out.
+#[derive(Debug, PartialEq)]
+pub struct Job(pub(crate) Work);
+
+/// What came of a [`Job`], for [`Talks::back`](crate::Talks::back).
+#[derive(Debug, PartialEq)]
+pub struct Back(pub(crate) Came);
+
+/// What the connection said about a message that was on its way.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Said {
+    Done(Value),
+    Failed(Failure),
+    Absent,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Work {
+    Open(Id),
+    Draft(Id, Slot),
+    Unfinished(Id),
+    Older {
+        channel: Id,
+        ask: u64,
+        before: Edge,
+    },
+    Keep(Id, Keep),
+    /// Only reads what waits to be sent.
+    Refresh,
+    /// The server takes this account, so what is stored can be read again.
+    Authorize,
+    /// Nobody may see this stream any more.
+    Purge(String),
+    /// Nor any other than this one.
+    Leave(String),
+    Send {
+        id: Id,
+        message: Box<SendMessage>,
+        slot: Option<Slot>,
+    },
+    Retry {
+        failed: Id,
+        id: Id,
+    },
+    Discard(Id),
+    /// Reads the files and messages that wait, from the person's own stream.
+    Files(String),
+    KeepFiles {
+        own: String,
+        waiting: Box<Waiting>,
+        /// These are new in it.
+        messages: Vec<Fresh>,
+        rests: bool,
+    },
+    Due {
+        epoch: i64,
+        now: u64,
+    },
+    Left {
+        leaving: Vec<Leaving>,
+        count: usize,
+    },
+    Offline,
+    Answered {
+        op: Id,
+        said: Said,
+        now: u64,
+    },
+    Cursor(Id),
+    Next(Vec<Id>),
+    Fill(Option<ArchivePage>),
+    Look {
+        ask: u64,
+        words: String,
+        channels: Vec<Id>,
+        after: Option<Hit>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Came {
+    Opened(Id, Option<Kept>),
+    Draft(Id, Slot, String),
+    Unfinished(Id, Unfinished),
+    Older {
+        channel: Id,
+        ask: u64,
+        found: Option<Window>,
+    },
+    Saved {
+        channel: Id,
+        id: Id,
+        result: Result<(), &'static str>,
+    },
+    Retried(Result<(), &'static str>),
+    Files(Box<Waiting>),
+    KeptFiles {
+        messages: Vec<Fresh>,
+        kept: bool,
+        rests: bool,
+    },
+    Unsent(Vec<Unsent>),
+    Leave {
+        /// Of the connection that was asked for.
+        epoch: i64,
+        now: Vec<Leaving>,
+        again: Option<Duration>,
+    },
+    /// Something may be due now.
+    Answered,
+    Cursor(Id, Option<i64>),
+    Next(Next, (usize, usize)),
+    Looked(u64, Result<Found, &'static str>),
+}
+
+/// Lives beside the store of one account.
+#[derive(Default)]
+pub struct Drawer {
+    shelf: Shelf,
+    post: Post,
+    archives: Archives,
+}
+
+impl Drawer {
+    /// Can wait for the disk, so never call it where something is drawn.
+    pub fn run(&mut self, store: &mut Store, job: Job) -> Vec<Back> {
+        let (shelf, post) = (&mut self.shelf, &mut self.post);
+        let out = match job.0 {
+            Work::Open(channel) => {
+                let kept = shelf.open(store, &channel);
+                vec![Came::Opened(channel, kept)]
+            }
+            Work::Draft(channel, slot) => {
+                let text = shelf.draft(store, &channel, &slot);
+                vec![Came::Draft(channel, slot, text)]
+            }
+            Work::Unfinished(channel) => {
+                let found = shelf.unfinished(store, &channel);
+                vec![Came::Unfinished(channel, found)]
+            }
+            Work::Older {
+                channel,
+                ask,
+                before,
+            } => {
+                let found = shelf.older(store, &channel, &before);
+                vec![Came::Older {
+                    channel,
+                    ask,
+                    found,
+                }]
+            }
+            Work::Keep(channel, keep) => {
+                // Without it, the next start asks the server for more.
+                let _ = shelf.keep(store, &channel, &keep);
+                if keep == Keep::Purge && post.refresh(store) {
+                    vec![Came::Unsent(post.unsent().to_vec())]
+                } else {
+                    vec![]
+                }
+            }
+            Work::Refresh => {
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Authorize => {
+                // Without the disk it works all the same, and the next connection asks again.
+                let _ = store.authorize();
+                // Whatever couldn't be forgotten earlier stays hidden, and goes now.
+                let _ = store.purge(&[]);
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Purge(stream) => {
+                // It is hidden in any case. The rest is tried again with the next connection.
+                let _ = store.purge(&[stream.as_str()]);
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Leave(own) => {
+                let _ = store.retain(&BTreeSet::from([own.as_str()]));
+                post.refresh(store);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Send { id, message, slot } => {
+                let result = post.send(store, shelf, &id, &message, slot.as_ref());
+                let channel = message.channel;
+                vec![
+                    Came::Saved {
+                        channel,
+                        id,
+                        result,
+                    },
+                    Came::Unsent(post.unsent().to_vec()),
+                ]
+            }
+            Work::Retry { failed, id } => {
+                let result = post.retry(store, &failed, &id);
+                vec![Came::Retried(result), Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Discard(id) => {
+                post.discard(store, &id);
+                vec![Came::Unsent(post.unsent().to_vec())]
+            }
+            Work::Files(own) => {
+                let waiting = shelf.files(store, &own);
+                vec![Came::Files(Box::new(waiting))]
+            }
+            Work::KeepFiles {
+                own,
+                waiting,
+                messages,
+                rests,
+            } => {
+                let kept = shelf.keep_files(store, &own, &waiting).is_ok();
+                vec![Came::KeptFiles {
+                    messages,
+                    kept,
+                    rests,
+                }]
+            }
+            Work::Due { epoch, now } => {
+                let leave = post.due(store, epoch, now);
+                vec![Came::Leave {
+                    epoch,
+                    now: leave.now,
+                    again: leave.again,
+                }]
+            }
+            Work::Left { leaving, count } => {
+                post.left(store, &leaving, count);
+                vec![]
+            }
+            Work::Offline => {
+                post.offline();
+                vec![]
+            }
+            Work::Answered { op, said, now } => {
+                let answer = match &said {
+                    Said::Done(output) => Answer::Done(output),
+                    Said::Failed(failure) => Answer::Failed(failure),
+                    Said::Absent => Answer::Absent,
+                };
+                if post.answered(store, &op, answer, now) {
+                    let unsent = post.unsent().to_vec();
+                    vec![Came::Unsent(unsent), Came::Answered]
+                } else {
+                    vec![Came::Answered]
+                }
+            }
+            Work::Cursor(channel) => {
+                let cursor = shelf.cursor(store, &channel);
+                vec![Came::Cursor(channel, cursor)]
+            }
+            Work::Next(channels) => {
+                let next = self.archives.next(store, shelf, &channels);
+                let progress = self.archives.progress(store, &channels);
+                vec![Came::Next(next, progress)]
+            }
+            Work::Fill(page) => {
+                self.archives.save(store, page.as_ref());
+                vec![]
+            }
+            Work::Look {
+                ask,
+                words,
+                channels,
+                after,
+            } => {
+                let found = self.archives.look(store, &words, &channels, after.as_ref());
+                vec![Came::Looked(ask, found)]
+            }
+        };
+        out.into_iter().map(Back).collect()
+    }
+}

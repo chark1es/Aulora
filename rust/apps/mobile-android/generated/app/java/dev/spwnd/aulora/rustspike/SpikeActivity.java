@@ -12,6 +12,17 @@ public final class SpikeActivity extends android.app.Activity {
     }
     private static native void nativeOnCreate(long session, SpikeActivity self, android.os.Bundle state);
 
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        nativeOnNewIntent(session, this, intent);
+    }
+    private static native void nativeOnNewIntent(long session, SpikeActivity self, android.content.Intent intent);
+
+    @Override public void onBackPressed() {
+        nativeOnBackPressed(session, this);
+    }
+    private static native void nativeOnBackPressed(long session, SpikeActivity self);
+
     @Override protected void onPause() {
         super.onPause();
         nativeOnPause(session, this);
