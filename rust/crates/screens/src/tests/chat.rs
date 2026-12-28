@@ -164,6 +164,7 @@ impl Phone {
     }
 
     fn settle(&mut self, out: Vec<Do>) {
+        let now = self.now();
         self.out.extend(out);
         loop {
             let errands = self.client.errands();
@@ -184,14 +185,14 @@ impl Phone {
                         let (store, hands) = self.stores.get_mut(&account).unwrap();
                         let backs = hands.run(store, work);
                         let stored = Stored::Back { account, backs };
-                        let out = self.client.stored(stored, self.now());
+                        let out = self.client.stored(stored, now);
                         self.out.extend(out);
                     }
                     Errand::Remember { account, job } => {
                         let (store, _) = self.stores.get_mut(&account).unwrap();
                         if let Some(back) = job.run(store) {
                             let stored = Stored::Remembered(back);
-                            let out = self.client.stored(stored, self.now());
+                            let out = self.client.stored(stored, now);
                             self.out.extend(out);
                         }
                     }
