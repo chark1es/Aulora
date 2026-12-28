@@ -8,8 +8,11 @@ use serde_json::Value;
 pub mod access;
 pub mod calls;
 mod frame;
+pub mod guests;
 mod id;
 pub mod identity;
+pub mod meetings;
+pub mod transcripts;
 pub use frame::{Client, Server};
 pub use id::Id;
 

@@ -17,6 +17,7 @@ mod jobs;
 mod keys;
 pub mod limit;
 mod mail;
+mod meetings;
 mod module;
 mod outbound;
 mod roles;
@@ -32,6 +33,7 @@ pub use error::{Error, Result};
 pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
+pub use meetings::{MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
 pub use session::{Caller, new_id, stored_id, token_hash};
@@ -65,6 +67,7 @@ pub fn modules() -> Vec<Module> {
         calls::module(),
         identity::module(),
         mail::module(),
+        meetings::module(),
     ]
 }
 
