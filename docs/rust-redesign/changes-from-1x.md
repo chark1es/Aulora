@@ -116,6 +116,7 @@ no moderators.
 | One database login did everything. | The tables belong to a second role. | Operators | Set `AULORA_MIGRATION_DATABASE_URL` |
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
+| A browser's cookie was renewed while it was in use. | It lives 400 days from the sign-in, the most that browsers accept. A session still ends 30 days after its last use. | People who use one browser for more than 400 days sign in again once | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
 
 ## Connected accounts and GitHub

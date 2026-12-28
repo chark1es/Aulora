@@ -255,15 +255,21 @@ async fn a_proof_is_fresh_for_ten_minutes() {
 }
 
 /// What a browser does with our cookie: the answer that arrives last decides.
+/// A cookie is gone when its time is over.
 #[derive(Default)]
 struct Browser {
     cookie: String,
+    /// The end of the cookie's life in seconds, counted from its arrival.
+    life: i64,
 }
 
 impl Browser {
     fn receive(&mut self, answer: &Answer) {
         if let Some(cookie) = &answer.cookie {
             self.cookie = pair(cookie).to_owned();
+            let mut parts = cookie.split("; ");
+            let life = parts.find_map(|part| part.strip_prefix("Max-Age="));
+            self.life = life.unwrap().parse().unwrap();
         }
     }
     async fn sign_in(&mut self, world: &World, email: &str) {
@@ -283,6 +289,36 @@ impl Browser {
         let answer = world.post_with(&me, &self.cookie, json!({})).await;
         answer.body["email"].clone()
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_alone_ends_a_session_in_a_browser() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let (mut daily, mut forgotten) = (Browser::default(), Browser::default());
+    daily.sign_in(&world, OWNER).await;
+    forgotten.sign_in(&world, OWNER).await;
+    assert_eq!(daily.life, 400 * 24 * 60 * 60);
+    for day in 1..=60 {
+        world.server.advance(DAY);
+        // The browser still sends it.
+        assert!(day * DAY / 1000 < daily.life);
+        assert_eq!(daily.email(&world).await, OWNER, "day {day}");
+    }
+    // This one would still be sent as well, and opens nothing.
+    assert_eq!(forgotten.email(&world).await, Value::Null);
+    world.server.advance(30 * DAY - 1);
+    assert_eq!(daily.email(&world).await, OWNER);
+    world.server.advance(30 * DAY);
+    assert_eq!(daily.email(&world).await, Value::Null);
+    // The next sign-in brings a new cookie with its whole life.
+    let ended = daily.cookie.clone();
+    daily.life = 0;
+    daily.sign_in(&world, OWNER).await;
+    assert_ne!(daily.cookie, ended);
+    assert_eq!(daily.life, 400 * 24 * 60 * 60);
+    world.server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

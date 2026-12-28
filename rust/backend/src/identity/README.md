@@ -49,6 +49,11 @@ don't have to register new ones.
 A session ends 30 days after its last use. A native client keeps its token, and a browser gets a cookie
 that its scripts can't read.
 
+**How long the cookie lives.** 400 days, the most that browsers accept, counted from each sign-in. This
+says nothing about the session: only the server knows when that ends. No answer renews the cookie, so
+somebody who uses Aulora daily has to sign in again after 400 days. A renewal could meet the cookie of
+the next person, as the following part explains.
+
 **Answers and the cookie.** An answer can arrive after somebody else has signed in in the same browser.
 So no answer deletes the cookie, and only a new session sets it. The cookie of an ended session is
 treated like an unknown one and like none at all. The next sign-in replaces it.

@@ -23,6 +23,8 @@ use futures_util::stream;
 /// How long a proof lasts for sensitive changes.
 const FRESH_MS: i64 = 10 * MINUTE_MS;
 const MAX_DEVICE: usize = 80;
+/// 400 days, the most that browsers accept.
+const COOKIE_SECONDS: i64 = 400 * 24 * 60 * 60;
 
 /// What a session last proved itself with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,13 +123,17 @@ pub(super) fn respond_settled(client: Client, sign_in: SignIn) -> Response {
 /// `Lax` still sends it when someone follows a link to Aulora. What changes
 /// anything also checks the page's origin.
 ///
+/// It says nothing about how long the session lasts. Only the server decides that, with
+/// each use. So it lives longer than any session, and a session in daily use doesn't
+/// end because the browser has dropped the cookie.
+///
 /// Nothing ever deletes it, because an answer can't know whose cookie it meets
 /// when it arrives. What is left of an ended session opens nothing, and the next
 /// sign-in replaces it.
 fn set_cookie(token: &str) -> HeaderValue {
-    let seconds = SESSION_MS / 1000;
-    let cookie =
-        format!("{COOKIE}={token}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Lax");
+    let cookie = format!(
+        "{COOKIE}={token}; Path=/; Max-Age={COOKIE_SECONDS}; Secure; HttpOnly; SameSite=Lax"
+    );
     HeaderValue::from_str(&cookie).expect("a token is URL-safe")
 }
 
