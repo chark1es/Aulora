@@ -115,4 +115,5 @@ transcribed. `admit_guest` and `hosts` belong to it. A guest is in a call only w
 ## Tests
 
 [`tests/calls`](../../tests/calls/main.rs) plays LiveKit with the rules of version 1.14.1 for tokens and
-revocations. The job `calls` in CI runs [`live.rs`](../../tests/calls/live.rs) against the real one.
+revocations. The job `calls` in CI runs [`live.rs`](../../tests/calls/live.rs) against the real one, and
+[the one of meetings](../../tests/meetings/live.rs) after it.

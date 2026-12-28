@@ -2,6 +2,7 @@
 //! service that writes summaries.
 use crate::{
     livekit::{self, LiveKit, Net},
+    signal,
     support::{Socket, call},
     world::{MINUTE, Person, World, id, settings},
 };
@@ -243,8 +244,18 @@ impl Hall {
         Some(Self { world, outside })
     }
 
+    /// Against the real LiveKit, at the real time, with nothing else outside.
+    pub async fn live() -> Self {
+        let world = World::build(Vec::new, Arc::default(), signal::real).await;
+        let world = world.expect("AULORA_TEST_DATABASE_URL isn't set");
+        signal::take_hooks(&world).await;
+        prepare(&world).await;
+        let outside = Arc::default();
+        Self { world, outside }
+    }
+
     pub fn now(&self) -> i64 {
-        self.server.now()
+        self.state().now()
     }
 
     /// What the watch has seen since the last call.

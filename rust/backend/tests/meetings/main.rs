@@ -6,6 +6,7 @@ mod guests;
 mod hall;
 mod ingest;
 mod library;
+mod live;
 mod plan;
 mod reminders;
 mod sessions;
@@ -18,6 +19,8 @@ mod support;
 #[allow(dead_code)]
 #[path = "../calls/livekit.rs"]
 mod livekit;
+#[path = "../calls/signal.rs"]
+mod signal;
 #[allow(dead_code)]
 #[path = "../calls/world.rs"]
 mod world;

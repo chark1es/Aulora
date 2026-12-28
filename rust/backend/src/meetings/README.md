@@ -127,5 +127,6 @@ locks a call.
 ## Tests
 
 [`tests/meetings`](../../tests/meetings/main.rs) plays LiveKit, the transcriber, the summary service and a
-calendar. [`tests/import/meetings.rs`](../../tests/import/meetings.rs) moves meetings, links and transcripts
+calendar. [`live.rs`](../../tests/meetings/live.rs) has a room without a channel, a guest, and a room that a
+meeting takes over, against the real LiveKit. [`tests/import/meetings.rs`](../../tests/import/meetings.rs) moves meetings, links and transcripts
 over from 1.x.
