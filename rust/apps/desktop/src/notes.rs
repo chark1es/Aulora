@@ -215,3 +215,54 @@ fn a_note_that_someone_may_not_see_any_more_says_only_that(cx: &mut TestAppConte
     let page = stage.page(cx);
     assert!(!page.contains("bring maps") && !page.contains("Autumn trip"));
 }
+
+/// The same note beside itself. Both fields hold the whole text, so an older one in the
+/// second pane would take the place of what was typed in the first.
+#[gpui::test]
+fn a_note_in_two_panes_keeps_what_is_typed_in_both(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    stage.press("down enter", cx);
+    let note = Note {
+        summary: summary("a", "Autumn trip", 2),
+        body: "maps".into(),
+    };
+    stage.answer("notes.note", &json!(note), cx);
+    stage.wait("the text", cx, |this, cx| this.page(cx).contains("maps"));
+    stage.tab_to("Edit", cx);
+    stage.press("enter", cx);
+    let beside = if cfg!(target_os = "macos") {
+        "cmd-\\"
+    } else {
+        "ctrl-\\"
+    };
+    stage.press(beside, cx);
+    let field = "Text, with Markdown";
+    let focus = |stage: &Stage, cx: &mut TestAppContext| {
+        let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+        page["gpui_focus"].as_str().unwrap_or_default().to_owned()
+    };
+    stage.tab_to(field, cx);
+    let second = focus(&stage, cx);
+    // Now the other one has a view of its own, with the text as it was.
+    stage.press("f6", cx);
+    assert_eq!(stage.focused(cx), field);
+    assert_ne!(focus(&stage, cx), second);
+    type_in(stage.window, "rope, ", cx);
+    stage.press("f6", cx);
+    assert_eq!(focus(&stage, cx), second);
+    type_in(stage.window, "boots, ", cx);
+    stage.press("f6", cx);
+    type_in(stage.window, "water, ", cx);
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    stage.press(save, cx);
+    stage.wait("the save", cx, |this, _| {
+        !this.left("notes.update").is_empty()
+    });
+    let sent = &stage.left("notes.update")[0]["args"]["body"];
+    // Each caret stayed behind what was typed in front of it.
+    assert_eq!(sent, "boots, rope, water, maps");
+}
