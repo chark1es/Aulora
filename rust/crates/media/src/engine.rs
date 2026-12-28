@@ -23,6 +23,7 @@ use crate::{
     control::{
         CallControl, CallId, CallKind, CallSnapshot, ChannelId, ClientId, Generation, Grant,
         JoinTarget, Joined, MediaFlags, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
+        VideoCodec,
     },
     quality::{Governor, LinkMeter, LinkSample, Quality, SAMPLE_MS, Stage},
     session::{Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session},
@@ -31,7 +32,7 @@ use crate::{
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
         BgraFrame, DecodedPicture, I420Frame, Picture, ShareProfile, Tiles, TilesStats, VideoSink,
-        camera_encoding, share_profile,
+        camera_encoding, share_codec, share_profile,
     },
 };
 
@@ -169,6 +170,8 @@ pub struct CallView {
     /// The microphone is really being sent now.
     pub transmitting: bool,
     pub sharing_audio: Option<SystemAudio>,
+    /// What our share is sent in. VP8 once anyone needs it.
+    pub sharing_codec: Option<VideoCodec>,
     pub quality: Option<Quality>,
     pub reduction: Stage,
     /// Whole seconds until a solo call ends, in its last minute.
@@ -287,6 +290,8 @@ enum Done {
     CameraOpen(u64, Result<Box<dyn Send>, DeviceError>),
     Cameras(Vec<Device>),
     ShareSinks(u64, u64, Result<ShareSinks, TransportError>),
+    /// The share goes out in another codec from now on.
+    ShareMoved(u64, u64, Result<Arc<dyn VideoSink>, TransportError>),
     ShareOpen(u64, Result<Sharing, ShareError>),
     ShareEnded(u64, ShareError),
     Stats(u64, LinkSample),
@@ -296,6 +301,24 @@ type ShareSinks = (
     Arc<dyn VideoSink>,
     Option<Result<Arc<dyn AudioSink>, TransportError>>,
 );
+
+/// Where the capture sends its pictures. It can change under a running capture,
+/// because starting that again would make Wayland ask the person again.
+#[derive(Clone, Default)]
+struct ShareSlot(Arc<std::sync::Mutex<Option<Arc<dyn VideoSink>>>>);
+
+impl ShareSlot {
+    fn set(&self, sink: Option<Arc<dyn VideoSink>>) {
+        *lock(&self.0) = sink;
+    }
+
+    fn push(&self, picture: Picture<'_>) {
+        let sink = lock(&self.0).clone();
+        if let Some(sink) = sink {
+            sink.push(picture);
+        }
+    }
+}
 
 struct Sharing {
     _picture: Capture,
@@ -336,6 +359,8 @@ struct Driver {
     camera_path: CameraPath,
     share_request: u64,
     share_source: Option<SourceId>,
+    share_slot: ShareSlot,
+    share_codec: VideoCodec,
     share: Option<Sharing>,
     shown: BTreeMap<TrackKey, (u32, u32)>,
     volumes: BTreeMap<UserId, f32>,
@@ -389,6 +414,8 @@ impl Driver {
             camera_path: CameraPath::default(),
             share_request: 0,
             share_source: None,
+            share_slot: ShareSlot::default(),
+            share_codec: VideoCodec::Vp8,
             share: None,
             shown: BTreeMap::new(),
             volumes: BTreeMap::new(),
@@ -679,6 +706,15 @@ impl Driver {
                 }
                 vec![]
             }
+            Done::ShareMoved(link, request, answer) => {
+                if link == self.link && request == self.share_request && self.media.sharing {
+                    match answer {
+                        Ok(sink) => self.share_slot.set(Some(sink)),
+                        Err(error) => self.share_failed(ShareError::Failed(error.to_string())),
+                    }
+                }
+                vec![]
+            }
             Done::ShareOpen(request, answer) => {
                 if request == self.share_request && self.media.sharing {
                     match answer {
@@ -731,12 +767,13 @@ impl Driver {
     fn carry_out(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             let control = &self.hosts.control;
+            let decodes = self.hosts.transport.decodes();
             match effect {
                 Effect::Claim {
                     epoch,
                     target,
                     takeover,
-                } => self.spawn(control.join(target, takeover), move |answer| {
+                } => self.spawn(control.join(target, takeover, decodes), move |answer| {
                     Done::Claimed(epoch, answer)
                 }),
                 Effect::FetchGrant { epoch, call, seat } => {
@@ -845,6 +882,7 @@ impl Driver {
             connection.admit(self.session.admitted().into_iter().collect());
         }
         self.apply_volumes();
+        self.follow_viewers();
     }
 
     fn apply_volumes(&self) {
@@ -1059,6 +1097,7 @@ impl Driver {
         self.share_request += 1;
         self.media.sharing = true;
         self.share_source = Some(source);
+        self.share_codec = self.common_codec();
         let (link, request) = (self.link, self.share_request);
         let profile = self.share_profile();
         let audio = self.settings.stream_audio
@@ -1080,8 +1119,43 @@ impl Driver {
         share_profile(
             self.settings.stream_resolution,
             self.settings.stream_frame_rate,
-            self.settings.screen_codec,
+            self.share_codec,
         )
+    }
+
+    /// The best codec that everyone in the call can show.
+    fn common_codec(&self) -> VideoCodec {
+        let others = self
+            .session
+            .call()
+            .into_iter()
+            .flat_map(|call| &call.participants)
+            .filter(|row| row.user != self.user)
+            .map(|row| row.decodes.as_deref());
+        let ours = self.hosts.transport.decodes();
+        share_codec(self.settings.screen_codec, &ours, others)
+    }
+
+    /// Moves a running share to VP8 when someone joins who can't show it. It
+    /// stays there until the share ends: each move interrupts the picture for a
+    /// moment, and people come and go.
+    fn follow_viewers(&mut self) {
+        if !self.media.sharing
+            || self.share_codec == VideoCodec::Vp8
+            || self.common_codec() == self.share_codec
+        {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        self.share_codec = VideoCodec::Vp8;
+        let (link, request) = (self.link, self.share_request);
+        let profile = self.share_profile();
+        self.in_order(
+            Box::pin(async move { connection.publish_share(profile).await }),
+            move |sink| Some(Done::ShareMoved(link, request, sink)),
+        );
     }
 
     /// The room is ready to take the picture: start capturing.
@@ -1090,6 +1164,8 @@ impl Driver {
             return;
         };
         let old = self.share.take();
+        self.share_slot.set(Some(picture));
+        let slot = self.share_slot.clone();
         let request = self.share_request;
         let profile = self.share_profile();
         let host = Arc::clone(&self.hosts.share);
@@ -1099,7 +1175,7 @@ impl Driver {
             drop(old);
             let sink = Box::new(move |event: ShareEvent<'_>| match event {
                 ShareEvent::Picture(frame) => {
-                    picture.push(frame);
+                    slot.push(frame);
                     if let Picture::Bgra { .. } = frame {
                         shared.tiles.push(&TileKey::OwnShare, &OwnShare(frame));
                     }
@@ -1125,6 +1201,7 @@ impl Driver {
         }
         self.share_request += 1;
         self.media.sharing = false;
+        self.share_slot.set(None);
         // Stopping can wait for a capture thread, which must not hold us up.
         if let Some(share) = self.share.take() {
             tokio::task::spawn_blocking(move || drop(share));
@@ -1257,6 +1334,7 @@ impl Driver {
                 .as_ref()
                 .and_then(|share| share.audio.as_ref()?.as_ref().ok())
                 .map(|(_, kind)| *kind),
+            sharing_codec: self.media.sharing.then_some(self.share_codec),
             quality: self.quality,
             reduction: self.governor.stage(),
             alone_seconds: self

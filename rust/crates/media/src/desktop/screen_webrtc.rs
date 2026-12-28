@@ -266,7 +266,7 @@ mod tests {
             let profile = crate::video::share_profile(
                 crate::settings::ShareResolution::P1080,
                 30,
-                crate::settings::ShareCodec::Auto,
+                crate::control::VideoCodec::Vp9,
             );
             let capture = start(
                 source.id,

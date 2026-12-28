@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     audio::AudioSink,
-    control::{Grant, SeatIdentity},
+    control::{Grant, SeatIdentity, VideoCodec},
     quality::LinkSample,
     session::LinkEvent,
     video::{CameraEncoding, DecodedPicture, ShareProfile, VideoSink},
@@ -47,6 +47,8 @@ pub trait RemoteMedia: Send + Sync {
 }
 
 pub trait Transport: Send + Sync + 'static {
+    /// What this build can show.
+    fn decodes(&self) -> Vec<VideoCodec>;
     /// Joins the room. Everything that happens to the connection afterwards
     /// goes to `events`, but not [`LinkEvent::Connected`]: returning says that.
     fn connect(

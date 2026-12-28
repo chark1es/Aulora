@@ -1,6 +1,7 @@
 //! Sizes, frame rates and bitrates, from 1.x's tables.
 
 use crate::{
+    control::VideoCodec,
     quality::Stage,
     settings::{CameraResolution, ShareCodec, ShareResolution},
 };
@@ -58,13 +59,42 @@ pub struct ShareProfile {
     pub height: u32,
     pub frame_rate: u32,
     pub bitrate: u64,
-    pub codec: ShareCodec,
+    pub codec: VideoCodec,
+}
+
+/// The codec for a share that everyone can see: the preferred one, or VP8 as soon
+/// as one participant can't show that. Every WebRTC browser can show VP8.
+///
+/// `ours` is what this build decodes. A Mac could encode H.264 without being
+/// able to count on others showing it, so what we can't decode we don't send.
+pub fn share_codec<'a>(
+    chosen: ShareCodec,
+    ours: &[VideoCodec],
+    others: impl IntoIterator<Item = Option<&'a [VideoCodec]>>,
+) -> VideoCodec {
+    let chosen = match chosen {
+        // Keeps text sharp for its size.
+        ShareCodec::Auto | ShareCodec::Vp9 => VideoCodec::Vp9,
+        ShareCodec::Av1 => VideoCodec::Av1,
+        ShareCodec::H264 => VideoCodec::H264,
+    };
+    let wanted = if ours.contains(&chosen) {
+        chosen
+    } else {
+        VideoCodec::Vp9
+    };
+    let shows = |decodes: Option<&[VideoCodec]>| decodes.is_some_and(|all| all.contains(&wanted));
+    if others.into_iter().all(shows) {
+        wanted
+    } else {
+        VideoCodec::Vp8
+    }
 }
 
 pub fn share_profile(
     resolution: ShareResolution,
     frame_rate: u32,
-    codec: ShareCodec,
+    codec: VideoCodec,
 ) -> ShareProfile {
     let (width, height, rates) = match resolution {
         ShareResolution::P720 => (1280, 720, [1_200_000, 2_000_000, 3_000_000]),
@@ -111,8 +141,38 @@ mod tests {
     }
 
     #[test]
+    fn a_share_uses_vp8_as_soon_as_one_viewer_needs_it() {
+        use VideoCodec::{Av1, H264, Vp8, Vp9};
+        let ours = [Vp8, Vp9, Av1];
+        let desktop = Some(&ours[..]);
+        // What LiveKit's browser SDK allows Safari before 16.
+        let old_safari = Some(&[Vp8, H264][..]);
+        let no_av1 = Some(&[Vp8, Vp9][..]);
+        for (chosen, others, codec) in [
+            (ShareCodec::Auto, vec![], Vp9),
+            (ShareCodec::Auto, vec![desktop, no_av1], Vp9),
+            (ShareCodec::Auto, vec![desktop, old_safari], Vp8),
+            (ShareCodec::Auto, vec![desktop, None], Vp8),
+            (ShareCodec::Av1, vec![desktop], Av1),
+            (ShareCodec::Av1, vec![desktop, no_av1], Vp8),
+            // This build can't decode H.264, so it doesn't send it either.
+            (ShareCodec::H264, vec![desktop], Vp9),
+            (ShareCodec::H264, vec![old_safari], Vp8),
+        ] {
+            assert_eq!(
+                share_codec(chosen, &ours, others.clone()),
+                codec,
+                "{chosen:?} for {others:?}"
+            );
+        }
+        let with_h264 = [Vp8, Vp9, Av1, H264];
+        let others = [old_safari, Some(&with_h264[..])];
+        assert_eq!(share_codec(ShareCodec::H264, &with_h264, others), H264);
+    }
+
+    #[test]
     fn share_bitrate_grows_with_size_and_rate() {
-        let profile = |resolution, rate| share_profile(resolution, rate, ShareCodec::Auto);
+        let profile = |resolution, rate| share_profile(resolution, rate, VideoCodec::Vp9);
         assert_eq!(profile(ShareResolution::P1080, 60).bitrate, 5_000_000);
         assert_eq!(profile(ShareResolution::P720, 15).bitrate, 1_200_000);
         assert_eq!(profile(ShareResolution::P2160, 1).frame_rate, 15);

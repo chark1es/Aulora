@@ -36,10 +36,9 @@ use tokio::{sync::mpsc::UnboundedSender, task::AbortHandle};
 
 use crate::{
     audio::{AudioSink, Processing, RATE, VoiceProcessor},
-    control::{Grant, SeatIdentity},
+    control::{self, Grant, SeatIdentity},
     quality::{LinkSample, StreamStats},
     session::LinkEvent,
-    settings::ShareCodec,
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::{
         CameraEncoding, DecodedPicture, I420Frame, Picture, ShareProfile, VideoSink, even,
@@ -62,6 +61,18 @@ pub struct LiveKitTransport {
 }
 
 impl Transport for LiveKitTransport {
+    fn decodes(&self) -> Vec<control::VideoCodec> {
+        use control::VideoCodec::{Av1, H264, Vp8, Vp9};
+        // LiveKit builds libwebrtc without VP9 for phones.
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            vec![Vp8, Av1]
+        } else if cfg!(webrtc_without_h264) {
+            vec![Vp8, Vp9, Av1]
+        } else {
+            vec![Vp8, Vp9, Av1, H264]
+        }
+    }
+
     fn connect(
         &self,
         grant: Grant,
@@ -116,20 +127,6 @@ fn refused(error: RoomError) -> TransportError {
             TransportError::Unreachable("no media connection".into())
         }
         _ => TransportError::Unreachable("the room refused the request".into()),
-    }
-}
-
-/// VP9 keeps text sharp for its size. The SDK picks VP8 if this machine can't
-/// encode the codec asked for.
-///
-/// A libwebrtc built without H.264 can still send it on a Mac, whose system
-/// encodes it, but Windows and Linux couldn't show it. So a stored choice of
-/// H.264 counts as automatic there.
-fn share_codec(chosen: ShareCodec, without_h264: bool) -> VideoCodec {
-    match chosen {
-        ShareCodec::H264 if !without_h264 => VideoCodec::H264,
-        ShareCodec::Av1 => VideoCodec::AV1,
-        ShareCodec::Auto | ShareCodec::Vp9 | ShareCodec::H264 => VideoCodec::VP9,
     }
 }
 
@@ -506,7 +503,13 @@ impl Connection for Joined {
             );
             let options = TrackPublishOptions {
                 source: TrackSource::Screenshare,
-                video_codec: share_codec(profile.codec, cfg!(webrtc_without_h264)),
+                // The SDK picks VP8 if this machine can't encode it.
+                video_codec: match profile.codec {
+                    control::VideoCodec::Vp8 => VideoCodec::VP8,
+                    control::VideoCodec::Vp9 => VideoCodec::VP9,
+                    control::VideoCodec::Av1 => VideoCodec::AV1,
+                    control::VideoCodec::H264 => VideoCodec::H264,
+                },
                 video_encoding: Some(VideoEncoding {
                     max_bitrate: profile.bitrate,
                     max_framerate: profile.frame_rate.into(),
@@ -861,13 +864,17 @@ mod tests {
     use crate::audio::FRAME;
 
     #[test]
-    fn nobody_sends_h264_that_others_cannot_show() {
-        use ShareCodec::{Auto, Av1, H264, Vp9};
-        assert_eq!(share_codec(H264, false), VideoCodec::H264);
-        for chosen in [Auto, Av1, H264, Vp9] {
-            assert_ne!(share_codec(chosen, true), VideoCodec::H264);
-        }
-        assert_eq!(share_codec(Av1, true), VideoCodec::AV1);
+    fn the_build_says_what_it_can_show() {
+        let decodes = LiveKitTransport::default().decodes();
+        assert!(decodes.contains(&control::VideoCodec::Vp8));
+        assert_eq!(
+            decodes.contains(&control::VideoCodec::H264),
+            !cfg!(any(
+                webrtc_without_h264,
+                target_os = "android",
+                target_os = "ios"
+            ))
+        );
     }
 
     fn picture(width: u32, height: u32) -> (usize, Vec<u8>) {

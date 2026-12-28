@@ -70,6 +70,15 @@ pub enum CallStatus {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    Vp8,
+    Vp9,
+    Av1,
+    H264,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JoinTarget {
     /// Starts the channel's call, or joins the one it already has.
@@ -134,6 +143,10 @@ pub struct Participant {
     pub guest_name: Option<String>,
     pub joined_at: u64,
     pub media: MediaFlags,
+    /// What this participant's client said it can show when it joined. `None`
+    /// from a client that didn't say, which then gets VP8.
+    #[serde(default)]
+    pub decodes: Option<Vec<VideoCodec>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,11 +216,13 @@ pub enum ServerEvent {
 /// The server's call control, for one signed-in member on one client.
 pub trait CallControl: Send + Sync + 'static {
     /// Takes the seat, leaving any other call this client is in. Refuses with
-    /// [`Refusal::Elsewhere`] unless `takeover` is set.
+    /// [`Refusal::Elsewhere`] unless `takeover` is set. `decodes` is what this
+    /// client can show, for [`Participant::decodes`].
     fn join(
         &self,
         target: JoinTarget,
         takeover: bool,
+        decodes: Vec<VideoCodec>,
     ) -> BoxFuture<'static, Result<Joined, Refusal>>;
     /// A new grant for a seat that is still held. Every connection attempt after
     /// the first asks for one, so lost access is noticed there.

@@ -61,7 +61,7 @@ and authorized again each time, and carry the client's id.
 
 | Method | Request | Answer |
 | --- | --- | --- |
-| `join` | `POST /v1/calls/join` with a call, or a channel, kind and people to ring, and `takeover` | the call, the seat's generation and a grant |
+| `join` | `POST /v1/calls/join` with a call, or a channel, kind and people to ring, `takeover` and `decodes` | the call, the seat's generation and a grant |
 | `grant` | `POST /v1/calls/{call}/grant` with `seat` | a new grant |
 | `leave` | `POST /v1/calls/{call}/leave` with `seat` | nothing. Does nothing for an old seat |
 | `heartbeat` | `POST /v1/calls/{call}/heartbeat` with `seat`, every 15 s | nothing |
@@ -88,15 +88,72 @@ The engine depends on these rules:
    allow only the sources that the member may publish. `expires_at` and
    `server_now` use the server's clock.
 5. **Removal and takeover** store the change first, publish the snapshot, then
-   call `RemoveParticipant` with `revoke_token_ts` set to now **in seconds**. Its
-   default leaves tokens from the last minute valid.
-6. **LiveKit needs `token_revocation.enabled: true`** with a `ttl` above ten
-   minutes. It is off by default. LiveKit also refreshes tokens by itself, and
-   revocation covers those.
+   [remove and revoke](#what-the-server-sets).
+6. **Decoding.** `join` carries `decodes`, the video codecs that the client can
+   show, from `vp8`, `vp9`, `av1` and `h264`. Every participant's row in the
+   snapshot repeats it, for all viewers. A sharer moves to VP8 as soon as one row
+   lacks its codec or has no list, so a missing list costs sharpness but never the
+   picture. Browsers take it from `RTCRtpReceiver.getCapabilities('video')`,
+   leaving out VP9 on Safari before 16 and AV1 on every Safari, as LiveKit's
+   browser SDK does.
 7. **Strict exclusion:** raise `room_generation` in the snapshot. Clients fetch a
    grant for the new room and move. The old connection lasts until the new one is
    up, so delete the old room afterwards.
 8. **No LiveKit:** refuse `join` and `grant` with `unavailable`.
+
+### What the server sets
+
+In each token (`video` grants, at most ten minutes from `nbf` to `exp`):
+
+| Claim | Value |
+| --- | --- |
+| `sub` | `<user>#<generation>` |
+| `nbf` | now, in Unix seconds. Revocation compares with it |
+| `video.roomJoin`, `video.room` | `true`, and the room of this room generation |
+| `video.canPublishSources` | what the member may send: `microphone`, `camera`, `screen_share`, `screen_share_audio` |
+| `video.canSubscribe` | `true` |
+| `video.canPublishData` | `false` |
+
+On removal, lost access and takeover, `RoomService.RemoveParticipant`:
+
+| Field | Value |
+| --- | --- |
+| `room` | the call's current room |
+| `identity` | `<user>#<generation>` of the old seat |
+| `revoke_token_ts` | **now + 1, in Unix seconds**. LiveKit refuses tokens whose `nbf` is earlier than this, so without the extra second one from the same second would still work. It rejects a value more than 60 seconds from its own clock, so keep the two in step |
+
+Always send `revoke_token_ts`. Without it LiveKit uses one minute ago, and a token
+from the last minute keeps working. The comment in LiveKit's Rust SDK says
+milliseconds, but the server reads seconds.
+
+### What the installer sets
+
+In LiveKit's configuration file. These were checked against LiveKit 1.14.1:
+
+```yaml
+token_revocation:
+  # Off by default. Without it RemoveParticipant ejects a member, but their last
+  # token lets them back in until it expires.
+  enabled: true
+  # How long LiveKit remembers a removal. It has to be longer than the ten minutes
+  # that our tokens, and those that LiveKit refreshes itself, are valid.
+  ttl: 11m10s
+room:
+  # Everything but H.264, H.265 and the two telephone codecs. A client without
+  # H.264 couldn't show it, so nobody may send it. LiveKit moves anyone who asks for
+  # another video codec to the first one here, so VP8 has to stay first.
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/vp8
+    - mime: video/vp9
+    - mime: video/av1
+    - mime: video/rtx
+```
+
+The list replaces LiveKit's own, so leaving out `video/rtx` would also turn off the
+repair of lost video. [m0e's configuration](../../m0e/livekit.yaml) uses the same
+values, and CI's live call depends on them.
 
 ## Behavior worth knowing
 
@@ -108,6 +165,10 @@ The engine depends on these rules:
 - Three poor samples in a row (about nine seconds) halve the camera, and three
   more turn it off. It never steps up by itself. *Undo* restores it and stops
   this for the call.
+- Cameras are always VP8. Shares are VP9, or AV1 or H.264 by setting, as long as
+  everyone in the call can show that. Otherwise they are VP8, also when someone
+  joins in the middle: the picture stops for a moment, but the capture goes on. A
+  share that moved to VP8 stays there until it ends.
 - A share stops when the connection has to be rebuilt, because on Wayland
   starting it again would ask the person again.
 - If a background effect can't run, the camera stays off. Sending the room

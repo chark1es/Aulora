@@ -11,6 +11,7 @@ fn row(user: &str, generation: Generation, client: Option<&str>) -> Participant 
         guest_name: None,
         joined_at: SERVER,
         media: MediaFlags::default(),
+        decodes: None,
     }
 }
 

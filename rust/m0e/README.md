@@ -14,7 +14,7 @@ count need the owner's devices.
 and once through forced TURN. Each hears the other's tone and sees the other's
 colour, after which:
 
-- a screen is shared with its sound
+- a screen is shared with its sound, and moves to VP8 for a viewer who needs it
 - the room is deleted, and both come back with new grants
 - the server restarts, and both recover (direct run only)
 - one moves to a second device, and the first is told why it stopped

@@ -13,6 +13,8 @@ use crate::{
     video::{CameraEncoding, VideoSink},
 };
 
+const DECODES: [VideoCodec; 3] = [VideoCodec::Vp8, VideoCodec::Vp9, VideoCodec::Av1];
+
 /// A server with one call, "c1", between us and Ana.
 #[derive(Default)]
 struct Server {
@@ -42,6 +44,7 @@ impl Server {
             guest_name: None,
             joined_at: 0,
             media: MediaFlags::default(),
+            decodes: Some(DECODES.to_vec()),
         };
         CallSnapshot {
             id: "c1".into(),
@@ -87,9 +90,15 @@ impl Server {
 struct Control(Arc<Server>);
 
 impl CallControl for Control {
-    fn join(&self, _: JoinTarget, _: bool) -> BoxFuture<'static, Result<Joined, Refusal>> {
+    fn join(
+        &self,
+        _: JoinTarget,
+        _: bool,
+        decodes: Vec<VideoCodec>,
+    ) -> BoxFuture<'static, Result<Joined, Refusal>> {
         let server = Arc::clone(&self.0);
         Box::pin(async move {
+            assert_eq!(decodes, DECODES);
             server.note("join".into());
             if let Some(refusal) = server.refuse.lock().unwrap().clone() {
                 return Err(refusal);
@@ -194,6 +203,9 @@ impl VideoSink for Sink {
 }
 
 impl Transport for FakeTransport {
+    fn decodes(&self) -> Vec<VideoCodec> {
+        DECODES.to_vec()
+    }
     fn connect(
         &self,
         _: Grant,
@@ -237,8 +249,9 @@ impl Connection for Joining {
     }
     fn publish_share(
         &self,
-        _: ShareProfile,
+        profile: ShareProfile,
     ) -> BoxFuture<'_, Result<Arc<dyn VideoSink>, TransportError>> {
+        self.0.note(format!("codec {:?}", profile.codec));
         let sink = self.sink("share");
         Box::pin(async move { Ok(sink as Arc<dyn VideoSink>) })
     }
@@ -498,6 +511,40 @@ async fn sharing_starts_stops_and_reports_what_went_wrong() {
         .cloned()
         .collect();
     assert_eq!(order[..3], ["share", "unpublish Share", "share"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_share_moves_to_vp8_for_someone_who_needs_it() {
+    let mut rig = Rig::new(plain());
+    rig.join().await;
+    let room = Arc::clone(&rig.room);
+    rig.engine.send(Command::Share(SourceId::Screen(1)));
+    let view = rig
+        .until("sharing", |view| view.sharing_audio.is_some())
+        .await;
+    assert_eq!(view.sharing_codec, Some(VideoCodec::Vp9));
+
+    // An old Safari joins, leaves, and nobody is interrupted again.
+    let mut call = rig.server.call(2);
+    let mut safari = call.participants[1].clone();
+    safari.user = "sam".into();
+    safari.decodes = Some(vec![VideoCodec::Vp8, VideoCodec::H264]);
+    call.participants.push(safari);
+    rig.server.tell(call);
+    rig.until("moving", |view| view.sharing_codec == Some(VideoCodec::Vp8))
+        .await;
+    rig.server.tell(rig.server.call(3));
+    rig.until("leaving", |view| view.participants.len() == 2)
+        .await;
+    rig.seen("the move", || room.count("codec Vp8") == 1).await;
+    let before = *room.pictures.lock().unwrap();
+    rig.seen("more pictures", || {
+        *room.pictures.lock().unwrap() > before + 5
+    })
+    .await;
+    assert_eq!(room.count("codec Vp9"), 1);
+    assert_eq!(room.count("share audio"), 1, "the capture wasn't restarted");
+    assert_eq!(room.count("unpublish Share"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -82,8 +82,9 @@ for a stored setting that asks for it.
 
 **The server has to agree.** Without H.264, Windows and Linux can't decode it, so
 nobody in the room may send it. Leave H.264 and H.265 out of LiveKit's
-`room.enabled_codecs`, as [m0e's configuration](../../m0e/livekit.yaml) does.
-LiveKit then moves a browser that prefers H.264 to VP8.
+`room.enabled_codecs`, as the README's
+[installer settings](README.md#what-the-installer-sets) do. LiveKit then moves a
+browser that prefers H.264 to VP8.
 
 ## Do VP8, VP9 and AV1 cover everything?
 
@@ -96,20 +97,18 @@ our own rooms this has no effect as long as the server's list leaves H.264 out.
 | Case | Codec | Without H.264 |
 | --- | --- | --- |
 | Cameras, V01, V07, V10, V14 | VP8 with simulcast | Unchanged. The engine never used H.264 here |
-| Desktop screen and window share, V08, D09 | VP9, or VP8 or AV1 by setting | Unchanged by default. The *H.264* setting counts as automatic |
+| Desktop screen and window share, V08, D09 | VP9, or AV1 by setting, and VP8 if anyone needs it | Unchanged by default. The *H.264* setting counts as automatic |
 | Sound, transcription and shared sound, V11, H08 | Opus | Unchanged |
 | Phones, M06 | Sound only for now | Unchanged. Their archives have no H.264 library already |
 | Members and guests in browsers, H05 to H07, M9 | VP8 cameras, VP8 or VP9 shares | Works in both directions, if the server's list leaves H.264 out |
 | Tab sharing from a browser, V08 | VP8, or VP9 with a VP8 fallback | As above. 1.x preferred H.264 in Safari, which has to support VP8 too |
 | Call window and browser picture-in-picture, D10, V15 | Whatever the tile shows | Unchanged |
 
-**One gap doesn't depend on H.264.** LiveKit's browser SDK treats Safari before
-16 as unable to use VP9, and Safari and Firefox as unable to publish AV1. The
-browser SDK can send a second VP8 copy for such viewers. The Rust SDK can't. A
-desktop share in VP9 is therefore invisible to an old Safari, and one in AV1 may
-be to any Safari, today as well. If those browsers have to be supported, shares
-in a room with browsers must use VP8. That needs a browser marker in the roster,
-or VP8 as the default at the cost of less sharp text.
+**Safari before 16 can't show VP9, and Safari may not show AV1.** LiveKit's
+browser SDK can send a second VP8 copy for such viewers, and the Rust SDK can't.
+So the engine sends a share in VP8 as soon as someone in the call can't show its
+codec. Each client says what it can show when it joins, and the server passes that
+on in the roster.
 
 These are findings from the specifications and source. No browser has joined a
 room with this engine yet.

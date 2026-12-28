@@ -7,7 +7,9 @@ mod profile;
 mod tiles;
 
 pub use frame::{BgraFrame, I420Frame, Picture};
-pub use profile::{CameraEncoding, Layer, ShareProfile, camera_encoding, share_profile};
+pub use profile::{
+    CameraEncoding, Layer, ShareProfile, camera_encoding, share_codec, share_profile,
+};
 pub use tiles::{DecodedPicture, Tiles, TilesStats};
 
 /// Takes pictures for the call, from a capture thread.

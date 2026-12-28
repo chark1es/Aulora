@@ -13,12 +13,16 @@ use std::{
 use aulora_media::control::{
     CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation, Grant,
     JoinTarget, Joined, MediaFlags, Participant, Refusal, SeatIdentity, ServerEvent, UserId,
+    VideoCodec,
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
     services::room::{RemoveParticipantOptions, RoomClient},
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// Everything but H.264, which the test server refuses.
+const DECODES: [VideoCodec; 3] = [VideoCodec::Vp8, VideoCodec::Vp9, VideoCodec::Av1];
 
 type Answer<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -86,6 +90,8 @@ struct State {
     last_seat: Generation,
     seats: BTreeMap<UserId, (Generation, ClientId, MediaFlags)>,
     shut_out: BTreeSet<UserId>,
+    /// Members that count as able to show VP8 only.
+    only_vp8: BTreeSet<UserId>,
     grants: u64,
     listeners: Vec<(UserId, UnboundedSender<ServerEvent>)>,
 }
@@ -153,6 +159,11 @@ impl Server {
                     guest_name: None,
                     joined_at: *generation,
                     media: *media,
+                    decodes: Some(if state.only_vp8.contains(user) {
+                        vec![VideoCodec::Vp8]
+                    } else {
+                        DECODES.to_vec()
+                    }),
                 })
                 .collect(),
             alone_deadline: None,
@@ -190,8 +201,10 @@ impl Server {
 
     /// Ejects a seat and refuses every token it was given before now.
     async fn eject(&self, room: &str, seat: &SeatIdentity) {
+        // LiveKit refuses tokens from before this second, so one made in the
+        // current second needs the next.
         let options = RemoveParticipantOptions {
-            revoke_token_ts: (now_ms() / 1_000) as i64,
+            revoke_token_ts: (now_ms() / 1_000 + 1) as i64,
         };
         let removed = self
             .livekit
@@ -201,6 +214,13 @@ impl Server {
         if let Err(error) = removed {
             eprintln!("removing {seat} failed: {error}");
         }
+    }
+
+    /// Makes a member look like an old browser.
+    pub fn limit_to_vp8(&self, user: &str) {
+        let mut state = self.state();
+        state.only_vp8.insert(user.into());
+        self.publish(&mut state);
     }
 
     /// Takes a member's access away in the middle of a call.
@@ -280,7 +300,12 @@ impl Control {
 }
 
 impl CallControl for Control {
-    fn join(&self, _: JoinTarget, takeover: bool) -> Answer<Result<Joined, Refusal>> {
+    fn join(
+        &self,
+        _: JoinTarget,
+        takeover: bool,
+        _: Vec<VideoCodec>,
+    ) -> Answer<Result<Joined, Refusal>> {
         let server = Arc::clone(&self.server);
         let mut state = server.state();
         if state.shut_out.contains(&self.user) {

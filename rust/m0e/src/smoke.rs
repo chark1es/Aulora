@@ -11,7 +11,7 @@ use std::{
 };
 
 use aulora_media::{
-    control::{Grant, Refusal, SeatIdentity},
+    control::{Grant, Refusal, SeatIdentity, VideoCodec},
     engine::{Command, Phase, TileKey},
     livekit::LiveKitTransport,
     session::Notice,
@@ -153,8 +153,23 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
         ben.ears.heard(1_320.0) > 0.03
     })
     .await?;
-    ana.engine.send(Command::StopSharing);
     println!("ok: a screen is shared with its sound");
+    server.limit_to_vp8("ben");
+    ana.until("share in VP8", SOON, |view| {
+        view.sharing_codec == Some(VideoCodec::Vp8)
+    })
+    .await?;
+    // Long enough for the old stream to be gone.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let pictures = ben.engine.picture_stats().converted;
+    eventually("the share in VP8", SOON, || {
+        ben.track("ana", Source::Share)
+            .is_some_and(|track| close_to(ben.colour(&TileKey::Remote(track)), [200, 200, 0]))
+            && ben.engine.picture_stats().converted > pictures + 60
+    })
+    .await?;
+    ana.engine.send(Command::StopSharing);
+    println!("ok: the share moves to VP8 for someone who needs it");
 
     // The room goes away: only a new grant brings them back.
     let grants = server.grants();
@@ -199,7 +214,6 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
     ana2.join(CALL);
     ana2.until("question", SOON, |view| view.elsewhere.is_some())
         .await?;
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
     ana2.engine.send(Command::TakeOver);
     ana2.live().await?;
     let old = ana
