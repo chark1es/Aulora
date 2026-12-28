@@ -19,7 +19,8 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **A restore never writes into the live database.** It fills a new one, checks it, and exchanges the
   names. If anything fails before that, nothing has changed.
 - **Restored copies are held.** `installation.held_since` gives the server an HTTP client that reaches
-  nothing and stops the mail module. The address of the server is recorded too, so a copy that someone
+  nothing and stops the mail module. Only the file storage can be read, through `Outbound::files`, so that an
+  operator can check the files. Writing and deleting there is refused, because it can be the real server's. The address of the server is recorded too, so a copy that someone
   made by hand is also held when it starts at another address.
 - **A held copy never writes off site.** It has the real server's settings, and pruning would push that
   server's backups out.

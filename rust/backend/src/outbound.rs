@@ -157,21 +157,43 @@ pub(crate) fn https_url(text: &str) -> Option<url::Url> {
 }
 
 #[derive(Clone)]
-pub struct Outbound(Arc<dyn HttpClient>);
+pub struct Outbound {
+    client: Arc<dyn HttpClient>,
+    /// Only for a server that is held: the client that it would have. Nothing but
+    /// [`Outbound::files`] uses it.
+    real: Option<Arc<dyn HttpClient>>,
+}
 
 impl Outbound {
     pub fn new(client: Arc<dyn HttpClient>) -> Self {
-        Self(client)
+        Self { client, real: None }
     }
 
     /// The real network, with the system's certificate authorities.
     pub fn system() -> Self {
-        Self(Arc::new(System::default()))
+        Self::new(Arc::new(System::default()))
     }
 
-    /// Reaches nothing. A restored copy gets this one.
-    pub(crate) fn held() -> Self {
-        Self(Arc::new(Held))
+    /// Reaches nothing any more. A restored copy gets this one.
+    pub(crate) fn held(self) -> Self {
+        Self {
+            client: Arc::new(Held),
+            real: Some(self.real.unwrap_or(self.client)),
+        }
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.real.is_some()
+    }
+
+    /// For the server's own file storage, and nothing else. A copy reads there, so
+    /// that somebody can check its files. It never writes or deletes, because the
+    /// bucket can be the real server's.
+    pub(crate) fn files(&self) -> Self {
+        match &self.real {
+            Some(real) => Self::new(Arc::new(ReadOnly(real.clone()))),
+            None => self.clone(),
+        }
     }
 
     pub async fn send(&self, request: Request) -> Result<Reply, Unreachable> {
@@ -179,7 +201,7 @@ impl Outbound {
             return Err(Unreachable);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
-        match tokio::time::timeout(timeout, self.0.send(request)).await {
+        match tokio::time::timeout(timeout, self.client.send(request)).await {
             Ok(Ok(reply)) if reply.body.len() <= max => Ok(reply),
             _ => Err(Unreachable),
         }
@@ -192,7 +214,7 @@ impl Outbound {
             return Err(Undelivered::NotSent);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
-        match tokio::time::timeout(timeout, self.0.deliver(request)).await {
+        match tokio::time::timeout(timeout, self.client.deliver(request)).await {
             Ok(Ok(reply)) if reply.body.len() <= max => Ok(reply),
             Ok(Err(e)) => Err(e),
             _ => Err(Undelivered::Unknown),
@@ -205,7 +227,7 @@ impl Outbound {
             return Err(Unreachable);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
-        match tokio::time::timeout(timeout, self.0.exchange(request)).await {
+        match tokio::time::timeout(timeout, self.client.exchange(request)).await {
             Ok(Ok(answer)) if answer.0.body.len() <= max => Ok(answer),
             _ => Err(Unreachable),
         }
@@ -328,6 +350,18 @@ struct Held;
 
 impl HttpClient for Held {
     fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
+    }
+}
+
+/// Passes on what only looks.
+struct ReadOnly(Arc<dyn HttpClient>);
+
+impl HttpClient for ReadOnly {
+    fn send(&self, request: Request) -> Sending<'_> {
+        if request.method == Method::GET {
+            return self.0.send(request);
+        }
         Box::pin(async { Err(Unreachable) })
     }
 }
@@ -536,6 +570,53 @@ mod tests {
         }
         found.sort();
         assert_eq!(found, KNOWN.map(|(file, _)| file));
+    }
+
+    /// Notes what arrives, and agrees to everything.
+    #[derive(Default)]
+    struct Noting(std::sync::Mutex<Vec<String>>);
+
+    impl HttpClient for Noting {
+        fn send(&self, request: Request) -> Sending<'_> {
+            self.0.lock().unwrap().push(request.method.to_string());
+            Box::pin(async {
+                Ok(Reply {
+                    status: 200,
+                    location: None,
+                    body: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_client_only_looks_at_files() {
+        let net = Arc::new(Noting::default());
+        let url = "http://bucket.example/a";
+        // Held twice is held once.
+        let held = Outbound::new(net.clone()).held().held();
+        assert!(held.is_held());
+        for method in [Method::GET, Method::PUT, Method::DELETE] {
+            let request = || Request::new(method.clone(), url);
+            assert!(held.send(request()).await.is_err(), "{method}");
+            assert!(held.deliver(request()).await.is_err(), "{method}");
+            assert!(held.exchange(request()).await.is_err(), "{method}");
+        }
+        assert!(net.0.lock().unwrap().is_empty());
+        let files = held.files();
+        assert!(files.send(Request::get(url)).await.is_ok());
+        for method in ["PUT", "DELETE", "POST", "PATCH", "HEAD", "COPY"] {
+            let request = || Request::new(method.parse().unwrap(), url);
+            assert!(files.send(request()).await.is_err(), "{method}");
+            assert!(files.deliver(request()).await.is_err(), "{method}");
+            assert!(files.exchange(request()).await.is_err(), "{method}");
+        }
+        assert_eq!(*net.0.lock().unwrap(), ["GET"]);
+        // Every other server does with its files what it wants.
+        let real = Outbound::new(net.clone());
+        assert!(!real.is_held());
+        let put = Request::new(Method::PUT, url);
+        assert!(real.files().send(put).await.is_ok());
     }
 
     #[tokio::test]

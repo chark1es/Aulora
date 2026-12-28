@@ -176,7 +176,7 @@ auloractl go-live
   `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
-  and everyone signs in again. Its backups stay on its own machine, so that it can't push the real
+  and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
 - **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
