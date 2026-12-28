@@ -622,21 +622,13 @@ impl Library {
         match form {
             Form::Rename(seen) => {
                 let other = shelves.folder_since(seen).renamed?;
-                let name = named(other, "folder");
-                (*other != *mine.trim())
-                    .then(|| format!("Someone else has renamed this folder to “{name}” meanwhile."))
+                (*other != *mine.trim()).then(|| words::renamed(other))
             }
             Form::EditTag(seen) => {
                 let Retag::Contested(now, _) = shelves.retag(seen, &mine, &self.color) else {
                     return None;
                 };
-                let name = named(&now.name, "tag");
-                let known = words::COLORS.iter().find(|(_, code)| *code == now.color);
-                let color = known.map_or(now.color.as_str(), |(color, _)| *color);
-                Some(format!(
-                    "Someone else has changed this tag meanwhile. Its name is “{name}” now, and \
-                     its color is {color}."
-                ))
+                Some(words::retagged(&now))
             }
             _ => None,
         }
@@ -678,10 +670,8 @@ impl Library {
         let folder = &seen.id;
         // Whoever chooses now does it with this in view.
         let since = shelves.folder_since(seen);
-        let moved = (since.moved && self.act.is_none()).then(|| {
-            let words = "Someone else has moved this folder meanwhile. The list shows where it is.";
-            kit::status(colors, self.id("form.other"), words, true)
-        });
+        let moved = (since.moved && self.act.is_none())
+            .then(|| kit::status(colors, self.id("form.other"), words::MOVED, true));
         let revision = since.revision;
         let own = shelves.folder(folder).and_then(|own| own.parent.clone());
         let top = (None, "The top level".to_owned(), 0);
@@ -712,6 +702,10 @@ impl Library {
                 kit::row(colors, id, name, spoken, look)
                     .pl(kit::space(2 + depth * 3))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // The second of two quick clicks would only be a conflict.
+                        if this.act.is_some() {
+                            return;
+                        }
                         let (folder, parent) = (folder.clone(), parent.clone());
                         this.act(
                             MoveFolder {

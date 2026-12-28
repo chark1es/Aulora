@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use aulora_api::notes::{
-    Folder, Library, Note, NoteChange, NoteSummary, NoteText, Revision, RevisionAction,
-    RevisionEntry, Tag,
+    Folder, FolderChange, Library, Note, NoteChange, NoteSummary, NoteText, Revision,
+    RevisionAction, RevisionEntry, Tag, TagChange,
 };
 use aulora_client_notes::Which;
 use serde::Serialize;
@@ -183,12 +183,80 @@ impl Phone {
             id: note.clone(),
             note: summary,
         };
+        self.library_changed(seq, "note", &change);
+    }
+
+    fn library_changed(&mut self, seq: i64, kind: &str, change: &impl Serialize) {
         self.hear(Server::Event {
             stream: "notes".into(),
             seq,
-            kind: "note".into(),
+            kind: kind.into(),
             data: Some(json!(change)),
         });
+    }
+
+    /// Somebody did something with a folder, and it is like this now.
+    fn folder_is(
+        &mut self,
+        seq: i64,
+        name: &str,
+        title: &str,
+        parent: Option<&str>,
+        revision: i64,
+    ) {
+        let folder = Folder {
+            id: id(name),
+            parent: parent.map(id),
+            name: title.into(),
+            position: 0,
+            revision,
+        };
+        let change = FolderChange {
+            id: id(name),
+            folder: Some(folder),
+        };
+        self.library_changed(seq, "folder", &change);
+    }
+
+    /// The same with the tag.
+    fn tag_is(&mut self, seq: i64, name: &str, color: &str, revision: i64) {
+        let tag = Tag {
+            id: id("soon"),
+            name: name.into(),
+            color: color.into(),
+            revision,
+        };
+        let change = TagChange {
+            id: id("soon"),
+            tag: Some(tag),
+        };
+        self.library_changed(seq, "tag", &change);
+    }
+
+    /// What stands under the only field, and the buttons below it.
+    fn name_says(&self, paper: &Paper) -> (Option<String>, Vec<String>) {
+        let page = self.sheet(paper);
+        let state = page.fields[0].state.clone();
+        let labels = page.buttons.into_iter().map(|button| button.label);
+        (state.map(|(words, _)| words), labels.collect())
+    }
+
+    /// Someone begins to rename the folder "Trips".
+    fn renames(&mut self) -> Paper {
+        self.show(Screen::Menu(Which::Folder(id("trips"))));
+        self.tap("Rename");
+        let paper = Paper::NoteName(Name::Rename(id("trips")));
+        self.fills(&paper);
+        paper
+    }
+
+    /// And to change the tag "Soon".
+    fn retags(&mut self) -> Paper {
+        self.show(Screen::Menu(Which::Tag(id("soon"))));
+        self.tap("Change its name or color");
+        let paper = Paper::NoteName(Name::EditTag(id("soon")));
+        self.fills(&paper);
+        paper
     }
 
     /// Taps the row with this title.
@@ -743,6 +811,134 @@ fn a_name_that_the_server_refuses_stays_with_the_reason() {
     let state = page.fields[0].state.clone().unwrap();
     assert_eq!(state, ("There is a tag with this name.".into(), true));
     assert_eq!((&page.fields[0].fill, page.buttons.len()), (&None, 1));
+}
+
+#[test]
+fn two_people_who_rename_one_folder_are_asked_before_a_name_goes() {
+    let mut phone = Phone::with_notes(&[]);
+    let paper = phone.renames();
+    phone.typed(&paper, 0, "Walks");
+    // The server has heard of the other one first, and this phone hasn't yet.
+    phone.notes(Act::Make);
+    let call = phone.left("notes.rename_folder").remove(0);
+    assert_eq!(call["args"]["revision"], 1);
+    phone.refuse("notes.rename_folder", Code::Conflict);
+    assert_eq!(phone.name_says(&paper).1, ["Save"]);
+    phone.folder_is(11, "trips", "Journeys", None, 2);
+    let (words, labels) = phone.name_says(&paper);
+    let wanted = "Someone else has renamed this folder to “Journeys” meanwhile.";
+    assert_eq!(words.as_deref(), Some(wanted));
+    assert_eq!(labels, ["Use mine", "Use theirs"]);
+    // The keyboard has no button to press, and what was typed stays.
+    let page = phone.sheet(&paper);
+    assert!(page.buttons.iter().all(|button| !button.main));
+    assert_eq!(page.fields[0].fill, None);
+    phone.notes(Act::Make);
+    assert_eq!(phone.left("notes.rename_folder").len(), 1);
+    phone.button(&paper, "Use mine");
+    let call = phone.left("notes.rename_folder").remove(1);
+    assert_eq!(call["args"]["revision"], 2);
+    assert_eq!(call["args"]["name"], "Walks");
+    // Its event comes before its answer, and that is nobody else's name.
+    phone.folder_is(12, "trips", "Walks", None, 3);
+    assert_eq!(phone.name_says(&paper).0.as_deref(), Some("Saving…"));
+    phone.done(&call, json!(3));
+    assert_eq!(phone.heading(), "Notes");
+
+    let paper = phone.renames();
+    phone.typed(&paper, 0, "Hikes");
+    phone.folder_is(13, "trips", "Tours", None, 4);
+    phone.button(&paper, "Use theirs");
+    assert_eq!(phone.left("notes.rename_folder").len(), 2);
+    assert_eq!(phone.heading(), "Notes");
+    assert!(titles(&mut phone.client).contains(&"Tours".to_owned()));
+}
+
+#[test]
+fn a_folder_that_somebody_moved_is_renamed_without_a_question() {
+    let mut phone = Phone::with_notes(&[]);
+    phone.show(Screen::Menu(Which::Folder(id("alps"))));
+    phone.tap("Rename");
+    let paper = Paper::NoteName(Name::Rename(id("alps")));
+    phone.fills(&paper);
+    phone.typed(&paper, 0, "Andes");
+    phone.folder_is(11, "alps", "Alps", None, 2);
+    assert_eq!(phone.name_says(&paper), (None, vec!["Save".into()]));
+    phone.notes(Act::Make);
+    let call = phone.left("notes.rename_folder").remove(0);
+    assert_eq!(call["args"]["revision"], 2);
+}
+
+#[test]
+fn whoever_moves_a_folder_hears_that_somebody_moved_it() {
+    let mut phone = Phone::with_notes(&[]);
+    phone.show(Screen::Menu(Which::Folder(id("alps"))));
+    phone.tap("Move");
+    let shown = view(&mut phone.client);
+    assert_eq!(shown.status, None);
+    let (early, _) = shown.rows[1].tap.clone().unwrap();
+    phone.folder_is(11, "alps", "Alps", None, 2);
+    let shown = view(&mut phone.client);
+    assert!(
+        shown
+            .status
+            .is_some_and(|words| words.contains("has moved this folder"))
+    );
+    let checks: Vec<_> = shown.rows.iter().map(|row| row.check).collect();
+    assert_eq!(checks, [Some(true), Some(false)]);
+    // A tap that was on its way goes with what the person saw then, and the server refuses.
+    phone.act(&early);
+    let call = phone.left("notes.move_folder").remove(0);
+    assert_eq!(call["args"]["revision"], 1);
+    phone.refuse("notes.move_folder", Code::Conflict);
+    assert_eq!(phone.heading(), "Move “Alps”");
+    phone.tap("Trips");
+    // The second of two quick taps.
+    phone.tap("Trips");
+    let calls = phone.left("notes.move_folder");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["args"]["revision"], 2);
+    assert_eq!(calls[1]["args"]["parent"], "trips");
+    phone.folder_is(12, "alps", "Alps", Some("trips"), 3);
+    assert_eq!(view(&mut phone.client).status, None);
+    phone.done(&calls[1], json!(3));
+    assert_eq!(phone.heading(), "Notes");
+}
+
+#[test]
+fn two_people_who_change_one_tag_are_asked_only_about_the_same_thing() {
+    let mut phone = Phone::with_notes(&[]);
+    // One changes the name and the other one the color. Both stay.
+    let paper = phone.retags();
+    phone.typed(&paper, 0, "Later");
+    phone.tag_is(11, "Soon", "#15803d", 2);
+    assert_eq!(phone.name_says(&paper), (None, vec!["Save".into()]));
+    phone.notes(Act::Make);
+    let call = phone.left("notes.update_tag").remove(0);
+    assert_eq!(call["args"]["revision"], 2);
+    assert_eq!(call["args"]["name"], "Later");
+    assert!(call["args"]["color"].is_null());
+    phone.done(&call, json!(3));
+    phone.tag_is(12, "Later", "#15803d", 3);
+
+    // Both change the color.
+    let paper = phone.retags();
+    phone.tap("Red");
+    phone.tag_is(13, "Later", "#1d4ed8", 4);
+    let (words, labels) = phone.name_says(&paper);
+    let words = words.unwrap();
+    assert!(
+        words.contains("“Later”") && words.contains("Blue"),
+        "{words}"
+    );
+    assert_eq!(labels, ["Use mine", "Use theirs"]);
+    phone.notes(Act::Make);
+    assert_eq!(phone.left("notes.update_tag").len(), 1);
+    phone.button(&paper, "Use mine");
+    let call = phone.left("notes.update_tag").remove(1);
+    assert_eq!(call["args"]["revision"], 4);
+    assert_eq!(call["args"]["color"], "#be123c");
+    assert!(call["args"]["name"].is_null());
 }
 
 #[test]

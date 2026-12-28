@@ -275,6 +275,8 @@ another screen, and takes the keyboard away. Only the buttons may change.
 
 - **Reading comes first.** `Pane::Note` is a list whose rows have `Row::prose`. "Edit" opens `Pane::Write` above it,
   which is a `Shape::paper`. Leaving that saves.
+- **Folders and tags** remember how they were when someone began. If somebody else changes the same meanwhile, the
+  screen says so and asks. Neither answer is the main button, because the keyboard presses that one.
 - **The rows of a text aren't made anew with every letter,** only with the next pause: nobody sees them then.
 - **After a restart** the library, the note and its fields are open again. What someone wrote is a draft in the store.
 - **When access ends,** every screen of notes closes, on every stack. The person's own lines are offered for copying.
