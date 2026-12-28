@@ -16,7 +16,7 @@ mod visit;
 
 pub(crate) use oidc::Cache;
 pub(crate) use sessions::{confirmed, end_for_bot, start_for_bot};
-pub(crate) use settings::group_role_map;
+pub(crate) use settings::{can_be_saved, group_role_map, offered};
 pub use {
     factor::recover_factor,
     setup::{issue_setup_token, seed_owner},
