@@ -35,7 +35,7 @@ pub use flatten::{Flatten, Flattened};
 pub use highlight::{Date, Highlight, Point, Quad};
 pub use limits::Limits;
 pub use listed::Annotation;
-pub use mark::{Comment, Ink, Mark, Seen};
+pub use mark::{Comment, Gone, Ink, Mark, Seen};
 pub use page::{Page, Rect};
 pub use session::Session;
 pub use text::{Glyph, PageText};
@@ -122,17 +122,22 @@ impl<'a> Document<'a> {
 
     /// All the marks or none. No marks give the file back as it is.
     pub fn annotate(&self, seen: &Seen, marks: &[Mark]) -> Result<Applied, Refusal> {
-        if marks.is_empty() {
+        self.change(seen, marks, &[])
+    }
+
+    /// `annotate`, and in the same update takes marks that are in the file off their pages. Their
+    /// objects stay in its earlier part, as everything does.
+    pub fn change(&self, seen: &Seen, marks: &[Mark], gone: &[Gone]) -> Result<Applied, Refusal> {
+        if marks.is_empty() && gone.is_empty() {
             return Ok(Applied {
                 bytes: self.reader.data.to_vec(),
                 added: Vec::new(),
                 replaced: Vec::new(),
             });
         }
-        mark::check(marks, seen, &self.pages, &self.reader.limits)?;
+        mark::check(marks, gone, seen, &self.pages, &self.reader.limits)?;
         self.reader.budget.reset();
-        let changes = edit::plan(&self.reader, &self.pages, marks, self.next)?;
-        let mut changes = changes;
+        let mut changes = edit::plan(&self.reader, &self.pages, marks, gone, self.next)?;
         let objects = std::mem::take(&mut changes.objects);
         let written = update::append(&self.reader, objects, changes.next)?;
         // With the trailer copied into it.

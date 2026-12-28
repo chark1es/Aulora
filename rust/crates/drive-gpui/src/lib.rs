@@ -5,6 +5,7 @@ mod adding;
 mod browser;
 mod canvas;
 mod doc;
+mod find;
 mod grid;
 mod managing;
 mod model;
@@ -225,7 +226,7 @@ impl Works for Page {
         self.screen().map_or(0, |screen| screen.revision(cx))
     }
 
-    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let screen = self.screen().cloned();
         screen.is_some_and(|screen| screen.find(w, cx))
     }

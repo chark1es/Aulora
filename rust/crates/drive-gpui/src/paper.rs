@@ -312,7 +312,10 @@ pub trait Works {
     /// As [`Screen::revision`](aulora_ui_gpui::features::Screen::revision): 0 if there is nothing.
     fn revision(&self, cx: &App) -> u64;
     /// As [`Screen::find`](aulora_ui_gpui::features::Screen::find): false if it has no Find.
-    fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
+    fn find(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> bool
+    where
+        Self: Sized + 'static,
+    {
         false
     }
 }
@@ -533,8 +536,6 @@ pub trait Shows: Sized + 'static {
     }
 
     /// Brings something into view, on its own sheet or slide. The keyboard stays where it is.
-    /// For Find, which isn't here yet.
-    #[allow(dead_code)]
     fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
         match place {
             Place::Cell { table, row, column } => {

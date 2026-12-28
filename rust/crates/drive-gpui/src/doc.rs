@@ -26,6 +26,7 @@ use jiff::tz::TimeZone;
 
 use crate::{
     browser::places,
+    find::{Finding, Finds},
     grid::{Grids as _, Part},
     model::{Files, Heard},
     open::{RESCUED, UNKEPT, held_back, state_words},
@@ -48,6 +49,8 @@ pub struct DocView {
     /// The title that the tab has.
     named: SharedString,
     paper: Paper,
+    /// Somebody looks for words in it.
+    finding: Option<Finding>,
     /// All of it is shown, to look at, and not the tab that can be changed.
     whole: bool,
     /// The sheet that was on screen before that.
@@ -93,6 +96,7 @@ impl DocView {
             id,
             named: SharedString::default(),
             paper: Paper::new(),
+            finding: None,
             whole: false,
             from: None,
             copying: None,
@@ -179,7 +183,9 @@ impl DocView {
             return;
         }
         if self.whole {
-            self.take_all(doc);
+            if self.take_all(doc) {
+                self.count_hits(cx);
+            }
         } else if self.paper.held.is_none()
             && doc.is_whole()
             && let Some(content) = doc.content()
@@ -208,6 +214,7 @@ impl DocView {
             self.paper.take_part(held, part);
             // Somebody can have scrolled on since these cells were asked for.
             self.rest_at(cx);
+            self.count_hits(cx);
         }
         let name: SharedString = self.name(cx).into();
         if name != self.named {
@@ -222,19 +229,19 @@ impl DocView {
         clean(&name.unwrap_or_default())
     }
 
-    /// Takes the newest that is here of the document as a whole.
-    fn take_all(&mut self, doc: &Doc) {
+    /// Takes the newest that is here of the document as a whole. False if that is shown already.
+    fn take_all(&mut self, doc: &Doc) -> bool {
         let all = doc.overview();
         let (Some(at), Some(content)) = (
             all.and_then(Overview::modified_at),
             all.and_then(Overview::content),
         ) else {
-            return;
+            return false;
         };
         let version = at.to_string();
         let held = self.paper.held.as_ref();
         if held.is_some_and(|held| held.version == version) {
-            return;
+            return false;
         }
         let held = Held::new(version, content);
         if let Some(from) = self.from.take()
@@ -243,6 +250,7 @@ impl DocView {
             self.paper.table = at;
         }
         self.paper.take(held);
+        true
     }
 
     /// All of the document to look at, or the tab again that can be changed.
@@ -299,7 +307,8 @@ impl DocView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.paper_key(event, w, cx) {
+        let looks = self.is_looking(w, cx);
+        if self.find_key(event, w, cx) || (!looks && self.paper_key(event, w, cx)) {
             cx.stop_propagation();
         }
     }
@@ -531,9 +540,12 @@ impl DocView {
             return None;
         }
         let colors = self.host.colors(cx);
+        // Another view can have gone on while somebody changes a line in this one.
+        let held = self.paper.held.as_ref();
+        let shown = held.and_then(|held| held.tab.as_deref()).or(doc.tab());
         let rows = tabs.iter().enumerate().map(|(at, tab)| {
             let look = Row {
-                chosen: doc.tab() == Some(tab.id.as_str()),
+                chosen: shown == Some(tab.id.as_str()),
                 ..Row::default()
             };
             let (id, title) = (tab.id.clone(), tab.title.clone());
@@ -651,9 +663,27 @@ impl Shows for DocView {
     }
 }
 
+impl Finds for DocView {
+    fn finding(&self) -> Option<&Finding> {
+        self.finding.as_ref()
+    }
+
+    fn finding_mut(&mut self) -> &mut Option<Finding> {
+        &mut self.finding
+    }
+
+    fn after_find(&self, _: &Context<Self>) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Works for DocView {
     fn revision(&self, cx: &App) -> u64 {
         self.paper.revision(cx)
+    }
+
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.begin_find(w, cx)
     }
 }
 
@@ -700,6 +730,7 @@ impl Render for DocView {
             .children(said)
             .children(stop)
             .children(self.about_all(doc, cx))
+            .children(self.drawn_find(w, cx))
             .child(
                 div()
                     .flex()

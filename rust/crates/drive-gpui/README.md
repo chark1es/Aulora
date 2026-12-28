@@ -16,10 +16,11 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`names`](src/names.rs) | `Names`: what a file is called, for another feature that leads to it, such as a card |
 | [`open`](src/open.rs), [`open/link`](src/open/link.rs) | An open file: saving, versions, conflicts, its content, and how it stands with Google Drive |
 | [`doc`](src/doc.rs) | An open Google Doc, Sheet or presentation, all of it at once to look at, and copies of it |
+| [`find`](src/find.rs) | Mod+F in what is open: the field, the count, the next and the previous place. Each view says where the words are |
 | [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
+| [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, also removing those that are saved, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
 | [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
-| [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |
@@ -81,7 +82,6 @@ done
 
 ## Not here yet
 
-- Taking a mark out of a PDF once it is saved. The version before it can be made current again.
 - Formats for a part of a line. A whole line or cell can be bold, a heading, a list and so on.
 
 Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions

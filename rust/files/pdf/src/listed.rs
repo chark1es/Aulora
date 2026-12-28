@@ -30,7 +30,7 @@ pub(crate) fn flags(dict: &Dict) -> i64 {
     }
 }
 
-fn text(reader: &Reader, dict: &Dict, key: &[u8]) -> Option<String> {
+pub(crate) fn text(reader: &Reader, dict: &Dict, key: &[u8]) -> Option<String> {
     match reader.resolve(dict.get(key)?).ok()?.value() {
         Value::Text(text) => Some(annot::read_text(text)),
         _ => None,

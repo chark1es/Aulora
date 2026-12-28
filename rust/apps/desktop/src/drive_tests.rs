@@ -921,6 +921,84 @@ fn a_shape_is_pulled_with_the_pointer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn words_are_found_in_a_text_and_can_be_typed_over(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.conflicts", &json!([]), cx);
+    let content = Content::Text(Text {
+        kind: TextKind::Text,
+        text: vec!["Blue tiles\nand more TILES".into()],
+    });
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "Text of the file", cx);
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    stage.press(find, cx);
+    assert_eq!(stage.focused(cx), "Find in this file");
+    type_in(stage.window, "tiles", cx);
+    says(&mut stage, "2 places.", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "1 of 2.", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "2 of 2.", cx);
+    stage.press("shift-enter", cx);
+    says(&mut stage, "1 of 2.", cx);
+    // Whoever looks on isn't taken out of the field.
+    assert_eq!(stage.focused(cx), "Find in this file");
+    // What was found last stays selected, so it can be typed over.
+    stage.press("escape", cx);
+    assert_eq!(stage.focused(cx), "Text of the file");
+    assert!(!stage.page(cx).contains("Previous place"));
+    type_in(stage.window, "slate", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    stage.wait("the edit", cx, |this, _| {
+        this.is_asked("files/edit", &Value::Null)
+    });
+}
+
+#[gpui::test]
+fn words_are_found_in_the_cells_of_a_table(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let mut table = file(1);
+    table["name"] = json!("lake.csv");
+    let opened = json!({"file": table, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.conflicts", &json!([]), cx);
+    let rows = json!([["Tiles", "12"], ["Slate", "old tiles"]]);
+    let part = json!({"revision": 1, "parts": 1,
+        "content": {"kind": "grid", "holds": {"rows": rows}}});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "old tiles", cx);
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    stage.press(find, cx);
+    // The letters are for the field, and don't begin a change of a cell.
+    type_in(stage.window, "tiles", cx);
+    says(&mut stage, "2 places.", cx);
+    assert_eq!(stage.focused(cx), "Find in this file");
+    stage.press("enter enter", cx);
+    says(&mut stage, "2 of 2.", cx);
+    assert_eq!(stage.focused(cx), "Find in this file");
+    stage.press("enter", cx);
+    says(&mut stage, "1 of 2.", cx);
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Previous place"));
+}
+
+#[gpui::test]
 fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let opened = |revision: i64| {
         let mut file = file(revision);
@@ -950,15 +1028,24 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/page-text", &text, cx);
     says(&mut stage, "Page 1 of 1. The lake", cx);
     // Nothing is selected, so there is nothing to highlight.
-    stage.press(
-        if cfg!(target_os = "macos") {
-            "cmd-f"
-        } else {
-            "ctrl-f"
-        },
-        cx,
-    );
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    stage.press(find, cx);
     assert_eq!(stage.focused(cx), "Find in this PDF");
+    // The buttons say what Enter does.
+    type_in(stage.window, "e", cx);
+    press_on(&stage, "Next place", cx);
+    says(&mut stage, "1 of 2.", cx);
+    press_on(&stage, "Next place", cx);
+    says(&mut stage, "2 of 2.", cx);
+    press_on(&stage, "Previous place", cx);
+    says(&mut stage, "1 of 2.", cx);
+    stage.press(find, cx);
+    stage.press("escape", cx);
+    stage.press(find, cx);
     type_in(stage.window, "lake", cx);
     stage.press("enter", cx);
     says(&mut stage, "1 of 1.", cx);
@@ -970,8 +1057,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
             .page(cx)
             .contains("Whoever can open the file sees your marks")
     );
-    // Without a selection there is a place at the top of the page. "Comments", which lists them,
-    // begins with the same word.
+    // Without a selection there is a place at the top of the page.
     stage.tab_to("Comment", cx);
     stage.press("enter", cx);
     press_on(&stage, "At the top of page 1", cx);
@@ -979,7 +1065,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     type_in(stage.window, "Is it deep?", cx);
     stage.press("enter", cx);
     says(&mut stage, "2 marks aren’t saved yet.", cx);
-    press_on(&stage, "Comments", cx);
+    press_on(&stage, "Marks and comments", cx);
     says(&mut stage, "You, not saved yet, page 1", cx);
 
     press_on(&stage, "Save marks", cx);
@@ -995,6 +1081,29 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/view", &about(2, note), cx);
     says(&mut stage, "Mira, page 1", cx);
     assert!(!stage.page(cx).contains("saved yet"));
+
+    // It was a mistake. Nothing leaves before they save, and until then it can stay.
+    press_on(&stage, "Remove: Comment, page 1", cx);
+    says(&mut stage, "It goes once you save your marks.", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("earlier versions keep what you remove")
+    );
+    assert_eq!(stage.focused(cx), "Keep it: Comment, page 1");
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("It goes once"));
+    press_on(&stage, "Remove: Comment, page 1", cx);
+    press_on(&stage, "Save marks", cx);
+    says(&mut stage, "It is being removed.", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    stage.answer("files/pages", &pages, cx);
+    stage.answer("files/view", &about(3, json!([])), cx);
+    says(&mut stage, "Nobody has marked anything on these pages.", cx);
 }
 
 #[gpui::test]
