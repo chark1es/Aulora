@@ -67,9 +67,10 @@ fn every_locked_package_is_in_the_inventory() {
         let entry = listed
             .remove(&key)
             .unwrap_or_else(|| panic!("{key:?} is not in the inventory"));
-        // Cargo leaves out what no platform or feature can ever build.
-        if let Some(licence) = licences.get(&key) {
-            assert_eq!(text(entry, "license"), *licence, "{key:?}");
+        match licences.get(&key) {
+            Some(licence) => assert_eq!(text(entry, "license"), *licence, "{key:?}"),
+            // `cxx` only locks its version, and nothing can ever build it.
+            None => assert_eq!(key.0, "cxxbridge-cmd", "Cargo names no licence for {key:?}"),
         }
         assert_eq!(entry.get("checksum"), package.get("checksum"), "{key:?}");
         assert_eq!(text(entry, "review"), "policy-checked", "{key:?}");

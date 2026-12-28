@@ -203,6 +203,11 @@ fn split(lock: &Value, usual: &serde_json::Value) -> (Value, Value) {
     (table(usual), table(others))
 }
 
+/// Locked by a package that only wants to keep it in step, under a condition that is never
+/// true. Nothing builds them, so Cargo doesn't list them, and their entries were compared
+/// with the packages by hand.
+const NEVER_BUILT: &[&str] = &["cxxbridge-cmd"];
+
 /// `exact` if the inventory may have nothing else.
 fn verify_packages(
     inventory: &Value,
@@ -223,7 +228,7 @@ fn verify_packages(
                     p["version"].as_str()?,
                     p["source"].as_str()?,
                 ),
-                p["license"].as_str()?,
+                (p["license"].as_str(), p["license_file"].as_str()),
             ))
         })
         .collect();
@@ -232,7 +237,20 @@ fn verify_packages(
             .remove(&key)
             .unwrap_or_else(|| panic!("missing {key:?}"));
         assert_eq!(text(entry, "review"), "policy-checked", "{key:?}");
-        assert_eq!(text(entry, "license"), licenses[&key], "{key:?}");
+        let never_built = NEVER_BUILT.contains(&key.0);
+        match licenses.get(&key) {
+            Some(_) if never_built => panic!("{key:?} is built now, so take it off NEVER_BUILT"),
+            Some((Some(license), _)) => assert_eq!(text(entry, "license"), *license, "{key:?}"),
+            // Somebody has to read the file, and say in the entry which one it was.
+            Some((None, Some(file))) => assert_eq!(
+                entry.get("license_file").and_then(Value::as_str),
+                Some(*file),
+                "{key:?} names no license, only a file"
+            ),
+            Some((None, None)) => panic!("{key:?} names no license at all"),
+            None => assert!(never_built, "Cargo doesn't list {key:?}, which is locked"),
+        }
+        let _ = text(entry, "license");
         assert_eq!(entry.get("checksum"), package.get("checksum"), "{key:?}");
         let _ = text(entry, "notices");
         let _ = text(entry, "obligations");
@@ -308,6 +326,54 @@ mod tests {
         assert!(packages(&usual, "package").contains_key(&("a", "1", "s")));
         assert!(packages(&others, "package").contains_key(&("a", "2", "s")));
         assert_eq!(packages(&usual, "package").len(), 1);
+    }
+    /// A locked package `name`, which Cargo describes with `listed`, or not at all.
+    fn described(name: &str, entry: &str, listed: Option<serde_json::Value>) {
+        let row = format!("name='{name}'\nversion='1'\nsource='s'\nchecksum='c'\n");
+        let lock = toml::from_str(&format!("[[package]]\n{row}")).unwrap();
+        let inventory = format!(
+            "[[crates]]\n{row}license='MIT'\nnotices='n'\nobligations='o'\n\
+             review='policy-checked'\n{entry}"
+        );
+        let packages = listed.map(|mut it| {
+            it["name"] = name.into();
+            it["version"] = "1".into();
+            it["source"] = "s".into();
+            it
+        });
+        let metadata = serde_json::json!({"packages": packages.as_slice()});
+        verify_packages(&toml::from_str(&inventory).unwrap(), &lock, &metadata, true);
+    }
+    #[test]
+    fn accepts_a_license_file_that_somebody_read() {
+        let listed = serde_json::json!({"license": null, "license_file": "TERMS"});
+        described("demo", "license_file='TERMS'", Some(listed));
+    }
+    #[test]
+    #[should_panic(expected = "demo\", \"1\", \"s\") names no license, only a file")]
+    fn names_a_package_with_an_unread_license_file() {
+        let listed = serde_json::json!({"license": null, "license_file": "TERMS"});
+        described("demo", "", Some(listed));
+    }
+    #[test]
+    #[should_panic(expected = "demo\", \"1\", \"s\") names no license at all")]
+    fn names_a_package_without_a_license() {
+        described("demo", "", Some(serde_json::json!({"license": null})));
+    }
+    #[test]
+    #[should_panic(expected = "Cargo doesn't list (\"demo\"")]
+    fn names_a_package_that_cargo_leaves_out() {
+        described("demo", "", None);
+    }
+    #[test]
+    fn accepts_one_that_nothing_can_build() {
+        described(NEVER_BUILT[0], "", None);
+    }
+    #[test]
+    #[should_panic(expected = "is built now")]
+    fn rejects_one_that_is_built_after_all() {
+        let listed = serde_json::json!({"license": "MIT"});
+        described(NEVER_BUILT[0], "", Some(listed));
     }
     #[test]
     fn accepts_exact_match() {
