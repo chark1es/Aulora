@@ -138,6 +138,17 @@ impl Shell {
             "zoom-window" => w.zoom_window(),
             "leave-call" if self.call_state(cx).active => self.end_call(w, cx),
             "other-pane" => self.show_other(self.workspace.focused(), w, cx),
+            "split-left" | "split-right" | "pane-left" | "pane-right" if !self.detached => {
+                let tab = self
+                    .focused_tab(w)
+                    .unwrap_or(self.workspace.current().active());
+                let left = id.ends_with("left");
+                if id.starts_with("split") {
+                    self.split_beside(tab, left, w, cx);
+                } else {
+                    self.move_to_pane(tab, left, w, cx);
+                }
+            }
             "text-larger" | "text-smaller" | "text-reset" => {
                 let larger = (id != "text-reset").then_some(id == "text-larger");
                 settings::Settings::step_text(larger, cx);

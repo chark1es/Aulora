@@ -51,6 +51,12 @@ impl DragTab {
                 return false;
             }
         }
+        if let Landing::Merge(pane) = landing
+            && local
+            && from.workspace.root().owner(self.tab) == Some(pane)
+        {
+            return false;
+        }
         from.holds(self)
             && (local || from.can_give(self.tab, cx) && destination.shares_server(from))
     }
@@ -61,6 +67,8 @@ impl DragTab {
 pub(super) enum Landing {
     At(Pane, usize),
     Split(Pane, bool),
+    /// After the other tabs of a pane, unless the tab is in it already.
+    Merge(Pane),
     /// Next to the active tab.
     Beside,
 }
@@ -473,6 +481,7 @@ impl Shell {
                     self.command(Command::Move(drag.tab, pane, index), w, cx)
                 }
                 Landing::Split(pane, before) => self.split_tab(drag.tab, pane, before, w, cx),
+                Landing::Merge(pane) => self.merge_tab(drag.tab, pane, w, cx),
                 Landing::Beside => {}
             }
         }
@@ -612,6 +621,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         self.dismiss(w, cx);
+        let landing = match landing {
+            Landing::Merge(pane) => {
+                let end = self.workspace.root().leaf(pane).map(|it| it.tabs().len());
+                Landing::At(pane, end.unwrap_or_default())
+            }
+            landing => landing,
+        };
         let tab = match landing {
             Landing::At(pane, index) if !self.detached => {
                 if self.workspace.root().leaf(pane).is_none() {
@@ -849,6 +865,22 @@ mod tests {
                 assert!(!s.call_state(cx).active);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn a_drop_in_the_middle_joins_a_pane_in_either_window() {
+        let (mut first, mut second) = pair();
+        // Onto its own pane, nothing happens.
+        first.drag(at(110., 70.), at(500., 500.));
+        assert_eq!(first.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+        first.drag(at(110., 70.), at(1150., 500.));
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(first.routes(DRIVE), [ROADMAP, GUIDE, DESIGN]);
+        assert_eq!(first.active(), (DRIVE, DESIGN));
+        first.drag(at(110., 70.), at(SECOND + 1150., 500.));
+        assert_eq!(first.routes(CHAT), [THEO, NOTES]);
+        assert_eq!(second.routes(DRIVE), [ROADMAP, GUIDE, BOARD]);
+        assert_eq!(second.active(), (DRIVE, BOARD));
     }
 
     #[test]

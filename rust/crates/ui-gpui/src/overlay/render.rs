@@ -300,8 +300,9 @@ impl Shell {
             Menu::Tab(_) | Menu::Field => {
                 let at = self.context.at.get();
                 let view = w.viewport_size();
-                // Four items at most, with the panel's padding.
-                let lowest = view.height - s(42);
+                let rows = self.popup.as_ref().map_or(0, |popup| popup.items.len());
+                // With the panel's padding and border.
+                let lowest = view.height - s(10) * rows as f32 - s(3);
                 panel
                     .top((at.bottom() + s(1)).min(lowest).max(px(0.)))
                     .left(at.left().min(view.width - menu_width(menu) - s(2)))

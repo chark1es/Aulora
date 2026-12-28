@@ -187,6 +187,79 @@ impl Shell {
         self.memory.remove(&from);
         self.command(Command::SelectTab(tab), w, cx);
     }
+    /// Splits the tab's pane and gives the tab the new half, as a drop on the
+    /// edge does.
+    pub(super) fn split_beside(
+        &mut self,
+        tab: Tab,
+        left: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.workspace.root().owner(tab) else {
+            return;
+        };
+        if self.split_slot(tab, pane).is_some() {
+            self.split_tab(tab, pane, left, w, cx);
+        } else if self.free_pane().is_none() {
+            self.announce("Four panes are the most. Try a new window", cx);
+        } else {
+            self.announce("This pane has only one tab", cx);
+        }
+    }
+
+    /// The pane to the left or right of the tab's own.
+    pub(super) fn pane_beside(&self, tab: Tab, left: bool) -> Option<Pane> {
+        let root = self.workspace.root();
+        let from = root.owner(tab)?;
+        let panes: Vec<_> = root.leaves().iter().map(|leaf| leaf.id).collect();
+        let at = panes.iter().position(|pane| *pane == from)?;
+        panes
+            .get(if left { at.checked_sub(1)? } else { at + 1 })
+            .copied()
+    }
+
+    /// Joins the tab to the next pane, as a drop in its middle does.
+    pub(super) fn move_to_pane(
+        &mut self,
+        tab: Tab,
+        left: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.pane_beside(tab, left) {
+            Some(pane) => self.merge_tab(tab, pane, w, cx),
+            None => self.announce("There is no pane on that side", cx),
+        }
+    }
+
+    pub(super) fn merge_tab(
+        &mut self,
+        tab: Tab,
+        pane: Pane,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(leaf) = self.workspace.root().leaf(pane) {
+            let end = leaf.tabs().len();
+            self.command(Command::Move(tab, pane, end), w, cx);
+        }
+    }
+
+    /// The middle of a pane, which takes a tab from anywhere else.
+    pub(super) fn merge_zone(&self, p: Pane, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
+        let middle = div()
+            .id("middle")
+            .absolute()
+            .top(s(10))
+            .bottom_0()
+            .left(s(10))
+            .right(s(10))
+            .drag_over::<DragTab>(move |x, _, _, _| x.border_2().border_color(c(colors.accent)));
+        transfer::accept(middle, Landing::Merge(p), cx)
+    }
+
     pub(super) fn drop_zone(&self, p: Pane, before: bool, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         let edge = div()

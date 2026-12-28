@@ -293,6 +293,11 @@ pub static COMMANDS: &[Command] = &[
         &["alt-cmd-left", "shift-f6"],
         &["shift-f6"],
     ),
+    // These wait in the menus and in Jump for a shortcut of the reader's own.
+    command("split-left", "Split Left", &[], &[]),
+    command("split-right", "Split Right", &[], &[]),
+    command("pane-left", "Move Tab to Left Pane", &[], &[]),
+    command("pane-right", "Move Tab to Right Pane", &[], &[]),
     command("feature-1", "Chat & Calls", &["alt-cmd-1"], &["ctrl-1"]),
     command("feature-2", "Meetings", &["alt-cmd-2"], &["ctrl-2"]),
     command("feature-3", "Board", &["alt-cmd-3"], &["ctrl-3"]),

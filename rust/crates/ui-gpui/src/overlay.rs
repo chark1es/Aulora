@@ -103,6 +103,9 @@ enum Action {
     Reopen,
     MoveOut,
     MoveNext,
+    /// Splits the tab's pane, to the left if true.
+    Split(Tab, bool),
+    ToPane(Tab, bool),
     Quit,
     Search,
     Jump,
@@ -147,6 +150,10 @@ impl Item {
             Action::Reopen => "reopen-tab",
             Action::Search => "search",
             Action::Quit => "quit",
+            Action::Split(_, true) => "split-left",
+            Action::Split(_, false) => "split-right",
+            Action::ToPane(_, true) => "pane-left",
+            Action::ToPane(_, false) => "pane-right",
             _ => return SharedString::default(),
         };
         settings::shortcut(id, cx)
@@ -275,6 +282,31 @@ impl Shell {
     fn theme_items() -> [Item; 3] {
         theme::CHOICES.map(|(label, theme)| Item::new(label, Action::UseTheme(theme)))
     }
+    /// Where else in this window the tab can go now.
+    fn pane_items(&self, tab: Tab) -> Vec<Item> {
+        let root = self.workspace.root();
+        let splits = root
+            .owner(tab)
+            .is_some_and(|pane| self.split_slot(tab, pane).is_some());
+        let mut items = vec![];
+        for (left, split, to) in [
+            (true, "Split left", "Move tab to left pane"),
+            (false, "Split right", "Move tab to right pane"),
+        ] {
+            if splits {
+                items.push(Item::new(split, Action::Split(tab, left)));
+            }
+            if self.pane_beside(tab, left).is_some() {
+                items.push(Item::new(to, Action::ToPane(tab, left)));
+            }
+        }
+        items
+    }
+    #[cfg(test)]
+    pub(super) fn pane_actions(&self, tab: Tab) -> Vec<SharedString> {
+        let items = self.pane_items(tab).into_iter();
+        items.map(|item| item.label).collect()
+    }
     /// What a tab's own menu offers. Moving acts on the active tab, so those
     /// items are there only for it.
     fn tab_items(&self, tab: Tab, w: &Window, cx: &App) -> Vec<Item> {
@@ -282,6 +314,7 @@ impl Shell {
             Item::new("Close tab", Action::Close(tab)),
             Item::new("Copy link", Action::CopyLink(tab)),
         ];
+        items.extend(self.pane_items(tab));
         if self.workspace.current().active() == tab {
             if self.can_move_out() {
                 items.push(Item::new("Move tab to new window", Action::MoveOut));
@@ -408,6 +441,9 @@ impl Shell {
                     Item::new("Previous tab", Action::Cycle(true)),
                 ]);
                 items.extend(Self::theme_items());
+                if !self.detached {
+                    items.extend(self.pane_items(self.workspace.current().active()));
+                }
                 if self.shared_chat.is_some() {
                     if self.can_move_out() {
                         items.push(Item::new("Move tab to new window", Action::MoveOut));
@@ -576,6 +612,8 @@ impl Shell {
             Action::Reopen => self.reopen_tab(w, cx),
             Action::MoveOut => self.move_to_window(cx),
             Action::MoveNext => self.move_to_next_window(w, cx),
+            Action::Split(tab, left) => self.split_beside(tab, left, w, cx),
+            Action::ToPane(tab, left) => self.move_to_pane(tab, left, w, cx),
             Action::Quit => cx.emit(QuitRequested),
             Action::CopyLink(tab) => self.copy_link(tab, cx),
             Action::Close(tab) => self.command(Command::Close(tab), w, cx),

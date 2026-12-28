@@ -139,7 +139,8 @@ impl Shell {
             .child(self.strip(leaf, width, w, cx))
             .child(self.tab_content(tab, width, w, cx))
             .when(cx.has_active_drag(), |x| {
-                x.child(self.drop_zone(id, true, cx))
+                x.child(self.merge_zone(id, cx))
+                    .child(self.drop_zone(id, true, cx))
                     .child(self.drop_zone(id, false, cx))
             })
     }
