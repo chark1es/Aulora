@@ -18,12 +18,16 @@ const QUIET: u64 = 25_000;
 /// Without any frame for this long after a question or a command, the
 /// connection counts as lost. Sending a command again is safe.
 const ANSWER: u64 = 10_000;
+/// An operation without its own answer for this long is sent again, whatever
+/// else arrives. The slowest commands answer after a few seconds.
+const PATIENCE: u64 = 30_000;
 /// The server drops a client that it hasn't heard for this long. A device that
 /// slept so long has no connection left, whatever its system says.
 const GONE: u64 = 75_000;
 /// How long a stream stays open after its last reader, for a quick return.
 const GRACE: u64 = 20_000;
-/// How often an operation is sent again while the server says `Unavailable`.
+/// How often an operation is sent again while the server says `Unavailable` or
+/// nothing at all.
 const TRIES: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +131,15 @@ struct Pending {
     tries: u32,
     /// Send it again at this time.
     after: Option<u64>,
+    /// When it was sent on this socket, while its answer is due.
+    sent: Option<u64>,
+}
+
+impl Pending {
+    /// When something has to happen to it.
+    fn due(&self) -> Option<u64> {
+        self.after.or(self.sent.map(|at| at + PATIENCE))
+    }
 }
 
 /// One view's hold on a stream. The stream stays open until each of its readers
@@ -275,6 +288,9 @@ impl Connection {
 
     fn open(&mut self, now: u64) -> Effects {
         let mut out = vec![];
+        // Whatever the last socket still owed never comes.
+        self.relayed.clear();
+        self.unsend();
         self.retry = None;
         self.heard = now;
         self.asked = Some(now);
@@ -282,6 +298,12 @@ impl Connection {
         out.push(Effect::Open);
         self.schedule(now, &mut out);
         out
+    }
+
+    fn unsend(&mut self) {
+        for p in &mut self.pending {
+            p.sent = None;
+        }
     }
 
     /// Whether the socket can't be alive any more.
@@ -373,6 +395,7 @@ impl Connection {
     fn suspend(&mut self, user: Id) -> Effects {
         self.change_session();
         self.relayed.clear();
+        self.unsend();
         self.retry = None;
         self.asked = None;
         for stream in self.streams.values_mut() {
@@ -436,6 +459,7 @@ impl Connection {
         };
         self.asked = None;
         self.relayed.clear();
+        self.unsend();
         self.become_link(Link::Offline, &mut out);
         self.back_off(now, &mut out);
         if refused && self.page {
@@ -460,7 +484,7 @@ impl Connection {
                 self.pending
                     .iter()
                     .filter(|p| p.of == self.user)
-                    .filter_map(|p| p.after)
+                    .filter_map(Pending::due)
                     .chain(
                         self.streams
                             .values()
@@ -694,6 +718,7 @@ impl Connection {
             first: None,
             tries: 0,
             after: Some(now),
+            sent: None,
         });
         let mut out = vec![];
         if self.link == Link::Online {
@@ -707,8 +732,22 @@ impl Connection {
         let (epoch, user) = (self.epoch, &self.user);
         let before = out.len();
         self.pending.retain_mut(|p| {
-            if p.of != *user || p.after.is_none_or(|at| at > now) {
+            if p.of != *user || p.due().is_none_or(|at| at > now) {
                 return true;
+            }
+            if p.after.is_none() {
+                // Its answer is overdue. Sending it again is safe.
+                if p.tries >= TRIES {
+                    out.push(Effect::Tell(News::Failed {
+                        op: p.call.op.clone(),
+                        error: failure(
+                            Code::Unavailable,
+                            "The server didn't answer. Check whether it went through.",
+                        ),
+                    }));
+                    return false;
+                }
+                p.tries += 1;
             }
             if p.first.is_some_and(|first| epoch - first >= EPOCH_MS) {
                 // The receipt may be gone, so sending it could repeat it.
@@ -723,6 +762,7 @@ impl Connection {
             }
             p.first.get_or_insert(epoch);
             p.after = None;
+            p.sent = Some(now);
             p.call.epoch = epoch;
             out.push(Effect::Send(Client::Command(p.call.clone())));
             true
@@ -849,7 +889,15 @@ impl Connection {
                     out.push(Effect::Tell(News::Absent { op }));
                 }
             }
-            Server::Invalid => {}
+            Server::Invalid => {
+                // It names nothing. The server answers in order, so it can be
+                // about the oldest operation, or about a frame that has no
+                // answer. If no other answer comes, sending it again is no use.
+                let waiting = self.pending.iter_mut().filter(|p| p.sent.is_some());
+                if let Some(oldest) = waiting.min_by_key(|p| p.sent) {
+                    oldest.tries = TRIES;
+                }
+            }
             Server::SignInRequired => return self.sign_out(),
         }
         self.schedule(now, &mut out);
@@ -868,6 +916,7 @@ impl Connection {
         {
             let own = FIRST_DELAY << p.tries;
             p.tries += 1;
+            p.sent = None;
             p.after = Some(now + error.retry_after_ms.unwrap_or(own));
             return;
         }
@@ -1454,6 +1503,60 @@ mod tests {
             assert_eq!(commands(&c.tick(now)), ["op-1"]);
         }
         assert_eq!(told(&c.received(busy(), now)).len(), 1);
+    }
+
+    /// Lets time pass on a connection that hears something all along.
+    fn busy(c: &mut Connection, from: u64, to: u64) -> Vec<Effect> {
+        let mut out = vec![];
+        for now in (from..=to).step_by(1000) {
+            out.extend(c.received(Server::Pong, now));
+            out.extend(c.tick(now));
+        }
+        out
+    }
+
+    #[test]
+    fn a_lost_operation_is_noticed_while_other_things_arrive() {
+        let mut c = online();
+        assert_eq!(
+            commands(&c.command(id("op-1"), "a.b", json!({}), 0)),
+            ["op-1"]
+        );
+        assert!(commands(&busy(&mut c, 1000, PATIENCE - 1000)).is_empty());
+        assert_eq!(commands(&busy(&mut c, PATIENCE, PATIENCE)), ["op-1"]);
+        // It isn't tried for ever.
+        let out = busy(&mut c, PATIENCE + 1000, 20 * PATIENCE);
+        assert_eq!(commands(&out).len(), TRIES as usize - 1);
+        let failed = told(&out);
+        assert!(
+            matches!(&failed[..], [News::Failed { error, .. }] if error.code == Code::Unavailable)
+        );
+        assert_eq!(c.link(), Link::Online);
+    }
+
+    #[test]
+    fn what_the_server_cant_read_is_not_sent_over_and_over() {
+        let mut c = online();
+        c.command(id("op-1"), "a.b", json!({}), 0);
+        c.command(id("op-2"), "a.b", json!({}), 1);
+        c.received(Server::Invalid, 2);
+        let done = Server::Done {
+            op: id("op-2"),
+            output: json!(1),
+        };
+        assert_eq!(told(&c.received(done, 3)).len(), 1);
+        let out = busy(&mut c, 1000, 3 * PATIENCE);
+        assert!(commands(&out).is_empty());
+        assert!(matches!(&told(&out)[..], [News::Failed { op, .. }] if *op == id("op-1")));
+
+        // It was about something else if the answer still comes.
+        c.command(id("op-3"), "a.b", json!({}), 4 * PATIENCE);
+        c.received(Server::Invalid, 4 * PATIENCE);
+        let done = Server::Done {
+            op: id("op-3"),
+            output: json!(1),
+        };
+        assert_eq!(told(&c.received(done, 4 * PATIENCE + 1)).len(), 1);
     }
 
     #[test]
