@@ -134,8 +134,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo fmt --all --check
-      - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      - name: Lint everything, and fail at the end if there was any remark
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          # With `-D warnings`, a remark would keep whatever builds on that crate from being
+          # looked at, and each of them would take a round of its own.
+          set -o pipefail
+          cargo clippy --workspace --all-targets --locked --keep-going 2>&1 | tee "$RUNNER_TEMP/clippy.txt"
+          if grep -E '^warning: `[^`]+` \(.*\) generated [0-9]+ warning' "$RUNNER_TEMP/clippy.txt"; then
+            echo '::error::Clippy has remarks'
+            exit 1
+          fi
       - name: Check dependency inventory
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo xtask license-drift
