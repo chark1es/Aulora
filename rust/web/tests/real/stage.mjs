@@ -307,6 +307,9 @@ let cut = false;
 /** Requests of pages to this path wait until it is null again. */
 let held = null;
 let waiting = [];
+/** How long everything that a page asks for takes to get here, in milliseconds. */
+let slow = 0;
+const later = (go) => (slow ? setTimeout(go, slow) : go());
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
 const sockets = new Set();
@@ -387,6 +390,7 @@ async function control(name, request, response) {
     waiting = [];
     for (const go of now) go();
   }
+  if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);
   if (name === "asked") {
     const list = asked;
@@ -408,7 +412,9 @@ const front = https.createServer(
   (request, response) => {
     const { pathname } = new URL(request.url, SITE);
     if (pathname.startsWith("/test/")) return control(pathname.slice(6), request, response);
-    return served(pathname) ? pass(request, response) : file(pathname, response);
+    const answer = () => (served(pathname) ? pass(request, response) : file(pathname, response));
+    // The tests' own requests don't say what kind they are, and are never slow.
+    return request.headers["sec-fetch-mode"] ? later(answer) : answer();
   },
 );
 front.on("upgrade", (request, socket, head) => {
@@ -422,7 +428,8 @@ front.on("upgrade", (request, socket, head) => {
     onward.write(`${lines.join("\r\n")}\r\n\r\n`);
     onward.write(head);
     socket.on("data", (data) => {
-      if (!mute) onward.write(data);
+      // All of them are as late as each other, so they stay in order.
+      if (!mute) later(() => onward.write(data));
     });
     onward.pipe(socket);
     sockets.add(socket);

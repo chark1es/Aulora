@@ -148,6 +148,7 @@ export const test = base.extend({
     await stage(context, "hold");
     await stage(context, "lose");
     await stage(context, "limit", { on: false });
+    await stage(context, "slow");
     await context.close();
   },
   /** Makes a new member with their own browser: `await member("Theo Park")`. */
