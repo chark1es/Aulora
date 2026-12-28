@@ -483,10 +483,19 @@ impl Accounts {
     }
 
     /// The system opened the app with this address. It isn't from this app, so it can
-    /// be anything.
+    /// be anything. [`Told::Returned`] passes on what no sign-in waits for.
     pub fn returned(&mut self, address: &str, now: Now) -> Vec<Do> {
         if !self.ready {
             self.arrived = Some((address.to_owned(), now.unix));
+            return vec![];
+        }
+        if !self
+            .enter
+            .as_ref()
+            .is_some_and(|enter| enter.awaits(address))
+        {
+            let address = Secret::new(address);
+            self.told.push(Told::Returned { address });
             return vec![];
         }
         self.entering(now, |enter, tickets| {

@@ -795,3 +795,23 @@ fn a_link_from_anywhere_leaves_the_page_as_it_is() {
     assert!(all.returned(link, NOW).is_empty());
     assert_eq!(said(&all), before);
 }
+
+#[test]
+fn what_no_sign_in_waits_for_is_passed_on_and_never_printed() {
+    let link = "aulora://auth/callback?code=x&tx=y&server=https%3A%2F%2Fchat.example.org";
+    let returned = Told::Returned {
+        address: Secret::new(link),
+    };
+    let (mut all, _) = started(vec![]);
+    told(&mut all);
+    assert!(all.returned(link, NOW).is_empty());
+    assert_eq!(told(&mut all), [returned.clone()]);
+    assert!(!format!("{returned:?}").contains("code"));
+
+    // The app was started by it, so the saved sign-ins come later.
+    let (mut all, _) = Accounts::new(Device::default(), chance());
+    assert!(all.returned(link, NOW).is_empty());
+    assert!(told(&mut all).is_empty());
+    all.handle(Event::Recalled(Ok(Saved::default())), NOW);
+    assert_eq!(told(&mut all), [Told::Ready { lost: false }, returned]);
+}

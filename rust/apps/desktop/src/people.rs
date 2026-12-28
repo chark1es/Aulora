@@ -751,6 +751,8 @@ impl People {
             }
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
+            // Nothing here opens such a page yet.
+            Told::Returned { .. } => {}
             Told::News { .. } | Told::Fetched { .. } => {}
         }
     }
