@@ -351,6 +351,7 @@ async fn look(run: &Run, asked: bool) -> Result<()> {
 pub(super) struct Checkup {}
 impl Job for Checkup {
     const KIND: &'static str = "administration.checkup";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(30 * 60));
 
     fn periodic() -> Option<Self> {
@@ -367,6 +368,7 @@ impl Job for Checkup {
 pub(super) struct Now {}
 impl Job for Now {
     const KIND: &'static str = "administration.checkup_now";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         look(run, true).await

@@ -15,6 +15,7 @@ pub(super) struct Keep {}
 
 impl Job for Keep {
     const KIND: &'static str = "files.keep";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60 * 60));
 
     fn periodic() -> Option<Self> {

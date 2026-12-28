@@ -53,6 +53,7 @@ pub use settings::MAX_SETTING;
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite::{SqliteBackend, StepHook};
 pub use store::{Cleared, Options, Persistence, SignedOut, Store};
+pub use tokens::matches;
 pub use unicode::Unicode;
 #[cfg(feature = "unicode-tables")]
 pub use unicode::UnicodeTables;

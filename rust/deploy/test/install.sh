@@ -94,6 +94,20 @@ for path in oauth/github oauth/google/calendar oauth/google/picker oauth/github/
     fail "/$path shows the client"
   fi
 done
+# The address of a webhook has a secret, which is in no log, also not if something is wrong.
+hook=http://localhost:8080/api/webhooks/synthetic
+get -o /dev/null -X POST -d '{}' "$hook/never-in-a-log"
+head -c 300000 /dev/zero > "$work/large"
+# The server may answer before it has read all of it.
+get -o /dev/null -X POST --data-binary "@$work/large" "$hook/never-in-a-log/large" || true
+compose stop server
+[ "$(status -X POST -d '{}' "$hook/never-in-a-log")" = 503 ]
+compose start server
+server_ready
+compose logs --no-color proxy > "$work/proxy.log"
+[ "$(grep -c '"POST /api/webhooks/synthetic/\.\.\."' "$work/proxy.log")" = 3 ] ||
+  { grep webhooks "$work/proxy.log"; fail 'the log lacks the requests'; }
+if grep -q never-in-a-log "$work/proxy.log"; then fail 'the log has the secret of a webhook'; fi
 # And these are the client's own.
 for path in '' invite/code reset auth/return; do
   get "http://localhost:8080/$path" | has 'src="/assets/app-boot\.' || fail "/$path isn't the client"

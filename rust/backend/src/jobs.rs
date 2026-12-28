@@ -1,5 +1,5 @@
 //! Durable background work with leases, retries and a visible end.
-use crate::{Ctx, Error, Job, Result, State, new_id};
+use crate::{Ctx, Error, Job, Lane, Result, State, module::JobEntry, new_id};
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::time::Duration;
@@ -101,7 +101,7 @@ pub(crate) async fn schedule(state: &State) -> Result<()> {
         let Some((_, payload)) = &entry.every else {
             continue;
         };
-        // A dead one comes back with the next start of the server.
+        // Older versions let one die. It comes back with the next start of the server.
         sqlx::query(
             "INSERT INTO jobs AS j (id, kind, key, payload, run_at, created_at)
              VALUES ($1, $2, $3, $4, $5, $5)
@@ -120,13 +120,16 @@ pub(crate) async fn schedule(state: &State) -> Result<()> {
     Ok(())
 }
 
-/// Runs jobs until the process ends.
-pub fn spawn_workers(state: &State, count: usize) {
-    for _ in 0..count {
+/// Runs jobs until the process ends. Each [`Lane`] has workers of its own.
+pub fn spawn_workers(state: &State) {
+    let lanes = Lane::ALL
+        .into_iter()
+        .flat_map(|lane| std::iter::repeat_n(lane, lane.workers()));
+    for lane in lanes {
         let state = state.clone();
         tokio::spawn(async move {
             loop {
-                match run_next(&state).await {
+                match run_one(&state, Some(lane)).await {
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(e) => drop(e.into_failure()),
@@ -147,13 +150,14 @@ struct Claimed {
     payload: Value,
 }
 
-async fn claim(state: &State) -> Result<Option<Claimed>> {
+async fn claim(state: &State, lane: Option<Lane>) -> Result<Option<Claimed>> {
     let now = state.now();
     let kinds: Vec<String> = state
         .registry()
         .jobs
-        .keys()
-        .map(|k| k.to_string())
+        .iter()
+        .filter(|(_, entry)| lane.is_none_or(|lane| lane == entry.lane))
+        .map(|(kind, _)| kind.to_string())
         .collect();
     let lease = new_id(now).to_string();
     let claimed = sqlx::query_as::<_, (String, String, Value, i32)>(
@@ -182,23 +186,28 @@ async fn claim(state: &State) -> Result<Option<Claimed>> {
     }))
 }
 
-/// Runs the next job that is due, if there is one. Tests call this directly.
+/// Runs the next job that is due, of any lane, if there is one. For tests.
 pub async fn run_next(state: &State) -> Result<bool> {
-    let Some(Claimed { run, kind, payload }) = claim(state).await? else {
+    run_one(state, None).await
+}
+
+async fn run_one(state: &State, lane: Option<Lane>) -> Result<bool> {
+    let Some(Claimed { run, kind, payload }) = claim(state, lane).await? else {
         return Ok(false);
     };
     let entry = state.registry().jobs[kind.as_str()].clone();
     if run.attempt > entry.attempts {
         // Every earlier try ended without an answer, so the job may be what
         // stops the server.
-        bury(state, &run, "The job never finished.").await?;
+        give_up(state, &run, &entry, "The job never finished.").await?;
         return Ok(true);
     }
+    let (start, every) = (entry.run, entry.every.as_ref().map(|(every, _)| *every));
     let run = std::sync::Arc::new(run);
     // A task of its own, so that a panic ends the try and not the worker.
     let mut task = tokio::spawn({
         let run = run.clone();
-        async move { (entry.run)(&run, payload).await }
+        async move { start(&run, payload).await }
     });
     let result = tokio::select! {
         result = &mut task => result.unwrap_or_else(|_| {
@@ -210,9 +219,9 @@ pub async fn run_next(state: &State) -> Result<bool> {
         }
     };
     match result.map_err(Error::into_failure) {
-        Ok(()) => finish(state, &run, entry.every.map(|(every, _)| every)).await?,
+        Ok(()) => finish(state, &run, every).await?,
         Err(failure) if run.attempt >= entry.attempts => {
-            bury(state, &run, &failure.message).await?;
+            give_up(state, &run, &entry, &failure.message).await?;
         }
         Err(failure) => {
             let after = failure.retry_after_ms.unwrap_or(0);
@@ -284,6 +293,25 @@ async fn retry(state: &State, run: &Run, error: &str, at_least: i64) -> Result<(
     Ok(())
 }
 
+/// A periodic job is needed as long as the server runs, so it gets its next turn whatever
+/// went wrong, and keeps the reason until it works again.
+async fn give_up(state: &State, run: &Run, entry: &JobEntry, error: &str) -> Result<()> {
+    let Some((every, _)) = &entry.every else {
+        return bury(state, run, error).await;
+    };
+    sqlx::query(
+        "UPDATE jobs SET state = 'queued', lease = NULL, lease_until = NULL, attempts = 0,
+            again = false, error = $3, run_at = $4 WHERE id = $1 AND lease = $2",
+    )
+    .bind(&run.id)
+    .bind(&run.lease)
+    .bind(error)
+    .bind(state.now() + every.as_millis() as i64)
+    .execute(state.pool())
+    .await?;
+    Ok(())
+}
+
 /// Keeps a job that gave up, for an operator to see. If it was asked for again
 /// while it ran, that request is newer than the failure and still gets its turn.
 async fn bury(state: &State, run: &Run, error: &str) -> Result<()> {
@@ -298,4 +326,29 @@ async fn bury(state: &State, run: &Run, error: &str) -> Result<()> {
     .execute(state.pool())
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Env, module::Registry, modules};
+
+    #[test]
+    fn what_people_wait_for_shares_no_worker_with_what_is_slow() {
+        let registry = Registry::new(&mut modules(), &Env::default());
+        for (kind, lane) in [
+            ("calls.room", Lane::Calls),
+            ("calls.deadline", Lane::Calls),
+            ("mail.send", Lane::Letters),
+            ("identity.forgotten", Lane::Letters),
+            ("notifications.deliver", Lane::Push),
+            ("calendar.sync", Lane::Outside),
+            ("files.drive", Lane::Outside),
+            ("transcripts.summarize", Lane::Models),
+            ("people.settle", Lane::Usual),
+        ] {
+            assert_eq!(registry.jobs[kind].lane, lane, "{kind}");
+        }
+        assert!(Lane::ALL.into_iter().all(|lane| lane.workers() > 0));
+    }
 }

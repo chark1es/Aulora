@@ -323,6 +323,7 @@ impl Handle for InstallModel {
 
 impl Job for Install {
     const KIND: &'static str = "transcripts.install";
+    const LANE: crate::Lane = crate::Lane::Models;
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;

@@ -75,6 +75,10 @@ struct Outgoing {
 
 impl Job for Outgoing {
     const KIND: &'static str = "mail.send";
+    const LANE: crate::Lane = crate::Lane::Letters;
+    /// Over three to five hours. A relay can be away for that long, and one that doesn't
+    /// know the sender yet may ask to come back after half an hour.
+    const ATTEMPTS: i32 = 14;
 
     async fn run(self, run: &Run) -> Result<()> {
         let sent = self.send(&run.state).await;
@@ -108,6 +112,13 @@ impl Outgoing {
             .open_string(&context(&self.id), &self.sealed)
             .map_err(anyhow::Error::from)?;
         let letter: Letter = serde_json::from_str(&text)?;
+        if letter.ends_at.is_some_and(|at| at <= state.now()) {
+            // Whoever waited for it has asked for another one, or gave up.
+            return match self.invite {
+                Some(_) => Err(Error::conflict("It expired before it could be sent.")),
+                None => Ok(()),
+            };
+        }
         let config = {
             let mut db = state.pool().acquire().await?;
             configured(state, &mut db).await?

@@ -46,7 +46,7 @@ The installation is in ./aulora unless --dir says otherwise.
 
   update [--yes]           back up, then install the newest version
   update --download        fetch it only
-  resume                   finish or undo an update that was interrupted
+  resume                   finish or undo what was interrupted: an update, a rollback, a restore
   rollback                 go back to the version before the last update
       --restore-backup     even if that loses what was written since
   watch                    carry out the updates that owners ask for in the app
@@ -151,6 +151,54 @@ impl Args {
         let found = self.values.iter().rev().find(|(given, _)| given == name);
         found.map(|(_, value)| value.as_str())
     }
+    /// Fails for an option that the command doesn't know. Whoever writes `--dry-run` has to be
+    /// told that nothing here is dry.
+    fn fit(&self) -> anyhow::Result<()> {
+        let words: Vec<&str> = self.words.iter().map(String::as_str).collect();
+        let known: &[&str] = match words[..] {
+            ["install"] => &[
+                "--set",
+                "--answers",
+                "--cert",
+                "--key",
+                "--calls",
+                "--relay",
+                "--transcriber",
+                "--new-push-keys",
+                "--yes",
+                "--dry-run",
+                "--no-start",
+                "--release",
+                "--local-images",
+            ],
+            ["import", _] if self.has("--verify") => {
+                &["--verify", "--accept-rejected", "--json", "--old-env"]
+            }
+            ["import", _] => &["--digest", "--rehearsal", "--json", "--old-env"],
+            ["import"] => &["--old-env"],
+            ["update"] if self.has("--download") => &["--download", "--yes"],
+            ["update"] => &["--yes"],
+            ["rollback"] => &["--restore-backup", "--force"],
+            ["restore"] if self.has("--undo") => &["--undo", "--force"],
+            ["restore"] => &["--forget"],
+            ["restore", _] if self.has("--replace") => &["--replace", "--force"],
+            ["key", "remove", _] => &["--yes"],
+            ["vault", "unseal"] => &["--ask"],
+            ["reload-certificate"] => &["--cert", "--key"],
+            ["release", "show"] => &["--url"],
+            _ => &[],
+        };
+        let given = self.values.iter().map(|(name, _)| name);
+        for name in self.flags.iter().chain(given) {
+            ensure!(
+                name == "--dir" || known.contains(&name.as_str()),
+                "{name} means nothing here, so nothing was done: auloractl {}. auloractl --help \
+                 says what belongs together",
+                words.join(" ")
+            );
+        }
+        Ok(())
+    }
     fn certificate(&self) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
         match (self.value("--cert"), self.value("--key")) {
             (Some(chain), Some(key)) => Ok(Some((chain.into(), key.into()))),
@@ -208,6 +256,7 @@ fn run() -> anyhow::Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    args.fit()?;
     let folder = Folder::new(args.value("--dir").unwrap_or("aulora"));
     let host = Host::new(folder.path());
     let updater = Updater {
@@ -287,7 +336,7 @@ fn run() -> anyhow::Result<()> {
         ["resume"] => {
             let _lock = folder.lock()?;
             if !updater.resume()? {
-                println!("no update was interrupted");
+                println!("nothing was interrupted");
             }
             Ok(())
         }
@@ -403,10 +452,7 @@ fn yes(question: &str) -> bool {
 
 fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result<()> {
     let _lock = folder.lock()?;
-    ensure!(
-        !updater.interrupted()?,
-        "an earlier update was interrupted. Run auloractl resume first"
-    );
+    updater.undisturbed()?;
     let release = updater.check()?;
     let current = updater.current()?;
     if !release.is_newer_than(&current) {
@@ -433,6 +479,47 @@ mod tests {
 
     fn parse(words: &[&str]) -> anyhow::Result<Args> {
         Args::parse(words.iter().map(|word| (*word).to_owned()))
+    }
+
+    #[test]
+    fn an_option_that_means_nothing_stops_the_command() {
+        for fits in [
+            &[
+                "install",
+                "--yes",
+                "--dry-run",
+                "--set",
+                "A=b",
+                "--dir",
+                "x",
+            ][..],
+            &["update", "--yes"],
+            &["update", "--download"],
+            &["rollback", "--restore-backup", "--force"],
+            &["restore", "--undo", "--force"],
+            &["restore", "--forget"],
+            &["restore", "20261228T030000Z", "--replace", "--force"],
+            &["import", "x", "--verify", "--json"],
+            &["import", "x", "--digest", "y", "--rehearsal"],
+            &["key", "remove", "1", "--yes"],
+        ] {
+            parse(fits).unwrap().fit().unwrap();
+        }
+        for unfit in [
+            &["update", "--yes", "--dry-run"][..],
+            &["rollback", "--dry-run"],
+            &["restore", "--forget", "--dry-run"],
+            &["restore", "--undo", "--forget"],
+            &["restore", "20261228T030000Z", "--force"],
+            &["restore", "20261228T030000Z", "--undo"],
+            &["import", "x", "--digest", "y", "--dry-run"],
+            &["import", "x", "--digest", "y", "--accept-rejected", "1"],
+            &["key", "remove", "1", "--dry-run"],
+            &["backup", "--dry-run"],
+            &["vault", "setup", "--yes"],
+        ] {
+            assert!(parse(unfit).unwrap().fit().is_err(), "{unfit:?}");
+        }
     }
 
     #[test]

@@ -52,6 +52,11 @@ pub fn module() -> Module {
             "call codecs",
             include_str!("../../migrations/0702_call_codecs.sql"),
         )
+        .migration(
+            703,
+            "unrung calls",
+            include_str!("../../migrations/0703_unrung_calls.sql"),
+        )
         .sealed(
             "call_seats",
             "guest_name",

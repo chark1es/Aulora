@@ -6,8 +6,9 @@ use aulora_api::{
     Id,
     chat::{Message, System},
 };
+use aulora_api_client::Secret;
 use aulora_client_chat::{
-    Rights, Unsent,
+    Rights, Unsent, lines,
     text::{Unsendable, check},
     typing,
 };
@@ -94,6 +95,17 @@ pub enum Hint {
     /// Have the screen reader say it.
     Say(String),
     Copy(String),
+    /// The same with something that nobody else may see, such as a key. Tell the system so, and
+    /// keep it off other devices.
+    CopySecret(Secret),
+    /// Hand this to the system, for another app that someone chooses.
+    Share(Secret),
+    /// Open an authenticator app with this address. It has a key in it. If there is no such app,
+    /// say that the key can be typed.
+    Authenticator(Secret),
+    /// Let someone choose one picture for their profile. Make it ready with
+    /// [`portrait`](crate::chores::portrait), and hand it to [`Client::portrait`].
+    Picture(u64),
     /// Open this address in the browser.
     Open(String),
     /// Bring this row into view.
@@ -266,12 +278,10 @@ fn many(count: u32, one: &str, more: &str) -> String {
 }
 
 fn happened(system: &System) -> String {
-    match system.kind.as_str() {
-        "pin" => "pinned a message",
+    lines::happened(system)
         // Another feature draws its own later.
-        _ => "did something that this version can’t show",
-    }
-    .into()
+        .unwrap_or("did something that this version can’t show")
+        .into()
 }
 
 fn quote(lists: &Lists, author: &Id, excerpt: Option<&str>) -> (String, String) {
@@ -470,6 +480,9 @@ impl Client {
             }
             out.extend(self.follow_panes(now));
         }
+        out.extend(self.follow_settings(now));
+        out.extend(self.follow_people(now));
+        self.follow_making(now);
         out.extend(self.name_readers());
         self.check_picker();
         let panes = &self.panes;
