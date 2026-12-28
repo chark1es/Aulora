@@ -3,7 +3,7 @@ use crate::{model::on_change, transcript::Sheet};
 use aulora_api::transcripts::{
     ActionItem, EditSummary, Highlight, Summarize, Summary, SummaryStatus, TranscriptDetail,
 };
-use aulora_client_calls::transcript::{corrected, goes_to, summary as offer};
+use aulora_client_calls::transcript::{corrected, goes_to, loses, summary as offer};
 use aulora_web_identity::run;
 use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
@@ -127,7 +127,10 @@ pub fn section(sheet: Sheet) -> AnyView {
         <Confirm
             open=asking
             title="Write a summary?"
-            text=Signal::derive(move || goes_to(&host()))
+            text=Signal::derive(move || {
+                let lost = read(|one, _| loses(one).map(|lost| format!("{lost} ")));
+                format!("{}{}", lost.unwrap_or_default(), goes_to(&host()))
+            })
             action="Send it"
             on_yes=ask
         />
