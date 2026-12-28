@@ -35,6 +35,7 @@ aulora-from-1x = { path = "../../crates/from-1x" }
 aulora-player = { path = "../../crates/player" }
 aulora-for-you = { path = "../../crates/for-you" }
 aulora-media = { path = "../../crates/media", default-features = false }
+aulora-notices = { path = "../../licenses/notices" }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-settings-desktop = { path = "../../crates/settings-desktop" }

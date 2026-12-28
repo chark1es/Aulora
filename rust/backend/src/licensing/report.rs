@@ -10,7 +10,7 @@ use std::time::Duration;
 const BATCH: i64 = 5_000;
 /// The last command of a month may still be committing when the month is over.
 const GRACE_MS: i64 = 5 * 60 * 1000;
-/// Two years, for a few licenses. The rest follows an hour later.
+/// Two years, for a few licenses. The rest has its turn an hour later.
 const MOST: i64 = 100;
 
 /// The count of a month `m`: what the rows say, or what was stored once they
@@ -47,15 +47,17 @@ struct Due {
     last: bool,
 }
 
-/// Every month that the licensing server hasn't closed, oldest first. A key
-/// that can't be opened leaves its months for later.
+/// Months that the licensing server hasn't closed: first those that were never tried,
+/// then those that have waited longest. A key that can't be opened leaves its months
+/// for later.
 async fn due(state: &State) -> Result<Vec<Due>> {
     let current = super::month(state.now() - GRACE_MS);
     let rows = sqlx::query_as::<_, (String, String, String, String, i64)>(concat!(
         "SELECT m.license_id, k.instance_id, k.sealed, m.month, ",
         active!(),
         " FROM license_months m JOIN license_report_keys k ON k.license_id = m.license_id
-         WHERE NOT m.final_reported ORDER BY m.month, m.license_id LIMIT $1"
+         WHERE NOT m.final_reported
+         ORDER BY m.tried_at NULLS FIRST, m.month, m.license_id LIMIT $1"
     ))
     .bind(MOST)
     .fetch_all(state.pool())
@@ -65,6 +67,7 @@ async fn due(state: &State) -> Result<Vec<Due>> {
         let key = state.keys().open_string(&report_context(&license), &sealed);
         let Some(key) = trouble::opened(&format!("the report key of license {license}"), key)
         else {
+            tried(state, &license, &month).await?;
             continue;
         };
         due.push(Due {
@@ -77,6 +80,17 @@ async fn due(state: &State) -> Result<Vec<Due>> {
         });
     }
     Ok(due)
+}
+
+/// Puts a month behind all others that wait.
+async fn tried(state: &State, license: &str, month: &str) -> Result<()> {
+    sqlx::query("UPDATE license_months SET tried_at = $3 WHERE license_id = $1 AND month = $2")
+        .bind(license)
+        .bind(month)
+        .bind(state.now())
+        .execute(state.pool())
+        .await?;
+    Ok(())
 }
 
 enum Sent {
@@ -160,6 +174,7 @@ async fn forget(state: &State) -> Result<()> {
 pub(super) struct Report {}
 impl Job for Report {
     const KIND: &'static str = "licensing.report";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60 * 60));
 
     fn periodic() -> Option<Self> {
@@ -173,6 +188,7 @@ impl Job for Report {
         // A wrong address is shown with the license itself.
         if let Ok(server) = server(run.state.env()) {
             for due in due(&run.state).await? {
+                tried(&run.state, &due.license, &due.month).await?;
                 match send(&run.state, &server, &due).await {
                     Sent::Accepted => accepted(run, &due).await?,
                     Sent::Refused => {}

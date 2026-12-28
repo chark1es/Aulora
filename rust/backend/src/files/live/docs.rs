@@ -149,6 +149,10 @@ struct Prepared {
     requests: Vec<Value>,
     /// The tab that was written in, as it should read afterwards.
     expected: Option<Tab>,
+    /// It removes something, so it may only be made to the very revision that it names.
+    /// Google would put it together with what others have just written there, and remove
+    /// that too.
+    removes: bool,
 }
 
 const TAB: &str = "that tab isn't in the document";
@@ -210,14 +214,24 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
                 .clone();
             let mut plan = Plan::new(&mut tab)?;
             plan.clear(&stale);
-            for step in steps(edits)? {
+            let steps = steps(edits)?;
+            for step in steps {
                 plan.step(step)?;
             }
             plan.mark(mark)?;
             let requests = plan.requests;
+            let gone = |step: &WordEdit| {
+                matches!(
+                    step,
+                    WordEdit::RemoveParagraph { .. }
+                        | WordEdit::RemoveRow { .. }
+                        | WordEdit::RemoveColumn { .. }
+                )
+            };
             Prepared {
                 requests,
                 expected: Some(tab),
+                removes: steps.iter().any(gone),
             }
         }
         GoogleChange::AddTab { title: name, after } => {
@@ -238,6 +252,7 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             Prepared {
                 requests,
                 expected: None,
+                removes: false,
             }
         }
         GoogleChange::RenameTab {
@@ -253,6 +268,7 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             Prepared {
                 requests,
                 expected: None,
+                removes: false,
             }
         }
         GoogleChange::RemoveTab { tab, seen } => {
@@ -271,6 +287,7 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             Prepared {
                 requests,
                 expected: None,
+                removes: true,
             }
         }
     })
@@ -278,18 +295,26 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
 
 /// The same change for a document that others have changed since.
 fn refit(own: &Doc, theirs: &Doc, change: &GoogleChange) -> Result<GoogleChange, Refusal> {
-    let GoogleChange::Edit { tab, edits } = change else {
+    let find = |doc: &Doc, id: Option<&String>| {
+        let mut tabs = doc.tabs.iter();
+        tabs.find(|one| Some(&one.id) == id).cloned()
+    };
+    let gone = || Refusal::Moved("somebody removed that tab".into());
+    let (tab, edits) = match change {
+        GoogleChange::Edit { tab, edits } => (tab, edits),
+        GoogleChange::RemoveTab { tab, .. } => {
+            let own = find(own, Some(tab)).ok_or(Refusal::No(TAB.into()))?;
+            let theirs = find(theirs, Some(tab)).ok_or_else(gone)?;
+            return match own.whole == theirs.whole {
+                true => Ok(change.clone()),
+                false => Err(Refusal::Moved(fit::LOST.into())),
+            };
+        }
         // These say what they saw, which is looked at again.
-        return Ok(change.clone());
+        GoogleChange::AddTab { .. } | GoogleChange::RenameTab { .. } => return Ok(change.clone()),
     };
-    let find = |doc: &Doc| {
-        doc.tabs
-            .iter()
-            .find(|one| Some(&one.id) == tab.as_ref())
-            .cloned()
-    };
-    let own = find(own).ok_or(Refusal::No(TAB.into()))?;
-    let theirs = find(theirs).ok_or(Refusal::Moved("somebody removed that tab".into()))?;
+    let own = find(own, tab.as_ref()).ok_or(Refusal::No(TAB.into()))?;
+    let theirs = find(theirs, tab.as_ref()).ok_or_else(gone)?;
     Ok(GoogleChange::Edit {
         tab: tab.clone(),
         edits: Edits::Word(fit::refit(&own, &theirs, steps(edits)?)?),
@@ -428,10 +453,11 @@ impl Trip<'_> {
             if !self.edit.send(&revision, before, at).await? {
                 return Err(on_its_way());
             }
-            let body = json!({
-                "requests": prepared.requests,
-                "writeControl": {"targetRevisionId": revision},
-            });
+            let control = match prepared.removes {
+                true => json!({"requiredRevisionId": revision}),
+                false => json!({"targetRevisionId": revision}),
+            };
+            let body = json!({"requests": prepared.requests, "writeControl": control});
             let adapter = crate::files::drive::google(state).await?;
             let call = call(self.connection, WRITE_MS);
             let sent = adapter.change_document(&call, self.drive_file, &body);

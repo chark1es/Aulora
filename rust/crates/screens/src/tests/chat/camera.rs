@@ -220,33 +220,46 @@ fn whoever_left_the_app_is_told_that_their_camera_is_off() {
     assert!(said.starts_with("Your camera went off"), "{said}");
 }
 
+/// The `choices.json` of somebody who chose this for calls in 1.x.
+fn chose(voice: &Value) -> String {
+    json!({"format": "aulora-choices-handoff", "version": 1, "voice": voice}).to_string()
+}
+
+/// As both apps say what 1.x has left.
+fn left_by_1x(phone: &mut Phone, text: Option<&str>) {
+    phone.call(|client, now| client.choices_from_1x(text, now).0);
+}
+
 #[test]
 fn nobody_shows_a_hidden_room_without_being_asked() {
-    let voice = |effect: Value| {
-        let voice = json!({"backgroundEffect": effect});
-        let file = json!({"format": "aulora-choices-handoff", "version": 1, "voice": voice});
-        file.to_string()
-    };
-    // What 1.x has left, and whether the camera asks.
+    let effect = |effect: &str| Some(Some(chose(&json!({"backgroundEffect": effect}))));
+    // What 1.x has left, and whether the camera asks. Only two reasons let it go on at once.
     let cases = [
-        // Nobody knows yet.
-        (None, true),
-        (Some(None), false),
-        // The file is there, and can't be read.
-        (Some(Some(String::new())), true),
-        (Some(Some(voice("blur".into()))), true),
-        (Some(Some(voice("none".into()))), false),
+        ("it hasn't been read yet", None, true),
+        ("there was no 1.x", Some(None), false),
+        ("it can't be read", Some(Some(String::new())), true),
+        (
+            "it makes no sense",
+            Some(Some("{\"voice\": 7}".into())),
+            true,
+        ),
+        ("they hid their room", effect("blur"), true),
+        ("they hid it behind a picture", effect("image"), true),
+        ("they hid it in an unknown way", effect("later"), true),
+        ("they hid nothing", effect("none"), false),
+        ("they chose nothing", Some(Some(chose(&Value::Null))), false),
     ];
-    for (left, asks) in cases {
+    for (why, left, asks) in cases {
         let (mut phone, eyes) = connected();
         if let Some(left) = &left {
-            phone.client.calls_from_1x(left.as_deref());
+            left_by_1x(&mut phone, left.as_deref());
         }
         phone.client.hints();
         phone.camera(Act::Camera(true));
         let is_asked = view(&mut phone.client).shape.title == "Turn on the camera?";
-        assert_eq!(is_asked, asks, "{left:?}");
-        assert_eq!(phone.client.hints().contains(&Hint::Camera), !asks);
+        assert_eq!(is_asked, asks, "{why}");
+        let asks_system = phone.client.hints().contains(&Hint::Camera);
+        assert_eq!(asks_system, !asks, "{why}");
         if !asks {
             continue;
         }
@@ -263,11 +276,33 @@ fn nobody_shows_a_hidden_room_without_being_asked() {
         phone.until("the camera", |phone| eyes.are_open() && phone.sees_camera());
         // The answer stays, also over what 1.x has left, which may only be known by now.
         assert!(phone.client.call_settings().background_shown);
-        phone.client.calls_from_1x(Some(&voice("blur".into())));
+        let blur = chose(&json!({"backgroundEffect": "blur"}));
+        left_by_1x(&mut phone, Some(&blur));
         assert!(phone.client.call_settings().background_shown);
         phone.camera(Act::Camera(false));
         phone.camera(Act::Camera(true));
         assert!(view(&mut phone.client).shape.call, "nobody is asked twice");
+    }
+}
+
+#[test]
+fn an_open_question_says_only_what_is_known() {
+    let blur = chose(&json!({"backgroundEffect": "blur"}));
+    for (left, hid) in [(None, false), (Some(blur), true)] {
+        let (mut phone, eyes) = connected();
+        let says_hid = |phone: &mut Phone| {
+            let shape = view(&mut phone.client).shape;
+            assert_eq!(shape.title, "Turn on the camera?");
+            shape.text.unwrap().starts_with("You hid your background")
+        };
+        phone.camera(Act::Camera(true));
+        assert!(!says_hid(&mut phone), "nobody knows that yet");
+        left_by_1x(&mut phone, left.as_deref());
+        assert_eq!(says_hid(&mut phone), hid);
+        assert!(!phone.client.hints().contains(&Hint::Camera));
+        assert!(!eyes.are_open());
+        phone.press("Turn on the camera anyway");
+        assert!(phone.client.hints().contains(&Hint::Camera));
     }
 }
 

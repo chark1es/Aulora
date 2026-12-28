@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Accounts, Now as Clock, Told};
-use aulora_api::Id;
+use aulora_api::{
+    Id,
+    notes::{Folder, Tag},
+};
 use aulora_notebook::{Against, Back, Doing, Notebook, Now, Out, Runner, Say, State, Step, words};
 
 use super::{Name, Pane};
@@ -28,10 +31,20 @@ pub(super) struct Writing {
     has_begun: bool,
 }
 
+/// What someone changes, as it was when they began. Others can change it meanwhile.
+#[derive(Debug)]
+pub(super) enum Began {
+    /// It is something new, or gone.
+    Nothing,
+    Folder(Folder),
+    Tag(Tag),
+}
+
 /// What someone gives a name to.
 #[derive(Debug)]
 pub(super) struct Naming {
     pub name: Name,
+    pub began: Began,
     pub text: String,
     /// Only for a tag.
     pub color: String,
@@ -74,6 +87,8 @@ pub(super) struct Desk {
     pub against: Against,
     pub writing: BTreeMap<Id, Writing>,
     pub naming: Option<Naming>,
+    /// The folder that someone chooses a place for, as it was when they began.
+    placing: Option<Folder>,
     acts: BTreeMap<u64, After>,
     /// What someone wrote in a note becomes a note of its own.
     pub moves: bool,
@@ -111,6 +126,7 @@ impl Desk {
             against: Against::Before,
             writing: BTreeMap::new(),
             naming: None,
+            placing: None,
             acts: BTreeMap::new(),
             moves: false,
             search: String::new(),
@@ -125,6 +141,20 @@ impl Desk {
 
     pub fn clock(&self, accounts: &Accounts, now: Clock) -> Now {
         self.runner.clock(accounts, now)
+    }
+
+    /// Whether somebody else has moved this folder since someone began to choose a place for it.
+    pub fn was_moved(&self, folder: &Id) -> bool {
+        let seen = self.placing.as_ref().filter(|seen| seen.id == *folder);
+        let both = seen.zip(self.book().shelves());
+        // One's own move can be here before its answer.
+        self.acts.is_empty() && both.is_some_and(|(seen, all)| all.folder_since(seen).moved)
+    }
+
+    /// Whether a screen closes with the next answer. Its rows have done what they are for.
+    pub fn is_closing(&self) -> bool {
+        let mut all = self.acts.values();
+        all.any(|after| matches!(after, After::Close(_)))
     }
 
     /// The rows of a note that is open.
@@ -179,7 +209,7 @@ impl Desk {
             // Access has ended, and only the stream itself says that for certain.
             Say::Library if self.book().state() == State::Hidden => {
                 self.prose.clear();
-                self.naming = None;
+                (self.naming, self.placing) = (None, None);
                 out.closes.push((account, is_ours));
             }
             // The app draws again after each call.
@@ -417,6 +447,14 @@ impl Desks {
         if desk.naming.as_ref().map(|naming| &naming.name) != name {
             desk.naming = name.map(|name| Naming::new(name.clone(), desk.runner.book()));
         }
+        let target = panes.iter().rev().find_map(|pane| match pane {
+            Pane::Into(folder) => Some(folder),
+            _ => None,
+        });
+        if desk.placing.as_ref().map(|seen| &seen.id) != target {
+            let shelves = desk.runner.book().shelves();
+            desk.placing = target.and_then(|id| shelves?.folder(id).cloned());
+        }
         let ends_search = !panes.contains(&Pane::Search) && !desk.search.is_empty();
         if ends_search {
             desk.search.clear();
@@ -511,21 +549,30 @@ impl Naming {
     fn new(name: Name, book: &Notebook) -> Self {
         let shelves = book.shelves();
         let mut color = words::COLORS[0].1.to_owned();
-        let text = match &name {
-            Name::Rename(id) => shelves.and_then(|all| Some(all.folder(id)?.name.clone())),
+        let began = match &name {
+            Name::Rename(id) => {
+                let folder = shelves.and_then(|all| all.folder(id));
+                folder.cloned().map_or(Began::Nothing, Began::Folder)
+            }
             Name::EditTag(id) => {
                 let tags = shelves.map(|all| all.tags()).unwrap_or_default();
                 let tag = tags.into_iter().find(|tag| tag.id == *id);
-                tag.map(|tag| {
-                    color.clone_from(&tag.color);
-                    tag.name.clone()
-                })
+                tag.cloned().map_or(Began::Nothing, Began::Tag)
             }
-            Name::Note(_) | Name::Folder(_) | Name::Tag => None,
+            Name::Note(_) | Name::Folder(_) | Name::Tag => Began::Nothing,
+        };
+        let text = match &began {
+            Began::Nothing => String::new(),
+            Began::Folder(folder) => folder.name.clone(),
+            Began::Tag(tag) => {
+                color.clone_from(&tag.color);
+                tag.name.clone()
+            }
         };
         Self {
             name,
-            text: text.unwrap_or_default(),
+            began,
+            text,
             color,
             held: Held::default(),
             problem: None,

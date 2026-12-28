@@ -410,6 +410,7 @@ fn holds(event: &Value, zone: &str, draft: &Draft) -> bool {
 
 impl Job for Deliver {
     const KIND: &'static str = "calendar.write";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const ATTEMPTS: i32 = 10;
 
     async fn run(self, run: &Run) -> Result<()> {

@@ -1,13 +1,13 @@
 //! Who is typing now, and when to tell the others.
+use crate::ById;
 use aulora_api::{
     Id,
     chat::{TYPING_MS, Typist},
 };
-use std::collections::BTreeMap;
 
 /// Everyone who is typing in one channel and its threads.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Typists(BTreeMap<Id, (Option<Id>, i64)>);
+pub struct Typists(ById<(Option<Id>, i64)>);
 
 impl Typists {
     /// `now` is the server's time, here and below, because `until` is.

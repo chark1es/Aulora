@@ -1,23 +1,21 @@
 //! One channel or conversation on screen.
 use crate::{
     actions::{ActionDialogs, Actions},
+    channel_menu::ChannelMenu,
     counts::counts,
+    here::Beside,
+    parts,
     room::Room,
-    row::{card, row},
-    search::Search,
+    row::row,
     thread::ThreadPanel,
     write::Writer,
 };
-use aulora_api::{
-    Id,
-    access::{Cursor, HideChannel, JoinChannel, LeaveChannel, Permission, PinDirect, channel_link},
-    chat::{Message, Pins},
-};
-use aulora_web_identity::run;
-use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{Dialog, IconButton, Show, Timeline, icons};
-use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
-use leptos::{html::Textarea, prelude::*, task::spawn_local};
+use aulora_api::{Id, access::Permission, attachments, chat::MAX_ATTACHMENTS};
+use aulora_web_attachments::Tray;
+use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_ui::{Show, Timeline};
+use aulora_web_workspace::workspace;
+use leptos::prelude::*;
 
 pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
     let room = Room::new(shell, id, place.visible);
@@ -42,8 +40,18 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
             shell.retitle();
         }
     });
-    let actions = Actions::new();
-    let node = NodeRef::<Textarea>::new();
+    let actions = Actions::new(room, false);
+    let node = actions.writing;
+    let here = RwSignal::new(false);
+    let tray = Tray::new(
+        attachments::Place::Channel(room.id()),
+        MAX_ATTACHMENTS,
+        None,
+    );
+    let attaches = Memo::new(move |_| {
+        let channel = room.channel();
+        channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
+    });
     // Closed by the server, or gone from the list of what one may see.
     let known = StoredValue::new(false);
     let gone = Memo::new(move |_| {
@@ -63,23 +71,33 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
             .into_any();
         }
         view! {
-            <div class="room" class:split=move || thread.get().is_some()>
-                <div class="conversation">
-                    {header(room, title)} {timeline(room, actions)}
-                    <Writer room thread=None actions node />
+            <div
+                class="room"
+                class:split=move || thread.get().is_some()
+                class:peopled=move || here.get() && thread.get().is_none()
+            >
+                <div
+                    class="conversation"
+                    on:drop=move |event| {
+                        if attaches.get_untracked() {
+                            tray.dropped(&event);
+                        }
+                    }
+                >
+                    {header(room, title, here)} {timeline(room, actions)}
+                    <Writer room thread=None actions node tray />
                 </div>
                 {move || thread.get().map(|root| view! { <ThreadPanel room root /> })}
+                // A thread takes its place, and it comes back after that.
+                {move || {
+                    (here.get() && thread.get().is_none())
+                        .then(|| {
+                            provide_context(Beside { room, open: here });
+                            piece(room.shell, parts().here, "here")
+                        })
+                }}
             </div>
-            <ActionDialogs
-                room
-                actions
-                in_thread=false
-                after_quote=Callback::new(move |()| {
-                    if let Some(area) = node.get_untracked() {
-                        let _ = area.focus();
-                    }
-                })
-            />
+            <ActionDialogs actions />
         }
         .into_any()
     };
@@ -99,7 +117,7 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
         (line.unread_before() || seen.is_some_and(|seen| first < seen - 20)).then_some(())
     };
     view! {
-        <div class="messages">
+        <div class="messages" on:contextmenu=move |event| actions.asked(line, &event)>
             <Show when=move || line.loaded.get() && room.behind.get()>
                 <p class="hint" role="status">
                     "Newer messages may be missing. Aulora is asking for them."
@@ -129,42 +147,9 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
     }
 }
 
-fn header(room: Room, title: Memo<String>) -> impl IntoView {
-    let shell = room.shell;
-    let (menu, pins, people, settings, searching) = (
-        RwSignal::new(false),
-        RwSignal::new(false),
-        RwSignal::new(false),
-        RwSignal::new(false),
-        RwSignal::new(false),
-    );
+fn header(room: Room, title: Memo<String>, here: RwSignal<bool>) -> impl IntoView {
     let topic = move || room.channel().and_then(|channel| channel.topic);
-    let direct = move || {
-        room.channel()
-            .is_some_and(|channel| channel.kind.is_direct())
-    };
-    let manages = move || {
-        !direct()
-            && room
-                .channel()
-                .is_some_and(|c| c.permissions.has(Permission::ManageChannels))
-    };
-    let own = move || {
-        workspace()
-            .preferences()
-            .with(|p| p.get(&room.id()).cloned())
-    };
-    let hidden = move || own().is_some_and(|own| own.hidden);
-    let pinned = move || own().is_some_and(|own| own.pinned_at.is_some());
-    let joined = move || room.channel().is_some_and(|channel| channel.joined);
-    let private = move || room.channel().is_some_and(|channel| channel.private);
-    let close = move || menu.set(false);
-    let share = move |_| {
-        close();
-        if let Ok(origin) = window().location().origin() {
-            copy(shell, channel_link(&origin, &room.id()));
-        }
-    };
+    let menu = ChannelMenu::of_room(room);
     view! {
         <header>
             <a class="back" href=Route::Chat.to_string()>
@@ -172,163 +157,8 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
             </a>
             <h1>{move || title.get()}</h1>
             <p class="topic hint">{topic}</p>
-            <IconButton
-                icon=icons::SEARCH
-                label="Search here"
-                on_click=Callback::new(move |()| searching.set(true))
-                dialog=true
-            />
-            <IconButton
-                icon=icons::PEOPLE
-                label="Who is here"
-                on_click=Callback::new(move |()| people.set(true))
-                dialog=true
-            />
-            <IconButton
-                icon=icons::MORE
-                label="Channel menu"
-                on_click=Callback::new(move |()| menu.set(true))
-                dialog=true
-            />
-            <Dialog open=menu title=title>
-                <div class="stack">
-                    <button class="button" type="button" on:click=move |_| { close(); searching.set(true) }>
-                        "Search in this channel"
-                    </button>
-                    <button class="button" type="button" on:click=move |_| { close(); pins.set(true) }>
-                        "Pinned messages"
-                    </button>
-                    <button class="button" type="button" on:click=move |_| { close(); people.set(true) }>
-                        "People"
-                    </button>
-                    <button class="button" type="button" on:click=move |_| { close(); room.mark_all_read() }>
-                        "Mark as read"
-                    </button>
-                    <button class="button" type="button" on:click=share>
-                        "Copy link"
-                    </button>
-                    <Show when=direct>
-                        <button
-                            class="button"
-                            type="button"
-                            on:click=move |_| {
-                                close();
-                                let command = PinDirect { channel: room.id(), pinned: !pinned() };
-                                run(shell, command, |()| {});
-                            }
-                        >
-                            {move || if pinned() { "Unpin from the list" } else { "Pin to the list" }}
-                        </button>
-                    </Show>
-                    <button
-                        class="button"
-                        type="button"
-                        on:click=move |_| {
-                            close();
-                            let command = HideChannel { channel: room.id(), hidden: !hidden() };
-                            run(shell, command, |()| {});
-                        }
-                    >
-                        {move || if hidden() { "Show in the list" } else { "Hide from the list" }}
-                    </button>
-                    <Show when=move || !direct() && (joined() || !private())>
-                        <button
-                            class="button"
-                            type="button"
-                            on:click=move |_| {
-                                close();
-                                let channel = room.id();
-                                if joined() {
-                                    run(shell, LeaveChannel { channel }, |()| {});
-                                } else {
-                                    run(shell, JoinChannel { channel }, |()| {});
-                                }
-                            }
-                        >
-                            {move || if joined() { "Leave" } else { "Join" }}
-                        </button>
-                    </Show>
-                    <Show when=manages>
-                        <button class="button" type="button" on:click=move |_| { close(); settings.set(true) }>
-                            "Channel settings"
-                        </button>
-                    </Show>
-                </div>
-            </Dialog>
-            <Search open=searching channel=Some(room.id()) />
-            <PinList open=pins room />
-            <ChannelPeople open=people channel=room.id() />
-            <ChannelSettings open=settings channel=room.id() />
+            {menu.buttons(here)} {menu.dialogs()}
         </header>
-    }
-}
-
-#[component]
-fn PinList(open: RwSignal<bool>, room: Room) -> impl IntoView {
-    let shell = room.shell;
-    let found = RwSignal::new(Vec::<Message>::new());
-    let next = RwSignal::new(None::<Cursor>);
-    let problem = RwSignal::new(None::<String>);
-    let loaded = RwSignal::new(false);
-    let load = move |before: Option<Cursor>| {
-        let more = before.is_some();
-        let channel = room.id();
-        spawn_local(async move {
-            let page = shell.http().ask(&Pins { channel, before }).await;
-            if !room.main.alive() {
-                return;
-            }
-            match page {
-                Ok(page) => {
-                    found.update(|found| {
-                        if !more {
-                            found.clear();
-                        }
-                        found.extend(page.items);
-                    });
-                    next.set(page.next);
-                    problem.set(None);
-                    loaded.set(true);
-                }
-                Err(failure) => problem.set(Some(failure.message)),
-            }
-        });
-    };
-    Effect::new(move |_| {
-        if open.get() {
-            loaded.set(false);
-            load(None);
-        }
-    });
-    let show = Callback::new(move |id: Id| {
-        open.set(false);
-        room.go_to(id);
-    });
-    view! {
-        <Dialog open title="Pinned messages">
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
-            <Show when=move || loaded.get() && found.with(Vec::is_empty)>
-                <p>"Nothing is pinned here."</p>
-            </Show>
-            <ul role="list" class="rows">
-                {move || {
-                    found
-                        .with(|found| {
-                            found
-                                .iter()
-                                .map(|message| view! { <li>{card(message, None, show)}</li> })
-                                .collect_view()
-                        })
-                }}
-            </ul>
-            <Show when=move || next.with(Option::is_some)>
-                <button class="button" type="button" on:click=move |_| load(next.get_untracked())>
-                    "Show more"
-                </button>
-            </Show>
-        </Dialog>
     }
 }
 

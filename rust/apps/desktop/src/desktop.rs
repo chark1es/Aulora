@@ -4,6 +4,7 @@ use crate::{
     Event,
     calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
+    licences::LicencesFeature,
     motion, notices, open,
     people::{Heard, People, id_of},
     saving::Saving,
@@ -578,6 +579,7 @@ impl Desktop {
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         aulora_settings_desktop::register();
+        features::register(LicencesFeature);
         features::register(WorkspaceFeature(people.clone()));
         let calling = Calling::new(people.clone(), cx);
         features::register(CallsFeature(people.clone(), calling.clone()));

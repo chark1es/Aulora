@@ -3,31 +3,37 @@
 use std::cmp::Reverse;
 
 use aulora_api::{
-    Id, access::Channel, chat::Message, meetings::MeetingStatus, notifications::Reason,
+    Id,
+    access::Channel,
+    chat::Message,
+    notifications::{NoticeKind, Reason},
 };
 use aulora_client_chat::unread::Total;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     Kind, Known, Place,
-    account::{One, knock, lost, name, review},
-    book::Deed,
+    account::{One, is_nameless, knock, lost, name, review},
     words,
 };
 
 /// One row of For you.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Entry {
     /// Names it in its account. Keep it as the key of the row.
     pub id: String,
     pub kind: Kind,
     /// Where it leads.
     pub place: Place,
-    /// For the avatar.
+    /// For the picture, and what they are called.
     pub who: Option<Id>,
+    pub name: Option<String>,
     pub title: String,
     /// What was written, or what it is about. Nothing while it isn't here yet.
     pub text: Option<String>,
-    /// When it happened. Nothing if nobody knows, such as while the app was away.
+    /// When it happened. Nothing if nobody knows.
     pub at: Option<i64>,
     /// When it begins.
     pub when: Option<i64>,
@@ -37,6 +43,11 @@ pub struct Entry {
     pub new: bool,
     /// Their choices keep it out of the badge, such as in a muted channel.
     pub quiet: bool,
+    /// Whether [`Notices::see`](crate::Notices::see) can do something. Whoever is at the door
+    /// of a meeting is new until someone answers, and messages need a connection.
+    pub can_be_seen: bool,
+    /// The server's entry for it, and when that was new.
+    pub(crate) mark: Option<(Id, i64)>,
 }
 
 /// For you, in one account. New entries come first, and then the latest.
@@ -45,19 +56,23 @@ pub struct Inbox {
     pub entries: Vec<Entry>,
     /// More may come. Without any entry, only this tells "not yet" from "nothing".
     pub loading: bool,
-    /// The connection is gone, and this is how things were then, by the server's clock. Say so.
+    /// The connection is gone, and this is how things were then, by the server's clock. It can be
+    /// from an earlier run of the app. Say so.
     pub as_of: Option<i64>,
-    /// There are older threads than those here.
+    /// There are older threads than those here: see [`Notices::older`](crate::Notices::older).
     pub more_threads: bool,
+    /// They are on their way.
+    pub loading_threads: bool,
 }
 
 /// An entry before anyone looks at whether it is new.
-fn entry(id: String, kind: Kind, place: Place, title: String) -> Entry {
+pub(crate) fn entry(id: String, kind: Kind, place: Place, title: String) -> Entry {
     Entry {
         id,
         kind,
         place,
         who: None,
+        name: None,
         title,
         text: None,
         at: None,
@@ -65,7 +80,14 @@ fn entry(id: String, kind: Kind, place: Place, title: String) -> Entry {
         count: 1,
         new: true,
         quiet: false,
+        can_be_seen: true,
+        mark: None,
     }
+}
+
+/// Whether it has no mark of the chat's own.
+pub(crate) fn is_beside_chat(kind: Kind) -> bool {
+    !matches!(kind, Kind::Message | Kind::Mention | Kind::Thread)
 }
 
 fn names_someone(message: &Message) -> bool {
@@ -77,11 +99,14 @@ impl One {
     pub(crate) fn people(&self) -> Vec<Id> {
         let words = self.words.values().flat_map(|(_, messages)| messages);
         let said = self.said.values().chain(words).map(|one| &one.author);
-        let roots = self.threads.iter().map(|one| &one.root.author);
-        let items = self.book.iter().flat_map(|book| &book.items);
-        let items = items.filter_map(|item| item.who.as_ref());
+        let threads = self.threads.iter().chain(self.older.iter().flatten());
+        let roots = threads.map(|one| &one.root.author);
+        let waits = self.waits.iter().flatten();
+        let items = waits.clone().filter_map(|one| one.by.as_ref());
+        let meetings = waits.filter_map(|one| self.meeting_of(&one.subject));
+        let hosts = meetings.map(|meeting| &meeting.created_by);
         let doors = self.knocks.values().flatten().map(|one| &one.user);
-        let all = said.chain(roots).chain(items).chain(doors);
+        let all = said.chain(roots).chain(items).chain(hosts).chain(doors);
         let mut all: Vec<Id> = all.cloned().collect();
         all.sort();
         all.dedup();
@@ -89,86 +114,18 @@ impl One {
     }
 
     /// What isn't in the chat.
-    fn others(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
-        let mut all = vec![];
-        let Some(book) = &self.book else { return all };
+    pub(crate) fn others(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
         let workspace = self.choices.effective(None, now);
         let quiet = !workspace.wants(Reason::Mention);
-        for item in &book.items {
-            let who = item
-                .who
-                .as_ref()
-                .map_or("Someone", |who| name(account, who));
-            let title = words::deed(who, item.deed);
-            let reason = match item.deed {
-                Deed::Commented => Reason::Follow,
-                _ => Reason::Mention,
-            };
-            let text = match &item.place {
-                Place::Card { card, .. } => self.cards.get(card).map(|title| words::cut(title)),
-                Place::Channel { channel, .. } => words::place(account, channel, false),
-                _ => None,
-            };
-            let effective = self.choices.effective(item.place.channel(), now);
-            all.push(Entry {
-                who: item.who.clone(),
-                text,
-                at: (!item.late).then_some(item.at),
-                new: !book.is_seen(&item.id, item.at),
-                quiet: !effective.wants(reason),
-                ..entry(item.id.clone(), item.kind, item.place.clone(), title)
-            });
-        }
-        // These are there for as long as the server says so. Once seen, they stay seen.
-        let mut add = |found: Entry| {
-            let new = !book.is_seen(&found.id, 0);
-            all.push(Entry { new, ..found });
-        };
-        for (id, meeting) in &self.meetings {
-            let place = Place::Meeting {
-                meeting: id.clone(),
-            };
-            let named = meeting.people.contains(&self.me) || !meeting.roles.is_empty();
-            let found = match meeting.status {
-                MeetingStatus::Open if meeting.invited => Entry {
-                    text: Some("Open now".into()),
-                    at: Some(meeting.opens_at),
-                    ..entry(
-                        format!("meeting:{id}:open"),
-                        Kind::Meeting,
-                        place,
-                        words::cut(&meeting.title),
-                    )
-                },
-                MeetingStatus::Scheduled
-                    if meeting.invited && named && meeting.created_by != self.me =>
-                {
-                    Entry {
-                        text: Some("You are invited".into()),
-                        who: Some(meeting.created_by.clone()),
-                        ..entry(
-                            format!("meeting:{id}:{}", meeting.starts_at),
-                            Kind::Meeting,
-                            place,
-                            words::cut(&meeting.title),
-                        )
-                    }
-                }
-                _ => continue,
-            };
-            add(Entry {
-                when: Some(meeting.starts_at),
-                quiet,
-                ..found
-            });
-        }
+        let mut all = self.waiting_rows(account, now);
         for one in self.knocks.values().flatten() {
             let place = Place::Meeting {
                 meeting: one.meeting.clone(),
             };
             let title = format!("{} wants to join", name(account, &one.user));
             let meeting = self.meetings.get(&one.meeting);
-            add(Entry {
+            all.push(Entry {
+                can_be_seen: false,
                 who: Some(one.user.clone()),
                 text: meeting.map(|meeting| words::cut(&meeting.title)),
                 at: Some(one.requested_at),
@@ -183,7 +140,7 @@ impl One {
                 number: item.number,
             };
             let about = format!("{}#{}: {}", item.repository, item.number, item.title);
-            add(Entry {
+            let row = Entry {
                 text: Some(words::cut(&about)),
                 quiet: quiet || self.choices.no_reviews(),
                 ..entry(
@@ -192,12 +149,14 @@ impl One {
                     place,
                     words::waits(one.reason).into(),
                 )
-            });
+            };
+            let waits = self.wait_for(NoticeKind::Review, one.entry.as_ref());
+            all.push(self.marked(row, waits));
         }
         for one in self.connections.iter().flatten() {
             let Some(id) = lost(one) else { continue };
             let service = words::service(one.service);
-            add(Entry {
+            let row = Entry {
                 quiet: quiet || self.choices.no_connections(),
                 ..entry(
                     id,
@@ -205,7 +164,9 @@ impl One {
                     Place::Connections,
                     format!("{service} has to be connected again"),
                 )
-            });
+            };
+            let waits = self.wait_for(NoticeKind::Connection, one.id.as_ref());
+            all.push(self.marked(row, waits));
         }
         for one in &self.files {
             let place = Place::File {
@@ -217,17 +178,14 @@ impl One {
                 .map_or("A file needs you".into(), |line| words::cut(line));
             let rest: Vec<&str> = lines.map(String::as_str).collect();
             // The server sends none of these to a phone, so they aren't in the badge either.
-            add(Entry {
+            let row = Entry {
                 text: (!rest.is_empty()).then(|| words::cut(&rest.join(" "))),
                 at: Some(one.at),
                 quiet: true,
-                ..entry(
-                    format!("file:{}:{}", one.id, one.at),
-                    Kind::File,
-                    place,
-                    title,
-                )
-            });
+                ..entry(format!("file:{}", one.id), Kind::File, place, title)
+            };
+            let waits = self.wait_for(NoticeKind::File, one.entry.as_ref());
+            all.push(self.marked(row, waits));
         }
         all
     }
@@ -308,7 +266,8 @@ impl One {
     }
 
     fn replies(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
-        let threads = self.threads.iter().filter_map(|one| {
+        let all = self.threads.iter().chain(self.older.iter().flatten());
+        let threads = all.filter_map(|one| {
             let root = &one.root;
             account.lists().channel(&root.channel)?;
             let effective = self.choices.effective(Some(&root.channel), now);
@@ -316,6 +275,11 @@ impl One {
             let shown = said.unwrap_or(root);
             let place = words::place(account, &root.channel, true);
             let place = place.as_deref().unwrap_or("a thread");
+            let who = if shown.author == self.me {
+                "You"
+            } else {
+                name(account, &shown.author)
+            };
             Some(Entry {
                 who: Some(shown.author.clone()),
                 text: Some(words::text(shown)),
@@ -331,31 +295,41 @@ impl One {
                         thread: root.id.clone(),
                         message: said.map(|message| message.id.clone()),
                     },
-                    words::from(name(account, &shown.author), Some(place)),
+                    words::from(who, Some(place)),
                 )
             })
         });
         threads.collect()
     }
 
-    pub(crate) fn inbox(&self, account: &dyn Known, now: i64) -> Inbox {
-        let mut entries = self.messages(account, now);
-        entries.extend(self.replies(account, now));
-        entries.extend(self.others(account, now));
-        entries.sort_by_key(|one| (!one.new, Reverse(one.at)));
-        let online = account.is_online();
-        Inbox {
-            entries,
-            loading: online && self.is_loading(),
-            as_of: self.heard.filter(|_| !online),
-            more_threads: self.more_threads,
+    /// New ones first, and then the latest.
+    pub(crate) fn live_rows(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
+        let called = |who: &Id| (!is_nameless(account, who)).then(|| name(account, who).to_owned());
+        let mut rows = self.messages(account, now);
+        rows.extend(self.replies(account, now));
+        rows.extend(self.others(account, now));
+        for row in &mut rows {
+            row.name = row.who.as_ref().and_then(called);
         }
+        rows.sort_by_key(|one| (!one.new, Reverse(one.at)));
+        rows
     }
 
-    /// What isn't in the chat and is new, for "mark all as seen".
-    pub(crate) fn new_others(&self, account: &dyn Known, now: i64) -> Vec<String> {
-        let all = self.others(account, now).into_iter();
-        all.filter(|one| one.new).map(|one| one.id).collect()
+    pub(crate) fn inbox(&self, account: &dyn Known, now: i64) -> Inbox {
+        let online = account.is_online();
+        let kept = self.kept_rows();
+        let as_of = if kept.is_some() {
+            self.kept.at
+        } else {
+            self.heard
+        };
+        Inbox {
+            entries: kept.unwrap_or_else(|| self.live_rows(account, now)),
+            loading: online && self.is_loading(),
+            as_of: as_of.filter(|_| !online),
+            more_threads: self.settled && self.next.is_some(),
+            loading_threads: self.is_loading_older(),
+        }
     }
 
     /// The badge of this account. Nothing before it is known what the person wants to hear of.

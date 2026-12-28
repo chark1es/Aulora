@@ -73,8 +73,11 @@ pub async fn server_with(
         .parse::<sqlx::postgres::PgConnectOptions>()
         .unwrap()
         .database(&database);
+    // Few, because many tests run at once. Only a measurement asks for more.
+    let connections = std::env::var("AULORA_TEST_CONNECTIONS").ok();
+    let connections = connections.map_or(12, |count| count.parse().unwrap());
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(12)
+        .max_connections(connections)
         .connect_with(options)
         .await
         .unwrap();

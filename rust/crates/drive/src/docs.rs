@@ -40,6 +40,10 @@ const TRASHED: &str = "This document is in Google’s trash.";
 const BUSY: &str = "Others are writing in this document all the time. Try again.";
 const ODD: &str = "Google sent something odd. Try again.";
 const CANT_EDIT: &str = "This document can’t be changed here.";
+const READ_ONLY: &str = "You can still read this document, but not change it any more.";
+const NO_TAB: &str = "This tab isn’t in the document any more.";
+const UNDECIDED: &str =
+    "Something that you wrote in a Google document waits for you. Open it to look at it.";
 
 /// Some cells of a sheet, counted from zero: the first row and column, and how many of both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +76,12 @@ pub struct Doc {
     /// What each revision has become by a save from here alone.
     own: BTreeMap<String, String>,
     leaves: Option<u64>,
+    /// The version of the draft that has what leaves next. It has to be on the disk first.
+    needs: u64,
+    /// Google's side says that it is gone, as an answer to an edit. A look says whether it is.
+    doubt: bool,
+    /// The device has been asked for the draft, and hasn't answered.
+    loading: bool,
     look_at: Option<u64>,
     looking: bool,
 }
@@ -165,7 +175,13 @@ impl Doc {
         Slot::new(stream(&self.id), EDITS_SLOT)
     }
 
-    fn write_down(&self, hub: &mut Hub) {
+    /// Something waits here for somebody, or for Google.
+    fn is_open(&self) -> bool {
+        self.session.as_ref().is_some_and(|it| it.draft().is_some())
+    }
+
+    /// Gives the version of what is written down.
+    fn write_down(&self, hub: &mut Hub) -> u64 {
         match self.session.as_ref().and_then(Session::draft) {
             Some(draft) => hub.keep(self.slot(), draft),
             None => hub.forget(self.slot()),
@@ -232,10 +248,10 @@ impl Docs {
     }
 
     pub fn edited(&self) -> Vec<Id> {
-        let unsaved = |doc: &&Doc| doc.unsaved().is_some();
         self.open
             .values()
-            .filter(unsaved)
+            // One from before the restart counts until its draft has been read.
+            .filter(|doc| doc.is_open() || (doc.views == 0 && doc.loading))
             .map(|doc| doc.id.clone())
             .collect()
     }
@@ -258,6 +274,9 @@ impl Docs {
                 session: None,
                 own: BTreeMap::new(),
                 leaves: None,
+                needs: 0,
+                doubt: false,
+                loading: true,
                 look_at: None,
                 looking: false,
             };
@@ -290,21 +309,30 @@ impl Docs {
     }
 
     fn sweep(&mut self, id: &Id) {
-        let over = |doc: &Doc| doc.views == 0 && doc.unsaved().is_none();
+        let over = |doc: &Doc| doc.views == 0 && !doc.loading && !doc.is_open();
         if self.open.get(id).is_some_and(over) {
             self.open.remove(id);
         }
     }
 
-    pub fn loaded(&mut self, slot: &Slot, text: &str, now: Now) {
+    pub fn loaded(&mut self, hub: &mut Hub, slot: &Slot, text: &str, now: Now) {
         let id = slot.stream.strip_prefix("google:").and_then(Id::new);
-        if let Some(doc) = id.as_ref().and_then(|id| self.open.get_mut(id))
-            && doc.session.is_none()
+        let Some(doc) = id.as_ref().and_then(|id| self.open.get_mut(id)) else {
+            return;
+        };
+        doc.loading = false;
+        if doc.session.is_none()
             && let Ok(draft) = serde_json::from_str::<Draft>(text)
         {
-            doc.session = Some(Session::restore(draft));
+            let session = Session::restore(draft);
+            if session.stop().is_some() && doc.views == 0 {
+                hub.tell(UNDECIDED);
+            }
+            doc.session = Some(session);
             doc.leaves = Some(now.ticks);
         }
+        let id = doc.id.clone();
+        self.sweep(&id);
     }
 
     pub fn show_tab(&mut self, hub: &mut Hub, id: &Id, tab: String) {
@@ -348,6 +376,15 @@ impl Docs {
         hub.wake(now.ticks + LOOK_MS);
         match answer {
             Ok(opened) => {
+                if std::mem::take(&mut doc.doubt)
+                    && let Some(session) = &mut doc.session
+                {
+                    session.is_there(READ_ONLY.into());
+                    doc.write_down(hub);
+                    if doc.views == 0 {
+                        hub.tell(UNDECIDED);
+                    }
+                }
                 let old = doc.opened.as_ref().map(|it| it.file.modified_at);
                 let newer = old != Some(opened.file.modified_at);
                 doc.problem = opened.trashed.then(|| TRASHED.to_owned());
@@ -417,12 +454,14 @@ impl Docs {
         hub.say(Say::Doc(id.clone()));
     }
 
-    /// `seen` is the revision that they had on screen.
+    /// `seen` is the revision that they had on screen, and `tab` the tab of a Google Doc. Another
+    /// view can have gone on to another one, where the same words can stand in the same place.
     pub fn edit(
         &mut self,
         hub: &mut Hub,
         id: &Id,
         seen: &str,
+        tab: Option<&str>,
         edits: Edits,
         now: Now,
     ) -> Result<(), String> {
@@ -435,11 +474,17 @@ impl Docs {
         }
         let revision = doc.became(seen);
         let of_doc = doc.opened.as_ref().map(|it| it.file.kind) == Some(GoogleKind::Document);
+        // Steps of a spreadsheet name their sheet.
+        let tab = tab.or(doc.tab()).filter(|_| of_doc).map(str::to_owned);
+        if let Some(tab) = &tab
+            && !doc.tabs().iter().any(|own| own.id == *tab)
+        {
+            return Err(NO_TAB.into());
+        }
         let target = Target::Google {
             google: id.clone(),
             revision,
-            // Steps of a spreadsheet name their sheet.
-            tab: doc.tab().filter(|_| of_doc).map(str::to_owned),
+            tab,
         };
         let session = doc
             .session
@@ -493,6 +538,7 @@ impl Docs {
             doc.own.insert(old, new);
         }
         let gone = session.stop() == Some(&Stop::Gone);
+        let stopped = session.stop().is_some();
         doc.write_down(hub);
         match effect {
             Effect::Saved { .. } => {
@@ -507,11 +553,17 @@ impl Docs {
                 hub.wake(at);
             }
             Effect::SignIn => {}
+            // Nothing goes before that is certain.
             Effect::Stopped if gone => {
-                return self.gone(hub, id, "You can’t use this document any more.");
+                doc.doubt = true;
+                doc.looking = false;
+                doc.look(hub);
             }
             // How it is now belongs beside what was typed.
             Effect::Stopped => doc.read(hub),
+        }
+        if doc.views == 0 && stopped && !gone {
+            hub.tell(UNDECIDED);
         }
         hub.say(Say::Doc(id.clone()));
         self.pump(hub, now);
@@ -526,13 +578,17 @@ impl Docs {
         let Some(revision) = doc.revision().map(str::to_owned) else {
             return;
         };
-        let of_doc = doc.opened.as_ref().map(|it| it.file.kind) == Some(GoogleKind::Document);
-        let target = Target::Google {
-            google: id.clone(),
-            revision,
-            tab: doc.tab().filter(|_| of_doc).map(str::to_owned),
-        };
         if let Some(session) = &mut doc.session {
+            // What they still want belongs to its own tab, whichever is on screen.
+            let tab = match session.target() {
+                Target::Google { tab, .. } => tab.clone(),
+                Target::File { .. } => None,
+            };
+            let target = Target::Google {
+                google: id.clone(),
+                revision,
+                tab,
+            };
             session.resume(target, unsaved);
             doc.leaves = Some(now.ticks);
             doc.write_down(hub);
@@ -567,9 +623,16 @@ impl Docs {
                 hub.tell(NO_CHANCE);
                 continue;
             };
-            if let Some(Request::Google(edit)) = session.next(|| id, epoch, now.ticks) {
+            // First to the device, so that it is known after a restart that it may have arrived.
+            if session.begin(|| id, epoch, now.ticks) {
+                doc.needs = doc.write_down(hub);
+            }
+            if !hub.is_down(&doc.slot(), doc.needs) {
+                continue;
+            }
+            let leaves = doc.session.as_mut();
+            if let Some(Request::Google(edit)) = leaves.and_then(|it| it.leave(now.ticks)) {
                 doc.leaves = None;
-                doc.write_down(hub);
                 hub.send(edit, Asked::EditDoc(doc.id.clone()));
                 hub.say(Say::Doc(doc.id.clone()));
             }
@@ -583,11 +646,11 @@ impl Docs {
         let text = doc.unsaved().map(|edits| typed(&edits)).unwrap_or_default();
         if !text.is_empty() {
             let name = doc.opened.as_ref().and_then(|it| it.file.name.clone());
-            hub.say(Say::Rescue(vec![Rescued {
+            hub.rescue(Rescued {
                 file: id.clone(),
                 name,
                 text,
-            }]));
+            });
         }
         hub.purge(vec![stream(id)]);
         (doc.opened, doc.cells) = (None, None);

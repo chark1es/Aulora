@@ -180,7 +180,8 @@ impl Look {
     pub(crate) fn run(self, store: &Store) -> Looked {
         let draft = Shelf::default().draft(store, &self.channel, &self.slot);
         Looked {
-            is_there: draft.contains(&self.text),
+            // If nobody can tell, it isn't there yet, and stays in the list.
+            is_there: draft.is_ok_and(|draft| draft.contains(&self.text)),
             key: self.key,
         }
     }

@@ -204,9 +204,28 @@ fn a_note_survives_the_end_of_the_app() {
     phone.act(&Action::Back);
     phone.button(&paper, "Save");
     assert_eq!(phone.args("people.write_note")["body"], "Moves in May");
-    phone.finish("people.write_note", Value::Null);
+    phone.finish("people.write_note", json!(1));
     assert!(status(&mut phone.client).contains("saved"));
     assert!(phone.sheet(&paper).buttons.is_empty());
+}
+
+#[test]
+fn a_note_from_another_device_is_never_replaced_by_a_key() {
+    let paper = Paper::People(Text::Note(id("theo")));
+    let mut phone = Phone::new();
+    phone.people(Of::Note(id("theo")));
+    phone.answer(NOTE, Value::Null);
+    phone.put(&paper, 0, "Moves in May");
+    phone.pass(400);
+    let mut phone = phone.again();
+    phone.people(Of::Note(id("theo")));
+    let other = json!({"about": "theo", "body": "Moves in June", "updatedAt": 5});
+    phone.answer(NOTE, other);
+    let page = phone.sheet(&paper);
+    assert_eq!(page.fields[0].theirs.as_deref(), Some("Moves in June"));
+    let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
+    assert_eq!(labels, ["Use mine", "Use the other one"]);
+    assert!(page.buttons.iter().all(|button| !button.main));
 }
 
 #[test]
