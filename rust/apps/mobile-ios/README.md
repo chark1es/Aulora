@@ -14,6 +14,8 @@ What is here draws that and carries it out, on the foundation of
 | [`scene.rs`](src/scene.rs) | What iOS reports about the window, and which stacks and screens are in it |
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
+| [`face.rs`](src/face.rs) | A person or a workspace in a row: a picture, or letters on a color, and whether they are there |
+| [`paper.rs`](src/paper.rs) | A page to write on: fields that others may change too, buttons, and rows below them |
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
 | [`emojis.rs`](src/emojis.rs) | All emojis, to react with one |
 | [`call.rs`](src/call.rs), [`sound.rs`](src/sound.rs) | The screen of a call, and the phone's sound for it: the microphone's question, interruptions, and where the sound goes |

@@ -46,6 +46,10 @@ const SERVER: &[(&str, Check)] = &[
         "server: a photo is picked, sent without its place, and opened",
         server::sends_a_photo,
     ),
+    (
+        "server: a server without calls says so",
+        server::explains_calls,
+    ),
     ("server: signing out leaves nothing", server::signs_out),
     ("server: someone joins with an invite", server::joins),
 ];

@@ -46,13 +46,13 @@ const LINES: f64 = 5.;
 const NEAR: usize = 10;
 
 /// A line of text that takes no room while it has nothing to say.
-struct Line {
-    frame: Retained<UIStackView>,
+pub struct Line {
+    pub frame: Retained<UIStackView>,
     text: Retained<UILabel>,
 }
 
 impl Line {
-    fn new(ink: Role, lines: NSInteger, mtm: MainThreadMarker) -> Self {
+    pub fn new(ink: Role, lines: NSInteger, mtm: MainThreadMarker) -> Self {
         // SAFETY: a constant on every iOS.
         let small = unsafe { UIFontTextStyleFootnote };
         let text = label(ns_string!(""), small, lines, ink, mtm);
@@ -72,7 +72,7 @@ impl Line {
     }
 
     /// Whether that was new.
-    fn say(&self, words: Option<&str>) -> bool {
+    pub fn say(&self, words: Option<&str>) -> bool {
         let old = self.text.text().map(|text| text.to_string());
         let old = old.filter(|_| !self.frame.isHidden());
         if old.as_deref() == words {

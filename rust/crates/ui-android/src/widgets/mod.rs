@@ -25,7 +25,7 @@ use jni::{
     sys::{jfloat, jint},
 };
 
-use crate::android::*;
+use crate::{android::*, diagnostics};
 
 // Values of public constants in the Android SDK.
 pub const MATCH_PARENT: jint = -1;
@@ -141,7 +141,10 @@ pub fn restore_cursor(env: &mut Env, field: &EditText, (start, end): (jint, jint
     let view: &View = field.as_ref();
     view.request_focus(env)?;
     let length = units(&text_of(env, field.as_ref())?);
-    field.select(env, start.clamp(0, length), end.clamp(0, length))
+    let (start, end) = (start.clamp(0, length), end.clamp(0, length));
+    field.select(env, start, end)?;
+    diagnostics::caret_at(start);
+    Ok(())
 }
 
 /// The length of `text` as Android counts it.
