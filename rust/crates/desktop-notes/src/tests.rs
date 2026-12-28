@@ -20,7 +20,7 @@ use crate::{
     list::rows,
     model::{Model, Rescue},
 };
-use aulora_client_notes::Which;
+use aulora_client_notes::{Order, Which};
 
 struct Stage {
     server: Entity<Played>,
@@ -189,4 +189,29 @@ fn a_row_says_everything_that_it_shows(cx: &mut TestAppContext) {
             "Title of a, Not saved, tags: Soon. First line of a"
         );
     });
+}
+
+#[gpui::test]
+fn every_list_goes_by_what_someone_chose(cx: &mut TestAppContext) {
+    let mut maps = summary("a", 1);
+    (maps.title, maps.created_at) = ("maps".into(), 5);
+    let mut rope = summary("b", 2);
+    (rope.title, rope.created_at) = ("Rope".into(), 3);
+    let stage = Stage::new(&[maps, rope], cx);
+    for (order, first) in [
+        (Order::Created, "a"),
+        (Order::Updated, "b"),
+        (Order::Title, "a"),
+    ] {
+        stage.model(cx, |model, cx| {
+            model.with(cx, |book, now| book.sort_by(order, now))
+        });
+        cx.update(|cx| {
+            let rows = rows(stage.model.read(cx).book().unwrap(), &Which::All);
+            assert_eq!(rows[0].id, id(first), "{order:?}");
+            // The time says what it is if it isn't that of the last change.
+            let says_created = rows[0].spoken().contains(", Created ");
+            assert_eq!(says_created, order == Order::Created);
+        });
+    }
 }
