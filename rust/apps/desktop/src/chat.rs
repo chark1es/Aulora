@@ -2,7 +2,6 @@
 //! pinned. `aulora-conversation` decides what is there and what was read.
 mod find;
 mod lane;
-mod naming;
 #[cfg(test)]
 mod tests;
 mod viewer;

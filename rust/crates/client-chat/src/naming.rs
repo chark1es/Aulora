@@ -1,12 +1,12 @@
 //! The names to choose from while someone writes `@` or `#`.
-use aulora_client_chat::{
+use crate::{
     Names,
     mentions::{Offer, Token, complete, offers, token},
 };
 use std::ops::Range;
 
 /// What someone is naming right now, and what it can be.
-pub(super) struct Naming {
+pub struct Naming {
     token: Token,
     pub found: Vec<Offer>,
     pub chosen: usize,
