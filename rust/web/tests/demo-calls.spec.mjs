@@ -1230,7 +1230,7 @@ test("the call of a meeting without a channel has the meeting's title", async ({
   const calls = new Calls(server, rust);
   const more = { id: "planned", channel: null };
   await calls.list(calls.call([person("mira", 1)], more));
-  await start(page, "/call/planned");
+  await start(page, "/calls/planned");
   await expect(heading(page)).toHaveText("Trail review");
 });
 

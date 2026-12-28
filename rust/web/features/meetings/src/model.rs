@@ -143,11 +143,15 @@ impl Book {
         self.planned.set(None);
         self.closed.set(None);
         self.lobbies.set(Lobbies::default());
-        self.draft.set(None);
         self.known.knocks.set(0);
         self.known.running.set(vec![]);
-        self.known.guests.set(None);
-        self.known.plan.set(None);
+        // The first round only begins, and somebody can have pressed a button before this part
+        // was here. In every other one somebody else may be here.
+        if self.round.get_value() > 1 {
+            self.draft.set(None);
+            self.known.guests.set(None);
+            self.known.plan.set(None);
+        }
     }
 
     fn hear(self, update: &StreamUpdate) {
