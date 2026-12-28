@@ -80,13 +80,26 @@ LiveKit tells the server who came and went at `/v2/calls/livekit`, inside the de
 The proxy refuses that path to everyone. With a LiveKit elsewhere, the server therefore notices a crashed
 app only when it looks by itself, up to 30 seconds later.
 
-**In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
-the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
-`auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
-around the network. `NODE_IP` is the only exception, and never a range. If the server's name leads to a
-private address and `NODE_IP` is missing, `auloractl install` and `auloractl check` say so. `TURN_URLS` must name an address
-that the apps can reach. `auloractl check` sends
-data through the relay to LiveKit and back.
+**The address of calls.** Apps send sound and pictures to `NODE_IP`, so LiveKit has to know it. By itself it
+would ask STUN servers of Twilio and Google, and send every app there too. Ours asks nobody. Instead,
+`auloractl install --calls` sets `NODE_IP` where it is certain:
+
+| This server | `NODE_IP` |
+| --- | --- |
+| has a public address of its own, as most rented ones | That one, by itself |
+| is in a private network, and its name leads to it there (at home, in an office, over a VPN) | Its own address there, by itself |
+| is behind a router, or the NAT of a cloud | **The public address, and only you can say it.** The installer asks. The router has to pass 7881/tcp and 7882/udp on to this machine |
+| runs on Coolify | Set it there. Nothing looks for it |
+
+- If the address changes, set the new one and run `auloractl install`.
+- If your public address changes often, name a STUN server that you trust in `LIVEKIT_STUN_SERVERS` and leave
+  `NODE_IP` empty. LiveKit then asks it at each start. Every app in a call asks it too, so whoever runs it
+  learns the addresses of your people.
+- `auloractl check` joins an empty call and says what apps hear: the address, and every STUN server.
+
+The relay refuses every private address, so that nobody can use it to look around the network. A private
+`NODE_IP` is the only exception, and never a range. It asks nobody for its address either. `TURN_URLS` must name
+an address that the apps can reach. `auloractl check` sends data through the relay to LiveKit and back.
 
 **Codecs.** Cameras use VP8, and shares may use VP9 or AV1. H.264 is left out, because not every app can
 show it. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` changes the list, and `aulora doctor` asks

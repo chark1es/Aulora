@@ -114,6 +114,30 @@ fn offer_tls(env: &mut EnvFile) {
     }
 }
 
+/// Calls need the address that apps send media to. LiveKit would ask a server of
+/// somebody else for it, so this finds it here or asks the operator.
+fn find_address(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyhow::Result<()> {
+    let known = ["NODE_IP", "LIVEKIT_STUN_SERVERS"];
+    let known = known.iter().any(|name| env.get(name).is_some());
+    if known || !check::has_profile(env, "calls") {
+        return Ok(());
+    }
+    if let Some(own) = check::own_address(machine, env) {
+        env.set("NODE_IP", &own.to_string());
+        machine.say(&format!(
+            "Apps will send the sound and pictures of calls to {own} (NODE_IP)"
+        ));
+    } else if !unattended {
+        let answer = ask(
+            "This machine is behind a router or the NAT of a cloud, so its public address can't be \
+             seen from here. Which IPv4 address do apps reach it at, for calls?",
+            None,
+        )?;
+        env.set("NODE_IP", &answer);
+    }
+    Ok(())
+}
+
 /// Turns on calls, and a relay on this machine if one is wanted.
 fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
     let site = env.get("AULORA_SITE_URL").unwrap_or_default().to_owned();
@@ -445,6 +469,7 @@ impl Installer<'_> {
         if options.calls || options.relay {
             make_calls(&mut env, options.relay)?;
         }
+        find_address(&mut env, options.unattended, machine)?;
         if options.transcriber {
             transcriber::add(machine, &mut env)?;
         }
@@ -462,7 +487,7 @@ impl Installer<'_> {
         }
         self.choose_images(&mut env)?;
         self.ports(&env, &old)?;
-        if let Some(why) = check::private_address(machine, &env) {
+        if let Some(why) = check::wrong_address(machine, &env) {
             machine.say(&format!("warning: {why}"));
         }
         if options.dry_run {
@@ -811,6 +836,36 @@ mod tests {
         run(&fake, &place.0, &options).unwrap();
         for text in fake.calls.borrow().iter().chain(fake.said.borrow().iter()) {
             assert!(!text.contains("--synthetic"), "{text}");
+        }
+    }
+
+    #[test]
+    fn calls_get_an_address_or_nothing_is_written() {
+        let with_calls = |more: &[(&str, &str)]| Options {
+            calls: true,
+            ..answers(more)
+        };
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        run(&fake, &place.0, &with_calls(&[])).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("NODE_IP"), Some("203.0.113.7"));
+        // Behind a router.
+        fake.own.set("192.168.1.20".parse().ok());
+        let place = Temporary::create();
+        let error = run(&fake, &place.0, &with_calls(&[])).unwrap_err();
+        assert!(
+            error.to_string().contains("nobody knows the address"),
+            "{error}"
+        );
+        assert!(!place.0.env().exists());
+        for (name, value) in [
+            ("NODE_IP", "198.51.100.1"),
+            ("LIVEKIT_STUN_SERVERS", "stun.example.com:3478"),
+        ] {
+            let place = Temporary::create();
+            run(&fake, &place.0, &with_calls(&[(name, value)])).unwrap();
+            assert_eq!(place.0.load().unwrap().get(name), Some(value));
         }
     }
 

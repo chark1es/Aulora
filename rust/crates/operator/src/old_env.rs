@@ -49,7 +49,7 @@ const PLACEHOLDER: &str = "mailto:owner@example.com";
 const GONE: [(&str, &str); 6] = [
     (
         "AULORA_ICE_SERVERS",
-        "TURN_URLS and TURN_SECRET name the relay",
+        "TURN_URLS and TURN_SECRET name the relay, and LIVEKIT_STUN_SERVERS other servers",
     ),
     (
         "TRUSTED_ORIGINS",

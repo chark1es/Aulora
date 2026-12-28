@@ -2,7 +2,7 @@
 //! wrong and what to do.
 use super::{
     backup,
-    relay::{self, Address, LiveKit},
+    relay::{self, Address, LiveKit, Told},
     store::Store,
 };
 use crate::{
@@ -22,6 +22,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::net::IpAddr;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -71,13 +72,14 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     };
     let env = environment(state).await;
     let full = effort == Effort::Full;
-    let (stored, documents, pages, relayed, livekit, codecs, turn, transcripts) = tokio::join!(
+    let (stored, documents, pages, relayed, livekit, codecs, media, turn, transcripts) = tokio::join!(
         storage(state),
         documents(state),
         pages(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
         codecs(state, &outbound, full),
+        media(state, full),
         relays(state, &env, full),
         transcripts(state, &outbound),
     );
@@ -96,6 +98,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.extend(letters(state).await);
     findings.extend([relayed, livekit]);
     findings.extend(codecs);
+    findings.extend(media);
     findings.extend(turn);
     findings.push(transcripts);
     findings.extend(summaries(state).await);
@@ -546,6 +549,59 @@ async fn codecs(state: &State, outbound: &Outbound, try_it: bool) -> Option<Find
     Some(finding("call codecs", level, detail))
 }
 
+/// Where LiveKit tells apps to send media, and whom to ask for their own address. It
+/// joins an empty room for that. `None` if it couldn't.
+async fn media(state: &State, try_it: bool) -> Option<Finding> {
+    let livekit = livekit(state).filter(|it| try_it && it.url.starts_with("http://"))?;
+    let told = relay::what_apps_hear(&livekit, state.now()).await?;
+    // The bundled LiveKit has a name of one word, which leads to its container.
+    let place = livekit.url.trim_start_matches("http://");
+    let place = place.split('/').next().unwrap_or_default();
+    let mut container = Vec::new();
+    if !place.contains('.')
+        && let Ok(found) = tokio::net::lookup_host(place).await
+    {
+        container.extend(found.map(|address| address.ip()));
+    }
+    let chosen = state.env().get("LIVEKIT_STUN_SERVERS").unwrap_or_default();
+    let (level, detail) = judge_media(&told, &container, chosen);
+    Some(finding("call address", level, detail))
+}
+
+fn judge_media(told: &Told, container: &[IpAddr], chosen: &str) -> (Level, String) {
+    let media = told.media;
+    if container.contains(&(*media.ip()).into()) && !media.ip().is_loopback() {
+        let why = format!(
+            "LiveKit doesn't know the address of this machine. It tells apps {}, which only \
+             containers reach, so calls connect and stay silent. Set NODE_IP to the address that \
+             apps reach, which is the public one behind a router. Or name a STUN server in \
+             LIVEKIT_STUN_SERVERS, and LiveKit asks that",
+            media.ip()
+        );
+        return (Level::Broken, why);
+    }
+    let chosen: Vec<&str> = chosen.split(',').map(str::trim).collect();
+    let mut others: Vec<&str> = told.stun.iter().map(String::as_str).collect();
+    // An app that asks its own machine asks nobody.
+    others.retain(|server| !server.starts_with("127."));
+    others.sort_unstable();
+    others.dedup();
+    let named = others.join(", ");
+    if others.iter().any(|server| !chosen.contains(server)) {
+        let why = format!(
+            "LiveKit tells every app to ask {named}, and whoever runs that learns the addresses of \
+             your people. Name a server that you trust in its rtc.stun_servers, or 127.0.0.1:9 for \
+             none"
+        );
+        return (Level::Warning, why);
+    }
+    let mut detail = format!("apps send sound and pictures to {media}");
+    if !others.is_empty() {
+        detail = format!("{detail}, and ask {named} for their own address, as you chose");
+    }
+    (Level::Ok, detail)
+}
+
 fn judge_codecs(room: &Value) -> Option<(Level, String)> {
     let list = room.get("enabled_codecs").or(room.get("enabledCodecs"))?;
     let named: Vec<String> = list
@@ -867,6 +923,38 @@ mod tests {
         assert_eq!(level, Level::Warning);
         assert!(why.contains("http://llm.home"), "{why}");
         server.close().await;
+    }
+
+    #[test]
+    fn apps_hear_a_real_address_and_of_nobody_else() {
+        let judge = |stun: &[&str], container: &str, chosen: &str| {
+            let told = Told {
+                media: "192.168.1.20:7882".parse().unwrap(),
+                stun: stun.iter().map(|server| (*server).to_owned()).collect(),
+            };
+            judge_media(&told, &[container.parse().unwrap()], chosen)
+        };
+        let ours = "apps send sound and pictures to 192.168.1.20:7882";
+        assert_eq!(
+            judge(&["127.0.0.1:9"], "172.31.238.9", ""),
+            (Level::Ok, ours.into())
+        );
+        let (level, why) = judge(&["127.0.0.1:9"], "192.168.1.20", "");
+        assert!(level == Level::Broken && why.contains("NODE_IP"), "{why}");
+        let google = ["stun.l.google.com:19302"];
+        let (level, why) = judge(&google, "172.31.238.9", "");
+        assert!(level == Level::Warning && why.contains(google[0]), "{why}");
+        // Whoever chose it knows it, and still sees it.
+        let (level, why) = judge(
+            &google,
+            "172.31.238.9",
+            "a.example:1, stun.l.google.com:19302",
+        );
+        assert!(level == Level::Ok && why.contains(google[0]), "{why}");
+        assert_eq!(
+            judge(&google, "172.31.238.9", "a.example:1").0,
+            Level::Warning
+        );
     }
 
     #[test]

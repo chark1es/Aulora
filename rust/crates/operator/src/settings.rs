@@ -756,9 +756,16 @@ pub const SETTINGS: &[Setting] = &[
     set(
         CALLS,
         "NODE_IP",
-        "found by LiveKit",
+        "found by the installer",
         &[To::LiveKit, To::Turn],
-        "The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address.",
+        "The one IPv4 address that apps send sound and pictures to. From there, 7881/tcp and 7882/udp have to lead to this machine. Behind a router or the NAT of a cloud it is the public address, and in a private network this machine's own. The relay then lets packets through to a private one, and to no other private address. The installer sets it where it can tell without asking anyone outside. Calls need it, or `LIVEKIT_STUN_SERVERS`.",
+    ),
+    set(
+        CALLS,
+        "LIVEKIT_STUN_SERVERS",
+        "",
+        &[To::Server, To::LiveKit],
+        "STUN servers for calls, such as `stun.example.com:3478`, with commas between them. By default there is none, so nobody outside is asked. If you name one, every app in a call asks it for its own address. Without `NODE_IP`, LiveKit asks it too: behind NAT it then finds the public address, and in a private network the wrong one. Whoever runs the server learns these addresses.",
     ),
     set(
         CALLS,
@@ -1508,6 +1515,16 @@ mod tests {
             let server = &services(file)["server"];
             assert!(server.contains("LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}\n"));
             assert!(!livekit.to_lowercase().contains("mime: video/h26"));
+            // Without a list, LiveKit names servers of Twilio and Google to every app.
+            for line in [
+                "use_external_ip: ${NODE_IP:+false #}${LIVEKIT_STUN_SERVERS:+true #}false\n",
+                "stun_servers: [${LIVEKIT_STUN_SERVERS:-127.0.0.1:9}]\n",
+            ] {
+                assert!(livekit.contains(line), "{line}");
+            }
+            // Its image would ask OpenDNS and others, if our command didn't replace its own.
+            let relay = &services(file)["coturn"];
+            assert!(relay.contains("    command:\n") && !relay.contains("$(detect"));
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
             assert_eq!(next, ["enabled: true", "ttl: 11m10s"]);

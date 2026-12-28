@@ -17,6 +17,8 @@
 #   `auloractl release show` prints after it has checked the signature
 # For transcripts of calls, set TRANSCRIBER_TOKEN too, from `openssl rand -hex 32`.
 # It takes up to 2 GB of memory.
+# For calls, set NODE_IP to the public IPv4 address of this machine. Without it, or a
+# server of your choice in LIVEKIT_STUN_SERVERS, calls connect and stay silent.
 # Then open 7881/tcp and 7882/udp for calls, and 3478 for the relay once
 # TURN_URLS points at it.
 #
@@ -261,6 +263,7 @@ services:
       AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
       # The same as LiveKit's, so that nobody shares in a codec that it refuses.
       LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}
+      LIVEKIT_STUN_SERVERS: ${LIVEKIT_STUN_SERVERS:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
@@ -369,9 +372,13 @@ services:
         rtc:
           tcp_port: 7881
           udp_port: 7882
-          # LiveKit asks the Internet for its address and then ignores NODE_IP,
-          # so this becomes "false #true" once NODE_IP is set.
-          use_external_ip: ${NODE_IP:+false #}true
+          # With "true" LiveKit asks STUN servers for its address, and ignores NODE_IP.
+          # So it is "false #…" with NODE_IP, "true #false" with a STUN server alone, and
+          # "false" without both.
+          use_external_ip: ${NODE_IP:+false #}${LIVEKIT_STUN_SERVERS:+true #}false
+          # Every app hears of these. Without any, LiveKit names those of Twilio and
+          # Google. This one is the app's own machine, where nobody answers.
+          stun_servers: [${LIVEKIT_STUN_SERVERS:-127.0.0.1:9}]
         # Without this a removed member can come back until their token ends. It
         # has to be longer than the ten minutes of a token.
         token_revocation:

@@ -74,6 +74,10 @@ webhook:
 
 - **`room.enabled_codecs`** without H.264 and H.265, because not every app can show them. VP8 and
   `video/rtx` have to be there. `LIVEKIT_VIDEO_CODECS` is the part that an operator may change.
+- **`rtc.stun_servers`** names the app's own machine, where nobody answers. An empty list makes LiveKit send
+  every app to Twilio and Google, and it has no way to name none. `LIVEKIT_STUN_SERVERS` changes that. With
+  `rtc.use_external_ip` LiveKit asks these servers itself, so that is on only without `NODE_IP` and with
+  a server that the operator chose.
 - **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
   nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
   LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.

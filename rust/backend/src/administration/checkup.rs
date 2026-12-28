@@ -190,7 +190,7 @@ struct Tried {
 
 const RELAY: &str = "call relay";
 /// What only a real try can tell. A regular look repeats what came of the last one.
-const TRIED: [&str; 2] = [RELAY, "call codecs"];
+const TRIED: [&str; 3] = [RELAY, "call codecs", "call address"];
 
 /// A digest of what decides whether a try of the call relay still counts.
 fn relay_setup(env: &Env) -> String {
