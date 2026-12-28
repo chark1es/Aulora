@@ -19,7 +19,7 @@ pub use drive::{
 pub use engine::SyntheticDrive;
 pub use engine::{
     Affected, Capture, CopyStatus, Delivery, Engine, GapNote, Ids, Inbox, LinkStatus, Notice,
-    Outcome, Pick, Pins, Planted, Repicked, Setup, Time, Unreached,
+    Outcome, Pick, Pins, Planted, Repicked, Setup, Time, Unreached, end_grants, grants_stop,
 };
 pub use store::{JobKind, LinkState};
 

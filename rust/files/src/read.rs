@@ -188,6 +188,7 @@ impl<S: ObjectStore> Files<S> {
                 .await?
                 .bytes,
             sent: 0,
+            chunk: CHUNK,
             files: self.clone(),
             actor: actor.clone(),
             file: file.to_owned(),
@@ -195,11 +196,13 @@ impl<S: ObjectStore> Files<S> {
     }
 }
 
+/// Access is asked for again after this many bytes, unless a reader says otherwise.
 const CHUNK: usize = 64 * 1024;
 
 pub struct ByteStream<S> {
     data: Vec<u8>,
     sent: usize,
+    chunk: usize,
     files: Files<S>,
     actor: Actor,
     file: String,
@@ -232,6 +235,16 @@ impl<S: ObjectStore> ByteStream<S> {
         self
     }
 
+    pub fn chunk(mut self, bytes: usize) -> Self {
+        self.chunk = bytes.max(1);
+        self
+    }
+
+    /// Everything at once, for whoever works on the whole file.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.data
+    }
+
     /// The next chunk, after checking that access still holds.
     pub async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
         if self.sent >= self.data.len() {
@@ -242,7 +255,7 @@ impl<S: ObjectStore> ByteStream<S> {
             .reader(&mut db, &self.actor, &self.file, false)
             .await?;
         let start = self.sent;
-        self.sent = self.data.len().min(start + CHUNK);
+        self.sent = self.data.len().min(start + self.chunk);
         Ok(Some(&self.data[start..self.sent]))
     }
 }

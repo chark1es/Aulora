@@ -26,7 +26,7 @@ mod worker;
 
 #[cfg(feature = "synthetic")]
 pub use cleanup::SyntheticDrive;
-pub use connect::{Affected, Repicked};
+pub use connect::{Affected, Repicked, end_grants, grants_stop};
 pub use link::Pick;
 pub use notice::{Delivery, Inbox, Notice, Unreached};
 pub use planted::Planted;

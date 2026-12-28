@@ -938,41 +938,23 @@ the key, file ID, plaintext digest and key version. `KeyProvider` supplies the
 current version and old ones for reading. Objects are not re-encrypted on
 rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 
-## What integration needs
+## In the server
 
-- **Migration.** `0001_files.sql` becomes the server's next migration; drop
-  `aulora_files::migrate`.
-- **Session lifetime.** The retry epoch must be at most 14 days. The server must
-  cap how far a session renewal can move its expiry; nothing here does.
-- **Restore procedure.** `mark_restored`, then `verify_restore`, before any server.
-- **Sessions.** `Actor` duplicates the session check because `Session` hides its
-  token hash and `Session::allowed` requires the design channel. The server needs
-  a channel-independent check that locks `sessions` then `members`.
-- **Revocation and delivery.** `revoke_access` has no file scope, and delivery
-  leases reference channels. File grant revocation and every byte chunk and event
-  written to a socket need the same lease fence as messages. Today a revocation
-  can commit between the access check and the caller's write.
-- **Wake-ups.** Share one Postgres listener with the server.
-- **Routes and protocol.** Authenticated routes for create, stage and save
-  upload, resolve, head, revision, history, conflicts, bytes and alerts; event
-  subscription over the sync socket, with message types in `aulora-protocol`;
-  request body limits.
-- **Configuration.** S3 endpoint, bucket and credentials; a `KeyProvider` over
-  operator-held keys; retention, backup retention, lease and size limits.
-- **Workers.** Scheduled `expire`, `collect` and `sweep`; delivery of
-  `file_jobs`; an alert for a backup left unfinished.
-- **Operations.** `begin_backup`/`finish_backup` around backups.
-- **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml` (the
-  LibreOffice test image included), and fold this workspace's CI into the Rust
-  workflow.
-- **Load.** Move hashing and encryption to blocking threads. The type check is on
-  one already.
-- **Sync.** `0001_sync.sql` follows as its own migration. A `Drive` adapter,
-  grant storage, workers that call `schedule`, `poll` and `run_next`, and routes
-  for picking, status, retry and audience approval.
-- **Edits.** A route that reads the opened revision, applies edits off the async
-  threads and stages the result; a UI that shows refusals and `stale_caches`,
-  and places highlights from the pages `aulora-pdf` reports.
+[`rust/backend/src/files`](../backend/src/files/README.md) has the migrations, routes,
+events, keys, settings and jobs that this needs. Sessions, access and revocation are its
+[`Host`](src/host.rs). Still owed:
+
+- **Restore.** Nothing runs `mark_restored` and `verify_restore` after a restore yet. The
+  server's own restore checks every object of `stored_objects_files`. What was being
+  uploaded at the time of the backup expires by itself.
+- **Backups.** The server's backup holds a lock that its deletions share, so
+  `begin_backup` and `finish_backup` aren't called.
+- **Wake-ups.** The log keeps a Postgres listener of its own, for `subscribe`, which the
+  server doesn't use.
+- **Alerts.** The rows of `file_jobs` aren't delivered. A stale save is announced on the
+  file's stream.
+- **Load.** Hashing and sealing run on the async threads, for at most four files at once.
+- **Workspace.** `rust/files` keeps its own lockfile and workflow.
 
 ## Limits of these slices
 
@@ -980,8 +962,8 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
   times the inflated size, more than a server should run many of at once.
 - Whole objects are held in memory to check, encrypt, verify and stream (100 MiB
   by default, about three copies at peak).
-- The 14-day epoch cap is not enforced (see above). Session expiry uses the
-  database clock; every rule this crate owns uses the injected one.
+- The 14-day epoch cap is the host's to enforce, and the server does. Session expiry in
+  `standalone` uses the database clock; every rule this crate owns uses the injected one.
 - A stale save off a base whose bytes already expired is still kept as a
   sibling; that base cannot be downloaded for comparison.
 - A delete request that times out may still be applied by the store later. Only

@@ -263,6 +263,10 @@ same Drive account only, and brings back no file by itself: `repick` takes each 
 that waits, checks it, takes a new Changes token and compares both sides. `resume`
 does the same for a file that was in the trash, unshared, read-only or moved.
 
+A server that ends connections in transactions of its own calls `grants_stop` and
+`end_grants` instead, which do the same for all grants of a member. `connect` gives an
+account that was connected before its old grant back, whatever its new reference is.
+
 ## Two workers and the ledger
 
 A link's claim serialises its jobs, except a capture, which has a claim of its
