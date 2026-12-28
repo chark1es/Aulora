@@ -1,6 +1,6 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
-use crate::{Ctx, Error, Result, Run, State, View};
+use crate::{Ctx, Env, Error, Result, Run, State, View};
 use aulora_api::Id;
 use axum::Router;
 use serde::{Serialize, de::DeserializeOwned};
@@ -102,6 +102,14 @@ pub trait Cleanup: Send + Sync + 'static {
         let _ = (ctx, user);
         async { Ok(()) }
     }
+
+    /// What this account may see or do has changed, or with no user anyone's
+    /// may have. End what it no longer allows, such as a seat in a call. It
+    /// runs just before the change commits, so an error undoes the change.
+    fn access(ctx: &mut Ctx, user: Option<&Id>) -> impl Future<Output = Result<()>> + Send {
+        let _ = (ctx, user);
+        async { Ok(()) }
+    }
 }
 
 type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
@@ -112,6 +120,7 @@ type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, V
 type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
 type EndSessions = for<'a> fn(&'a mut Ctx, &'a Id, &'a [Id]) -> Boxed<'a, ()>;
 type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
+type EndAccess = for<'a> fn(&'a mut Ctx, Option<&'a Id>) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
     // Serde's message can quote the input, which may be private.
@@ -166,6 +175,9 @@ fn end_sessions<'a, C: Cleanup>(
 fn end_account<'a, C: Cleanup>(ctx: &'a mut Ctx, user: &'a Id) -> Boxed<'a, ()> {
     Box::pin(C::account(ctx, user))
 }
+fn end_access<'a, C: Cleanup>(ctx: &'a mut Ctx, user: Option<&'a Id>) -> Boxed<'a, ()> {
+    Box::pin(C::access(ctx, user))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CommandEntry {
@@ -190,6 +202,7 @@ pub(crate) struct JobEntry {
 pub(crate) struct CleanupEntry {
     pub sessions: EndSessions,
     pub account: EndAccount,
+    pub access: EndAccess,
 }
 
 /// One feature: its tables, commands, queries, streams, jobs and extra routes.
@@ -202,7 +215,7 @@ pub struct Module {
     pub(crate) jobs: Vec<(&'static str, JobEntry)>,
     pub(crate) cleanups: Vec<CleanupEntry>,
     pub(crate) append_only: Vec<&'static str>,
-    pub(crate) capabilities: Vec<&'static str>,
+    pub(crate) capabilities: Vec<(&'static str, fn(&Env) -> bool)>,
     pub(crate) routes: Option<Router<State>>,
 }
 
@@ -264,12 +277,18 @@ impl Module {
         self.cleanups.push(CleanupEntry {
             sessions: end_sessions::<C>,
             account: end_account::<C>,
+            access: end_access::<C>,
         });
         self
     }
     /// Announced in the public configuration, so that clients can show the feature.
-    pub fn capability(mut self, name: &'static str) -> Self {
-        self.capabilities.push(name);
+    pub fn capability(self, name: &'static str) -> Self {
+        self.capability_if(name, |_| true)
+    }
+    /// The same for a feature that needs settings. It is announced only on a
+    /// server that has them.
+    pub fn capability_if(mut self, name: &'static str, ready: fn(&Env) -> bool) -> Self {
+        self.capabilities.push((name, ready));
         self
     }
     /// Plain HTTP, for what can't be a command: sign-in, uploads, callbacks.
@@ -309,10 +328,12 @@ fn index<T>(
 impl Registry {
     /// Panics if two features claim one name. That is a mistake in the code,
     /// and every start and every test finds it.
-    pub fn new(modules: &mut [Module]) -> Self {
+    pub fn new(modules: &mut [Module], env: &Env) -> Self {
         let mut capabilities: Vec<String> = modules
             .iter()
-            .flat_map(|m| m.capabilities.iter().map(|c| c.to_string()))
+            .flat_map(|m| m.capabilities.iter())
+            .filter(|(_, ready)| ready(env))
+            .map(|(name, _)| name.to_string())
             .collect();
         capabilities.sort();
         Self {

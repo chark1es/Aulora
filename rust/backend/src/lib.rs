@@ -241,7 +241,7 @@ pub async fn start(
         roles::check(&pool).await?;
     }
     let keys = keys::load(&pool, &settings).await?;
-    let registry = Registry::new(&mut modules);
+    let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
