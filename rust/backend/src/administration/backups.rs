@@ -81,7 +81,7 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     })
 }
 
-fn ago(ms: i64) -> String {
+pub(super) fn ago(ms: i64) -> String {
     match ms.max(0) / (24 * HOUR_MS) {
         0 => "today".into(),
         1 => "yesterday".into(),

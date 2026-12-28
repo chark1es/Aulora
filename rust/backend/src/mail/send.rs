@@ -137,8 +137,10 @@ fn connect(
     Ok(transport.build::<Tokio1Executor>())
 }
 
-/// Connects and signs in, and sends nothing. Resend has no such question.
-pub(super) async fn reach(config: &Config) -> Result<(), Undelivered> {
+/// Connects as for a letter and sends none. Without `sign_in` the relay only
+/// greets, because some take frequent sign-ins for an attack. Resend has no
+/// such question.
+pub(super) async fn reach(config: &Config, sign_in: bool) -> Result<(), Undelivered> {
     let Relay::Smtp {
         host,
         port,
@@ -148,7 +150,8 @@ pub(super) async fn reach(config: &Config) -> Result<(), Undelivered> {
     else {
         return Ok(());
     };
-    let transport = connect(host, *port, tls, credentials.as_ref(), "localhost")?;
+    let credentials = credentials.as_ref().filter(|_| sign_in);
+    let transport = connect(host, *port, tls, credentials, "localhost")?;
     match tokio::time::timeout(WHOLE, transport.test_connection()).await {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Undelivered::Later),

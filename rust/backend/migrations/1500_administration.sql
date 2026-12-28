@@ -35,6 +35,13 @@ CREATE TABLE checkup (
     first_at bigint,
     at bigint,
     findings jsonb NOT NULL DEFAULT '[]',
+    -- When the mail relay last took a sign-in. Null after any failure.
+    mail_signed_in_at bigint,
+    -- Which relay and account that was: a sealed digest.
+    mail_sealed text,
+    -- What came of the last real try of the call relay, when, and with which
+    -- settings, as a digest.
+    call_relay jsonb,
     -- When owners were last told that backups fail. Null while they work.
     backups_mailed_at bigint
 );

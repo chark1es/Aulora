@@ -1,6 +1,6 @@
 //! A licensing server that signs real answers, or breaks the rules in one way
 //! that a test chooses. It also takes the server's mail and answers for a push
-//! relay, so that no test reaches the network.
+//! relay and LiveKit, so that no test reaches the network.
 use aulora_backend::{Clock, HttpClient, Reply, Request, Sending, Unreachable, token_hash};
 use base64::{
     Engine,
@@ -21,6 +21,7 @@ const EXAMPLE: &[u8] = include_bytes!("ring_example_rsa.der");
 
 pub const LICENSES: &str = "https://licenses.example";
 pub const RELAY: &str = "https://push.example";
+pub const LIVEKIT: &str = "http://livekit.example:7880";
 pub const DAY: i64 = 24 * 60 * 60 * 1000;
 
 fn pair() -> RsaKeyPair {
@@ -137,6 +138,9 @@ impl Authority {
         }
         if asked.url == format!("{RELAY}/health") {
             return reply(200, json!({}));
+        }
+        if asked.url == format!("{LIVEKIT}/twirp/livekit.RoomService/ListRooms") {
+            return reply(200, json!({"rooms": []}));
         }
         match asked.url.strip_prefix(LICENSES) {
             Some("/api/v1/licenses/validate") => {

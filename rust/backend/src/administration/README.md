@@ -29,8 +29,13 @@ server process.
 
 ## Decisions
 
-- **The overview asks nobody.** Mail, storage, calls and push are tried by the checkup, with the checks of
+- **The overview asks nobody.** The checkup looks at mail, storage, calls and push, with the checks of
   `aulora doctor`. The overview reads its last findings and says when they are old.
+- **A regular look is gentle.** The mail relay only has to answer. The server signs in there once a day, after
+  its settings changed, after a failure until it works, and when an owner asks. Of LiveKit it asks only the
+  list of rooms. The call relay is really tried, through an empty room, when an owner asks or with
+  `auloractl check`, and that result stays until its settings change.
+- **One checkup for all servers.** The job has one row, and one worker holds it.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.
 - **Owners hear about backups by mail:** at once when one fails or none was made for two days, then weekly
   until it works. A server with `BACKUP_ENABLED=false` only shows a warning.
@@ -66,8 +71,9 @@ server process.
 `instance_overrides` takes the rows of `envOverrides` that identity passes on, if their key is in
 `CATALOG`. `storage_limits` takes both limits of `instanceSettings`. Two values need care:
 
-- 1.x showed `pushRelayEnabled`, `pushRelayUrl` and `serverId` in the panel and used only the
-  environment. Leave them behind, or the push that works today would stop.
+- `pushRelayEnabled`, `pushRelayUrl` and `serverId`: leave them behind. 1.x only showed them in the panel and
+  sent wakes with the environment's values. Here such settings work, and the switch was off by default, so
+  importing them would stop push that works. The importer gives this as its reason.
 - `backupsEnabled` only switched off a note in the history. Leave it behind too.
 
 `backups` was the history of another runner and none of its files can be restored here. If it should be

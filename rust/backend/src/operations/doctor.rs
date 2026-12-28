@@ -40,7 +40,18 @@ fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Findi
     }
 }
 
-pub(crate) async fn examine(state: &State) -> Vec<Finding> {
+/// How hard to try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effort {
+    /// Someone asked: it signs in to the mail relay and sends data through the
+    /// call relay, for which it joins an empty LiveKit room.
+    Full,
+    /// By itself, every now and then. It joins no room, and says nothing about
+    /// a call relay that could only be judged by trying it.
+    Regular { sign_in: bool },
+}
+
+pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     // A held server still has to find out what works, so this uses the real
     // network. It sends nothing that has an effect.
     let outbound = match state.held() {
@@ -52,14 +63,15 @@ pub(crate) async fn examine(state: &State) -> Vec<Finding> {
         storage(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
-        relays(state, &env),
+        relays(state, &env, effort == Effort::Full),
     );
     let mut findings = vec![version(state)];
     findings.extend(database(state).await);
     findings.extend(encryption(state));
     findings.push(queue(state).await);
     findings.push(stored);
-    findings.push(smtp(state).await);
+    let sign_in = !matches!(effort, Effort::Regular { sign_in: false });
+    findings.push(smtp(state, sign_in).await);
     findings.extend([relayed, livekit]);
     findings.extend(turn);
     findings.push(backups(state).await);
@@ -207,12 +219,17 @@ async fn storage(state: &State) -> Finding {
     }
 }
 
-async fn smtp(state: &State) -> Finding {
-    match mail::reach(state).await {
-        Ok(()) => finding(
+async fn smtp(state: &State, sign_in: bool) -> Finding {
+    match mail::reach(state, sign_in).await {
+        Ok(()) if sign_in => finding(
             "mail",
             Level::Ok,
             "the relay answers and accepts the sign-in",
+        ),
+        Ok(()) => finding(
+            "mail",
+            Level::Ok,
+            "the relay answers, and it accepted the last sign-in",
         ),
         Err(why) => finding(
             "mail",
@@ -338,7 +355,7 @@ fn relay_address(url: &str) -> Option<Address> {
     Some(Address { host, port, tls })
 }
 
-async fn relays(state: &State, env: &Env) -> Vec<Finding> {
+async fn relays(state: &State, env: &Env, try_them: bool) -> Vec<Finding> {
     const WHAT: &str = "call relay";
     let Some(list) = env.get("TURN_URLS") else {
         return vec![finding(
@@ -371,6 +388,9 @@ async fn relays(state: &State, env: &Env) -> Vec<Finding> {
             "it wasn't tried, because that needs a LiveKit that LIVEKIT_API_URL reaches over \
              plain http, such as the bundled one",
         )];
+    }
+    if !try_them {
+        return Vec::new();
     }
     let mut findings = Vec::new();
     for address in &addresses {

@@ -4,7 +4,10 @@ pub mod authority;
 pub mod office;
 
 use aulora_api::{Call, Client, Command, Id, Server};
-use aulora_backend::{Caller, Clock, Env, Module, Settings, State, new_id, start, token_hash};
+use aulora_backend::{
+    Caller, Clock, Env, HttpClient, Module, Outbound, Request, Sending, Settings, State,
+    Unreachable, new_id, start, token_hash,
+};
 use futures_util::{SinkExt, StreamExt};
 use sqlx::PgPool;
 use std::{
@@ -25,6 +28,14 @@ pub const ORIGIN: &str = "https://team.example";
 pub const NOW: i64 = 1_800_000_000_000;
 /// Public test material: 32 zero bytes.
 pub const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// No test reaches the network, unless it brings an answer of its own.
+struct Nobody;
+impl HttpClient for Nobody {
+    fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
+    }
+}
 
 pub struct Fixture {
     pub state: State,
@@ -71,6 +82,7 @@ pub async fn server_with(
     let mut settings = Settings {
         clock: Clock::Manual(clock.clone()),
         env: Env::default().with("AULORA_ENCRYPTION_KEY", KEY),
+        outbound: Outbound::new(Arc::new(Nobody)),
         ..Settings::new(ORIGIN)
     };
     change(&mut settings);

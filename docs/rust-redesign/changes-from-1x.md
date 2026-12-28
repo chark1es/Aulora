@@ -91,7 +91,7 @@ These were checked because they may look like changes.
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | Backups could fail for months, and only the backup list said so. | Owners get a mail when one fails or none was made for two days, and again each week. | Owners | Repair the backups. With `BACKUP_ENABLED=false` nobody gets mail. |
-| The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. The import leaves the old values behind, so push goes on as it was. | Enter them again, or set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN`. |
+| The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. **The import leaves the old values behind:** they did nothing, and now they could stop push that works. | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as before, or enter them in the app. |
 | An `http` address was accepted for the push relay. | An owner can enter only `https`. The deployment can still set `http`. | Owners with a relay on a private network | `PUSH_RELAY_URL` in the deployment |
 | A switch in the panel turned off the note about nightly backups, and not the backups. | It is gone. | Owners who used it | `BACKUP_ENABLED=false` |
 | `AULORA_ICE_SERVERS` could be set. | It is gone. LiveKit tells apps which servers to use, and `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or LiveKit's own settings |

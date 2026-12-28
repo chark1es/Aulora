@@ -10,7 +10,7 @@ use aulora_api::{
 use aulora_backend::{execute, modules, query, run_next, start};
 use serde_json::{Value, json};
 use support::{
-    authority::{DAY, RELAY},
+    authority::{DAY, LIVEKIT, RELAY},
     office::{Office, id, office},
 };
 
@@ -441,6 +441,93 @@ async fn a_secret_goes_in_and_never_comes_out() {
     office.run("mira", &CheckNow {}).await.unwrap();
     office.drain().await;
     assert!(office.net.take("/health").is_empty());
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_several_servers_does_the_checkup() {
+    let relay = [("PUSH_RELAY_URL", RELAY), ("PUSH_RELAY_TOKEN", "synthetic")];
+    let Some(office) = office(&relay).await else {
+        return;
+    };
+    let pool = office.server.state.pool().clone();
+    let settings = office.server.state.settings().clone();
+    let (_, second) = start(pool, settings, modules()).await.unwrap();
+    for _ in 0..3 {
+        let other = async { while run_next(&second).await.unwrap() {} };
+        tokio::join!(office.drain(), other);
+        assert_eq!(office.net.take("/health").len(), 1);
+        office.server.advance(30 * MINUTE);
+    }
+    let rows = "SELECT count(*) FROM jobs WHERE kind = 'administration.checkup'";
+    assert_eq!(office.number(rows).await, 1);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_regular_look_joins_no_call() {
+    let calls = [
+        ("LIVEKIT_API_URL", LIVEKIT),
+        ("LIVEKIT_API_KEY", "synthetic"),
+        ("LIVEKIT_API_SECRET", "synthetic"),
+        ("TURN_URLS", "turn:relay.example:3478"),
+        ("TURN_SECRET", "synthetic"),
+    ];
+    let Some(office) = office(&calls).await else {
+        return;
+    };
+    office.drain().await;
+    // It asks LiveKit's API for its rooms and does nothing else there.
+    assert_eq!(office.net.take("/ListRooms").len(), 1);
+    let seen = overview(&office).await;
+    assert_eq!(about(&seen, "calls")[0].0, Level::Ok);
+    let relay = about(&seen, "call relay");
+    assert_eq!((relay.len(), relay[0].0), (1, Level::Warning));
+    assert!(relay[0].1.contains("never tried"), "{relay:?}");
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mail_relay_sees_a_sign_in_once_a_day() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let signed_in = "SELECT coalesce(mail_signed_in_at, 0) FROM checkup";
+    let look = async |later: i64| {
+        office.server.advance(later);
+        office.drain().await;
+        (office.number(signed_in).await, office.server.now())
+    };
+    let (first, now) = look(0).await;
+    assert_eq!(first, now);
+    assert_eq!(look(30 * MINUTE).await.0, first);
+    // Another account at the relay.
+    let token = office.token("mira").await;
+    let wire = json!({
+        "provider": "resend", "sender": "Aulora <aulora@team.example>", "port": 443,
+        "tls": "none", "resendKey": "another",
+    });
+    office.post(auth::MAIL, Some(&token), wire).await.ok();
+    let (changed, now) = look(30 * MINUTE).await;
+    assert_eq!(changed, now);
+    assert_eq!(look(DAY - MINUTE).await.0, changed);
+    let (next, now) = look(30 * MINUTE).await;
+    assert_eq!(next, now);
+    // An owner who asks wants to know it now.
+    office.run("mira", &CheckNow {}).await.unwrap();
+    let (asked, now) = look(MINUTE).await;
+    assert_eq!(asked, now);
+    // A failure is forgotten only once it works again.
+    office
+        .sql("UPDATE mail_settings SET sender = 'nobody'")
+        .await;
+    assert_eq!(look(30 * MINUTE).await.0, 0);
+    office
+        .sql("UPDATE mail_settings SET sender = 'a@team.example'")
+        .await;
+    let (works, now) = look(30 * MINUTE).await;
+    assert_eq!(works, now);
+    assert!(!office.dump("checkup").await.contains("another"));
     office.server.close().await;
 }
 
