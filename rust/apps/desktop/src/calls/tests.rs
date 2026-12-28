@@ -10,14 +10,18 @@ use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
-    audio::device::Broken,
+    audio::device::{
+        AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
+    },
     engine::TileKey,
-    settings::ShareResolution,
+    settings::{BackgroundEffect, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
 use aulora_ui_gpui::Shell;
-use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    BorrowAppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
+};
 use serde_json::{Value, json};
 
 struct Stage {
@@ -373,6 +377,55 @@ fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppCont
     assert_eq!(args, json!({"transcript": "t1"}));
 }
 
+/// What the page of a meeting does when someone presses "Join", or when a door opens.
+fn meet(stage: &Stage, cx: &mut TestAppContext) {
+    let meeting = json!({
+        "id": "m1", "title": "Trail plan", "description": "", "startsAt": 0,
+        "durationMinutes": null, "leadMinutes": 0, "opensAt": 0, "endsAt": 1, "channel": null,
+        "inviteOnly": true, "people": [], "roles": [], "createdBy": "theo", "status": "open",
+        "locked": false, "call": null, "invited": true, "hosts": false, "early": false,
+        "copied": false,
+    });
+    let meeting: Meeting = serde_json::from_value(meeting).unwrap();
+    cx.update(|cx| {
+        let server = id_of(&stage.people.read(cx).accounts().all()[0]).unwrap();
+        cx.update_global::<aulora_ui_connections::Join, _>(|join, cx| {
+            (join.0)(&server, &meeting, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn someone_joins_a_meeting_and_agrees_to_what_it_takes(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    meet(&stage, cx);
+    let (op, args) = stage.command("meetings.join", cx);
+    assert_eq!(args["meeting"], "m1");
+    let output = json!({"type": "inUse", "claim": {"call": "c1", "seen": 7}, "count": 2,
+        "people": ["theo"]});
+    stage.hear(Server::Done { op, output }, cx);
+    stage.sees("2 people who aren’t invited", cx);
+    stage.choose("Start the meeting", cx);
+    let (_, args) = stage.command("meetings.join", cx);
+    assert_eq!(args["claim"], json!({"call": "c1", "seen": 7}));
+}
+
+#[gpui::test]
+fn a_door_that_opens_takes_nobody_out_of_their_call(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    meet(&stage, cx);
+    stage.sees("Trail plan: you can join now.", cx);
+    stage.choose("Stay here", cx);
+    assert!(!stage.page(cx).contains("Trail plan: you can join now."));
+    meet(&stage, cx);
+    // On the same server, the seat goes over once the meeting has let her in.
+    stage.choose("Leave and join", cx);
+    let (_, args) = stage.command("meetings.join", cx);
+    assert_eq!(args["meeting"], "m1");
+}
+
 #[gpui::test]
 fn without_the_page_the_window_says_why_nobody_hears_them(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
@@ -445,6 +498,7 @@ fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
         "noConnections": false, "channels": [], "next": null});
     stage.answer("notifications.preferences", &wishes, cx);
     assert!(rings(&stage, cx));
+    assert!(cx.update(|cx| stage.calling.read(cx).rings_itself(cx)));
 
     // She answers on her phone.
     let mut answered = call(2, &[("theo", 1), ("mira", 1)]);
@@ -454,6 +508,61 @@ fn the_ringtone_ends_when_another_device_answers(cx: &mut TestAppContext) {
     stage.event(3, &answered, cx);
     assert!(!rings(&stage, cx));
     assert!(!stage.page(cx).contains("Theo Park is calling."));
+}
+
+/// A computer without any sound.
+struct NoSound;
+impl AudioHost for NoSound {
+    fn devices(&self) -> DeviceList {
+        DeviceList::default()
+    }
+    fn open_input(&self, _: Option<&str>, _: InputSink) -> Result<OpenStream, DeviceError> {
+        Err(DeviceError::Missing)
+    }
+    fn open_output(&self, _: Option<&str>, _: OutputSource) -> Result<OpenStream, DeviceError> {
+        Err(DeviceError::Missing)
+    }
+}
+
+#[gpui::test]
+fn a_notice_has_to_ring_where_the_app_cannot(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let itself = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.calling.read(cx).rings_itself(cx))
+    };
+    let give = |stage: &Stage, speakers: Option<Speakers>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            stage
+                .calling
+                .update(cx, |calling, _| calling.speakers = speakers);
+        });
+    };
+    // A build without the library for calls.
+    give(&stage, None, cx);
+    assert!(!itself(&stage, cx));
+    // One that finds out only when it tries.
+    give(&stage, Some(Arc::new(NoSound)), cx);
+    assert!(itself(&stage, cx));
+    let mut ringing = call(1, &[("theo", 1)]);
+    ringing["id"] = json!("c2");
+    ringing["channel"] = json!("both");
+    ringing["status"] = json!("ringing");
+    ringing["ringing"] = json!(["mira"]);
+    stage.event(2, &ringing, cx);
+    let status = json!({"choice": "automatic", "presence":
+        {"user": "mira", "status": "online", "text": null, "version": 1}});
+    stage.answer("people.status", &status, cx);
+    let wishes = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
+        "noConnections": false, "channels": [], "next": null});
+    stage.answer("notifications.preferences", &wishes, cx);
+    stage.wait("the notice's turn", cx, move |stage, cx| {
+        // It looks again every second.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        !itself(stage, cx)
+    });
+    assert!(cx.update(|cx| stage.calling.read(cx).ringing.is_none()));
+    assert!(stage.page(cx).contains("Theo Park is calling."));
 }
 
 #[gpui::test]
@@ -474,6 +583,60 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.wait("the camera", cx, own);
     stage.choose("Back", cx);
     stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
+}
+
+#[gpui::test]
+fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let settings = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.calling.read(cx).settings(cx).clone())
+    };
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    stage.choose("Enhanced", cx);
+    stage.choose("Echo cancellation", cx);
+    stage.choose("More: Noise gate, now 8 percent", cx);
+    stage.sees("Noise gate, now 10 percent", cx);
+    stage.choose("360p", cx);
+    let now = settings(&stage, cx);
+    assert_eq!(now.suppression(), Suppression::Enhanced);
+    assert!(!now.echo_cancellation && now.auto_gain_control);
+    assert_eq!(now.noise_gate_threshold, 0.1);
+    assert_eq!(now.video_resolution, CameraResolution::P360);
+}
+
+#[gpui::test]
+fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    cx.update(|cx| {
+        let left = r#"{"format": "aulora-choices-handoff", "version": 1,
+            "voice": {"backgroundEffect": "image", "joinWithCamera": true}}"#;
+        let left = Settings::from_1x(left);
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.set(|all| *all = left, cx));
+    });
+    // Also when they only look at themselves.
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+    stage.choose("Leave it off", cx);
+    stage.choose("Join", cx);
+    stage.let_in(None, cx);
+    assert!(!stage.view(cx).unwrap().media.camera);
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+    assert!(!stage.view(cx).unwrap().media.camera);
+    stage.choose("Turn on the camera anyway", cx);
+    stage.wait("the camera", cx, |stage, cx| {
+        stage.view(cx).unwrap().media.camera
+    });
+    let settings = cx.update(|cx| stage.calling.read(cx).settings(cx).clone());
+    assert!(settings.background_shown);
+    // For the day when effects arrive.
+    assert_eq!(settings.background_effect, BackgroundEffect::Image);
 }
 
 #[gpui::test]
@@ -505,6 +668,30 @@ fn someone_chooses_what_to_share(cx: &mut TestAppContext) {
     stage.choose("Share screen", cx);
     stage.wait("its end", cx, |stage, cx| {
         !stage.view(cx).unwrap().media.sharing
+    });
+}
+
+#[gpui::test]
+fn the_window_on_top_goes_with_the_call_and_never_ends_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    let above =
+        |stage: &Stage, cx: &mut TestAppContext| cx.update(|cx| stage.calling.read(cx).above);
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, move |stage, cx| {
+        above(stage, cx).is_some()
+    });
+    let window = above(&stage, cx).unwrap();
+    window.update(cx, |_, w, _| w.remove_window()).unwrap();
+    stage.wait("its end", cx, move |stage, cx| above(stage, cx).is_none());
+    assert!(cx.update(|cx| stage.calling.read(cx).is_busy()));
+    stage.choose("Keep on top", cx);
+    stage.wait("another", cx, move |stage, cx| above(stage, cx).is_some());
+    let window = above(&stage, cx).unwrap();
+    stage.choose("Leave call", cx);
+    stage.command("calls.leave", cx);
+    stage.wait("its end too", cx, move |_, cx| {
+        window.update(cx, |_, _, _| ()).is_err()
     });
 }
 

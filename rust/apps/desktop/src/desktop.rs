@@ -2,7 +2,7 @@
 //! menus and links from outside.
 use crate::{
     Event,
-    calls::{Calling, CallsFeature, Float},
+    calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
     motion, notices, open,
     people::{Heard, People, id_of},
@@ -15,6 +15,7 @@ use crate::{
 };
 use async_channel::Sender;
 use aulora_account::Accounts;
+use aulora_api::meetings::Meeting;
 use aulora_client_notices::Badge;
 use aulora_conversation::Say;
 use aulora_desktop_board::BoardFeature;
@@ -348,6 +349,13 @@ impl Desktop {
     /// and otherwise lets it end, unless a window is still opening (`waits`).
     fn park(self: &Rc<Self>, view: Option<Entity<Shell>>, waits: bool, cx: &mut App) -> bool {
         let goes_on = self.keep(view, cx);
+        // Only the call's own window can be left. The app ends once the call has been left.
+        let calling = self.calling.get();
+        let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
+        if !goes_on && in_call && self.windows.count() == 0 {
+            self.end(cx);
+            return true;
+        }
         if !goes_on && !waits {
             if self.saving.get() == Some(true) {
                 self.give_up_saving();
@@ -523,6 +531,36 @@ impl Desktop {
         self.connect(people, cx);
     }
 
+    /// Lets the pages of the meetings join, and doors that open.
+    fn join_meetings(self: &Rc<Self>, cx: &mut App) {
+        let desktop = Rc::downgrade(self);
+        let join = move |server: &str, meeting: &Meeting, cx: &mut App| {
+            let (desktop, server, meeting) = (desktop.clone(), server.to_owned(), meeting.clone());
+            // Whoever calls this can be what it would change.
+            cx.defer(move |cx| {
+                let Some(desktop) = desktop.upgrade() else {
+                    return;
+                };
+                let account = desktop.people.get().and_then(|people| {
+                    let account = people.read(cx).account(&server)?;
+                    Some(account.number)
+                });
+                let Some((calling, number)) = desktop.calling.get().zip(account) else {
+                    return;
+                };
+                let goes = calling.update(cx, |calling, cx| calling.meet_at(number, &meeting, cx));
+                let link = calls::home().and_then(|home| Link::new(&server, home, None).ok());
+                if let Some(link) = link.filter(|_| goes) {
+                    desktop.follow(&link.to_string(), cx);
+                } else {
+                    // The question is in the corner of each window.
+                    desktop.show(cx);
+                }
+            });
+        };
+        cx.set_global(aulora_ui_connections::Join(Box::new(join)));
+    }
+
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         aulora_settings_desktop::register();
         features::register(WorkspaceFeature(people.clone()));
@@ -537,11 +575,20 @@ impl Desktop {
             }
         })
         .detach();
+        let desktop = Rc::downgrade(self);
+        cx.subscribe(&calling, move |_, BackToCall(server), cx| {
+            let link = calls::home().and_then(|home| Link::new(server, home, None).ok());
+            if let Some((desktop, link)) = desktop.upgrade().zip(link) {
+                desktop.follow(&link.to_string(), cx);
+            }
+        })
+        .detach();
         let _ = self.calling.set(calling);
         // Every section of its own, one a line.
         features::register(BoardFeature::default());
         features::register(DriveFeature);
         aulora_ui_connections::install();
+        self.join_meetings(cx);
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {
