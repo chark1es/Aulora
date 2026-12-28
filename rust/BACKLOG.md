@@ -21,25 +21,12 @@ The measurements above still decide whether it is enough.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 
-- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
-  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
-  a key with a screen reader and without one:
-
-  ```sh
-  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
-  ```
-
-  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
-  `input/shape.rs` does for shaping.
-
-- **Typing in a long note on a phone, before 2.0.** This prints how long the part that both phones share takes for
-  a key, in a note of 500 paragraphs beside 2,000 others:
-
-  ```sh
-  cargo test --release --locked -p aulora-screens --lib how_long_a_key_takes -- --ignored --nocapture
-  ```
-
-  A phone is several times slower than a runner. The field and the lists of the app come on top.
+- **Typing in a very long note, before 2.0.** Not measured yet. The workflow
+  `rust-typing.yml` measures a note of 500 paragraphs by hand: on the desktop
+  with a screen reader and without one, and the part that both phones share, beside 2,000 other notes. A letter
+  should fit into one frame. With a screen reader, every frame describes the whole text again: if that is too slow,
+  keep the description of the lines that didn't change, as `input/shape.rs` does for shaping. On the phones, the
+  lists that a page covers are made again with every letter: if that is too slow, keep them until the next pause.
 
 ## Desktop shell (M1)
 
