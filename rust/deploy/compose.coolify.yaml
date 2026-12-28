@@ -17,6 +17,10 @@
 #   `auloractl release show` prints after it has checked the signature
 # For transcripts of calls, set TRANSCRIBER_TOKEN too, from `openssl rand -hex 32`.
 # It takes up to 2 GB of memory.
+# Phones are woken only through a push relay. For one that runs elsewhere, set
+# PUSH_RELAY_URL and PUSH_RELAY_TOKEN. With keys of your own from Apple or Google, set
+# AULORA_PUSH_RELAY=1, PUSH_RELAY_URL=http://push-relay:8790, a token from
+# `openssl rand -hex 32`, and the APNS_* or FCM_* settings.
 # For calls, set NODE_IP to the public IPv4 address of this machine. Without it, or a
 # server of your choice in LIVEKIT_STUN_SERVERS, there are no calls.
 # Then open 7881/tcp and 7882/udp for calls, and 3478 for the relay once
@@ -516,6 +520,33 @@ services:
     # The same network as the proxy and the server, and only that one. With a
     # network of its own, the proxy would have two addresses, and the server
     # believes only one.
+    networks: [front]
+
+  # Wakes phones through Apple and Google. AULORA_PUSH_RELAY=1 starts it.
+  # Its keys belong to whoever published the apps, so most servers use a relay elsewhere.
+  # The program is that of 1.9.1. It would send a wake for UnifiedPush to any address, also
+  # into this network, so it doesn't get UNIFIEDPUSH_ENABLED. The next version checks the
+  # address, and then it and UNIFIEDPUSH_ALLOWED_HOSTS belong here.
+  push-relay:
+    <<: *sealed
+    image: ${AULORA_PUSH_RELAY_IMAGE:-ghcr.io/chark1es/aulora-push-relay:1.9.1@sha256:b65e7bde70a05dfaeb66a8066165746bc0ec2fd351b2107aa3fd74ba5e276c66}
+    # 0 or 01, because Coolify starts no profiles.
+    deploy:
+      replicas: 0${AULORA_PUSH_RELAY:+1}
+    environment:
+      PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_KEY_P8: ${APNS_KEY_P8:-}
+      APNS_TOPIC: ${APNS_TOPIC:-dev.spwnd.aulora}
+      APNS_ENVIRONMENT: ${APNS_ENVIRONMENT:-production}
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+    pids_limit: 64
+    mem_limit: ${PUSH_RELAY_MEMORY_LIMIT:-256m}
+    cpus: ${PUSH_RELAY_CPUS:-1}
+    cpu_shares: 1024
+    # Only the server knows it. No proxy leads there.
     networks: [front]
 
 volumes:

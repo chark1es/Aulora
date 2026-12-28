@@ -179,7 +179,7 @@ bridge gate 2.0.0
 
 | If not | Do this |
 | --- | --- |
-| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this |
+| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this. After "nobody can write any more" it names a job that still runs. Then run it again |
 | "running jobs did not finish in time" | An action, such as a transcript summary, is still running. Repeat `bridge freeze`: it goes on waiting |
 | "WARNING: new jobs keep coming" | The freeze went on. The named cleanup is held, so the export may contain rows that were being deleted. Note the names and report them |
 | "End every call before freezing" | Someone joined a call that was already running. Run the step again |

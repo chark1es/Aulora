@@ -199,7 +199,9 @@ pub enum Anchor {
 pub struct ThreadView {
     pub root: Message,
     pub replies: Window,
-    /// Whether the thread is in the reader's list of threads.
+    /// Whether the thread is in the reader's list of threads. Replies that name nobody are
+    /// announced only then, or if the reader chose
+    /// [`Level::All`](crate::notifications::Level::All) for this channel.
     pub following: bool,
 }
 

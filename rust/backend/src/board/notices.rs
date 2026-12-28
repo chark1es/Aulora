@@ -1,7 +1,7 @@
 //! Tells people that something on a board concerns them. 1.x told nobody.
 //!
 //! The notice goes on the person's own stream in the same transaction, for the
-//! devices that are connected. The notifications feature wakes the others, by
+//! devices that are connected, and on their list "For you". The notifications feature wakes the others, by
 //! each person's preferences. Both carry IDs only.
 use super::{Board, texts_of};
 use crate::{
@@ -9,7 +9,11 @@ use crate::{
     access::{self, Permission},
     notifications::{self, Audience},
 };
-use aulora_api::{Id, board::Notice, notifications::NoticeKind};
+use aulora_api::{
+    Id,
+    board::Notice,
+    notifications::{Deed, NoticeKind},
+};
 
 /// Comments wake a person once in this time for each card. The app shows all.
 const PAUSE_MS: i64 = 60 * 60 * 1000;
@@ -59,6 +63,19 @@ pub(super) async fn tell(
         ctx.emit(format!("user:{}", person.user()), kind.name(), data);
         told.push(person.user().clone());
     }
+    // Every comment, also those that wake nobody.
+    let entry = notifications::Entry {
+        kind: NoticeKind::Card,
+        subject: card,
+        channel: None,
+        deed: match kind {
+            Kind::Assigned => Deed::Assigned,
+            Kind::Mentioned => Deed::Mentioned,
+            Kind::Commented => Deed::Commented,
+        },
+        by: Some(&actor),
+    };
+    notifications::wait_for(ctx, &entry, &told).await?;
     wake(ctx, kind, card, actor, told).await
 }
 
