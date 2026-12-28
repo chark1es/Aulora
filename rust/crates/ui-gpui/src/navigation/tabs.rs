@@ -285,14 +285,7 @@ impl Shell {
             .on_key_down(
                 cx.listener(move |this, e: &KeyDownEvent, w, cx| this.reorder_tab(pane, e, w, cx)),
             )
-            .aria_label(
-                [
-                    "Left pane tabs",
-                    "Right pane tabs",
-                    "Pane 3 tabs",
-                    "Pane 4 tabs",
-                ][pane.0 as usize],
-            )
+            .aria_label(format!("{} tabs", self.pane_name(pane)))
             .h(s(10))
             .flex_none()
             .relative()

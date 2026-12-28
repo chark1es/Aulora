@@ -187,6 +187,18 @@ impl Shell {
         self.memory.remove(&from);
         self.command(Command::SelectTab(tab), w, cx);
     }
+    /// What a pane is called, by where it is and not by when it was made.
+    pub(super) fn pane_name(&self, pane: Pane) -> &'static str {
+        let leaves = self.workspace.root().leaves();
+        let place = leaves.iter().position(|leaf| leaf.id == pane);
+        let names = if leaves.len() <= 2 {
+            ["Left pane", "Right pane", "", ""]
+        } else {
+            ["Pane 1", "Pane 2", "Pane 3", "Pane 4"]
+        };
+        names[place.unwrap_or_default()]
+    }
+
     /// Splits the tab's pane and gives the tab the new half, as a drop on the
     /// edge does.
     pub(super) fn split_beside(

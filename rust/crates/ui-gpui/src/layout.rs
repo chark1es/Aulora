@@ -118,14 +118,9 @@ impl Shell {
             .stable(["left", "right", "pane.2", "pane.3"][id.0 as usize])
             .role(Role::Group)
             .aria_label(if self.workspace.focused() == id {
-                [
-                    "Left pane, focused",
-                    "Right pane, focused",
-                    "Pane 3, focused",
-                    "Pane 4, focused",
-                ][id.0 as usize]
+                SharedString::from(format!("{}, focused", self.pane_name(id)))
             } else {
-                ["Left pane", "Right pane", "Pane 3", "Pane 4"][id.0 as usize]
+                self.pane_name(id).into()
             })
             .w(d(width))
             .h_full()

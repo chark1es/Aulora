@@ -256,3 +256,22 @@ fn four_panes_are_made_and_joined_from_the_keyboard() {
         assert_eq!(s.workspace.current().active(), DESIGN);
     });
 }
+
+#[test]
+fn panes_are_named_by_their_place() {
+    let (mut v, s) = shell();
+    v.simulate_resize(size(px(2000.), px(900.)));
+    let names = |v: &mut VisualTestContext| -> Vec<String> {
+        v.run_until_parked();
+        let page = tree(v);
+        let nodes = crate::tests::manifest::controls(&page);
+        ["left", "right", "pane.2"]
+            .iter()
+            .filter_map(|id| Some(nodes.get(id)?["label"].as_str()?.to_owned()))
+            .collect()
+    };
+    assert_eq!(names(&mut v), ["Left pane, focused", "Right pane"]);
+    // The new one opens at the far left.
+    v.update(|w, cx| s.update(cx, |s, cx| s.split_tab(THEO, CHAT, true, w, cx)));
+    assert_eq!(names(&mut v), ["Pane 2", "Pane 3", "Pane 1, focused"]);
+}
