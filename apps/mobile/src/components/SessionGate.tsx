@@ -83,7 +83,13 @@ export function SessionGate({ profile, authClient, cookieStore, client }: Sessio
   // is safe even when the config query resolves later.
   const versionPolicy = config?.clientVersion ?? null;
   if (versionPolicy !== null && mobileVersionState(versionPolicy) === "required") {
-    return <ClientVersionRequired policy={versionPolicy} />;
+    return (
+      <ClientVersionRequired
+        policy={versionPolicy}
+        serverVersion={config?.version}
+        onSwitchServer={backToConnect}
+      />
+    );
   }
 
   // A fresh instance has no owner to sign in with; claim it first. An older

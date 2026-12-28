@@ -241,7 +241,13 @@ export function SessionGate({ profile, authClient, client, connection }: Session
   // talk to a backend it cannot understand. Placed after every hook so the
   // hook order stays stable when the config query resolves.
   if (clientVersion !== null && clientVersionState(CLIENT_VERSION, clientVersion) === "required") {
-    return <ClientVersionRequired policy={clientVersion} />;
+    return (
+      <ClientVersionRequired
+        policy={clientVersion}
+        serverVersion={setupConfig?.version}
+        onSwitchServer={switchServer}
+      />
+    );
   }
   if (outdatedServer !== null) {
     return <ServerUpdateRequired serverVersion={outdatedServer.version} recovery={recovery} />;

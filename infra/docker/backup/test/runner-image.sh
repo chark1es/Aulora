@@ -76,12 +76,14 @@ process.stdout.write(process.argv[2] === "secret" ? "0123456789abcdef".repeat(4)
 EOF
 cat > "$WORK/fake/bin/bunx" <<'EOF'
 #!/bin/sh
-# bunx convex env set | export … --path <file> | run backups:record <json>
+# bunx convex env set <name> < value | export … --path <file> | run backups:record <json>
 {
   awk '/^(Uid|CapEff|CapBnd|NoNewPrivs):/ { printf "%s ", $2 }' /proc/self/status
   if [ -w "$HOME" ]; then echo home-writable; else echo home-read-only; fi
 } > /state/privileges
-if [ "$2" = run ]; then
+if [ "$2 $3" = "env set" ]; then
+  cat > /dev/null
+elif [ "$2" = run ]; then
   printf '%s\n' "$4" | sed 's/"token":"[^"]*"/"token":"hidden"/' >> /state/reports
 elif [ "$2" = export ]; then
   while [ "$#" -gt 1 ]; do
