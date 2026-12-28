@@ -285,7 +285,8 @@ impl Vapid {
 /// Asks the relay to wake a phone.
 fn phone(relay: &PushRelay, about: &str, id: &Id, kind: Kind, address: &str) -> Request {
     let body = json!({
-        "v": 1,
+        // The app says what it is about. An older relay reads this as 1.
+        "v": 2,
         "kind": about,
         "serverId": relay.server,
         "channelId": NO_CHANNEL,
