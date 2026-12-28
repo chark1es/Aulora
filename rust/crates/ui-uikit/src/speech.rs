@@ -1,6 +1,8 @@
 //! What VoiceOver says when something changes. It ignores all of this while it is off.
 use objc2::MainThreadMarker;
-use objc2_foundation::NSString;
+use objc2::msg_send;
+use objc2::runtime::AnyObject;
+use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
     UIAccessibilityAnnouncementNotification, UIAccessibilityLayoutChangedNotification,
     UIAccessibilityPostNotification, UIAccessibilityScreenChangedNotification, UIView,
@@ -17,8 +19,24 @@ pub fn say(text: &str, _: MainThreadMarker) {
     }
 }
 
-/// Parts of the screen came or went. A cell remembers what is in it, and would still offer the
-/// buttons that are gone. The focus stays where it is.
+/// Gives a cell the parts that a screen reader finds in it, in this order. UIKit makes that list
+/// only once by itself: it would go on to offer buttons that are gone, and never the new ones.
+/// So call it again whenever parts come or go, and then [`parts_changed`].
+pub fn parts_are(cell: &UIView, parts: &[&UIView]) {
+    let parts: Vec<&AnyObject> = parts
+        .iter()
+        .map(|part| {
+            let part: &AnyObject = part;
+            part
+        })
+        .collect();
+    let parts = NSArray::from_slice(&parts);
+    // SAFETY: a property of every object, which takes a list of objects. The view says that this
+    // is the main thread.
+    let () = unsafe { msg_send![cell, setAccessibilityElements: &*parts] };
+}
+
+/// Parts of the screen came or went. The focus stays where it is.
 pub fn parts_changed(_: MainThreadMarker) {
     // SAFETY: a constant on every iOS, and it may come without anything, on the main thread.
     unsafe { UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, None) };

@@ -76,6 +76,20 @@ struct Parts {
     buttons: RefCell<Vec<(Button, Retained<UIButton>)>>,
 }
 
+impl Parts {
+    /// Everything that is there now, from the top down.
+    fn in_view(&self) -> Vec<&UIView> {
+        let mut all: Vec<&UIView> = vec![&self.status.frame];
+        for field in &self.fields {
+            let own: [&UIView; 4] = [&field.text, &field.names, &field.state, &field.theirs.frame];
+            all.extend(own);
+        }
+        all.push(&self.bar);
+        all.retain(|part| !part.isHidden());
+        all
+    }
+}
+
 pub struct PageIvars {
     account: u64,
     paper: Paper,
@@ -572,10 +586,12 @@ impl PageScreen {
         let find = || app::page(ivars.account, &ivars.paper);
         let Some(mut page) = find() else { return };
         let mut parts = self.parts();
+        let mut is_new = false;
         if parts
             .as_ref()
             .is_none_or(|parts| parts.fields.len() != page.fields.len())
         {
+            is_new = true;
             let new = Rc::new(self.build(&page));
             ivars.parts.replace(Some(new.clone()));
             parts = Some(new);
@@ -611,6 +627,9 @@ impl PageScreen {
         }
         are_others |= self.show_buttons(&parts, &page.buttons);
         self.fit(is_other || are_others);
+        if is_new || is_other || are_others {
+            speech::parts_are(&parts.cell, &parts.in_view());
+        }
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
         if are_others && is_seen {
