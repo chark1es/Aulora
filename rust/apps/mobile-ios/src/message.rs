@@ -16,15 +16,16 @@ use aulora_ui_uikit::theme::{
 };
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send};
 use objc2_foundation::{
     NSArray, NSAttributedStringKey, NSDate, NSDateFormatter, NSDateFormatterStyle,
-    NSMutableAttributedString, NSNumber, NSRange, NSString, ns_string,
+    NSMutableAttributedString, NSNumber, NSRange, NSRect, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
-    NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIButton, UIButtonConfiguration,
+    NSUnderlineStyleAttributeName, UIAccessibilityConvertFrameToScreenCoordinates,
+    UIAccessibilityElement, UIAccessibilityTraitButton, UIButton, UIButtonConfiguration,
     UIButtonConfigurationTitleAlignment, UIControl, UIControlEvents, UIFontTextStyle,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UIImageView, UILabel,
     UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UITableViewCell,
@@ -127,37 +128,60 @@ define_class!(
     }
 );
 
+struct SpokenIvars {
+    choose: RefCell<Option<Action>>,
+    /// It goes from the top of the first to the top of the second, whatever is in the row.
+    content: Retained<UIView>,
+    files: Retained<UIView>,
+}
+
 define_class!(
-    // SAFETY: UIView has no subclassing requirements, and no Drop here.
-    #[unsafe(super(UIView))]
+    // SAFETY: UIAccessibilityElement can be subclassed, and its designated initializer is called.
+    // No Drop here.
+    #[unsafe(super(UIAccessibilityElement))]
     #[thread_kind = MainThreadOnly]
     #[name = "AuloraSpoken"]
-    #[ivars = RefCell<Option<Action>>]
+    #[ivars = SpokenIvars]
     struct Spoken;
 
     impl Spoken {
-        /// VoiceOver chooses it. A finger goes to the row below it.
+        /// VoiceOver chooses it. A finger goes to the row, because this is no view. A view that
+        /// lets fingers through is one that iOS 26 doesn't find under them either.
         #[unsafe(method(accessibilityActivate))]
         fn chosen(&self) -> bool {
-            let choose = self.ivars().borrow().clone();
+            let choose = self.ivars().choose.borrow().clone();
             if let Some(choose) = &choose {
                 app::act(choose, &Typed::default());
             }
             choose.is_some()
         }
+
+        /// Above the players, so that a finger of someone with VoiceOver finds both. Asked each
+        /// time, because the row can have moved or grown.
+        #[unsafe(method(accessibilityFrame))]
+        fn place(&self) -> NSRect {
+            let SpokenIvars { content, files, .. } = self.ivars();
+            let mut place = content.bounds();
+            let end = content.convertRect_fromView(files.bounds(), Some(files));
+            place.size.height = (end.origin.y - place.origin.y).max(TARGET / 2.);
+            UIAccessibilityConvertFrameToScreenCoordinates(place, content)
+        }
     }
 );
 
 impl Spoken {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RefCell::default());
-        // SAFETY: UIView's plain initializer.
-        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
-        this.setUserInteractionEnabled(false);
-        this.setIsAccessibilityElement(true, mtm);
+    fn new(cell: &Message, files: &UIView, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(SpokenIvars {
+            choose: RefCell::default(),
+            content: cell.contentView(),
+            files: files.retain(),
+        });
+        // SAFETY: the designated initializer. It doesn't keep the cell, which owns this.
+        let this: Retained<Self> =
+            unsafe { msg_send![super(this), initWithAccessibilityContainer: cell] };
         // SAFETY: a constant on every iOS.
-        this.setAccessibilityTraits(unsafe { UIAccessibilityTraitButton }, mtm);
-        this.setAccessibilityHint(Some(&string(HINT)), mtm);
+        this.setAccessibilityTraits(unsafe { UIAccessibilityTraitButton });
+        this.setAccessibilityHint(Some(&string(HINT)));
         this
     }
 }
@@ -294,6 +318,7 @@ impl Message {
         };
         let empty = ns_string!("");
         let (reactions, reactions_row) = names(mtm);
+        let files = UIStackView::new(mtm);
         let parts = Parts {
             day: label(empty, small, 0, |p| p.text_muted, mtm),
             new: label(empty, small, 0, |p| p.accent_text, mtm),
@@ -302,7 +327,8 @@ impl Message {
             head: label(empty, strong, 0, |p| p.accent_text, mtm),
             quote: UIStackView::new(mtm),
             body: label(empty, plain, 0, |p| p.text, mtm),
-            files: UIStackView::new(mtm),
+            spoken: Spoken::new(self, &files, mtm),
+            files,
             going: label(empty, small, 0, |p| p.text_muted, mtm),
             notes: label(empty, small, 0, |p| p.text_muted, mtm),
             reactions,
@@ -310,7 +336,6 @@ impl Message {
             replies: UIStackView::new(mtm),
             cards: UIStackView::new(mtm),
             state: label(empty, small, 0, |p| p.text_muted, mtm),
-            spoken: Spoken::new(mtm),
         };
         parts.top.setAlignment(UIStackViewAlignment::Center);
         parts.top.setSpacing(f64::from(tokens::space(2)));
@@ -351,16 +376,6 @@ impl Message {
         column.setTranslatesAutoresizingMaskIntoConstraints(false);
         let content = self.contentView();
         content.addSubview(&column);
-        content.addSubview(&parts.spoken);
-        parts
-            .spoken
-            .setTranslatesAutoresizingMaskIntoConstraints(false);
-        // Above the player, so that a finger of someone with VoiceOver finds both.
-        let end = parts
-            .spoken
-            .bottomAnchor()
-            .constraintEqualToAnchor(&parts.files.topAnchor());
-        end.setPriority(750.);
         let (edge, gap) = (f64::from(tokens::space(4)), 6.);
         // It can give way while the table still guesses the row's height.
         let height = content
@@ -381,23 +396,6 @@ impl Message {
                 .trailingAnchor()
                 .constraintEqualToAnchor_constant(&content.trailingAnchor(), -edge),
             height,
-            end,
-            parts
-                .spoken
-                .topAnchor()
-                .constraintEqualToAnchor(&content.topAnchor()),
-            parts
-                .spoken
-                .leadingAnchor()
-                .constraintEqualToAnchor(&content.leadingAnchor()),
-            parts
-                .spoken
-                .trailingAnchor()
-                .constraintEqualToAnchor(&content.trailingAnchor()),
-            parts
-                .spoken
-                .heightAnchor()
-                .constraintGreaterThanOrEqualToConstant(TARGET / 2.),
         ];
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
         self.setSelectionStyle(UITableViewCellSelectionStyle::None);
@@ -582,18 +580,17 @@ impl Message {
         let has_players = !players.is_empty();
         self.setIsAccessibilityElement(!has_players, mtm);
         self.setAccessibilityLabel((!has_players).then_some(words), mtm);
-        parts.spoken.setHidden(!has_players);
         if !has_players {
-            parts.spoken.ivars().take();
+            parts.spoken.ivars().choose.take();
             return;
         }
-        parts.spoken.setAccessibilityLabel(Some(words), mtm);
+        parts.spoken.setAccessibilityLabel(Some(words));
         let choose = Action::Message(room.clone(), said.message.clone(), Does::Choose);
-        parts.spoken.ivars().replace(Some(choose));
-        let first: &UIView = &parts.spoken;
+        parts.spoken.ivars().choose.replace(Some(choose));
+        let first: &AnyObject = &parts.spoken;
         let mut all = vec![first];
-        all.extend(players);
-        speech::parts_are(self, &all);
+        all.extend(players.into_iter().map(|player| player as &AnyObject));
+        speech::elements_are(self, &all);
     }
 
     /// Sets everything each time, because the cell may have shown another message.
@@ -611,8 +608,7 @@ impl Message {
             for part in [&parts.body, &parts.going, &parts.notes, &parts.state] {
                 put(part, None);
             }
-            parts.spoken.setHidden(true);
-            parts.spoken.ivars().take();
+            parts.spoken.ivars().choose.take();
             self.setIsAccessibilityElement(true, mtm);
             self.setAccessibilityLabel(None, mtm);
             return;

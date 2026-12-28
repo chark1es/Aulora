@@ -228,6 +228,7 @@ features = [
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",
+    "UIAccessibilityElement",
     "UIAction",
     "UIActivity",
     "UIActivityViewController",
