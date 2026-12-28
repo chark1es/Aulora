@@ -301,7 +301,7 @@ pub(crate) fn more(account: u64, people: &People, of: Of, list: &mut List<'_>) {
 }
 
 /// Someone in a list, which leads to their profile.
-pub(crate) fn profile(
+pub(crate) fn person_row(
     account: &Account,
     people: &People,
     person: &Person,
@@ -337,7 +337,7 @@ fn members(
         row.is_heading = true;
         row.color = color;
         for person in &group.people {
-            profile(account, people, person, time, &mut list);
+            person_row(account, people, person, time, &mut list);
         }
     }
     more(number, people, Of::Members, &mut list);
