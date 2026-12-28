@@ -208,6 +208,14 @@ test("an emoji is found by its code, by its name and by keys", async ({ owner, n
   await expect(field).toBeFocused();
   await page.keyboard.type("!");
   await expect(field).toHaveValue("Up 🚀! now");
+  // Without a choice, one goes on writing in the same place too.
+  await open.click();
+  await expect(picker).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+  await expect(field).toBeFocused();
+  const caret = () => field.evaluate((area) => [area.selectionStart, area.selectionEnd]);
+  await expect.poll(caret).toEqual(["Up 🚀!".length, "Up 🚀!".length]);
 
   await open.click();
   await search.press("ArrowDown");
@@ -445,6 +453,124 @@ test("a channel, a person and a message are found by keys alone", async ({
   await page.keyboard.press("Enter");
   const search = page.getByRole("dialog", { name: "Search messages" });
   await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
+});
+
+test("the keys for going somewhere work as soon as their button is there", async ({ owner }) => {
+  // From the first state of a stream on, everything waits: what somebody may do comes with it.
+  const held = [];
+  let isOpen = false;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    server.onMessage((message) => {
+      const waits = !isOpen && (held.length || String(message).includes('"type":"snapshot"'));
+      if (waits) held.push(() => page.send(message));
+      else page.send(message);
+    });
+  });
+  const page = await owner.open("/chat");
+  // On a phone the button comes with the list of channels, and the keys are the same.
+  const button = page.locator('button[aria-haspopup="dialog"][aria-keyshortcuts]').first();
+  const keys = await button.getAttribute("aria-keyshortcuts");
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await page.keyboard.press(keys);
+  const dialog = page.getByRole("dialog", { name: "Go to" });
+  await expect(dialog.getByRole("combobox")).toBeFocused();
+  await page.keyboard.type("Settings");
+  isOpen = true;
+  for (const send of held) send();
+  await expect(dialog.getByRole("option", { selected: true })).toContainText("Settings");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/settings$/);
+});
+
+test.describe("a slow answer about people", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("going to a person never leads to somebody whom nobody looked for", async ({
+    owner,
+    member,
+  }) => {
+    const wanda = `Wanda ${randomUUID().slice(0, 6)}`;
+    const quentin = `Quentin ${randomUUID().slice(0, 6)}`;
+    await member(wanda);
+    await member(quentin);
+    const page = await owner.open("/chat");
+    const button = page.getByRole("button", { name: /^Go to/ }).filter({ visible: true });
+    await page.keyboard.press(await button.getAttribute("aria-keyshortcuts"));
+    const dialog = page.getByRole("dialog", { name: "Go to" });
+    const field = dialog.getByRole("combobox");
+    const people = dialog.getByRole("option").filter({ hasText: "person" });
+    await field.fill(wanda.slice(0, -2));
+    await expect(people).toHaveText([new RegExp(wanda)]);
+
+    // From here on the test lets each answer through by itself.
+    const path = "/v2/query/people.directory";
+    const held = [];
+    await owner.context.route(`**${path}`, async (route) => {
+      await new Promise((letThrough) => held.push(letThrough));
+      await route.continue();
+    });
+    // Whoever was found for other words is gone at once.
+    await field.fill(quentin);
+    await expect(people).toHaveCount(0);
+    await expect.poll(() => held.length).toBe(1);
+    // Whoever has the new words in their name stays.
+    await field.fill(wanda);
+    await expect(people).toHaveText([new RegExp(wanda)]);
+    await expect.poll(() => held.length).toBe(2);
+    await field.fill(quentin);
+    await expect.poll(() => held.length).toBe(3);
+    await page.keyboard.press("Enter");
+
+    // The answer to the older words changes nothing, and Enter still waits.
+    const older = page.waitForResponse((one) => one.url().endsWith(path));
+    held[1]();
+    await (await older).finished();
+    await expect(people).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    held[2]();
+    await expect(dialog).toHaveCount(0);
+    await expect(heading(page)).toHaveText(quentin);
+    held[0]();
+  });
+
+  test("showing more goes on from the words that stand there now", async ({ owner, member }) => {
+    const wanda = `Wanda ${randomUUID().slice(0, 6)}`;
+    const theirs = await member(wanda);
+    const path = "/v2/query/people.directory";
+    // As if there were more people than fit on the first page.
+    await owner.context.route(`**${path}`, async (route) => {
+      const response = await route.fetch();
+      const next = { label: "wanda", user: theirs.user };
+      await route.fulfill({ response, json: { ...(await response.json()), next } });
+    });
+    const page = await owner.open("/people");
+    const more = view(page).getByRole("button", { name: "Show more" });
+    await expect(more).toBeVisible();
+    await owner.context.unroute(`**${path}`);
+
+    const held = [];
+    await owner.context.route(`**${path}`, async (route) => {
+      const { search, after } = route.request().postDataJSON();
+      await new Promise((letThrough) => held.push({ search, after: after ?? null, letThrough }));
+      await route.continue();
+    });
+    await view(page).getByRole("textbox", { name: "Find by name" }).fill(wanda);
+    await expect.poll(() => held.length).toBe(1);
+    await more.click();
+    await expect.poll(() => held.length).toBe(2);
+    // The place in the list of everybody would skip some of those who are asked for now.
+    expect(held.map(({ search, after }) => [search, after])).toEqual([
+      [wanda, null],
+      [wanda, null],
+    ]);
+    for (const { letThrough } of held) letThrough();
+    await expect(more).toHaveCount(0);
+    const people = view(page).getByRole("list", { name: "People" }).getByRole("listitem");
+    await expect(people).toHaveCount(1);
+    await expect(people).toContainText(wanda);
+  });
 });
 
 test("who is here stands beside the channel, by role", async ({ owner, member, newChannel }) => {

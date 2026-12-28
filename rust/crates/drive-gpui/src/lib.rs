@@ -117,6 +117,10 @@ impl<V: Render + Focusable + Works> Screen for Shown<V> {
     fn unsaved(&self, cx: &App) -> bool {
         self.revision(cx) != 0
     }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.0.clone().update(cx, |view, cx| view.find(w, cx))
+    }
 }
 
 /// What a tab holds. It can be there before anybody is signed in, and after that too.
@@ -174,6 +178,11 @@ impl Page {
 impl Works for Page {
     fn revision(&self, cx: &App) -> u64 {
         self.screen().map_or(0, |screen| screen.revision(cx))
+    }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        let screen = self.screen().cloned();
+        screen.is_some_and(|screen| screen.find(w, cx))
     }
 }
 
