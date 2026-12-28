@@ -387,7 +387,15 @@ async fn a_calendar_with_too_much_keeps_what_is_nearest_to_today() {
         to: at("2030-02-01T00:00:00Z"),
     };
     let list: EventList = world.query(&mira, &late).await.read();
-    assert_eq!((list.events.len(), list.more), (0, true));
+    // Fewer days wouldn't help, so it says something else than `more`.
+    let missing = (list.events.len(), list.more, list.limited);
+    assert_eq!(missing, (0, false, true));
+    let near = Events {
+        from: at("2027-01-15T00:00:00Z"),
+        to: at("2027-02-01T00:00:00Z"),
+    };
+    let list: EventList = world.query(&mira, &near).await.read();
+    assert_eq!((list.more, list.limited), (false, false));
 
     // Changes still come by themselves, and those far away take no place.
     put("new02", "Too late", "2030-01-21T09:00:00Z");
@@ -409,7 +417,8 @@ async fn a_calendar_with_too_much_keeps_what_is_nearest_to_today() {
     assert_eq!(world.net.count("timeMin="), again);
     assert!(!calendar(&world, &mira, "Team").await.limited);
     let list: EventList = world.query(&mira, &late).await.read();
-    assert_eq!((titles(&list.events), list.more), (vec!["Too late"], false));
+    assert_eq!(titles(&list.events), ["Too late"]);
+    assert_eq!((list.more, list.limited), (false, false));
     world.server.close().await;
 }
 
@@ -457,6 +466,58 @@ async fn long_events_and_series_have_limits_too() {
     };
     world.command(&mira, &select).await.ok();
     assert!(!calendar(&world, &mira, "Team").await.limited);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_person_shows_up_to_fifty_calendars() {
+    let Some((world, mira)) = prepared().await else {
+        return;
+    };
+    {
+        let mut google = world.net.google.lock().unwrap();
+        for n in 0..60 {
+            let entry = json!({"summary": format!("Club {n}"), "timeZone": "Europe/Berlin",
+                "accessRole": "reader", "selected": true});
+            // Before her own one, in the order of their names.
+            google.calendar(&format!("a{n:02}@group.calendar.example"), &[MIRA], entry);
+        }
+    }
+    world
+        .connect(&mira, Service::GoogleCalendar, Access::Read, MIRA)
+        .await;
+    world.drain().await;
+    let selected = |list: &[Calendar]| list.iter().filter(|one| one.selected).count();
+    let list = calendars(&world, &mira).await;
+    assert_eq!((list.len(), selected(&list)), (63, MAX_SELECTED));
+    assert!(list[0].primary && list[0].selected);
+
+    let turn = |one: &Calendar, selected| Select {
+        calendar: one.id.clone(),
+        selected,
+    };
+    let clubs = || list.iter().filter(|one| one.name.starts_with("Club"));
+    let (on, off): (Vec<_>, Vec<_>) = clubs().partition(|one| one.selected);
+    let refused = world.command(&mira, &turn(off[0], true)).await;
+    refused.refused("invalid");
+    let message = refused.body["message"].as_str().unwrap();
+    assert!(message.contains("up to 50"), "{message}");
+    // One that is on already is no news, and another one makes room.
+    world.command(&mira, &turn(on[0], true)).await.ok();
+    world.command(&mira, &turn(on[0], false)).await.ok();
+    world.command(&mira, &turn(off[0], true)).await.ok();
+    world
+        .command(&mira, &turn(on[0], true))
+        .await
+        .refused("invalid");
+
+    // Whoever has more from before keeps them.
+    let all = "UPDATE calendars SET selected = true WHERE role = 'reader'";
+    world.sql(all).await;
+    world.advance(2 * HOUR);
+    world.drain().await;
+    let list = calendars(&world, &mira).await;
+    assert_eq!(selected(&list), 62);
     world.server.close().await;
 }
 

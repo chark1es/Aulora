@@ -12,6 +12,9 @@ pub const MAX_RANGE_MS: i64 = 62 * 24 * 60 * 60 * 1000;
 pub const COPY_NOTICE: &str = "Aulora keeps this copy up to date. Changes that you make to it in \
      Google Calendar can be overwritten. If you delete it there, the meeting stays.";
 
+/// How many calendars one person may show. Whoever had more selected before keeps them.
+pub const MAX_SELECTED: usize = 50;
+
 /// Say this beside a calendar that is [`limited`](Calendar::limited).
 pub const LIMITED_NOTICE: &str =
     "There is very much in this calendar. Only the events nearest to today are kept.";
@@ -141,9 +144,12 @@ pub struct EventList {
     /// By start. The earliest ones, if there are more.
     pub events: Vec<Event>,
     /// Some are missing, because there are too many or because they say too much. Tell the
-    /// person, and ask for a shorter range. Also true for days that a
-    /// [`limited`](Calendar::limited) calendar doesn't reach.
+    /// person, and ask for a shorter range.
     pub more: bool,
+    /// Some are missing that no shorter range has: a [`limited`](Calendar::limited) calendar
+    /// doesn't reach all of these days.
+    #[serde(default)]
+    pub limited: bool,
     /// Nothing before this was read from Google.
     pub since: Option<i64>,
 }
