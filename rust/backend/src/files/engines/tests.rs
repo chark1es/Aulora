@@ -580,7 +580,7 @@ fn with_picture(picture: &[u8]) -> Vec<u8> {
     let kind = "<Default Extension=\"webp\" ContentType=\"image/webp\"/></Types>";
     for at in 0..old.len() {
         let mut entry = old.by_index(at).unwrap();
-        let (name, mut text) = (entry.name().to_owned(), String::new());
+        let (name, mut text) = (entry.name().unwrap().into_owned(), String::new());
         entry.read_to_string(&mut text).unwrap();
         let text = match name.as_str() {
             "ppt/slides/slide1.xml" => text.replace("</p:spTree>", shape),
