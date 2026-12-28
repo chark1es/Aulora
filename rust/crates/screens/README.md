@@ -243,7 +243,8 @@ player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its n
    someone goes from one to the other. `Action::Watch` opens `Shape::is_film`, a film as large as the window.
 5. Pause it whenever `may_play()` says no: during a call, while one rings, behind another app and below another screen.
    It never goes on by itself.
-6. Call `cannot_play` if the system's player gives up.
+6. Call `cannot_play` if the system's player gives up. If parts were missing when it began, the file goes on loading, and
+   `track()` gives another one once all of it is here. Only a player that had everything ends it.
 
 There is one at most, because the client has room for one. The copy is a file without a name, so nobody finds it, and
 nothing is left of it after a crash.

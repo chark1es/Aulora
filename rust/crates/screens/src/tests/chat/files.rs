@@ -496,7 +496,11 @@ impl Phone {
         let kind = look_at(&mut std::io::Cursor::new(film)).unwrap();
         let place = std::env::temp_dir().join(format!("aulora-films-{}", std::process::id()));
         let coming = Coming::nameless(&place, 10, 4).unwrap();
-        let track = Track { coming, kind };
+        let track = Track {
+            coming,
+            kind,
+            is_second: false,
+        };
         let came = Came {
             track: Some(track.clone()),
             done: PART,
@@ -694,12 +698,45 @@ fn what_can_not_be_played_says_why_and_can_be_saved() {
     assert_eq!(words(&mut phone), ["Try again", "Save"]);
     // This phone's own player doesn't know what is in it.
     let load = phone.play("a1");
-    phone.arrives(load, Some(0));
+    phone.arrives(load, None);
     phone.client.cannot_play();
     assert!(status(&mut phone.client).contains("H.264 video and AAC sound"));
     assert!(phone.client.track().is_none());
-    let account = phone.account;
-    assert_eq!(phone.client.chores(), [Chore::Drop { account, load }]);
+}
+
+#[test]
+fn a_player_gets_a_film_once_more_when_all_of_it_is_here() {
+    let mut phone = at_a_film();
+    let load = phone.play("a1");
+    phone.arrives(load, Some(0));
+    assert!(!phone.client.track().unwrap().is_second);
+    phone.client.cannot_play();
+    // It goes on loading, and nobody hears of the player.
+    assert!(phone.client.track().is_none());
+    assert_eq!(phone.client.chores(), []);
+    assert!(!status(&mut phone.client).contains("damaged"));
+    phone.arrives(load, Some(0));
+    assert!(phone.client.track().is_none());
+    let whole = phone.arrives(load, None);
+    let second = Track {
+        is_second: true,
+        ..whole
+    };
+    assert_eq!(phone.client.track(), Some(&second));
+    // It had everything now.
+    phone.client.cannot_play();
+    assert!(phone.client.track().is_none());
+    assert!(status(&mut phone.client).contains("damaged"));
+
+    // The last part can be faster than the player.
+    let load = phone.play("a1");
+    let first = phone.arrives(load, Some(0));
+    phone.arrives(load, None);
+    assert_eq!(phone.client.track(), Some(&first));
+    phone.client.cannot_play();
+    assert!(phone.client.track().unwrap().is_second);
+    phone.client.cannot_play();
+    assert!(phone.client.track().is_none());
 }
 
 #[test]

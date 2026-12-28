@@ -431,6 +431,7 @@ impl Playing {
             track: self.kind.clone().map(|kind| Track {
                 coming: self.coming.clone(),
                 kind,
+                is_second: false,
             }),
             done: self.coming.done(),
             next: self.coming.next(),

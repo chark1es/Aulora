@@ -38,6 +38,8 @@ pub struct Track {
     /// Another one whenever something else plays, so compare this.
     pub coming: Coming,
     pub kind: Kind,
+    /// A player gave it up before all of it was here, and gets it once more.
+    pub is_second: bool,
 }
 
 /// Another part of it is here.
@@ -131,6 +133,8 @@ pub fn spoken_clock(at: u64, length: Option<u64>) -> String {
 enum State {
     /// So many bytes are here, and it isn't known yet what they are.
     Loading(u64),
+    /// The same, but a player gave it up already. Another one gets it with the last part.
+    Waiting(u64),
     There(Track),
     Failed(String),
 }
@@ -142,6 +146,8 @@ pub(crate) struct Playing {
     place: Pane,
     /// Until all of it is here.
     load: Option<u64>,
+    /// The player got it before that.
+    is_early: bool,
     state: State,
 }
 
@@ -214,6 +220,7 @@ impl Client {
                 file: file.clone(),
                 place,
                 load: Some(load),
+                is_early: false,
                 state: State::Loading(0),
             });
         }
@@ -259,7 +266,17 @@ impl Client {
             Ok(Came { track, done, next }) => {
                 match (&own.state, track) {
                     (State::There(_), _) => {}
-                    (_, Some(track)) => own.state = State::There(track),
+                    (State::Waiting(_), _) if next.is_some() => own.state = State::Waiting(done),
+                    (State::Waiting(_), Some(track)) => {
+                        own.state = State::There(Track {
+                            is_second: true,
+                            ..track
+                        });
+                    }
+                    (_, Some(track)) => {
+                        own.is_early = next.is_some();
+                        own.state = State::There(track);
+                    }
                     (_, None) => own.state = State::Loading(done),
                 }
                 next
@@ -285,9 +302,23 @@ impl Client {
         out
     }
 
-    /// The system's player can't play what it was given.
+    /// The system's player can't play what it was given. Some files only play once they are whole,
+    /// and a player may not want to wait for a part. So that only counts if it had all of it.
     pub fn cannot_play(&mut self) {
-        let Some(track) = self.track() else { return };
+        let Some(track) = self.track().cloned() else {
+            return;
+        };
+        if let Some(playing) = self.playing.as_mut().filter(|own| own.is_early) {
+            playing.is_early = false;
+            playing.state = match playing.load {
+                Some(_) => State::Waiting(track.coming.done()),
+                None => State::There(Track {
+                    is_second: true,
+                    ..track
+                }),
+            };
+            return;
+        }
         let words = track.kind.words();
         let why = format!(
             "This phone has nothing that plays {words}, or the file is damaged. Save it to open it \
@@ -318,7 +349,7 @@ impl Client {
         let own = own.filter(|own| own.account == account && own.file == *file);
         Some(match own.map(|own| &own.state) {
             None => Stage::Idle,
-            Some(State::Loading(done)) => {
+            Some(State::Loading(done) | State::Waiting(done)) => {
                 // In steps of ten, because a screen reader says each of them.
                 let all = self.size_of(account, file).unwrap_or_default();
                 let tenths = u128::from(*done) * 10 / u128::from(all.max(1));

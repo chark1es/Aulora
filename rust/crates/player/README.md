@@ -43,8 +43,9 @@ program shows, except from accounts that are still here.
 ## While it loads
 
 Each system asks for bytes in threads of its own, and a missing part makes that thread wait. `Coming` in
-[`aulora-media-kind`](../media-kind/README.md) has the waiting, for the phones too, and each player a small adapter: `appsrc` for GStreamer, an `IStream` for Media Foundation, and an
-`AVAssetResourceLoaderDelegate` for AVFoundation. When a player goes, whoever still waits is let go first.
+[`aulora-media-kind`](../media-kind/README.md) has the waiting, for the phones too, and each player a small adapter:
+`appsrc` for GStreamer, an `IStream` for Media Foundation, and an `AVAssetResourceLoaderDelegate` for AVFoundation. When a
+player goes, whoever still waits is let go first.
 
 The check for parts that are elsewhere is the same. A film only reaches a player once all of its boxes are known, so one
 in thousands of pieces plays after all of it is here.
