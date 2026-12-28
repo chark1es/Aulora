@@ -1,7 +1,9 @@
 //! The lists of files, and adding new ones.
 use crate::{
+    Inside,
     actions::FileDialog,
     format,
+    google::{Shelf as Google, is_connected},
     lists::Lists,
     name,
     saving::{Changes, new_file, once},
@@ -20,7 +22,7 @@ use aulora_client_files::{
 };
 use aulora_web_attachments::{Arrived, Care, Pick, Tray};
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{For, Show, TextField, fresh_id};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -40,7 +42,11 @@ fn label(shelf: &Shelf) -> String {
     }
 }
 
-pub fn library(shell: Shell, place: Place) -> AnyView {
+pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
+    let connected = is_connected(shell);
+    // Whether Google Drive is open in place of a list.
+    let abroad = RwSignal::new(false);
+    let there = Memo::new(move |_| abroad.get() && connected.get());
     let lists = Lists::new(shell, place.visible);
     let search = Search::new(shell);
     let changed = move || {
@@ -89,7 +95,7 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
         });
         tray.about.set_value(channel);
     });
-    let adds = Memo::new(move |_| target.with(Option::is_some));
+    let adds = Memo::new(move |_| target.with(Option::is_some) && !there.get());
 
     let chosen = RwSignal::new(None::<Id>);
     let open = RwSignal::new(false);
@@ -115,12 +121,13 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                     class="place"
                     type="button"
                     aria-current=move || {
-                        lists
-                            .shelf
-                            .with(|now| own.with_value(|own| now == own))
-                            .then_some("true")
+                        let is_it = lists.shelf.with(|now| own.with_value(|own| now == own));
+                        (is_it && !there.get()).then_some("true")
                     }
-                    on:click=move |_| lists.shelf.set(own.get_value())
+                    on:click=move |_| {
+                        abroad.set(false);
+                        lists.shelf.set(own.get_value());
+                    }
                 >
                     <span>{move || own.with_value(label)}</span>
                 </button>
@@ -192,9 +199,29 @@ pub fn library(shell: Shell, place: Place) -> AnyView {
                 <nav class="places" aria-label="Lists of files">
                     <ul role="list">
                         <For each=move || shelves.get() key=key children=entry />
+                        <Show when=move || connected.get()>
+                            <li>
+                                <button
+                                    class="place"
+                                    type="button"
+                                    aria-current=move || there.get().then_some("true")
+                                    on:click=move |_| abroad.set(true)
+                                >
+                                    <span>"Google Drive"</span>
+                                </button>
+                            </li>
+                        </Show>
                     </ul>
                 </nav>
-                <section aria-labelledby=heading.clone()>
+                {move || {
+                    there
+                        .get()
+                        .then(|| {
+                            provide_context(Google { paper: inside.paper });
+                            piece(shell, inside.google, "stack")
+                        })
+                }}
+                <section aria-labelledby=heading.clone() hidden=move || there.get()>
                     <h2 id=heading.clone()>{move || lists.shelf.with(label)}</h2>
                     <Show when=move || lists.shelf.with(|shelf| *shelf == Shelf::Deleted)>
                         <p class="hint">"A deleted file can be brought back for 30 days."</p>

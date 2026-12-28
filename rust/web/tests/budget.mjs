@@ -61,6 +61,8 @@ const limits = [
   // Not measured yet: a guess from the size of what is like them.
   ["Later: documents, slides and tables", /^part-paper\./, 40_000],
   ["Later: the pages of a PDF", /^part-pages\./, 22_000],
+  // Only for whoever has connected Google.
+  ["Later: Google Drive", /^part-google\./, 25_000],
   ["Later: one file", /^part-file\./, 35_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
@@ -73,6 +75,7 @@ const waits = {
   // Its stage and the engine follow whoever joins.
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
+  google: ["Google Drive", ["files", "google"], USUAL],
   pages: ["A PDF, by its link", ["file", "pages"], USUAL],
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
   comings: ["Invites, bans and the log", ["comings"], USUAL],

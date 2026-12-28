@@ -3,6 +3,7 @@
 #![cfg(target_family = "wasm")]
 mod actions;
 mod file;
+mod google;
 mod history;
 mod library;
 mod lists;
@@ -17,12 +18,23 @@ use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
 use aulora_web_workspace::for_members;
 use leptos::prelude::*;
 
+pub use google::google;
 pub use paper::paper;
 
 /// One file is a part of its own beside the lists. `file` is the one that draws
 /// [`one`].
 pub struct Files {
     pub file: Part,
+    pub inside: Inside,
+}
+
+/// Parts that only some files need.
+#[derive(Clone, Copy)]
+pub struct Inside {
+    /// Documents, presentations and tables: [`paper()`].
+    pub paper: Part,
+    /// Everything about Google Drive: [`google()`]. Most people never load it.
+    pub google: Part,
 }
 
 impl Feature for Files {
@@ -41,16 +53,18 @@ impl View for Files {
     fn view(&self, shell: Shell, place: Place) -> AnyView {
         match place.route.get_untracked() {
             Route::File(_) => later(shell, "File", self.file, Some(place)),
-            _ => for_members(shell, move || library::library(shell, place)),
+            _ => {
+                let inside = self.inside;
+                for_members(shell, move || library::library(shell, place, inside))
+            }
         }
     }
 }
 
-/// Draws one file. `paper` is the part for documents, presentations
-/// and tables, which [`paper()`] draws.
-pub fn one(shell: Shell, place: Place, paper: Part) -> AnyView {
+/// Draws one file.
+pub fn one(shell: Shell, place: Place, inside: Inside) -> AnyView {
     for_members(shell, move || match place.route.get_untracked() {
-        Route::File(id) => file::file(shell, place, id, paper),
+        Route::File(id) => file::file(shell, place, id, inside),
         _ => ().into_any(),
     })
 }

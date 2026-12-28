@@ -248,7 +248,11 @@ the message that quotes it.
 [`Grid`](crates/ui/src/grid.rs) from `aulora-web-ui` is a table of any size for all features. It has only the cells near its
 viewport in the page, one stop for Tab, and the arrow keys inside.
 
-Not there yet: whole folders at once, and Google Drive.
+- **Google Drive.** [One part](features/files/src/google.rs) has what somebody picked, their documents at Google to read,
+  how the link of a file stands, and notices. It comes only for people who have connected Google, which they do with their
+  other accounts. Whatever needs a decision, the desktop app has.
+
+Not there yet: whole folders at once.
 
 ## Administration
 
@@ -311,6 +315,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: lists of files | 30 kB (now 24 kB) |
 | Later: documents, slides and tables | 40 kB (a guess, not measured yet) |
 | Later: the pages of a PDF | 22 kB (a guess, not measured yet) |
+| Later: Google Drive | 25 kB (a guess, not measured yet) |
 | Later: one file | 35 kB (now 29 kB) |
 | Later: dialogs of channels and messages | 45 kB (now 41 kB) |
 | Later: calls | 40 kB (now 36 kB) |

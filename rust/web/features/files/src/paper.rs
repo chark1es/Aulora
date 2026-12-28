@@ -3,7 +3,7 @@
 use aulora_api::{
     Id,
     documents::{Block, Content, Deck, ListKind, Run, Shape, ShapeKind, TextFormat, Word},
-    files::{Action, View as Ask, Viewed},
+    files::{Action, GoogleView, View as Ask, ViewGoogle, Viewed},
 };
 use aulora_client_edit::{
     format::{Marks, given},
@@ -13,6 +13,7 @@ use aulora_client_files::view::Reading;
 use aulora_web_shell::{Shell, pause};
 use aulora_web_ui::{For, Grid, GridCell, Show};
 use leptos::{prelude::*, task::spawn_local};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{sync::Arc, time::Duration};
 
 /// So many pieces of a document are drawn, and as many more on demand.
@@ -20,12 +21,22 @@ const PIECES: usize = 1_000;
 /// How often a server that is busy is asked again for the same.
 const TRIES: u32 = 5;
 const ODD: &str = "The server's answer doesn't fit this file. Try again.";
+const BUSY: &str = "Somebody changes this document all the time. Try again later.";
 const NOT_HERE: &str = "Something that isn’t shown here";
 
-/// Which file the part shows. It is in the context.
+/// Whose content it is.
+#[derive(Clone, Copy)]
+pub enum Source {
+    File(StoredValue<Id>),
+    /// A document that stays in Google Drive. Google writes it as an Office file for this.
+    Google(StoredValue<Id>),
+}
+
+/// What the part shows. It is in the context.
 #[derive(Clone, Copy)]
 pub struct Reads {
-    pub file: StoredValue<Id>,
+    pub of: Source,
+    /// Of a document of Google, when it changed last.
     pub revision: Memo<Option<i64>>,
     /// Which version is on screen. It can be an older one while the newest is loaded, or if it
     /// can't be.
@@ -64,7 +75,7 @@ impl Held {
 #[derive(Clone, Copy)]
 struct Paper {
     shell: Shell,
-    file: StoredValue<Id>,
+    of: Source,
     seen: RwSignal<Option<i64>>,
     /// It stays until a newer version is here as a whole.
     held: RwSignal<Option<Arc<Held>>>,
@@ -77,41 +88,93 @@ struct Paper {
     round: StoredValue<u32>,
 }
 
+/// Why there is nothing to show. `None` if nobody waits for it any more.
+type Failed = Option<String>;
+
 impl Paper {
+    /// Asks for one part, and again while the server is busy.
+    async fn part<T: DeserializeOwned>(
+        self,
+        own: u32,
+        path: &str,
+        question: &impl Serialize,
+    ) -> Result<T, Failed> {
+        let mut tries = 0;
+        loop {
+            let answer = self.shell.http().call(path, question).await;
+            if self.round.try_get_value() != Some(own) {
+                return Err(None);
+            }
+            tries += 1;
+            let failure = match answer {
+                Ok(part) => return Ok(part),
+                Err(failure) => failure,
+            };
+            let Some(wait) = failure.retry_after_ms.filter(|_| tries < TRIES) else {
+                return Err(Some(failure.message));
+            };
+            pause(Duration::from_millis(wait.clamp(500, 10_000))).await;
+        }
+    }
+
+    async fn file(self, own: u32, file: Id, revision: i64) -> Result<Option<Content>, Failed> {
+        let mut reading = Reading::new(file, revision);
+        while let Some(part) = reading.next() {
+            let part: Viewed = self.part(own, Ask::PATH, &part).await?;
+            reading.take(part).map_err(|_| Some(ODD.to_owned()))?;
+            self.progress.set(reading.progress());
+        }
+        Ok(reading.finish())
+    }
+
+    /// It can change while it is read. Then what was read belongs to nothing any more.
+    async fn google(self, own: u32, google: Id) -> Result<Option<Content>, Failed> {
+        for _ in 0..TRIES {
+            let mut all: Option<(i64, usize, Content)> = None;
+            let mut part = 0;
+            loop {
+                let question = ViewGoogle {
+                    google: google.clone(),
+                    modified_at: all.as_ref().map(|all| all.0),
+                    part,
+                };
+                let next: GoogleView = self.part(own, ViewGoogle::PATH, &question).await?;
+                match &mut all {
+                    None => all = Some((next.modified_at, next.parts, next.content)),
+                    Some((modified, ..)) if *modified != next.modified_at => break,
+                    Some((.., content)) => {
+                        if !content.join(next.content) {
+                            return Err(Some(ODD.into()));
+                        }
+                    }
+                }
+                part += 1;
+                let parts = all.as_ref().map_or(0, |all| all.1);
+                self.progress.set((part, Some(parts)));
+                if part >= parts {
+                    return Ok(all.map(|all| all.2));
+                }
+            }
+        }
+        Err(Some(BUSY.into()))
+    }
+
     fn read(self, revision: i64) {
         self.round.update_value(|round| *round += 1);
         let own = self.round.get_value();
         self.problem.set(None);
         self.progress.set((0, None));
         spawn_local(async move {
-            let mut reading = Reading::new(self.file.get_value(), revision);
-            let mut tries = 0;
-            while let Some(part) = reading.next() {
-                let answer = self.shell.http().call::<Viewed>(Ask::PATH, &part).await;
-                if self.round.try_get_value() != Some(own) {
-                    return;
-                }
-                match answer {
-                    Ok(answer) => {
-                        if reading.take(answer).is_err() {
-                            return self.problem.set(Some(ODD.into()));
-                        }
-                        tries = 0;
-                        self.progress.set(reading.progress());
-                    }
-                    Err(failure) => {
-                        tries += 1;
-                        let Some(wait) = failure.retry_after_ms.filter(|_| tries < TRIES) else {
-                            return self.problem.set(Some(failure.message));
-                        };
-                        pause(Duration::from_millis(wait.clamp(500, 10_000))).await;
-                        if self.round.try_get_value() != Some(own) {
-                            return;
-                        }
-                    }
-                }
-            }
-            match reading.finish().and_then(Held::new) {
+            let found = match self.of {
+                Source::File(file) => self.file(own, file.get_value(), revision).await,
+                Source::Google(google) => self.google(own, google.get_value()).await,
+            };
+            let content = match found {
+                Ok(content) => content,
+                Err(Some(why)) => return self.problem.set(Some(why)),
+                Err(None) => return,
+            };
+            match content.and_then(Held::new) {
                 Some(held) => {
                     self.held.set(Some(Arc::new(held)));
                     self.seen.set(Some(revision));
@@ -125,17 +188,12 @@ impl Paper {
 
 /// Draws the file that is in the context.
 pub fn paper(shell: Shell) -> AnyView {
-    let Some(Reads {
-        file,
-        revision,
-        seen,
-    }) = use_context()
-    else {
+    let Some(Reads { of, revision, seen }) = use_context() else {
         return ().into_any();
     };
     let paper = Paper {
         shell,
-        file,
+        of,
         seen,
         held: RwSignal::new(None),
         version: RwSignal::new(0),

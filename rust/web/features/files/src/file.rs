@@ -1,10 +1,12 @@
 //! One file: what is in it, its versions, and what waits for a decision.
 use crate::{
+    Inside,
     actions::{FileDialog, others},
+    google::{Linked, STATUS},
     history::{History, Past, save},
     library::mark,
     may, name,
-    paper::Reads,
+    paper::{Reads, Source},
     saving::{Changes, once},
     size,
 };
@@ -50,6 +52,8 @@ pub struct Page {
     /// Deleted, or not for this person any more.
     gone: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
+    /// Counts what happened to it.
+    news: RwSignal<u32>,
     asking: StoredValue<bool>,
     /// Something happened while it was asked for.
     again: StoredValue<bool>,
@@ -66,6 +70,7 @@ impl Page {
             conflicts: RwSignal::new(vec![]),
             gone: RwSignal::new(false),
             problem: RwSignal::new(None),
+            news: RwSignal::new(0),
             asking: StoredValue::new(false),
             again: StoredValue::new(false),
             subscription: StoredValue::new_local(None),
@@ -76,7 +81,10 @@ impl Page {
                 return;
             }
             match update {
-                StreamUpdate::Snapshot { .. } | StreamUpdate::Event { .. } => page.load(),
+                StreamUpdate::Snapshot { .. } | StreamUpdate::Event { .. } => {
+                    page.news.update(|news| *news += 1);
+                    page.load();
+                }
                 StreamUpdate::Closed(_) => page.close(),
                 _ => {}
             }
@@ -166,7 +174,8 @@ impl Page {
     }
 }
 
-pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
+pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
+    let Inside { paper, google } = parts;
     let page = Page::new(shell, id);
     let changes = Changes::new(shell);
     let file = Signal::derive(move || page.file());
@@ -226,6 +235,27 @@ pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
         tray.care
             .set_value(if shared { Care::Ask } else { Care::Keep });
     });
+
+    // Few files have a link to Google Drive, so what is said about one comes with the first.
+    let links = Memo::new(move |_| {
+        page.opened.with(|opened| {
+            opened
+                .as_ref()
+                .map(|it| it.links.clone())
+                .unwrap_or_default()
+        })
+    });
+    let has_links = Memo::new(move |_| links.with(|links| !links.is_empty()));
+    let linked = move || {
+        has_links.get().then(|| {
+            provide_context(Linked {
+                file: page.id,
+                links,
+                news: page.news,
+            });
+            piece(shell, google, STATUS)
+        })
+    };
 
     let open = RwSignal::new(false);
     let line = move || {
@@ -302,6 +332,7 @@ pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
                     <Undecided page past />
                 </Show>
                 <Content page revision seen paper />
+                {linked}
                 <History page past saves changes />
                 <FileDialog shell file open done=Callback::new(move |()| page.load()) />
             </article>
@@ -436,9 +467,8 @@ fn Content(
         Viewer::Picture | Viewer::Text(_) => Some(plain.into_any()),
         // These follow the versions by themselves, so whoever reads them keeps their place.
         Viewer::Word | Viewer::Workbook | Viewer::Deck | Viewer::Grid => {
-            let file = page.id;
             provide_context(Reads {
-                file,
+                of: Source::File(page.id),
                 revision,
                 seen,
             });

@@ -204,14 +204,24 @@ part!(note, draw_note, NOTE, |shell, place| {
         |place| aulora_web_notes::one(shell, place),
     )
 });
-pub const SHELVES: aulora_web_files::Files = aulora_web_files::Files { file: FILE };
+const IN_FILES: aulora_web_files::Inside = aulora_web_files::Inside {
+    paper: PAPER,
+    google: GOOGLE,
+};
+pub const SHELVES: aulora_web_files::Files = aulora_web_files::Files {
+    file: FILE,
+    inside: IN_FILES,
+};
 part!(files, draw_files, FILES, feature!(SHELVES));
 part!(file, draw_file, FILE, |shell, place| {
     place.map_or_else(
         || ().into_any(),
-        |place| aulora_web_files::one(shell, place, PAPER),
+        |place| aulora_web_files::one(shell, place, IN_FILES),
     )
 });
 part!(paper, draw_paper, PAPER, |shell, _| {
     aulora_web_files::paper(shell)
+});
+part!(google, draw_google, GOOGLE, |shell, _| {
+    aulora_web_files::google(shell)
 });
