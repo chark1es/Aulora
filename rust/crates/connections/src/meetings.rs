@@ -236,21 +236,19 @@ impl Meetings {
         match result {
             Ok(output) => match serde_json::from_value::<Asked>(output.clone()) {
                 Ok(Asked::Join) => {
-                    if self.waits.remove(&meeting) {
-                        ctx.step.says.push(Say::Enter(meeting));
-                    }
+                    let waited = self.waits.take(&meeting);
+                    ctx.step.says.extend(waited.map(Say::Enter));
                 }
                 // The stream says it too, and it can come before or after this.
-                Ok(Asked::Waiting { waiting }) => {
-                    if self.planned.own(&meeting).is_none() {
-                        let change = serde_json::json!({
-                            "meeting": meeting,
-                            "own": waiting,
-                            "waiting": [],
-                        });
-                        self.planned.hear("waiting", &change);
-                    }
+                Ok(Asked::Waiting { waiting }) if self.planned.own(&meeting).is_none() => {
+                    let change = serde_json::json!({
+                        "meeting": meeting,
+                        "own": waiting,
+                        "waiting": [],
+                    });
+                    self.planned.hear("waiting", &change);
                 }
+                Ok(Asked::Waiting { .. }) => {}
                 Ok(Asked::Declined { retry_at }) => {
                     self.waits.remove(&meeting);
                     let left = ahead(retry_at, ctx.server);

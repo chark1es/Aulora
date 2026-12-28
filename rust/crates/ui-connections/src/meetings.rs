@@ -20,8 +20,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    SharedString, Stateful, Subscription, Window, div, prelude::*,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString,
+    Stateful, Subscription, Window, div, prelude::*,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,8 +70,11 @@ pub struct MeetingsView {
     _follows: Vec<Subscription>,
 }
 
+/// What joins a meeting.
+type Joins = dyn Fn(&Entity<Model>, &Meeting, &mut App);
+
 /// Joins a meeting. The app sets it, because a call belongs to it and not to a tab.
-pub struct Join(pub Box<dyn Fn(&Entity<Model>, &Meeting, &mut App)>);
+pub struct Join(pub Box<Joins>);
 impl gpui::Global for Join {}
 
 pub fn route_of(meeting: &Id) -> Option<Route> {

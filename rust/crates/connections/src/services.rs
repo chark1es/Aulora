@@ -199,12 +199,10 @@ impl Services {
     fn hear(&mut self, ctx: &mut Ctx<'_>, news: &News) {
         match news {
             News::Welcome { .. } => self.online(ctx),
-            News::Link(link) if *link != Link::Online => {
-                if self.online {
-                    self.online = false;
-                    self.meetings.offline(ctx);
-                    ctx.changed(Part::Links);
-                }
+            News::Link(link) if self.online && *link != Link::Online => {
+                self.online = false;
+                self.meetings.offline(ctx);
+                ctx.changed(Part::Links);
             }
             News::Event {
                 stream, kind, data, ..
@@ -276,12 +274,13 @@ impl Services {
             return;
         }
         if let Some(end) = self.letters.answered(ctx, ticket, answer) {
-            match end {
-                End::Done(Wish::Comment {
-                    repository, number, ..
-                }) => self.github.commented(ctx, &repository, number),
-                End::Done(_) => self.agenda.refresh(ctx),
-                End::Open => {}
+            if let End::Done(wish) = end {
+                match *wish {
+                    Wish::Comment {
+                        repository, number, ..
+                    } => self.github.commented(ctx, &repository, number),
+                    _ => self.agenda.refresh(ctx),
+                }
             }
             return;
         }

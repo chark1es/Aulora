@@ -242,7 +242,8 @@ impl Agenda {
             self.around = around(now);
             self.ask_near(ctx);
         }
-        let since = std::mem::replace(&mut self.checked, now.max(self.checked));
+        let since = self.checked;
+        self.checked = now.max(since);
         let Some(minutes) = self.minutes else { return };
         let all = self.near_entries();
         for entry in remind(&all, minutes, since, now).0 {

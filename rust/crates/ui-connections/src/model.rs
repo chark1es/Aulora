@@ -227,7 +227,7 @@ pub fn press(
     move |_, _, cx| {
         model.update(cx, |model, cx| {
             model.notice = None;
-            model.drive(cx, |services, accounts, now| call(services, accounts, now));
+            model.drive(cx, &call);
         });
     }
 }

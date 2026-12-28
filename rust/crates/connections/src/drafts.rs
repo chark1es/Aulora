@@ -1,7 +1,7 @@
 //! What someone is writing: a comment, or the form for an event or a meeting. All windows
 //! share it, and it is still there after a restart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use crate::{Ctx, Part, cabinet::Came, cabinet::Job};
 
@@ -31,9 +31,9 @@ impl Drafts {
 
     pub fn open(&mut self, ctx: &mut Ctx<'_>, name: &str) {
         let slot = format!("{PREFIX}{name}");
-        if !self.all.contains_key(&slot) {
-            ctx.step.jobs.push(Job::read(slot.clone()));
-            self.all.insert(slot, Draft::default());
+        if let Entry::Vacant(place) = self.all.entry(slot) {
+            ctx.step.jobs.push(Job::read(place.key().clone()));
+            place.insert(Draft::default());
         }
     }
 
@@ -65,11 +65,8 @@ impl Drafts {
         };
         match came {
             // Whoever typed before that has the newer text.
-            Came::Found(text) => {
-                if draft.text.is_none() {
-                    draft.text = Some(text);
-                }
-            }
+            Came::Found(text) if draft.text.is_none() => draft.text = Some(text),
+            Came::Found(_) => {}
             Came::Kept => draft.writing = draft.writing.saturating_sub(1),
             Came::Lost => {
                 draft.writing = draft.writing.saturating_sub(1);

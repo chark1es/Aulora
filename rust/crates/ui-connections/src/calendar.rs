@@ -637,7 +637,7 @@ impl CalendarView {
                     .id(look.id(&format!("slot.{day}.{slot}")))
                     .h(high(30))
                     .border_color(kit::color(colors.border))
-                    .when(slot % 2 == 0, |x| x.border_t_1())
+                    .when(slot.is_multiple_of(2), |x| x.border_t_1())
                     .when(writes, |x| {
                         x.on_click(cx.listener(move |this, _, w, cx| {
                             this.write(Some((day, from)), w, cx);

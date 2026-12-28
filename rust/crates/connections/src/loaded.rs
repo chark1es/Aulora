@@ -186,7 +186,8 @@ impl<T: Named> List<T> {
         self.asking = None;
         match page {
             Ok(page) => {
-                if self.pages.take(number, page) && number == 1 {
+                let taken = self.pages.take(number, page);
+                if taken && number == 1 {
                     self.at = Some(now);
                 }
             }

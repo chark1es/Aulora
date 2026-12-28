@@ -9,7 +9,7 @@ use aulora_api::{
 use aulora_client_chat::outbox::{Posted, Posting};
 use serde_json::Value;
 
-use crate::{Ctx, Order, Part, Say, loaded::parse};
+use crate::{Ctx, Order, Part, loaded::parse};
 
 /// What someone wants to change.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,7 +202,7 @@ pub struct Letter {
 
 /// What became of a letter that is over.
 pub(crate) enum End {
-    Done(Wish),
+    Done(Box<Wish>),
     /// Nothing changed for the views, or only its standing.
     Open,
 }
@@ -364,7 +364,7 @@ impl Letters {
         ctx.changed(one.wish.part());
         match read(answer, one.wish.is_comment()) {
             None => Some(End::Open),
-            Some(Ok(())) => Some(End::Done(self.all.remove(at).wish)),
+            Some(Ok(())) => Some(End::Done(Box::new(self.all.remove(at).wish))),
             Some(Err(why)) => {
                 ctx.tell(format!("{} didn’t work. {why}", one.wish.words()));
                 one.standing = Standing::Refused(why);

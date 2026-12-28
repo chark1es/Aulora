@@ -124,7 +124,7 @@ impl ConnectView {
                     services.disconnect(accounts, service, reviewed.clone(), now)
                 });
                 let this = cx.weak_entity();
-                move |event, w, cx| {
+                move |event: &gpui::ClickEvent, w: &mut Window, cx: &mut gpui::App| {
                     press(event, w, cx);
                     let _ = this.update(cx, |this, cx| {
                         this.leaves = None;

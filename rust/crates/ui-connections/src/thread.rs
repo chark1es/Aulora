@@ -231,7 +231,7 @@ impl ThreadView {
         let pull = self.subject.kind == Sort::Pull;
         let begun = thread.comments.pages().is_begun();
         // The others are only asked for with a pull request.
-        let more = begun && (more[0].is_some() || pull && (more[1].or(more[2])).is_some());
+        let more = begun && (more[0].is_some() || pull && more[1].or(more[2]).is_some());
         let busy = thread.comments.is_loading() || thread.reviews.is_loading();
         let more = more.then(|| {
             if busy {
