@@ -1,25 +1,17 @@
 //! What others see of this account, and its address.
-use crate::{NOTHING, account, run};
+use crate::{NOTHING, account, run, status::StatusForm};
 use aulora_api::{
     identity::{Mailed, SignIn, Verify, path},
-    people::{Choice as Wanted, GetProfile, GetStatus, SetBio, SetName, SetStatus, SetStatusText},
+    people::{GetProfile, SetBio, SetName},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Show, TextArea, TextField};
+use aulora_web_ui::{Show, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
-
-const CHOICES: [(&str, &str, Wanted); 4] = [
-    ("automatic", "Follow my devices", Wanted::Automatic),
-    ("idle", "Away", Wanted::Idle),
-    ("dnd", "Do not disturb", Wanted::Dnd),
-    ("invisible", "Appear offline", Wanted::Invisible),
-];
 
 #[component]
 pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
     let field = || RwSignal::new(String::new());
-    let (name, bio, says) = (field(), field(), field());
-    let status = RwSignal::new("automatic".to_owned());
+    let (name, bio) = (field(), field());
     let filled = StoredValue::new(false);
     Effect::new(move |_| {
         let me = account().me().get().filter(|_| !filled.get_value());
@@ -29,15 +21,9 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
         let user = me.user;
         spawn_local(async move {
             let http = shell.http();
-            // Someone who isn't a member yet has neither.
+            // Someone who isn't a member yet has none.
             if let Ok(found) = http.ask(&GetProfile { user }).await {
                 bio.try_set(found.bio.unwrap_or_default());
-            }
-            if let Ok(found) = http.ask(&GetStatus {}).await {
-                let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
-                status.try_set(own.map_or("automatic", |own| own.0).to_owned());
-                let text = found.presence.text.map(|text| text.text);
-                says.try_set(text.unwrap_or_default());
             }
         });
     });
@@ -55,29 +41,6 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
         let bio = bio.get_untracked();
         run(shell, SetBio { bio }, move |()| saved());
     };
-    let tell = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        let text = says.get_untracked().trim().to_owned();
-        let command = SetStatusText {
-            text: (!text.is_empty()).then_some(text),
-            until: None,
-        };
-        run(shell, command, move |()| saved());
-    };
-    let options = Signal::derive(|| {
-        CHOICES
-            .map(|(id, text, _)| (id.to_owned(), text.to_owned()))
-            .to_vec()
-    });
-    let choose = Callback::new(move |id: String| {
-        let Some((.., choice)) = CHOICES.iter().find(|(own, ..)| *own == id) else {
-            return;
-        };
-        let choice = *choice;
-        run(shell, SetStatus { choice }, move |()| {
-            status.try_set(id);
-        });
-    });
     view! {
         <section aria-labelledby="profile-title">
             <h2 id="profile-title">"What others see"</h2>
@@ -93,13 +56,7 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
                     "Save the text"
                 </button>
             </form>
-            <Choice label="Status" options value=status on_change=choose />
-            <form class="inline" on:submit=tell>
-                <TextField label="Status text" value=says required=false />
-                <button class="button" type="submit">
-                    "Save the status"
-                </button>
-            </form>
+            <StatusForm shell />
         </section>
     }
 }

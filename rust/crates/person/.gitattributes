@@ -1,0 +1,4 @@
+# Git would take some of them for text, and change bytes that look like the end of a line.
+*.bin binary
+*.rgb binary
+*.mask binary

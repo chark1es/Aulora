@@ -116,7 +116,7 @@ impl Rooms {
                 }
                 vec![]
             }
-            Told::Returned { .. } | Told::Unsaved | Told::Untold => vec![],
+            Told::Returned { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => vec![],
         }
     }
 
@@ -169,7 +169,7 @@ impl Rooms {
         let reads = step.reads.into_iter().map(|read| Chore::Read {
             account,
             owner: owner(),
-            read,
+            read: read.into(),
         });
         self.chores.extend(reads);
         let parts = step.parts.into_iter();

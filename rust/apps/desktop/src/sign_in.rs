@@ -5,7 +5,7 @@ use crate::{
     people::People,
 };
 use aulora_account::{Accounts, Act, Enter, Problem};
-use aulora_api_client::sign_in::Step;
+use aulora_api_client::sign_in::{NewOwner, Step};
 use aulora_ui_gpui::{
     Field, Shell,
     kit::{self, Kind},
@@ -25,6 +25,7 @@ enum Place {
     Address,
     Asking,
     Ways,
+    Claim,
     Register,
     Code,
     Forgot,
@@ -44,6 +45,7 @@ fn place(accounts: &Accounts) -> Place {
         Some(Step::Asking) => Place::Asking,
         // The next frame no longer has this page.
         Some(Step::Ways | Step::Done) => Place::Ways,
+        Some(Step::Claim) => Place::Claim,
         Some(Step::Register) => Place::Register,
         Some(Step::Verify { .. } | Step::Factor) => Place::Code,
         Some(Step::Forgot) => Place::Forgot,
@@ -126,6 +128,8 @@ pub struct SignIn {
     focus: FocusHandle,
     place: Place,
     address: Field,
+    token: Field,
+    workspace: Field,
     name: Field,
     email: Field,
     password: Field,
@@ -152,6 +156,8 @@ impl SignIn {
             place,
             address: Field::line("sign-in.address", "Server address", cx)
                 .placeholder("chat.example.com", cx),
+            token: Field::line("sign-in.token", "Setup token", cx),
+            workspace: Field::line("sign-in.workspace", "Name of the workspace", cx),
             name: Field::line("sign-in.name", "Your name", cx),
             email: Field::line("sign-in.email", "Email", cx),
             password: Field::password("sign-in.password", "Password", cx),
@@ -175,6 +181,13 @@ impl SignIn {
         }
         match self.place {
             Place::Address => vec![&self.address],
+            Place::Claim => vec![
+                &self.token,
+                &self.workspace,
+                &self.name,
+                &self.email,
+                &self.new_password,
+            ],
             Place::Register => vec![&self.name, &self.email, &self.new_password],
             Place::Code => vec![&self.code],
             Place::Forgot => vec![&self.email],
@@ -189,7 +202,7 @@ impl SignIn {
             self.place = now;
             self.past = None;
             // Neither is of any use at another step.
-            for field in [&self.password, &self.new_password, &self.code] {
+            for field in [&self.token, &self.password, &self.new_password, &self.code] {
                 field.clear(w, cx);
             }
             w.focus(&self.first(cx), cx);
@@ -261,13 +274,21 @@ impl SignIn {
         let get = |field: &Field| field.value(cx);
         let (address, name, email) = (get(&self.address), get(&self.name), get(&self.email));
         let (password, new_password) = (get(&self.password), get(&self.new_password));
-        let code = get(&self.code);
+        let (code, token) = (get(&self.code), get(&self.token));
+        let workspace = get(&self.workspace);
         let act = match self.place {
             Place::Address => Act::Address(&address),
             Place::Ways => Act::Password {
                 email: &email,
                 password: &password,
             },
+            Place::Claim => Act::Claim(NewOwner {
+                token: &token,
+                workspace: &workspace,
+                name: &name,
+                email: &email,
+                password: &new_password,
+            }),
             Place::Register => Act::Register {
                 name: &name,
                 email: &email,
@@ -415,6 +436,16 @@ impl SignIn {
                     page = page.text("This server has no way to sign in. Ask its operator.");
                 }
                 page
+            }
+            Place::Claim => {
+                let least = methods.map_or(0, |methods| methods.min_password_length);
+                Page::new("Set up this server")
+                    .text(
+                        "Nobody owns this server yet. You’ll be its first owner, and can invite \
+                         everyone else afterwards. Its installer has printed the setup token.",
+                    )
+                    .text(format!("The password needs at least {least} characters."))
+                    .button("go", "Set up", Kind::Main, Press::Submit)
             }
             Place::Register => {
                 let least = methods.map_or(0, |methods| methods.min_password_length);

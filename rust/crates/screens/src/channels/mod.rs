@@ -188,7 +188,7 @@ pub(crate) fn is_making(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Channels(Pane::New))
 }
 
-fn is_menu(pane: &crate::Pane) -> bool {
+pub(crate) fn is_menu(pane: &crate::Pane) -> bool {
     matches!(pane, crate::Pane::Channels(Pane::Menu(_)))
 }
 
@@ -288,6 +288,10 @@ fn menu(
             None => action(number, does),
         };
         list.tap(label, label, "", does, label).is_danger = is_danger;
+    }
+    if account.readable().iter().any(|(own, _)| own == id) {
+        let pins = Action::OpenPins(number, id.clone());
+        list.tap("pins", "Pinned messages", "", pins, "Open");
     }
     if !channel.kind.is_direct() {
         let copy = action(number, Act::CopyLink(id.clone()));

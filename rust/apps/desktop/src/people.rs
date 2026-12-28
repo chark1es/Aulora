@@ -1211,7 +1211,10 @@ impl People {
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
             // Features hear of these themselves.
-            Told::News { .. } | Told::Fetched { .. } | Told::Returned { .. } => {}
+            Told::News { .. }
+            | Told::Fetched { .. }
+            | Told::Returned { .. }
+            | Told::Version { .. } => {}
         }
     }
 

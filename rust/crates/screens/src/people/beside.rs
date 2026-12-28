@@ -53,6 +53,13 @@ pub(super) fn authors(rooms: &Rooms, room: &Room) -> BTreeSet<Id> {
     rows.map(|row| row.message.author.clone()).collect()
 }
 
+/// Everyone who wrote one of the pinned messages there.
+pub(super) fn pinners(rooms: &Rooms, room: &Room) -> BTreeSet<Id> {
+    let pinned = rooms.get(room.account, &room.channel).into_iter();
+    let messages = pinned.flat_map(|talk| &talk.pinned().messages);
+    messages.map(|message| message.author.clone()).collect()
+}
+
 impl Client {
     /// What stands for this person, as far as it is known: the generated picture, and no
     /// status, for somebody unknown.

@@ -446,7 +446,9 @@ impl Part for Desks {
                     })
                 })
             }
-            Told::Fetched { .. } | Told::Unsaved | Told::Untold => Outcome::default(),
+            Told::Fetched { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => {
+                Outcome::default()
+            }
         }
     }
 
@@ -548,7 +550,7 @@ impl Part for Desks {
 fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
     match paper {
         Paper::Setting(page, fields) => Some((page, fields)),
-        Paper::People(_) => None,
+        Paper::Board(_) | Paper::Note(_) | Paper::NoteName(_) | Paper::People(_) => None,
     }
 }
 
@@ -652,7 +654,7 @@ impl Desk {
         };
         let mut buttons = vec![];
         if contested {
-            buttons.push(Button::main(button(Act::Mine), "Use mine"));
+            buttons.push(Button::other(button(Act::Mine), "Use mine"));
             buttons.push(Button::other(button(Act::Theirs), "Use theirs"));
         } else if changed {
             if may && !over && !settings.is_busy(page) {
@@ -660,10 +662,15 @@ impl Desk {
             }
             buttons.push(Button::other(button(Act::Discard), "Discard changes"));
         }
+        // Whoever has nothing there yet begins with it. Otherwise they may only want to look.
+        let first = fields.first();
+        let is_empty =
+            first.is_some_and(|field| settings.field(account, page, field).text.is_empty());
         paper::Page {
             fields: shown,
             buttons,
             has_marks: false,
+            starts_in: (may && is_empty).then_some(0),
         }
     }
 }

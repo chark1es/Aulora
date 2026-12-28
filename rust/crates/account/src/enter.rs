@@ -4,7 +4,7 @@
 use aulora_api::identity::{Device, Removed, Return};
 use aulora_api_client::{
     Gate, OLD_SERVER, Origin, Reply,
-    sign_in::{Effect, PendingVisit, Session, SignIn, Step, Ticket},
+    sign_in::{Effect, NewOwner, PendingVisit, Session, SignIn, Step, Ticket},
 };
 
 use crate::{Ask, Asked, Do, Refusal, Tickets};
@@ -55,6 +55,8 @@ pub enum Act<'a> {
         email: &'a str,
         password: &'a str,
     },
+    /// Take a server that nobody owns yet, with the token from its installer.
+    Claim(NewOwner<'a>),
     /// The mailed code, or the one of the second step.
     Code(&'a str),
     /// Ask for a link to choose a new password.
@@ -217,6 +219,7 @@ impl Enter {
                 email,
                 password,
             } => rules.register(name, email, password),
+            Act::Claim(owner) => rules.claim(&owner),
             Act::Code(code) => rules.code(code),
             Act::Forgot(email) => rules.forgot(email),
             Act::Provider(id) => rules.provider(id, now, random?),

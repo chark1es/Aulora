@@ -31,6 +31,7 @@ pub use self::{
     agenda::Agenda,
     cabinet::{Back, Cabinet, Job},
     cards::Linked,
+    drafts::has_unsaved,
     github::{GitHub, Shown, Subject, Thread},
     guests::{Guests, Hosted, NewLink},
     letters::{Letter, Standing, Wish},

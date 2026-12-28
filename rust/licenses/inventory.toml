@@ -1263,6 +1263,15 @@ review = "reviewed"
 included = false
 
 [[component]]
+name = "Selfie Segmenter weights"
+source = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/latest/selfie_segmenter_landscape.tflite"
+version = "landscape, float16, pinned by digest in crates/person/data/convert.py"
+license = "Apache-2.0"
+notices = "crates/person/licenses/SELFIE_SEGMENTER.txt"
+obligations = "Ship the notice, which has the licence and says what we changed, with every client that contains crates/person. A fixed network of 213 kB inside the program, worked out by our own code: no runtime and no download. 1.x ships the same model."
+review = "reviewed"
+
+[[component]]
 name = "Unicode emoji data"
 source = "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt and https://github.com/unicode-org/cldr (common/annotations and annotationsDerived, en.xml)"
 version = "Emoji 18.0 and CLDR release-49-1, pinned by digest in crates/client-emoji/data/generate.py"

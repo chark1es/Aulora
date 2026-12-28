@@ -33,7 +33,7 @@ pub struct Tile {
 }
 
 /// Puts one view into another, that far from its edges.
-fn pin(view: &UIView, into: &UIView, gap: f64, mtm: MainThreadMarker) {
+pub fn pin(view: &UIView, into: &UIView, gap: f64, mtm: MainThreadMarker) {
     view.setTranslatesAutoresizingMaskIntoConstraints(false);
     into.addSubview(view);
     let limits = [

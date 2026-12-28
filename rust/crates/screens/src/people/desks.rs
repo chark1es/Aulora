@@ -181,7 +181,7 @@ impl Desk {
                 let button = |act: fn(Id) -> Act| action(account, act(about.clone()));
                 let note = self.people.note(about);
                 if let Some(theirs) = note.meanwhile {
-                    buttons.push(Button::main(button(Act::KeepNote), "Use mine"));
+                    buttons.push(Button::other(button(Act::KeepNote), "Use mine"));
                     buttons.push(Button::other(button(Act::UndoNote), "Use the other one"));
                     if let Some(field) = fields.first_mut() {
                         field.state = Some((OTHERS.to_owned(), true));
@@ -214,10 +214,13 @@ impl Desk {
             }
             Text::Reason(_) | Text::NewChannel | Text::NewCategory => {}
         }
+        let waits = matches!(text, Text::Note(about) if self.people.note(about).loading);
         paper::Page {
             fields,
             buttons,
             has_marks: false,
+            // Whoever has nothing there yet begins with it.
+            starts_in: (!waits && self.text(text, 0).is_empty()).then_some(0),
         }
     }
 }

@@ -345,6 +345,28 @@ fn places(shell: Shell) -> Vec<RailPlace> {
         .collect()
 }
 
+/// A place on the rail, for whoever else lists them.
+#[derive(Clone)]
+pub struct Section {
+    pub label: &'static str,
+    pub home: Route,
+    pub icon: Icon,
+    /// Whether it is there for this person now.
+    pub shown: Signal<bool>,
+}
+
+impl Shell {
+    pub fn sections(&self) -> Vec<Section> {
+        let section = |place: RailPlace| Section {
+            label: place.label,
+            home: place.home,
+            icon: glyph(place.name),
+            shown: place.shown,
+        };
+        places(*self).into_iter().map(section).collect()
+    }
+}
+
 /// A new feature gets its icon here.
 fn glyph(feature: &str) -> Icon {
     match feature {

@@ -18,8 +18,9 @@ use aulora_api::Id;
 use aulora_client_notes::Which;
 use aulora_feature::account;
 pub use aulora_notebook::has_unsaved;
+pub(crate) use aulora_notebook::words::named;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{App, SharedString};
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -65,15 +66,6 @@ pub(crate) fn moment(at: i64) -> String {
     time.strftime("%-d %b %Y, %H:%M").to_string()
 }
 
-/// What is stored can be damaged, and then it has no name.
-pub(crate) fn named(name: &str, what: &str) -> String {
-    if name.is_empty() {
-        format!("A {what} that can’t be read")
-    } else {
-        name.to_owned()
-    }
-}
-
 /// Stands for the notes of this account that aren't saved, also without a tab. Another number
 /// after each change. What nobody has looked at since the start is only in the store: see
 /// [`has_unsaved`].
@@ -98,6 +90,11 @@ impl Feature for Notes {
             Some("search") => Some("Search notes".into()),
             Some(_) => None,
         }
+    }
+
+    /// The IDs are the server's. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
 
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {

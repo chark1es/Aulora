@@ -579,7 +579,10 @@ async fn a_history_with_sealed_messages_moves_and_a_broken_one_is_given_up() {
     let report = world.verify(0).await.unwrap();
     assert!(!report.verified);
     let differences: Vec<_> = report.of_kind("difference").collect();
-    assert_eq!(differences.len(), 3 * 495 + 1);
+    assert_eq!(report.count("difference"), 3 * 495 + 1);
+    // The report holds a thousand with the same reason. It says how many there are.
+    assert_eq!(differences.len(), 1_000 + 1);
+    assert!(differences.iter().any(|note| note.same == 3 * 495));
     let last = differences.iter().find(|note| note.id == "all").unwrap();
     assert!(last.message.contains("first 1500 rows"), "{last:?}");
     world.close().await;

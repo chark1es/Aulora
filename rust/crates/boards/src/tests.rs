@@ -948,6 +948,59 @@ fn what_someone_wrote_is_there_after_a_restart() {
 }
 
 #[test]
+fn whoever_signs_out_loses_what_the_server_lacks() {
+    let (boards, _) = Boards::new();
+    assert_eq!(boards.has_unsaved(), None, "the store hasn't said it yet");
+    let has = |rig: &Rig| rig.boards.has_unsaved().expect("the store has said it");
+    let mut rig = Rig::ready();
+    rig.open_card();
+    assert!(!has(&rig));
+
+    // On an open card, on a closed one, and after a restart.
+    rig.write(Spot::Notes, "Bring tar");
+    assert!(has(&rig));
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    rig.call(|boards, now| boards.close(&id("b"), now));
+    assert!(rig.boards.card(&id("c1")).is_none());
+    assert!(has(&rig));
+    rig.restart();
+    assert!(has(&rig));
+    rig.open();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    rig.call(|boards, now| boards.discard(&id("c1"), &Spot::Notes, now));
+    rig.waits(500);
+    assert!(!has(&rig));
+    rig.restart();
+    assert!(!has(&rig));
+
+    // On the board itself.
+    let mut rig = Rig::ready();
+    let new_card = BoardSpot::NewCard("todo".into());
+    rig.call(|boards, now| boards.write_board(&id("b"), &new_card, "Paint".into(), now));
+    assert!(has(&rig));
+
+    // A comment that waits in the outbox, until the server has it.
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "I have a ladder");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    rig.posts();
+    rig.waits(500);
+    assert!(has(&rig));
+    rig.takes(None);
+    assert!(!has(&rig));
+
+    // A change without an answer, and a file on its way.
+    rig.change(Change::Priority(Priority::High));
+    assert!(has(&rig));
+    let (act, _) = rig.sent();
+    rig.done(act, 2);
+    assert!(!has(&rig));
+    rig.attach(false);
+    assert!(has(&rig));
+}
+
+#[test]
 fn a_change_without_a_connection_waits_and_says_so() {
     let mut rig = Rig::ready();
     rig.open_card();
