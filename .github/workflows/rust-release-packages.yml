@@ -71,8 +71,8 @@ jobs:
           sudo apt-get install -y minisign
       - if: runner.os != 'Windows'
         run: |
-          for what in $WHAT; do
-            bash rust/deploy/release/check-packages.sh "$what" packages/old packages/new "$VERSION"
+          for part in $WHAT; do
+            bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION"
           done
       - if: runner.os == 'Windows'
         shell: pwsh

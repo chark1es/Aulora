@@ -88,7 +88,7 @@ people whose server runs a preview are sent there before.
 
 ## What a person sees
 
-[Beside Aulora 2](../releases.md#beside-aulora-2) is the contract with 1.9.2. In short:
+The contract with 1.9.2 comes with that version, as "Beside Aulora 2" in [Releases](../releases.md). In short:
 
 **While the server moves** it requires 2.0.0 but still runs 1.x. Apps from 1.9.2 on say "This server is moving" and
 offer nothing. If the move is called off, nobody has the wrong app.

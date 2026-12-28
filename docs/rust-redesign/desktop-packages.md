@@ -11,7 +11,7 @@ expects](../../rust/deploy/release/parts.json) are fixed already. `release.py` w
 The job `packages` of the release checks what is marked with ✓, against the newest published 1.x.
 [The same checks](../../.github/workflows/rust-release-packages.yml) go from 1.9.0 to 1.9.1 whenever somebody changes
 them, so that they are known to pass for packages that work. No check starts the new app and looks at it. That is
-[for a person](#try-before-20).
+[for a person](#try-before-the-release).
 
 ## On every system
 
@@ -53,7 +53,7 @@ The `.dmg` is only for people who install by hand.
 | Where ✓ | The folder in `HKCU\Software\SPWND\Aulora` (default value), otherwise `%LOCALAPPDATA%\Aulora` |
 | Program ✓ | `aulora-desktop.exe`. Shortcuts, pins on the taskbar and the link scheme point to it |
 | Entry in the list of programs ✓ | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Aulora`, with the values that 1.x writes, so that there is one entry and not two |
-| Links ✓ | `HKCU\Software\Classes\aulora`, as in [the packaging notes](../../rust/apps/desktop/packaging) |
+| Links ✓ | `HKCU\Software\Classes\aulora`, as in [the packaging notes](../../rust/apps/desktop/packaging/README.md) |
 | Shortcuts | App ID `dev.spwnd.aulora`, which notifications need |
 
 Tauri's own installer template does all of this, and the simplest way is to use it with product name
@@ -94,7 +94,7 @@ installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Deb
 `dpkg` removes the files of the old package. Our entry is called `dev.spwnd.aulora.desktop` and that of 1.x
 `Aulora.desktop`, so a pin in the dock can get lost.
 
-## Try before 2.0
+## Try before the release
 
 Each with the last 1.x release and one before it, signed with a key for tests:
 
