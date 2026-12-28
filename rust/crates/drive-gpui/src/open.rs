@@ -23,19 +23,17 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, ObjectFit, PathPromptOptions, Role, ScrollHandle, SharedString, Stateful,
-    Subscription, Window, div, img, prelude::*, px, uniform_list,
+    Modifiers, ObjectFit, PathPromptOptions, Role, SharedString, Stateful, Subscription, Window,
+    div, img, prelude::*, px, uniform_list,
 };
 use jiff::tz::TimeZone;
 
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
-    look::{
-        Line, Look, Spot, Table, cell_change, letters, line_change, lines, name_of, tables,
-        text_change, with_steps,
-    },
+    look::{text_change, with_steps},
     model::{Files, Heard, MOST_SHOWN, Picture},
+    paper::{Held, Paper, Shows, Works},
     section::{age, moment},
 };
 
@@ -52,6 +50,7 @@ const APPROXIMATE: &str =
     "Lines and pages can break elsewhere than in the program it was made with.";
 const CHARTS: &str = "Charts in this file show the old numbers until Excel opens it.";
 const TOO_LARGE: &str = "This picture is too large to be shown. You can still save it.";
+pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your clipboard.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
 
 type Colors = &'static aulora_tokens::Palette;
@@ -61,21 +60,6 @@ type Colors = &'static aulora_tokens::Palette;
 enum Beside {
     History,
     Conflicts,
-}
-
-/// The content as this view draws it. It stays until the next version is here as a whole.
-struct Held {
-    revision: i64,
-    lines: Vec<Line>,
-    tables: Vec<Table>,
-    content: Content,
-}
-
-/// A line or a cell that someone changes.
-enum Editing {
-    Line(Spot, Field),
-    /// Of the table that is shown.
-    Cell(usize, usize, Field),
 }
 
 /// Someone types into a text.
@@ -95,11 +79,8 @@ pub struct FileView {
     beside: Option<Beside>,
     /// An older version that is shown instead of the current one.
     looking: Option<i64>,
-    held: Option<Held>,
+    paper: Paper,
     writing: Option<Writing>,
-    editing: Option<Editing>,
-    /// The sheet that is shown.
-    table: usize,
     /// The picture's version, and its number in the model.
     picture: Option<(i64, u64)>,
     /// The first page of a PDF that is shown.
@@ -116,7 +97,6 @@ pub struct FileView {
     acts: Vec<u64>,
     zone: TimeZone,
     focus: FocusHandle,
-    scroll: ScrollHandle,
     _follows: [Subscription; 3],
 }
 
@@ -154,10 +134,8 @@ impl FileView {
             named: SharedString::default(),
             beside: None,
             looking: None,
-            held: None,
+            paper: Paper::new(),
             writing: None,
-            editing: None,
-            table: 0,
             picture: None,
             page: 0,
             texts: (None, HashSet::new()),
@@ -168,7 +146,6 @@ impl FileView {
             acts: vec![],
             zone: TimeZone::system(),
             focus: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
             _follows: follows,
         }
     }
@@ -220,14 +197,19 @@ impl FileView {
             }
             Say::Speak(words) => self.said = Some((words.clone().into(), false)),
             // Others' changes are in it. What is on screen is no longer what is saved.
-            Say::Reread(file) if *file == self.id => self.held = None,
+            Say::Reread(file) if *file == self.id => self.paper.grows_old(),
             // The words are nowhere else any more. They stay on screen until someone took them.
             Say::Rescue(all) => {
                 let own = all.iter().find(|one| one.file == self.id);
                 let Some(own) = own else { return };
-                cx.write_to_clipboard(ClipboardItem::new_string(own.text.clone()));
-                let words = "What you typed couldn’t be saved. It is in your clipboard.";
-                self.said = Some((words.into(), true));
+                let typed = self.paper.typed(cx);
+                self.paper.clear();
+                let all: Vec<String> = [Some(own.text.clone()), typed]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(all.join("\n")));
+                self.said = Some((RESCUED.into(), true));
             }
             _ => return,
         }
@@ -238,11 +220,21 @@ impl FileView {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet(cx) else {
             // Nobody is signed in there any more.
-            (self.held, self.writing, self.editing) = (None, None, None);
+            self.paper.clear();
+            self.writing = None;
             return;
         };
         if sheet.fresh().is_gone() {
-            (self.held, self.writing, self.editing) = (None, None, None);
+            // `Say::Rescue` has taken it along if there was more.
+            let typed = self.paper.typed(cx);
+            self.paper.clear();
+            self.writing = None;
+            if let Some(typed) = typed {
+                cx.write_to_clipboard(ClipboardItem::new_string(typed));
+                self.said = Some((RESCUED.into(), true));
+            }
+            cx.notify();
+            return;
         }
         let revision = self
             .looking
@@ -252,29 +244,24 @@ impl FileView {
             let whole = all == Some(there);
             Some((revision, sheet.content_of(revision).filter(|_| whole)?))
         });
-        let known = self.held.as_ref().map(|held| held.revision);
+        let known = self.paper.held.as_ref().map(|held| held.version.clone());
         // Whoever types has more on screen than the server. That comes with a later version.
         let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
-        let new = content.filter(|(revision, _)| known != Some(*revision) && !types);
+        let types = types || self.paper.is_changing();
+        let new = content.map(|(revision, content)| (revision.to_string(), content));
+        let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
         let unsaved = sheet.unsaved();
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
-        if let Some((revision, content)) = new {
-            let held = Held {
-                revision,
-                lines: lines(content),
-                tables: tables(content),
-                content: content.clone(),
-            };
+        if let Some((version, content)) = new {
+            let held = Held::new(version, content);
             let looks = self.looking.is_some();
             if let Content::Text(text) = &held.content {
                 let text = text.text.concat();
                 let steps = unsaved.as_ref().and_then(|edits| with_steps(&text, edits));
                 self.write(text, steps, may && !looks, cx);
             }
-            self.table = self.table.min(held.tables.len().saturating_sub(1));
-            self.held = Some(held);
-            self.editing = None;
+            self.paper.take(held);
         }
         if let Some(revision) = picture {
             let id = self.id.clone();
@@ -368,111 +355,6 @@ impl FileView {
             files.with(cx, |drive, now| drive.edit(&id, edits, now))
         });
         result.unwrap_or_else(|| Err("You aren’t signed in here any more.".into()))
-    }
-
-    // Changing a line or a cell.
-
-    fn enter_line(&mut self, spot: Spot, text: &str, w: &mut Window, cx: &mut Context<Self>) {
-        let field = Field::text(self.id("line"), "Text of this line", 6, cx);
-        field.set_value(text.to_owned(), cx);
-        w.focus(&field.focus_handle(cx), cx);
-        self.editing = Some(Editing::Line(spot, field));
-        cx.notify();
-    }
-
-    fn enter_cell(&mut self, row: usize, column: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let table = self
-            .held
-            .as_ref()
-            .and_then(|held| held.tables.get(self.table));
-        let Some(table) = table else { return };
-        let cell = table.get(row, column);
-        let typed = cell.map(|cell| cell.typed.clone()).unwrap_or_default();
-        let label = format!("Content of {}", name_of(row, column));
-        let field = Field::line(self.id("cell"), label, cx);
-        field.set_value(typed, cx);
-        w.focus(&field.focus_handle(cx), cx);
-        self.editing = Some(Editing::Cell(row, column, field));
-        cx.notify();
-    }
-
-    /// Takes over what is in the field, and shows it at once. The server's own view of it comes
-    /// with the next version.
-    fn finish(&mut self, cx: &mut Context<Self>) {
-        let (Some(editing), Some(held)) = (self.editing.take(), &self.held) else {
-            return;
-        };
-        cx.notify();
-        let table = self.table;
-        let (edits, value) = match &editing {
-            Editing::Line(spot, field) => {
-                let line = held.lines.iter().find(|line| line.spot == Some(*spot));
-                let value = field.value(cx).to_string();
-                (
-                    line.and_then(|line| line_change(*spot, &line.text, &value)),
-                    value,
-                )
-            }
-            Editing::Cell(row, column, field) => {
-                let value = field.value(cx).to_string();
-                let table = held.tables.get(table);
-                let edits =
-                    table.and_then(|it| cell_change(&held.content, it, (*row, *column), &value));
-                (edits, value)
-            }
-        };
-        let Some(edits) = edits else { return };
-        if let Err(why) = self.edit(edits, cx) {
-            self.said = Some((why.into(), true));
-            return;
-        }
-        let Some(held) = &mut self.held else { return };
-        match editing {
-            Editing::Line(spot, _) => {
-                let line = held.lines.iter_mut().find(|line| line.spot == Some(spot));
-                if let Some(line) = line {
-                    line.text = value;
-                }
-            }
-            Editing::Cell(row, column, _) => {
-                if let Some(table) = held.tables.get_mut(table) {
-                    let mut cell = table.get(row, column).cloned().unwrap_or_default();
-                    // What it comes to is known only once the server has worked it out.
-                    cell.shown.clone_from(&value);
-                    cell.holds = matches!(held.content, Content::Workbook(_))
-                        .then(|| crate::look::meant(&value));
-                    (cell.typed, cell.note) = (value, None);
-                    table.put(row, column, cell);
-                }
-            }
-        }
-    }
-
-    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let stroke = &event.keystroke;
-        if stroke.modifiers != Modifiers::default() || event.is_held {
-            return;
-        }
-        if stroke.key == "escape" && self.asks.contains_focused(w, cx) {
-            self.answer(None, w, cx);
-            cx.stop_propagation();
-            return;
-        }
-        let field = match &self.editing {
-            Some(Editing::Line(_, field) | Editing::Cell(_, _, field)) => field.clone(),
-            None => return,
-        };
-        if !field.focus_handle(cx).is_focused(w) || field.is_composing(cx) {
-            return;
-        }
-        match stroke.key.as_str() {
-            "enter" => self.finish(cx),
-            "escape" => self.editing = None,
-            _ => return,
-        }
-        w.focus(&self.focus, cx);
-        cx.notify();
-        cx.stop_propagation();
     }
 
     // Pages of a PDF.
@@ -574,26 +456,41 @@ impl FileView {
 
     fn open_side(&mut self, side: Beside, cx: &mut Context<Self>) {
         self.beside = (self.beside != Some(side)).then_some(side);
-        self.looking = None;
+        if self.looking.take().is_some() {
+            self.paper.clear();
+        }
         if self.beside == Some(Beside::History) {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.history(&id, now));
         }
-        self.held = None;
         self.follow(cx);
         cx.notify();
     }
 
     /// Shows an older version, or the current one again.
     fn look_at(&mut self, revision: Option<i64>, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
         self.looking = revision;
         if let Some(revision) = revision {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.read_version(&id, revision, now));
         }
-        (self.held, self.editing) = (None, None);
+        self.paper.clear();
         self.follow(cx);
         cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let plain = stroke.modifiers == Modifiers::default() && !event.is_held;
+        if plain && stroke.key == "escape" && self.asks.contains_focused(w, cx) {
+            self.answer(None, w, cx);
+        } else if !self.paper_key(event, w, cx) {
+            return;
+        }
+        cx.stop_propagation();
     }
 
     fn decide(&mut self, conflict: i64, keep: Option<Side>, cx: &mut Context<Self>) {
@@ -617,6 +514,9 @@ impl FileView {
 
     /// Somebody else was faster. `mine` puts what was typed over the version that is shown now.
     fn settle(&mut self, mine: bool, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
         let now_there = self.sheet(cx).and_then(|sheet| match sheet.content()?.1 {
             Content::Text(text) => Some(text.text.concat()),
             _ => None,
@@ -628,7 +528,7 @@ impl FileView {
         };
         let id = self.id.clone();
         self.call(cx, |drive, now| drive.go_on(&id, edits, now));
-        self.held = None;
+        self.paper.clear();
         self.follow(cx);
         cx.notify();
     }
@@ -878,7 +778,7 @@ impl FileView {
         };
         let now = self.files.read(cx).server_time(cx);
         let user = &account.kept.user;
-        let has_content = sheet.content().is_some() || self.held.is_some();
+        let has_content = sheet.content().is_some() || self.paper.held.is_some();
         let row = |version: &aulora_api::files::Version| {
             let rights = Rights { file, user };
             let read = history::read(version, rights);
@@ -999,13 +899,13 @@ impl FileView {
             Viewer::Pages(Pdf::Server) => self.drawn_pages(sheet, colors, cx),
             Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
             Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
-                let Some(held) = &self.held else {
+                let Some(held) = &self.paper.held else {
                     return say("Loading…".into(), false);
                 };
                 match &held.content {
                     Content::Text(text) => self.drawn_text(text.text.concat(), shown, w, cx),
-                    Content::Grid(_) | Content::Workbook(_) => self.drawn_table(held, shown, w, cx),
-                    _ => self.drawn_lines(held, shown, w, cx),
+                    Content::Grid(_) | Content::Workbook(_) => self.drawn_table(held, w, cx),
+                    _ => self.drawn_lines(held, w, cx),
                 }
             }
         }
@@ -1157,233 +1057,55 @@ impl FileView {
             .child(list.flex_1().w_full())
             .into_any_element()
     }
+}
 
-    fn field_row(&self, field: &Field, w: &Window, cx: &Context<Self>) -> Div {
-        let colors = self.host.colors(cx);
-        div()
-            .flex()
-            .items_end()
-            .gap_2()
-            .w_full()
-            .child(div().flex_1().child(field.show(colors, w, cx)))
-            .child(self.button("take", "Change", true, cx, Self::finish))
-            .child(self.button("leave", "Cancel", true, cx, |this, cx| {
-                this.editing = None;
-                cx.notify();
-            }))
+impl Shows for FileView {
+    fn at(&self) -> &Host {
+        &self.host
     }
 
-    fn drawn_lines(
-        &self,
-        held: &Held,
-        shown: &Shown,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let colors = self.host.colors(cx);
-        let may = shown.edit && self.looking.is_none();
-        let row =
-            |(at, line): (usize, &Line)| {
-                if let (Some(Editing::Line(spot, field)), Some(own)) = (&self.editing, line.spot)
-                    && *spot == own
-                {
-                    return self.field_row(field, w, cx).into_any_element();
-                }
-                let id = self.id(&format!("line.{at}"));
-                let words = if line.text.is_empty() {
-                    "Empty line"
-                } else {
-                    line.text.as_str()
-                };
-                let look = |x: Stateful<Div>| match line.look {
-                    Look::Heading(level) => x
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .when(level == 1, |x| x.text_xl()),
-                    Look::Slide(_) => x
-                        .mt_4()
-                        .text_size(kit::small())
-                        .text_color(kit::color(colors.text_muted)),
-                    Look::Item(level) => x.pl(kit::space(4 * (u16::from(level) + 1))),
-                    Look::Cell => x
-                        .pl_2()
-                        .border_l_1()
-                        .border_color(kit::color(colors.border)),
-                    Look::Missing => x.text_color(kit::color(colors.text_muted)),
-                    Look::Plain => x,
-                };
-                let shown = match line.look {
-                    Look::Item(_) => format!("• {}", line.text),
-                    Look::Missing => format!("[{}]", line.text),
-                    _ => line.text.clone(),
-                };
-                let changes = may && line.locked.is_none();
-                let row: Stateful<Div> = match line.spot.filter(|_| changes) {
-                    Some(spot) => {
-                        let text = line.text.clone();
-                        kit::entry(colors, id, format!("Change: {words}")).on_click(cx.listener(
-                            move |this, _, w, cx| {
-                                this.enter_line(spot, &text, w, cx);
-                            },
-                        ))
-                    }
-                    None => div().id(id.clone()).accessibility_id(id).px_2(),
-                };
-                let locked = line.locked.clone().filter(|_| may);
-                div()
-                    .w_full()
-                    .child(look(row).child(shown))
-                    .children(locked.map(|why| {
-                        kit::muted(colors, format!("Can’t be changed here: {why}")).px_2()
-                    }))
-                    .into_any_element()
-            };
-        div()
-            .id(self.id("document"))
-            .role(Role::Document)
-            .aria_label(self.name(cx))
-            .track_scroll(&self.scroll)
-            .size_full()
-            .overflow_y_scroll()
-            .p_6()
-            .children(held.lines.iter().enumerate().map(row))
-            .into_any_element()
+    fn part(&self, name: &str) -> SharedString {
+        self.id(name)
     }
 
-    fn drawn_table(
-        &self,
-        held: &Held,
-        shown: &Shown,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let colors = self.host.colors(cx);
-        let Some(table) = held.tables.get(self.table) else {
-            let words = kit::status(colors, self.id("body"), "There is nothing in it.", false);
-            return div().p_6().child(words).into_any_element();
-        };
-        let sheets: Vec<_> = held
-            .tables
-            .iter()
-            .enumerate()
-            .filter(|(_, table)| !table.name.is_empty())
-            .map(|(at, table)| {
-                self.button(
-                    &format!("sheet.{at}"),
-                    table.name.clone(),
-                    true,
-                    cx,
-                    move |this, cx| {
-                        (this.table, this.editing) = (at, None);
-                        cx.notify();
-                    },
-                )
-                .aria_selected(at == self.table)
-            })
-            .collect();
-        let field = match &self.editing {
-            Some(Editing::Cell(_, _, field)) => Some(self.field_row(field, w, cx)),
-            _ => None,
-        };
-        // An empty row at the end takes something new.
-        let grows = matches!(held.content, Content::Workbook(_)) && shown.edit;
-        let (rows, columns) = (table.rows.len() + usize::from(grows), table.columns.max(1));
-        let cut = table.cut.then(|| {
-            kit::muted(
-                colors,
-                "This table is larger than what is shown here. Save it to see all.",
-            )
-        });
-        let list = uniform_list(
-            self.id("cells"),
-            rows,
-            cx.processor(
-                move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|row| this.table_row(row, columns, cx))
-                        .collect::<Vec<_>>()
-                },
-            ),
-        );
-        let heads = (0..columns).map(|column| {
-            div()
-                .flex_none()
-                .w(kit::space(30))
-                .px_2()
-                .text_size(kit::small())
-                .child(letters(column))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .when(sheets.len() > 1, |x| {
-                x.child(div().flex().flex_wrap().gap_1().children(sheets))
-            })
-            .children(cut)
-            .children(field)
-            .child(
-                div()
-                    .id(self.id("grid"))
-                    .role(Role::Table)
-                    .aria_label(format!("Table {}", table.name))
-                    .aria_row_count(rows)
-                    .aria_column_count(columns)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_x_scroll()
-                    .child(div().flex().flex_none().pl(kit::space(12)).children(heads))
-                    .child(list.flex_1()),
-            )
-            .into_any_element()
+    fn paper(&self) -> &Paper {
+        &self.paper
     }
 
-    fn table_row(&self, row: usize, columns: usize, cx: &Context<Self>) -> Div {
-        let colors = self.host.colors(cx);
-        let line = div().flex().h(kit::space(8));
-        let number = div()
-            .flex_none()
-            .w(kit::space(12))
-            .text_size(kit::small())
-            .child((row + 1).to_string());
-        let table = self
-            .held
-            .as_ref()
-            .and_then(|held| held.tables.get(self.table));
-        let may = self.looking.is_none()
-            && self
-                .sheet(cx)
-                .and_then(Sheet::shown)
-                .is_some_and(|shown| shown.edit);
-        let Some(table) = table else { return line };
-        let cells = (0..columns).map(|column| {
-            let cell = table.get(row, column).cloned().unwrap_or_default();
-            let name = name_of(row, column);
-            let note = cell.note.as_ref().map(|note| format!(". {note}"));
-            let spoken = format!("{name}: {}{}", cell.shown, note.unwrap_or_default());
-            let marked = cell.note.is_some();
-            let own = kit::frame(colors, self.id(&format!("cell.{name}")), spoken)
-                .role(if may { Role::GridCell } else { Role::Cell })
-                .aria_row_index(row + 1)
-                .aria_column_index(column + 1)
-                .flex_none()
-                .w(kit::space(30))
-                .h_full()
-                .px_2()
-                .justify_start()
-                .border_1()
-                .border_color(kit::color(colors.border))
-                .overflow_hidden()
-                .child(div().truncate().child(cell.shown.clone()))
-                .when(marked, |x| x.child("*"));
-            own.when(may && !cell.locked, |x| {
-                x.on_click(cx.listener(move |this, _, w, cx| this.enter_cell(row, column, w, cx)))
-            })
-        });
-        line.child(number).children(cells)
+    fn paper_mut(&mut self) -> &mut Paper {
+        &mut self.paper
+    }
+
+    fn title(&self, cx: &App) -> String {
+        self.name(cx)
+    }
+
+    fn may_change(&self, cx: &App) -> bool {
+        let shown = self.sheet(cx).and_then(Sheet::shown);
+        self.looking.is_none() && shown.is_some_and(|shown| shown.edit)
+    }
+
+    fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String> {
+        self.edit(edits, cx)
+    }
+
+    fn complain(&mut self, why: String) {
+        self.said = Some((why.into(), true));
+    }
+
+    fn caught_up(&mut self, cx: &mut Context<Self>) {
+        self.follow(cx);
+    }
+
+    fn rest(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Works for FileView {
+    fn revision(&self, cx: &App) -> u64 {
+        // A new version that waits for an answer is nowhere else either.
+        self.paper.revision(cx) + u64::from(self.asking.is_some())
     }
 }
 

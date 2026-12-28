@@ -6,6 +6,7 @@ mod browser;
 mod look;
 mod model;
 mod open;
+mod paper;
 mod section;
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,7 @@ use gpui::{
     div, prelude::*,
 };
 
-use crate::{browser::Browser, model::files, open::FileView, section::Section};
+use crate::{browser::Browser, model::files, open::FileView, paper::Works, section::Section};
 
 /// The first part of every route here.
 const ID: &str = "drive";
@@ -78,7 +79,7 @@ pub fn route_to(kind: &str, id: &Id) -> Option<Route> {
 
 struct Shown<V>(Entity<V>);
 
-impl<V: Render + Focusable> Screen for Shown<V> {
+impl<V: Render + Focusable + Works> Screen for Shown<V> {
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }
@@ -87,10 +88,14 @@ impl<V: Render + Focusable> Screen for Shown<V> {
         self.0.read(cx).focus_handle(cx)
     }
 
-    /// What someone types is kept by the shared state, sealed, as soon as it is typed. So
-    /// nothing here is lost with a screen.
-    fn revision(&self, _: &App) -> u64 {
-        0
+    /// What someone types into a text is kept by the shared state, sealed, as soon as it is
+    /// typed. A line that isn't finished is only here, and so are files that wait for an answer.
+    fn revision(&self, cx: &App) -> u64 {
+        self.0.read(cx).revision(cx)
+    }
+
+    fn unsaved(&self, cx: &App) -> bool {
+        self.revision(cx) != 0
     }
 }
 
@@ -98,6 +103,12 @@ impl<V: Render + Focusable> Screen for Shown<V> {
 struct Nobody {
     host: Host,
     focus: FocusHandle,
+}
+
+impl Works for Nobody {
+    fn revision(&self, _: &App) -> u64 {
+        0
+    }
 }
 
 impl Focusable for Nobody {

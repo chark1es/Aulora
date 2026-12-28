@@ -5,7 +5,10 @@ use aulora_account::{Bytes, Chance};
 use aulora_api::{
     Code, Failure, Id,
     attachments::PART,
-    documents::{Content, Edits, Text, TextEdit, TextKind},
+    documents::{
+        Block, CellContent, Content, Edits, Paragraph, SheetEdit, Text, TextEdit, TextKind, Word,
+        WordEdit, Workbook,
+    },
     files::{FilePlace, Format, Shelf},
 };
 use aulora_api_client::{Link, News};
@@ -913,4 +916,145 @@ fn words_in_steps_are_only_those_that_were_typed() {
         });
     }
     assert_eq!(typed(&edits), "Hello there");
+}
+
+// Google documents.
+
+fn opened_google(kind: &str, modified: i64) -> Value {
+    json!({
+        "file": {"id": "plan", "name": "Plan", "kind": kind, "modifiedAt": modified, "addedAt": 1,
+            "connected": true},
+        "trashed": false, "formats": ["pdf"], "copies": [],
+    })
+}
+
+/// A part of a tab, as Google has it at this revision.
+fn read_google(revision: &str, tab: &Value, content: &Content) -> Value {
+    json!({"revision": revision, "canEdit": true, "tabs": [tab], "tab": tab["id"], "parts": 1,
+        "content": content})
+}
+
+fn page(text: &str) -> Content {
+    Content::Word(Word {
+        styles: vec![],
+        blocks: vec![Block::Paragraph(Paragraph {
+            index: 0,
+            text: text.into(),
+            locked: vec![],
+            runs: vec![],
+            style: None,
+            align: None,
+            list: None,
+        })],
+    })
+}
+
+fn saved_google(revision: &str) -> Value {
+    json!({"is": "saved", "revision": revision, "merged": false, "checked": true, "review": []})
+}
+
+impl App {
+    fn doc(&self) -> &Doc {
+        self.drive.doc(&id("plan")).unwrap()
+    }
+
+    /// Opens a Google Doc with one line.
+    fn open_doc(&mut self, text: &str) {
+        self.call(|drive, now| drive.open_doc(&id("plan"), now));
+        self.answer("OpenGoogle", Ok(opened_google("document", 1)));
+        assert!(!self.doc().is_whole());
+        let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+        self.answer("ReadGoogle", Ok(read_google("r1", &tab, &page(text))));
+        assert!(self.doc().is_whole());
+    }
+
+    fn type_into_doc(&mut self, seen: &str, new: &str) {
+        let edits = Edits::Word(vec![WordEdit::Type {
+            paragraph: 0,
+            seen: seen.into(),
+            start: 0,
+            end: 0,
+            new: new.into(),
+        }]);
+        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), edits, now));
+        typed.unwrap();
+        self.passes(2_000);
+    }
+
+    /// The cells that the next request asks for.
+    fn wanted_cells(&self) -> String {
+        let range = self.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::ReadGoogle(read) => read.range.clone(),
+                _ => None,
+            },
+            _ => None,
+        });
+        range.expect("cells are asked for")
+    }
+}
+
+#[test]
+fn a_google_document_stays_on_screen_while_it_is_read_again() {
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    app.answer("EditGoogle", Ok(saved_google("r2")));
+    assert_eq!(app.doc().saving(), State::Saved);
+    // It is asked for once more, and until then the old one can still be read and changed.
+    assert!(app.doc().is_whole() && app.doc().can_edit());
+    app.says.clear();
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let new = page("blue tiles");
+    app.answer("ReadGoogle", Ok(read_google("r2", &tab, &new)));
+    assert_eq!(app.doc().content(), Some(&new));
+    assert_eq!(app.doc().revision(), Some("r2"));
+    assert!(app.says.contains(&Say::Reread(id("plan"))));
+}
+
+#[test]
+fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
+    let mut app = App::online();
+    let tab = json!({"id": "Costs", "title": "Costs", "level": 0, "size": [1_000, 5]});
+    let nothing = Content::Workbook(Workbook {
+        sheets: vec![],
+        formats: vec![],
+        cells: vec![],
+    });
+    let read = |revision| Ok(read_google(revision, &tab, &nothing));
+    app.call(|drive, now| drive.open_doc(&id("plan"), now));
+    app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+    assert_eq!(app.wanted_cells(), "A1:Z200");
+    app.answer("ReadGoogle", read("r1"));
+    let last = Cells {
+        at: (900, 0),
+        count: (200, 26),
+    };
+    app.call(|drive, now| drive.show_cells(&id("plan"), last.at, last.count, now));
+    assert_eq!(app.wanted_cells(), "A901:E1000");
+    // The screen says which cells it shows, and not which it waits for.
+    assert_eq!(app.doc().cells().unwrap().0.at, (0, 0));
+    app.answer("ReadGoogle", read("r1"));
+    assert_eq!(app.doc().cells(), Some((last, (1_000, 5))));
+    let edits = Edits::Workbook(vec![SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: "A901".into(),
+        seen: CellContent::Empty,
+        content: CellContent::Number(7.),
+    }]);
+    let typed = app.with(|drive, now| drive.edit_doc(&id("plan"), edits, now));
+    typed.unwrap();
+    app.passes(2_000);
+    app.answer("EditGoogle", Ok(saved_google("r2")));
+    assert_eq!(app.wanted_cells(), "A901:E1000");
+}
+
+#[test]
+fn what_someone_typed_into_a_google_document_is_offered_when_access_ends() {
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    app.answer("EditGoogle", no(Code::NotFound));
+    assert_eq!(app.rescued(), ["blue "]);
+    assert!(app.doc().fresh().is_gone() && app.doc().content().is_none());
 }

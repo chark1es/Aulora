@@ -33,6 +33,7 @@ use jiff::tz::TimeZone;
 use crate::{
     adding::{Adding, LEFT},
     model::{Files, Heard, downloads},
+    paper::Works,
     route_to,
     section::{Section, age, detail},
 };
@@ -1084,6 +1085,13 @@ pub fn save_as<T: 'static>(
         });
     })
     .detach();
+}
+
+impl Works for Browser {
+    /// Files that wait for an answer have to be chosen again if nobody gives it.
+    fn revision(&self, _: &App) -> u64 {
+        self.asking.len() as u64
+    }
 }
 
 impl Focusable for Browser {

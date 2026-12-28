@@ -28,13 +28,24 @@ use crate::{
 const TYPING_MS: u64 = 1_500;
 /// An open document is looked at this often.
 const LOOK_MS: u64 = 60_000;
-/// The first cells of a sheet, before its size is known.
+/// The first cells of a sheet, before its size is known: 200 rows and 26 columns.
 const FIRST: &str = "A1:Z200";
+const FIRST_CELLS: Cells = Cells {
+    at: (0, 0),
+    count: (200, 26),
+};
 
 const TRASHED: &str = "This document is in Google’s trash.";
 const BUSY: &str = "Others are writing in this document all the time. Try again.";
 const ODD: &str = "Google sent something odd. Try again.";
 const CANT_EDIT: &str = "This document can’t be changed here.";
+
+/// Some cells of a sheet, counted from zero: the first row and column, and how many of both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cells {
+    pub at: (u32, u32),
+    pub count: (u32, u32),
+}
 
 /// An open Google document.
 pub struct Doc {
@@ -46,9 +57,15 @@ pub struct Doc {
     tab: Option<String>,
     /// Another reading has another number. An answer to an older one doesn't count.
     round: u32,
+    /// The last one that is here as a whole.
     reading: Option<view::Google>,
-    /// The cells of a sheet that are in view.
+    /// One that is on its way. It takes the place of the other as a whole.
+    next: Option<view::Google>,
+    /// The cells of a sheet that are in view, and which those are.
     cells: Option<GoogleContent>,
+    shown: Cells,
+    /// Those that were asked for last.
+    asked: Cells,
     problem: Option<String>,
     session: Option<Session>,
     leaves: Option<u64>,
@@ -65,45 +82,59 @@ impl Doc {
         &self.fresh
     }
 
+    /// Of a document or a presentation. While the first one arrives, what is there of it.
+    fn seen(&self) -> Option<&view::Seen> {
+        self.reading.as_ref().or(self.next.as_ref())?.seen()
+    }
+
     /// What is there of the tab that is shown.
     pub fn content(&self) -> Option<&Content> {
-        if let Some(cells) = &self.cells {
-            return Some(&cells.content);
+        match &self.cells {
+            Some(cells) => Some(&cells.content),
+            None => Some(&self.seen()?.content),
         }
-        Some(&self.reading.as_ref()?.seen()?.content)
+    }
+
+    /// Whether that is all of it, or all cells of [`cells`](Self::cells).
+    pub fn is_whole(&self) -> bool {
+        self.cells.is_some() || self.reading.is_some()
+    }
+
+    /// Which cells are in [`content`](Self::content), if it is a sheet, and how large that is.
+    pub fn cells(&self) -> Option<(Cells, (u32, u32))> {
+        let cells = self.cells.as_ref()?;
+        let own = cells.tabs.iter().find(|tab| tab.id == cells.tab);
+        Some((self.shown, own?.size?))
     }
 
     pub fn tabs(&self) -> &[GoogleTab] {
-        if let Some(cells) = &self.cells {
-            return &cells.tabs;
+        match &self.cells {
+            Some(cells) => &cells.tabs,
+            None => self.seen().map(|it| it.tabs.as_slice()).unwrap_or_default(),
         }
-        let seen = self.reading.as_ref().and_then(view::Google::seen);
-        seen.map(|seen| seen.tabs.as_slice()).unwrap_or_default()
     }
 
     /// The tab that is shown.
     pub fn tab(&self) -> Option<&str> {
-        if let Some(cells) = &self.cells {
-            return Some(&cells.tab);
+        match &self.cells {
+            Some(cells) => Some(&cells.tab),
+            None => Some(&self.seen()?.tab),
         }
-        let seen = self.reading.as_ref().and_then(view::Google::seen);
-        seen.map(|seen| seen.tab.as_str())
     }
 
     pub fn can_edit(&self) -> bool {
-        if let Some(cells) = &self.cells {
-            return cells.can_edit;
+        match &self.cells {
+            Some(cells) => cells.can_edit,
+            None => self.seen().is_some_and(|seen| seen.can_edit),
         }
-        let seen = self.reading.as_ref().and_then(view::Google::seen);
-        seen.is_some_and(|seen| seen.can_edit)
     }
 
-    fn revision(&self) -> Option<&str> {
-        if let Some(cells) = &self.cells {
-            return Some(&cells.revision);
+    /// Google's name for what is shown. Another one doesn't always read differently.
+    pub fn revision(&self) -> Option<&str> {
+        match &self.cells {
+            Some(cells) => Some(&cells.revision),
+            None => Some(&self.seen()?.revision),
         }
-        let seen = self.reading.as_ref()?.seen()?;
-        Some(&seen.revision)
     }
 
     pub fn problem(&self) -> Option<&str> {
@@ -147,13 +178,17 @@ impl Doc {
         let (doc, round) = (self.id.clone(), self.round);
         self.problem = None;
         if self.is_sheet() {
-            let question = ReadGoogle {
-                google: doc.clone(),
-                tab: self.tab.clone(),
-                range: Some(FIRST.into()),
-                revision: None,
-                part: 0,
-            };
+            // Whoever looks at the end of a sheet stays there.
+            let question = self.ask_cells(self.asked).unwrap_or_else(|| {
+                self.asked = FIRST_CELLS;
+                ReadGoogle {
+                    google: doc.clone(),
+                    tab: self.tab.clone(),
+                    range: Some(FIRST.into()),
+                    revision: None,
+                    part: 0,
+                }
+            });
             hub.send(question, Asked::Cells { doc, round });
             return;
         }
@@ -161,7 +196,13 @@ impl Doc {
         if let Some(question) = reading.next() {
             hub.send(question, Asked::ReadDoc { doc, round });
         }
-        self.reading = Some(reading);
+        self.next = Some(reading);
+    }
+
+    /// Nothing if none of them is in the sheet.
+    fn ask_cells(&self, cells: Cells) -> Option<ReadGoogle> {
+        let (_, size) = self.cells()?;
+        view::cells(&self.id, self.tab()?, cells.at, cells.count, size)
     }
 
     fn look(&mut self, hub: &mut Hub) {
@@ -206,7 +247,10 @@ impl Docs {
                 tab: None,
                 round: 0,
                 reading: None,
+                next: None,
                 cells: None,
+                shown: FIRST_CELLS,
+                asked: FIRST_CELLS,
                 problem: None,
                 session: None,
                 leaves: None,
@@ -262,7 +306,7 @@ impl Docs {
     pub fn show_tab(&mut self, hub: &mut Hub, id: &Id, tab: String) {
         if let Some(doc) = self.open.get_mut(id) {
             doc.tab = Some(tab);
-            (doc.reading, doc.cells) = (None, None);
+            (doc.reading, doc.next, doc.cells) = (None, None, None);
             doc.read(hub);
             hub.say(Say::Doc(id.clone()));
         }
@@ -273,12 +317,9 @@ impl Docs {
         let Some(doc) = self.open.get_mut(id) else {
             return;
         };
-        let Some(cells) = &doc.cells else { return };
-        let own = cells.tabs.iter().find(|tab| tab.id == cells.tab);
-        let Some(size) = own.and_then(|tab| tab.size) else {
-            return;
-        };
-        if let Some(question) = view::cells(id, &cells.tab, at, count, size) {
+        let cells = Cells { at, count };
+        if let Some(question) = doc.ask_cells(cells) {
+            doc.asked = cells;
             doc.round += 1;
             let asked = Asked::Cells {
                 doc: id.clone(),
@@ -330,7 +371,7 @@ impl Docs {
         let Some(doc) = self.open.get_mut(id).filter(|doc| doc.round == round) else {
             return;
         };
-        let Some(reading) = &mut doc.reading else {
+        let Some(reading) = &mut doc.next else {
             return;
         };
         match answer.map(|part| reading.take(part)) {
@@ -341,7 +382,10 @@ impl Docs {
                 }
                 None => doc.problem = Some(BUSY.into()),
             },
-            Ok(Ok(Step::Done)) => doc.arrived(hub),
+            Ok(Ok(Step::Done)) => {
+                doc.reading = doc.next.take();
+                doc.arrived(hub);
+            }
             Ok(Err(_)) => doc.problem = Some(ODD.into()),
             Err(why) => doc.unread(hub, &why, now),
         }
@@ -361,7 +405,7 @@ impl Docs {
         };
         match answer {
             Ok(cells) => {
-                doc.cells = Some(cells);
+                (doc.cells, doc.shown) = (Some(cells), doc.asked);
                 doc.arrived(hub);
             }
             Err(why) => doc.unread(hub, &why, now),
@@ -428,7 +472,13 @@ impl Docs {
         let gone = session.stop() == Some(&Stop::Gone);
         doc.write_down(hub);
         match effect {
-            Effect::Saved { .. } => doc.leaves = Some(now.ticks),
+            Effect::Saved { .. } => {
+                doc.leaves = Some(now.ticks);
+                // What was read before doesn't have it, and another view would show that.
+                if doc.views > 0 && doc.unsaved().is_none() {
+                    doc.read(hub);
+                }
+            }
             Effect::Later(at) => {
                 doc.leaves = Some(at);
                 hub.wake(at);
@@ -517,7 +567,8 @@ impl Docs {
             }]));
         }
         hub.purge(vec![stream(id)]);
-        (doc.opened, doc.reading, doc.cells) = (None, None, None);
+        (doc.opened, doc.cells) = (None, None);
+        (doc.reading, doc.next) = (None, None);
         (doc.session, doc.leaves, doc.look_at) = (None, None, None);
         doc.round += 1;
         doc.fresh = Fresh::Gone(why.to_owned());

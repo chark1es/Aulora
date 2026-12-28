@@ -42,7 +42,7 @@ pub use aulora_conversation::{Asker, Changer, Now};
 pub use self::{
     asks::{Act, Order, Question},
     changes::Change,
-    docs::Doc,
+    docs::{Cells, Doc},
     drive::Drive,
     file::Sheet,
     google::Google,
