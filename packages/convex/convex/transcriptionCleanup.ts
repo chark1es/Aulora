@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./lib/functions";
 
 /** Deletes one session's segments in bounded batches after the session row. */
 const SEGMENT_DELETE_BATCH = 100;

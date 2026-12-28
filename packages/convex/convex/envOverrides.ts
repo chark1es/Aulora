@@ -1,6 +1,5 @@
 import { ConvexError, v } from "convex/values";
 import type { MutationCtx } from "./_generated/server";
-import { internalQuery, mutation, query } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { authRedirectUrlForKey, authSiteOrigin } from "./lib/env";
 import { ENV_VAR_CATALOG, ENV_VAR_GROUPS, findEnvVarDefinition } from "./lib/envCatalog";
@@ -13,6 +12,7 @@ import {
   uiEnvOverridesEnabled,
   validateEnvOverrideValue,
 } from "./lib/envOverrides";
+import { internalQuery, mutation, query } from "./lib/functions";
 import { requireInstanceAdmin } from "./lib/instance";
 import { enforceRateLimit, userRateLimitKey } from "./lib/rateLimit";
 import { encryptionConfigured, openString, sealString } from "./lib/sse";
