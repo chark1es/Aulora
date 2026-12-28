@@ -275,6 +275,35 @@ const explained = (room, viewer, sender, source, nudges) => async (error) => {
   throw new Error(`${error.message}\n${await why(room, viewer, sender, source, nudges)}`);
 };
 
+/**
+ * Covers a camera. False where a browser has no graphics to do it with, and then nobody may
+ * get a picture. With graphics, it has to work.
+ */
+async function covers(room, sender, viewer, what) {
+  const tab = room.seats.get(sender);
+  const draws = await tab.run("can_draw");
+  await tab.run("threads_said");
+  const done = await room.do(sender, "covers", what);
+  if (draws) {
+    if (done === true) return true;
+    throw new Error(`the room isn't covered: ${done}, ${JSON.stringify(await tab.run("threads_said"))}`);
+  }
+  const stopped = async () =>
+    done === "Uncovered" || (await room.do(sender, "log")).some((line) => line[1] === "uncovered");
+  await until(`${sender} hears that the room can't be covered`, stopped);
+  const nothing = async () => {
+    const seen = await room.do(viewer, "room_of", room.id(sender));
+    return seen === null || seen;
+  };
+  await stays(`${viewer} gets no picture`, nothing, 3_000);
+  return false;
+}
+
+/** Adds to a failure what the thread that covers a room complained about. */
+const with_threads = (tab) => async (error) => {
+  throw new Error(`${error.message}. The thread said ${JSON.stringify(await tab.run("threads_said"))}`);
+};
+
 const scenarios = {
   async "join and leave"(room) {
     await room.enter(["a", "b"]);
@@ -474,7 +503,9 @@ const scenarios = {
       return (whole && (whole.frames === 0 || whole.width <= 320)) || sizes;
     });
     await room.show("b", "a", "camera", 1280, 720);
-    await room.sees("b", "a", { size: (width) => width >= 1280, most: 25_000 });
+    await room
+      .sees("b", "a", { size: (width) => width >= 1280, most: 25_000 })
+      .catch(explained(room, "b", "a", "camera", false));
     await room.show("b", "a", "camera", 0, 0);
     await until("no pictures for a hidden tile", async () => {
       const seen = await room.do("b", "sees", room.id("a"), "camera");
@@ -539,19 +570,29 @@ const scenarios = {
       .sees(viewer, sharer, { source: "share", size: (width) => width >= 1280, most: 25_000 })
       .catch(explained(room, viewer, sharer, "share", false));
     await arrives(sharp ? "video/vp9" : "video/vp8");
-    // Some browsers send only 5 a second of a screen in VP9, if they aren't asked well.
-    let most = 0;
-    await until("a share that moves", async () => {
-      const { frames = 0 } = (await room.do(viewer, "sees", room.id(sharer), "share")) ?? {};
-      most = Math.max(most, frames);
-      return most >= 4 || `${most} pictures in half a second`;
-    });
+    const flow = async () => {
+      const [gives, gets] = await Promise.all([
+        room.do(sharer, "flows", "share"),
+        room.do(viewer, "flows", "share", room.id(sharer)),
+      ]);
+      const words =
+        `${gives.rate.toFixed(1)}/s sent at ${gives.each.toFixed(1)} ms, ${gets.came.toFixed(1)}/s arrive, ` +
+        `${gets.rate.toFixed(1)}/s shown at ${gets.each.toFixed(1)} ms`;
+      return { rate: gets.rate, words };
+    };
+    const first = await flow();
     // Somebody comes who can't show it.
     const began = Date.now();
     await room.call(sharer, "codecs", ["vp8"]);
     await arrives("video/vp8");
     await room.sees(viewer, sharer, { source: "share" });
     const took = Date.now() - began;
+    // A slow machine is slow with both, and then it isn't the codec.
+    const second = await flow();
+    const pace = `${sharp ? "VP9" : "VP8"}: ${first.words}; then VP8: ${second.words}`;
+    if (sharp && first.rate < second.rate * 0.7) {
+      throw new Error(`VP9 is much slower to watch. ${pace}`);
+    }
     // And leaves again. Another interruption isn't worth it.
     await room.call(sharer, "codecs", all);
     await pause(1_500);
@@ -566,7 +607,7 @@ const scenarios = {
     await room.call(sharer, "stop", "share");
     await room.told(viewer, sharer, "share", "off");
     const how = sharp ? "in VP9" : `in VP8${shows ? "" : ", because the other browser can't show VP9"}`;
-    return `${how}, and moved in ${took} ms`;
+    return `${how}, and moved in ${took} ms. ${pace}`;
   },
 
   /** The first offer has only the camera, and LiveKit has to know the share's codec all the same. */
@@ -695,15 +736,9 @@ const scenarios = {
     await devices(tab, []);
     equal("what b sees then", await seen(), null);
     await tab.run("breaks_cover", false);
-    // Safari on a CI machine may have no graphics to draw with.
-    const { agent } = tab.about;
-    const done = await room.do("a", "covers", "colors");
-    if (done !== true && agent.includes("Safari/") && !agent.includes("Chrome/")) {
-      equal("a camera that can't be covered", done, "Uncovered");
-      await devices(tab, []);
-      return "this browser can't cover it here, and the camera stays off";
+    if (!(await covers(room, "a", "b", "colors"))) {
+      return "this browser has no graphics here, and b gets no picture";
     }
-    equal("a camera with colours behind the person", done, true);
     const began = Date.now();
     // From the first picture on: the wall is green, and the colours that cover it aren't.
     const covered = async () => {
@@ -715,7 +750,7 @@ const scenarios = {
       if (right !== true) throw new Error(`b saw the room: ${JSON.stringify(right)}`);
       const [r, g, b] = now?.face ?? [0, 0, 0];
       return (r > 150 && r > g && g > b) || now;
-    });
+    }).catch(with_threads(tab));
     const took = Date.now() - began;
     await stays("the room stays covered", covered, 3_000);
     equal("what stopped", (await room.do("a", "log")).filter((line) => line[1] === "uncovered"), []);
@@ -750,11 +785,10 @@ const scenarios = {
     const [viewer, sender] = about("a").reads ? ["a", "b"] : ["b", "a"];
     if (!about(viewer).reads) return "no browser here lets a page read what arrives";
     await room.show(viewer, sender, "camera", 640, 360);
-    const done = await room.do(sender, "covers", "known");
-    if (done !== true && about(sender).agent.includes("Safari/") && !about(sender).agent.includes("Chrome/")) {
-      return "this browser can't cover a room here";
+    if (!(await covers(room, sender, viewer, "known"))) {
+      notes.push(`${sender} has no graphics here, and ${viewer} gets no picture`);
+      return notes.join(". ");
     }
-    equal("a camera with known colours behind the person", done, true);
     let last = null;
     await until(
       `${sender}'s colours are at most ${CLOSE} steps off`,
@@ -763,7 +797,7 @@ const scenarios = {
         return (last !== null && last.off !== null && last.off <= CLOSE) || last;
       },
       20_000,
-    );
+    ).catch(with_threads(room.seats.get(sender)));
     notes.push(`what arrives is ${last.written}: ${last.seen}`);
     return notes.join(". ");
   },

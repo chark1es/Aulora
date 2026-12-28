@@ -34,6 +34,16 @@ window.Audio = class extends window.Audio {
   }
 };
 
+// The engine only says that a room can't be covered. Its thread says why.
+const said = [];
+window.Worker = class extends window.Worker {
+  constructor(...args) {
+    super(...args);
+    this.addEventListener("message", ({ data }) => data?.failed && said.push(data.failed));
+    this.addEventListener("error", (event) => said.push(`an error: ${event.message}`));
+  }
+};
+
 const media = navigator.mediaDevices;
 const camera = media?.getUserMedia?.bind(media);
 if (media) {
@@ -667,6 +677,20 @@ const trial = {
     return codec ?? null;
   },
 
+  /** A picture over three seconds: where it is sent, or with `who`, where it arrives. */
+  async flows(name, source, who = null) {
+    const person = find(name);
+    const end = who ? receiverOf(person, who, source) : senderOf(person, source);
+    const type = who ? "inbound-rtp" : "outbound-rtp";
+    const [done, work] = who ? ["framesDecoded", "totalDecodeTime"] : ["framesEncoded", "totalEncodeTime"];
+    const before = await measured(end, type);
+    await later(3_000);
+    const after = await measured(end, type);
+    const more = (key) => (after[key] ?? 0) - (before[key] ?? 0);
+    const count = more(done);
+    return { rate: count / 3, each: count ? (more(work) * 1000) / count : 0, came: more("framesReceived") / 3 };
+  },
+
   async can_send(kind) {
     const { codecs } = RTCRtpSender.getCapabilities("video");
     return codecs.some((codec) => codec.mimeType.toLowerCase() === kind);
@@ -1051,6 +1075,24 @@ const trial = {
     } finally {
       own.stop();
     }
+  },
+
+  /** What the threads complained about since the last look. */
+  async threads_said() {
+    return said.splice(0);
+  },
+
+  /** Whether there are graphics at all: one colour, drawn and read again. */
+  async can_draw() {
+    const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
+    if (!gl) return false;
+    gl.clearColor(0, 1, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    // Some are gone right after they came.
+    await later(300);
+    return pixel[1] === 255 && !gl.isContextLost();
   },
 
   /** Without the program that finds a person, as if it couldn't be loaded. */
