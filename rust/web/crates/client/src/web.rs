@@ -453,15 +453,31 @@ impl Live {
     /// outbox instead.
     pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
         let args = serde_json::to_value(command).map_err(|_| unreadable())?;
-        let output = self.send(new_id(), C::NAME, args).await?;
+        let output = self.wait_for(new_id(), C::NAME, args, C::LARGE).await?;
         C::Output::deserialize(&output).map_err(|_| unreadable())
     }
 
     /// For the outbox, which has its own IDs.
     pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
+        self.wait_for(op, name, args, false).await
+    }
+
+    async fn wait_for(
+        &self,
+        op: Id,
+        name: &str,
+        args: Value,
+        large: bool,
+    ) -> Result<Value, Failure> {
         let (answer, answered) = oneshot::channel();
         self.0.answers.borrow_mut().insert(op.clone(), answer);
-        self.act(|c, now| c.command(op, name, args, now));
+        self.act(|c, now| {
+            if large {
+                c.large_command(op, name, args, now)
+            } else {
+                c.command(op, name, args, now)
+            }
+        });
         answered.await.unwrap_or_else(|_| Err(unreadable()))
     }
 

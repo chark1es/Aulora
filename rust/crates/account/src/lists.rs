@@ -131,6 +131,11 @@ impl Lists {
         self.about.as_ref().map(|about| about.name.as_str())
     }
 
+    /// What every member may know about the workspace. Nothing until it has said so.
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.about.as_ref()
+    }
+
     /// Everything that is held for `stream` is replaced.
     pub fn snapshot(&mut self, stream: &str, data: &Value) -> Vec<Need> {
         match stream {
