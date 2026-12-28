@@ -1,0 +1,738 @@
+//! Everything of one account together.
+
+use aulora_account::{Accounts, Now, Told};
+use aulora_api::{
+    Command, Failure, Id,
+    calendar::{Refresh, Select},
+    connections::{Access, Service},
+    github::RefreshQueue,
+    identity::Return,
+    meetings::{
+        AdmitEarly, AdmitWaiting, CancelMeeting, CopyMeeting, CreateMeeting, DeclineWaiting,
+        LockMeeting, UpdateMeeting,
+    },
+};
+use aulora_api_client::{Link, News};
+use aulora_client_chat::outbox::Posted;
+use aulora_client_connections::github::check;
+use serde_json::Value;
+
+use crate::{
+    Agenda, Back, Ctx, GitHub, Goal, Letter, Links, Meetings, Part, Shown, Step, Subject, Wish,
+    drafts::Drafts,
+    github::Look,
+    letters::{End, Letters},
+};
+
+const WORKSPACE: &str = "workspace";
+const NO_ID: &str = "This device can’t do that right now. Try again.";
+const NO_CALENDAR: &str =
+    "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
+
+/// A change of which only the result matters.
+struct Act {
+    op: Id,
+    part: Part,
+    /// What to read again when it is done.
+    then: Then,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// A stream says what is new.
+    Nothing,
+    Calendar,
+    /// The server says whether there is a calendar for the copy.
+    Copy,
+    /// Its form shows what came of it, and looks with [`Services::ended`].
+    Form,
+}
+
+/// One for each account.
+///
+/// Every call takes the accounts and the time, and returns what to do. Views read what they
+/// show from the parts.
+pub struct Services {
+    number: u64,
+    me: Id,
+    online: bool,
+    links: Links,
+    github: GitHub,
+    agenda: Agenda,
+    meetings: Meetings,
+    letters: Letters,
+    drafts: Drafts,
+    acts: Vec<Act>,
+    /// How changes of meetings ended, until their form has looked.
+    ended: Vec<(Id, Result<Value, Failure>)>,
+}
+
+impl Services {
+    /// For the account with this number, which belongs to `me`. `back` is how the browser
+    /// comes back to this app.
+    pub fn new(
+        accounts: &mut Accounts,
+        number: u64,
+        me: Id,
+        back: Return,
+        now: Now,
+    ) -> (Self, Step) {
+        let mut this = Self {
+            number,
+            me,
+            online: false,
+            links: Links::new(back),
+            github: GitHub::default(),
+            agenda: Agenda::new(now.unix),
+            meetings: Meetings::default(),
+            letters: Letters::default(),
+            drafts: Drafts::default(),
+            acts: vec![],
+            ended: vec![],
+        };
+        let step = this.act(accounts, now, |this, ctx| {
+            this.links.begin(ctx);
+            this.agenda.begin(ctx);
+            this.meetings.begin(ctx);
+            let account = ctx.accounts.account(ctx.number);
+            if account.is_some_and(|account| account.is_online()) {
+                this.online(ctx);
+            }
+        });
+        (this, step)
+    }
+
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+
+    pub fn github(&self) -> &GitHub {
+        &self.github
+    }
+
+    pub fn calendar(&self) -> &Agenda {
+        &self.agenda
+    }
+
+    pub fn meetings(&self) -> &Meetings {
+        &self.meetings
+    }
+
+    /// Comments and changes of events that aren't done, or that were refused.
+    pub fn letters(&self) -> &[Letter] {
+        self.letters.all()
+    }
+
+    /// Without a connection, everything is as old as it says.
+    pub fn is_online(&self) -> bool {
+        self.online
+    }
+
+    /// Runs one call and collects what comes of it.
+    fn act(
+        &mut self,
+        accounts: &mut Accounts,
+        now: Now,
+        call: impl FnOnce(&mut Self, &mut Ctx<'_>),
+    ) -> Step {
+        let account = accounts.account(self.number);
+        let server = account.and_then(|account| account.server_time(now.ticks));
+        let mut ctx = Ctx {
+            number: self.number,
+            me: self.me.clone(),
+            now,
+            server: server.unwrap_or(now.unix),
+            step: Step::default(),
+            accounts,
+        };
+        call(self, &mut ctx);
+        let (server, mut step) = (ctx.server, ctx.step);
+        let wakes = [
+            self.links.wake(server),
+            self.agenda.wake(server),
+            self.meetings.wake(server),
+        ];
+        let next = wakes.into_iter().flatten().min();
+        // A bit later than the moment itself, so that it is over then.
+        step.wake = next.map(|at| (at - server).max(0).unsigned_abs() + 50);
+        step
+    }
+
+    fn online(&mut self, ctx: &mut Ctx<'_>) {
+        self.online = true;
+        self.links.refresh(ctx);
+        self.meetings.follow(ctx);
+        self.github.online(ctx);
+        self.agenda.refresh(ctx);
+        self.letters.online(ctx);
+        ctx.changed(Part::Links);
+    }
+
+    /// Tells the others whose content they have.
+    fn spread(&mut self, ctx: &mut Ctx<'_>) {
+        if self.links.all().get().is_none() {
+            return;
+        }
+        let id = |service| self.links.active(service).and_then(|one| one.id.clone());
+        let (github, calendar) = (id(Service::Github), id(Service::GoogleCalendar));
+        self.github.whose(ctx, github.as_ref());
+        self.agenda.whose(ctx, calendar.as_ref());
+    }
+
+    /// What [`Accounts::told`] said. What isn't about this account changes nothing.
+    pub fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| match told {
+            Told::News { number, news } if *number == this.number => this.hear(ctx, news),
+            Told::Answer {
+                number,
+                ticket,
+                answer,
+            } if *number == this.number => this.answered(ctx, *ticket, answer),
+            // It names no account, so only the visit tells whose it is.
+            Told::Returned { address } => this.links.returned(ctx, address),
+            _ => {}
+        })
+    }
+
+    fn hear(&mut self, ctx: &mut Ctx<'_>, news: &News) {
+        match news {
+            News::Welcome { .. } => self.online(ctx),
+            News::Link(link) if *link != Link::Online => {
+                if self.online {
+                    self.online = false;
+                    self.meetings.offline(ctx);
+                    ctx.changed(Part::Links);
+                }
+            }
+            News::Event {
+                stream, kind, data, ..
+            } if *stream == ctx.own() => {
+                let data = data.as_ref().unwrap_or(&Value::Null);
+                match kind.as_str() {
+                    "connection" => self.links.refresh(ctx),
+                    "github.queue" => self.github.refresh(ctx),
+                    "github.comment" => self.letters.hear(ctx, true, data),
+                    "calendar" => self.agenda.refresh(ctx),
+                    "calendar.write" => self.letters.hear(ctx, false, data),
+                    _ => {}
+                }
+            }
+            // Meetings may have been turned on, or this person was let into the workspace.
+            News::Snapshot { stream, .. } | News::Event { stream, .. } if stream == WORKSPACE => {
+                self.meetings.follow(ctx);
+                if self.links.all().problem().is_some() {
+                    self.links.refresh(ctx);
+                }
+            }
+            News::Closed { stream, .. } if stream == WORKSPACE => {
+                // Someone who left can still disconnect, and see nothing else.
+                self.github.whose(ctx, None);
+                self.agenda.whose(ctx, None);
+                self.meetings.close(ctx);
+                self.links.refresh(ctx);
+            }
+            News::Done { op, output } => {
+                self.letters.done(ctx, op, output);
+                self.done(ctx, op, Ok(output));
+            }
+            News::Failed { op, error } => self.done(ctx, op, Err(error)),
+            _ => {}
+        }
+        self.meetings.hear(ctx, news);
+    }
+
+    fn done(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<&Value, &Failure>) {
+        if self.links.done(ctx, op, result.map(drop)) || self.meetings.done(ctx, op, result) {
+            return;
+        }
+        let Some(at) = self.acts.iter().position(|act| act.op == *op) else {
+            return;
+        };
+        let act = self.acts.remove(at);
+        match (result, act.then) {
+            (_, Then::Form) => {
+                let result = result.cloned().map_err(Clone::clone);
+                self.ended.push((act.op, result));
+            }
+            (Err(failure), _) => ctx.tell(failure.message.clone()),
+            (Ok(_), Then::Calendar) => self.agenda.refresh(ctx),
+            (Ok(Value::Bool(false)), Then::Copy) => ctx.tell(NO_CALENDAR),
+            (Ok(_), _) => {}
+        }
+        ctx.changed(act.part);
+    }
+
+    fn answered(&mut self, ctx: &mut Ctx<'_>, ticket: u64, answer: &Result<String, Failure>) {
+        if let Some(changed) = self.links.answered(ctx, ticket, answer) {
+            if changed {
+                self.spread(ctx);
+            }
+            return;
+        }
+        if let Some(end) = self.letters.answered(ctx, ticket, answer) {
+            match end {
+                End::Done(Wish::Comment {
+                    repository, number, ..
+                }) => self.github.commented(ctx, &repository, number),
+                End::Done(_) => self.agenda.refresh(ctx),
+                End::Open => {}
+            }
+            return;
+        }
+        // Nobody else has asked, or nobody waits for it any more.
+        let _ = self.github.answered(ctx, ticket, answer)
+            || self.agenda.answered(ctx, ticket, answer)
+            || self.meetings.answered(ctx, ticket, answer);
+    }
+
+    /// What came of jobs, in their order.
+    pub fn back(&mut self, accounts: &mut Accounts, backs: Vec<Back>, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            for Back { slot, came } in backs {
+                if Drafts::is_own(&slot) {
+                    this.drafts.came(ctx, &slot, came);
+                    continue;
+                }
+                if this.links.came(ctx, &slot, &came) {
+                    this.spread(ctx);
+                }
+                this.github.came(ctx, &slot, &came);
+                this.agenda.came(ctx, &slot, &came);
+                this.meetings.came(ctx, &slot, &came);
+            }
+        })
+    }
+
+    pub fn tick(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.links.tick(ctx);
+            this.agenda.tick(ctx);
+            this.meetings.tick(ctx);
+        })
+    }
+
+    // The outbox of the account.
+
+    /// Whether the device has an [`Order::Post`](crate::Order::Post) now.
+    pub fn written(
+        &mut self,
+        accounts: &mut Accounts,
+        op: &Id,
+        result: Result<(), String>,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.letters.written(ctx, op, result)
+        })
+    }
+
+    /// Everything that the outbox has, after a start and whenever that is different.
+    pub fn outbox(&mut self, accounts: &mut Accounts, posted: &[Posted], now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.letters.outbox(ctx, posted))
+    }
+
+    /// Sends a refused comment or change once more.
+    pub fn try_again(&mut self, accounts: &mut Accounts, op: &Id, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.letters.try_again(ctx, op))
+    }
+
+    /// Forgets a refused one.
+    pub fn give_up(&mut self, accounts: &mut Accounts, op: &Id, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.letters.give_up(ctx, op))
+    }
+
+    // Connecting.
+
+    /// Goes to the browser to connect an account.
+    pub fn connect(
+        &mut self,
+        accounts: &mut Accounts,
+        service: Service,
+        access: Access,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.links.go(ctx, Goal::Connect(service, access), None);
+        })
+    }
+
+    /// An owner goes to the browser to register a GitHub App, for an organization or for
+    /// their own account. It needs a recent proof of who they are.
+    pub fn register_app(
+        &mut self,
+        accounts: &mut Accounts,
+        organization: Option<String>,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.links.go(ctx, Goal::App, organization);
+        })
+    }
+
+    /// Yes, this is the right account.
+    pub fn agree(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.links.agree(ctx))
+    }
+
+    /// No, or the person doesn't go on with the browser.
+    pub fn cancel(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.links.cancel(ctx))
+    }
+
+    /// `reviewed` is only for Google Drive: the links that the person was shown before.
+    pub fn disconnect(
+        &mut self,
+        accounts: &mut Accounts,
+        service: Service,
+        reviewed: Vec<String>,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.links.disconnect(ctx, service, reviewed);
+        })
+    }
+
+    /// For an owner: how each service is set up.
+    pub fn open_setup(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.links.open_setup(ctx))
+    }
+
+    pub fn remove_app(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.links.remove_app(ctx))
+    }
+
+    /// Reads the connections again.
+    pub fn refresh_links(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.links.refresh(ctx))
+    }
+
+    // GitHub. A view calls these when it appears. What was read within the last minute isn't
+    // read again, unless `again` says so.
+
+    pub fn sync_queue(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.simple(accounts, now, &RefreshQueue {}, Part::GitHub, Then::Nothing)
+    }
+
+    pub fn open_owners(&mut self, accounts: &mut Accounts, again: bool, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.open_owners(ctx, look(again));
+        })
+    }
+
+    pub fn more_owners(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.github.more_owners(ctx))
+    }
+
+    /// `owner` is the ID of an [`Installation`](aulora_api::github::Installation).
+    pub fn open_repositories(
+        &mut self,
+        accounts: &mut Accounts,
+        owner: u64,
+        again: bool,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.open_repositories(ctx, owner, look(again));
+        })
+    }
+
+    pub fn more_repositories(&mut self, accounts: &mut Accounts, owner: u64, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.more_repositories(ctx, owner);
+        })
+    }
+
+    pub fn open_items(
+        &mut self,
+        accounts: &mut Accounts,
+        shown: &Shown,
+        again: bool,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.open_items(ctx, shown, look(again));
+        })
+    }
+
+    pub fn more_items(&mut self, accounts: &mut Accounts, shown: &Shown, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.more_items(ctx, shown);
+        })
+    }
+
+    pub fn open_thread(
+        &mut self,
+        accounts: &mut Accounts,
+        subject: &Subject,
+        again: bool,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.open_thread(ctx, subject, look(again));
+        })
+    }
+
+    /// The next page of comments and reviews.
+    pub fn more_talk(&mut self, accounts: &mut Accounts, subject: &Subject, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.more_talk(ctx, subject);
+        })
+    }
+
+    /// The changes of a pull request. They can be large, so only when someone wants them.
+    pub fn open_files(&mut self, accounts: &mut Accounts, subject: &Subject, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.open_files(ctx, subject);
+        })
+    }
+
+    pub fn more_files(&mut self, accounts: &mut Accounts, subject: &Subject, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.github.more_files(ctx, subject);
+        })
+    }
+
+    /// Sends what is written in the draft [`comment_draft`] of this subject, and clears it.
+    /// [`Services::letters`] has the comment until GitHub does.
+    pub fn comment(&mut self, accounts: &mut Accounts, subject: &Subject, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            let name = comment_draft(subject);
+            let body = match this.drafts.get(&name).and_then(check) {
+                None => return,
+                Some(Err(words)) => return ctx.tell(words),
+                Some(Ok(body)) => body.to_owned(),
+            };
+            let wish = Wish::Comment {
+                repository: subject.repository.clone(),
+                number: subject.number,
+                body,
+            };
+            this.send(ctx, wish, &name);
+        })
+    }
+
+    /// The order goes first, so that a crash can't lose the words.
+    fn send(&mut self, ctx: &mut Ctx<'_>, wish: Wish, draft: &str) {
+        match self.letters.post(ctx, wish) {
+            Some(_) => self.drafts.typed(ctx, draft, String::new()),
+            None => ctx.tell(NO_ID),
+        }
+    }
+
+    // The calendar.
+
+    /// Someone looks at this range, which is that of
+    /// [`View::range`](aulora_client_connections::calendar::View::range).
+    pub fn open_calendar(&mut self, accounts: &mut Accounts, range: (i64, i64), now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.agenda.open(ctx, range))
+    }
+
+    /// The person wants the server to ask Google now.
+    pub fn sync_calendar(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.simple(accounts, now, &Refresh {}, Part::Calendar, Then::Nothing)
+    }
+
+    /// Whether the events of a calendar are shown.
+    pub fn select_calendar(
+        &mut self,
+        accounts: &mut Accounts,
+        calendar: Id,
+        selected: bool,
+        now: Now,
+    ) -> Step {
+        let command = Select { calendar, selected };
+        self.simple(accounts, now, &command, Part::Calendar, Then::Calendar)
+    }
+
+    /// How many minutes before an event to remind of it, on this device.
+    pub fn set_reminder(
+        &mut self,
+        accounts: &mut Accounts,
+        minutes: Option<u16>,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.agenda.set_reminder(ctx, minutes);
+        })
+    }
+
+    /// Sends a change of an event, and forgets the draft that it was written in.
+    /// [`Services::letters`] has it until Google does.
+    pub fn change_event(
+        &mut self,
+        accounts: &mut Accounts,
+        wish: Wish,
+        draft: &str,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| this.send(ctx, wish, draft))
+    }
+
+    // Meetings. Their forms stay open until the server has answered.
+
+    /// The ID is for [`Services::ended`]. Nothing if this device can't send it.
+    pub fn plan(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: &CreateMeeting,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        self.follow_up(accounts, now, meeting, Part::Meetings, Then::Form)
+    }
+
+    /// The same for a change.
+    pub fn replan(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: &UpdateMeeting,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        self.follow_up(accounts, now, meeting, Part::Meetings, Then::Form)
+    }
+
+    pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
+        let command = CancelMeeting { meeting };
+        self.simple(accounts, now, &command, Part::Meetings, Then::Nothing)
+    }
+
+    pub fn lock_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: Id,
+        locked: bool,
+        now: Now,
+    ) -> Step {
+        let command = LockMeeting { meeting, locked };
+        self.simple(accounts, now, &command, Part::Meetings, Then::Nothing)
+    }
+
+    /// Puts a meeting into the person's own calendar, or takes it out without a zone. Show
+    /// [`COPY_NOTICE`](aulora_api::calendar::COPY_NOTICE) before.
+    pub fn copy_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: Id,
+        zone: Option<String>,
+        now: Now,
+    ) -> Step {
+        let then = match zone {
+            Some(_) => Then::Copy,
+            None => Then::Nothing,
+        };
+        let command = CopyMeeting { meeting, zone };
+        self.simple(accounts, now, &command, Part::Meetings, then)
+    }
+
+    /// Lets someone in who waits, or turns them away.
+    pub fn answer_door(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: Id,
+        user: Id,
+        welcome: bool,
+        now: Now,
+    ) -> Step {
+        if welcome {
+            let command = AdmitWaiting { meeting, user };
+            self.simple(accounts, now, &command, Part::Meetings, Then::Nothing)
+        } else {
+            let command = DeclineWaiting { meeting, user };
+            self.simple(accounts, now, &command, Part::Meetings, Then::Nothing)
+        }
+    }
+
+    /// Lets everyone in who is invited and only too early.
+    pub fn admit_early(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
+        let command = AdmitEarly { meeting };
+        self.simple(accounts, now, &command, Part::Meetings, Then::Nothing)
+    }
+
+    /// Waits at the door, or knocks. [`Say::Enter`](crate::Say::Enter) comes when the person
+    /// can go in.
+    pub fn wait_for(&mut self, accounts: &mut Accounts, meeting: &Id, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.meetings.wait(ctx, meeting))
+    }
+
+    pub fn stop_waiting(&mut self, accounts: &mut Accounts, meeting: &Id, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.meetings.stop(ctx, meeting))
+    }
+
+    /// Reads the meetings that are over, or with `more` those before the ones that are here.
+    pub fn open_past(&mut self, accounts: &mut Accounts, more: bool, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.meetings.open_past(ctx, more)
+        })
+    }
+
+    /// What came of a change of a meeting, once. Nothing as long as the server hasn't said.
+    pub fn ended(&mut self, op: &Id) -> Option<Result<Value, Failure>> {
+        let at = self.ended.iter().position(|(own, _)| own == op)?;
+        Some(self.ended.remove(at).1)
+    }
+
+    fn follow_up<C: Command>(
+        &mut self,
+        accounts: &mut Accounts,
+        now: Now,
+        command: &C,
+        part: Part,
+        then: Then,
+    ) -> (Option<Id>, Step) {
+        let mut sent = None;
+        let step = self.act(accounts, now, |this, ctx| {
+            sent = ctx.change(command);
+            match sent.clone() {
+                Some(op) => this.acts.push(Act { op, part, then }),
+                None => ctx.tell(NO_ID),
+            }
+            ctx.changed(part);
+        });
+        (sent, step)
+    }
+
+    fn simple<C: Command>(
+        &mut self,
+        accounts: &mut Accounts,
+        now: Now,
+        command: &C,
+        part: Part,
+        then: Then,
+    ) -> Step {
+        self.follow_up(accounts, now, command, part, then).1
+    }
+
+    // Drafts. Forms are JSON, for example of
+    // [`event::Form`](aulora_client_connections::event::Form).
+
+    /// Reads a draft, if that hasn't happened yet.
+    pub fn open_draft(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.drafts.open(ctx, name))
+    }
+
+    /// Nothing until the device has said what it has.
+    pub fn draft(&self, name: &str) -> Option<&str> {
+        self.drafts.get(name)
+    }
+
+    /// Whether everything of it is written down.
+    pub fn is_draft_saved(&self, name: &str) -> bool {
+        self.drafts.is_saved(name)
+    }
+
+    /// Empty text forgets it.
+    pub fn typed(&mut self, accounts: &mut Accounts, name: &str, text: String, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.drafts.typed(ctx, name, text);
+        })
+    }
+}
+
+fn look(again: bool) -> Look {
+    if again { Look::Again } else { Look::Old }
+}
+
+/// The name of the draft for a comment there.
+pub fn comment_draft(subject: &Subject) -> String {
+    let repository = subject.repository.to_lowercase();
+    format!("comment.{repository}#{}", subject.number)
+}
