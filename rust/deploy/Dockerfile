@@ -41,6 +41,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872
 COPY --from=build /aulora /aulora
 COPY --from=pdfium /out/ /
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
+COPY deploy/licenses/server.txt /licenses/packages.txt
 USER 65532:65532
 EXPOSE 38200
 ENTRYPOINT ["/aulora"]
@@ -50,6 +51,7 @@ FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be9
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /aulora /aulora
 COPY crates/ui-gpui/assets/fonts/dmsans-OFL.txt /licenses/dmsans-OFL.txt
+COPY deploy/licenses/tools.txt /licenses/packages.txt
 RUN install -d -o postgres -g postgres -m 0700 /backup
 USER postgres
 ENTRYPOINT ["/aulora"]
@@ -63,6 +65,9 @@ COPY deploy/proxy/files.conf deploy/proxy/fresh.conf deploy/proxy/headers.conf \
 # What the web client replaces: these two pages, and its files beside them.
 COPY deploy/proxy/index.html deploy/proxy/guest.html /srv/aulora/
 COPY deploy/proxy/start.sh deploy/proxy/certificate.sh /
+COPY deploy/licenses/proxy.txt /licenses/packages.txt
+# Alpine's packages come without the texts of their licences.
+COPY --from=build /usr/share/common-licenses/ /licenses/common/
 USER 101:101
 EXPOSE 8080 8443
 ENTRYPOINT ["/start.sh"]

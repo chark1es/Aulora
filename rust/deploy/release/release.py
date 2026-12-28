@@ -20,6 +20,8 @@ import subprocess
 import sys
 import tarfile
 
+import sources
+
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent
 ROOT = RUST.parent
@@ -149,6 +151,11 @@ def decide(facts):
         )
     if not facts["keys"]:
         why.append("the variable AULORA_RELEASE_KEYS is empty, so no server could trust this")
+    if not facts["sources"]:
+        why.append(
+            "the images contain packages under the GPL, and nobody has agreed yet to publish their "
+            "source with them. If the owner does, set the variable AULORA_IMAGE_SOURCES=publish"
+        )
     parts = facts["parts"]
     if stable:
         for name, part in parts.items():
@@ -180,6 +187,7 @@ def decide(facts):
         "tag": tag,
         "publish": publish,
         "prerelease": not stable,
+        "sources": facts["sources"],
         "parts": ready,
     }, why
 
@@ -244,6 +252,7 @@ def plan():
         "checks": checks,
         "reviewers": reviewers,
         "keys": env.get("AULORA_RELEASE_KEYS", "").strip(),
+        "sources": env.get("AULORA_IMAGE_SOURCES") == "publish",
         "parts": read_parts(),
         "last_1x": last_1x(),
     })
@@ -513,6 +522,13 @@ def assemble(given, out, facts, parts):
         raise Refused(f"the inventory lacks {', '.join(sorted(missing))}")
     for path in listed:
         shutil.copyfile(path, out / path.name)
+    if facts["sources"]:
+        name = f"aulora-sources-{version}.tar"
+        path = given / "sources" / name
+        if not path.is_file():
+            raise Refused("the source of the packages in the images is missing")
+        sources.verify(path, json.loads(sources.LOCK.read_text()), version)
+        shutil.copyfile(path, out / name)
     absent = []
     for name, part in parts.items():
         if not part["ready"]:
@@ -568,6 +584,15 @@ def front(facts, absent):
         "`install.sh` and `install.ps1` check the program that they fetch. `auloractl` checks the "
         "signature of `aulora-server.json`, which names each image by its digest.",
     ]
+    if facts["sources"]:
+        lines += [
+            "",
+            "## Software of others in the images",
+            "",
+            "The images contain packages of Debian, Alpine, PostgreSQL and nginx, partly under the GPL "
+            f"and the LGPL. `aulora-sources-{facts['version']}.tar` is their complete source. "
+            "`/licenses/packages.txt` in each image lists them with their licences.",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -600,6 +625,7 @@ def main(args):
                 "repo": env["GITHUB_REPOSITORY"],
                 "notes": notes,
                 "stores": {name: env.get(name, "") for both in STORES.values() for name in both},
+                "sources": env.get("SOURCES") == "true",
             }
             assemble(given, out, facts, read_parts())
         case ["sums", folder]:
@@ -613,7 +639,7 @@ def main(args):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except Refused as reason:
+    except (Refused, sources.Refused) as reason:
         print(f"::error::{str(reason).replace(chr(10), '%0A')}" if "GITHUB_ACTIONS" in os.environ
               else f"error: {reason}", file=sys.stderr)
         sys.exit(1)

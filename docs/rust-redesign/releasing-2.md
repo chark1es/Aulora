@@ -16,6 +16,7 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | --- | --- |
 | `plan` | Decides whether this may go out, and says everything that stands against it |
 | `images` | `server`, `tools` and `proxy` for amd64 and arm64, on machines of that kind, with an SBOM each |
+| `sources` | Fetches [the source of the packages in the images](#the-source-of-the-packages-in-the-images) and packs one file |
 | `programs` | `auloractl` for Linux, macOS and Windows |
 | `inventory` | Compares the licence inventory, then writes the licence texts and an SBOM of our programs |
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
@@ -36,7 +37,9 @@ A dry run ends before `publish` and keeps `release-files` and `release-images` f
    `plan` prints the command for each,
 4. the environment `rust-release` **has a reviewer**. GitHub makes a missing environment by itself and lets
    everything pass, so `plan` asks for the reviewer first,
-5. that person **agrees**, after they have seen the files. Only then does a job see the signing key.
+5. that person **agrees**, after they have seen the files. Only then does a job see the signing key,
+6. the owner **has agreed to publish the source** of what the images contain, with the variable
+   `AULORA_IMAGE_SOURCES=publish`. Until then that file doesn't leave the machine that packs it.
 
 What is approved is what goes out. The digests of the images are known before anything is pushed, and
 `publish` compares every file before and after GitHub had it.
@@ -143,6 +146,39 @@ so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
 The web client has no artifact. It becomes part of the image `proxy`, in place of the two pages in
 `/srv/aulora`. Its worker sets `ready` when that is so.
 
+## The source of the packages in the images
+
+The images contain packages of Debian, Alpine, PostgreSQL and nginx. Some are under the GPL or the LGPL, such as
+glibc in all but `proxy` and BusyBox there, and whoever hands them out has to hand out their source. So each release has
+`aulora-sources-<version>.tar` beside its images, with the unchanged source of **every** package, their patches and
+build scripts, a manifest and checksums. That is about 1 GB, and GitHub takes 2 GB in one file.
+
+[`sources.lock.json`](../../rust/deploy/release/sources.lock.json) names each package with its licence and every file
+of its source with a checksum and its addresses. [`sources.py`](../../rust/deploy/release/sources.py) works with it:
+
+| When | What happens |
+| --- | --- |
+| At each pull request | `rust-deploy` compares the lock with the images that it built. A package without a known licence or without a source stops it, and so does a program that belongs to no package. Nothing is downloaded |
+| Started by hand | The job `sources` there also fetches everything, and keeps nothing |
+| In a release | `sources` fetches and packs it, `images` compares both processors, and `assemble` looks into the file again. One missing file stops the release |
+
+**After another base image in the Dockerfile**, run this on any computer, read the changes and commit them. It reads
+the lists of packages of both processors from the registry and starts no container:
+
+```sh
+python3 rust/deploy/release/sources.py lock
+```
+
+It also writes the lists in `rust/deploy/licenses`, which each image has as `/licenses/packages.txt`. If it says that
+nobody knows a licence, read the package's copyright file and add the licence to `READ` in `sources.py`.
+
+Debian's snapshot archive and PostgreSQL's keep every version. Alpine's patches come from its Git by commit, and its
+mirror of the original archives keeps them as long as that version of Alpine is supported. **So don't delete the
+file of an old release** as long as somebody can still fetch its images.
+
+The images of others that the Compose files name, such as Postgres, MinIO, LiveKit and coturn, aren't handed out by us.
+Each operator gets them from their publishers.
+
 ## Notes for a version
 
 `docs/release-notes-aulora-2.0.0.md` has to be there before the tag. It becomes the text of the release and what
@@ -178,7 +214,7 @@ owners read before they update.
 
 - [ ] The version and commit of the last 1.x release, for `RELEASE` in the import
 - [ ] The programs for transcripts and for bots, which are still open
-- [ ] The licences of what our images contain beside our own programs: BusyBox in `proxy` and Debian's
-      packages in `tools` are under the GPL, which asks for an offer of their source. 1.x ships such images
-      too, and nobody has reviewed it
+- [ ] Whether [the source of the packages in our images](#the-source-of-the-packages-in-the-images) goes out with
+      each release, as the GPL and the LGPL ask. If yes, set the variable `AULORA_IMAGE_SOURCES` to `publish`. Nothing
+      is published before. 1.x ships such images too, and nobody has reviewed it
 - [ ] [The evidence that needs you](execution.md#owner-evidence): real devices, accounts and screen readers

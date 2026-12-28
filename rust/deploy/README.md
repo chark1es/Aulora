@@ -324,6 +324,20 @@ AULORA_RELEASE_PRIVATE_KEY=… auloractl release sign aulora-server.json
 digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` and `@DIGESTS@` in
 [install.sh](install.sh) and [install.ps1](install.ps1). Unfilled copies refuse to download anything.
 
+## Software of others in the images
+
+`aulora-server`, `aulora-tools` and `aulora-proxy` contain packages of Debian, Alpine, PostgreSQL and nginx,
+unchanged. Each stays under its own licence, some under the GPL or the LGPL, and Aulora's licence limits nothing
+that those allow.
+
+- **What is in an image, and under which licence:** the lists for [server](licenses/server.txt),
+  [tools](licenses/tools.txt) and [proxy](licenses/proxy.txt), and `/licenses/packages.txt` in the image itself. For the proxy: `docker compose exec proxy cat /licenses/packages.txt`.
+- **The source:** `aulora-sources-<version>.tar` on the page of the release that you run. Its version is
+  `AULORA_VERSION` in `.env`. A manifest inside says which package was made from what.
+
+Whoever hands our images on, or builds their own from this Dockerfile, has the same duty. For the same base
+images, `release/sources.py fetch` and `pack` make that file.
+
 ## For features
 
 - **A feature that stores files** creates a view `stored_objects_<feature>` with `key text`,

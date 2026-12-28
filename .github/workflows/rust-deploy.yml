@@ -58,7 +58,7 @@ jobs:
       - name: Releases of 2.x stay invisible to 1.x
         run: |
           git fetch -q --depth=1 origin '+refs/tags/v1.*:refs/tags/v1.*'
-          python3 -B -m unittest -v test_release test_old_installers
+          python3 -B -m unittest -v test_release test_sources test_old_installers
         working-directory: rust/deploy/release
       - run: cargo fmt -p aulora-operator -p aulora-backend -- --check
       - run: cargo clippy -p aulora-operator -p aulora-backend --all-targets --locked -- -D warnings
@@ -248,6 +248,15 @@ jobs:
           printf 'FROM %s\nENV AULORA_REHEARSE_UNWELL=1\n' "$REGISTRY/aulora-server:next" |
             docker build -q -t "$REGISTRY/aulora-server:unwell" -
           docker image ls "$REGISTRY/*"
+      - name: Every package in them has a licence and a source
+        run: |
+          # Compares only. The job `sources` fetches them.
+          for target in server tools proxy; do
+            docker save -o "$RUNNER_TEMP/$target.tar" "$REGISTRY/aulora-$target:first"
+          done
+          python3 -B rust/deploy/release/sources.py check server="$RUNNER_TEMP/server.tar" \
+            tools="$RUNNER_TEMP/tools.tar" proxy="$RUNNER_TEMP/proxy.tar"
+          rm -f -- "${RUNNER_TEMP:?}/server.tar" "${RUNNER_TEMP:?}/tools.tar" "${RUNNER_TEMP:?}/proxy.tar"
       - name: Push and sign them
         run: |
           docker run -d --name registry -p 127.0.0.1:5000:5000 -v "$SHARE/registry:/var/lib/registry" \
@@ -267,6 +276,22 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+
+  sources:
+    # Whether every source can still be fetched. That is about 1 GB from other people's
+    # servers, so only when somebody starts this by hand. Nothing of it is kept.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: 2.0.0-ci.1
+        run: |
+          python3 -B rust/deploy/release/sources.py fetch "$RUNNER_TEMP/files"
+          python3 -B rust/deploy/release/sources.py pack "$RUNNER_TEMP/files" "$RUNNER_TEMP/sources.tar"
 
   stack:
     # The real images and Compose files. Each part has an installation of its own.

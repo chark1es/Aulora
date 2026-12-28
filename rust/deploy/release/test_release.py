@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import release
+import sources
 from release import Refused
 
 DATE = "2026-12-28T00:00:00Z"
@@ -25,6 +26,7 @@ def facts(**changes):
         "old_track": "alpha", "stores_serve_2": False,
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True,
         "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": "key",
+        "sources": True,
         "parts": parts, "last_1x": "1.9.2", **changes,
     }
 
@@ -51,6 +53,7 @@ class Plan(unittest.TestCase):
             ({"checks": {}}, "ci.yml is missing"),
             ({"reviewers": []}, "asks nobody"),
             ({"keys": ""}, "AULORA_RELEASE_KEYS"),
+            ({"sources": False}, "AULORA_IMAGE_SOURCES=publish"),
             ({"parts": release.read_parts()}, "desktop isn't ready"),
             ({"last_1x": None}, "nobody could move"),
         ]:
@@ -179,11 +182,11 @@ class Files(unittest.TestCase):
                 (given / "parts" / name / file.format(version=version)).write_text("signed")
         return given
 
-    def assemble(self, version, ready):
+    def assemble(self, version, ready, agreed=False):
         parts = {n: {**p, "ready": ready} for n, p in release.read_parts().items()}
         out = self.place / "out"
         about = {"version": version, "commit": "c" * 40, "date": DATE, "repo": "Me/Aulora",
-                 "notes": "What is new", "stores": STORES}
+                 "notes": "What is new", "stores": STORES, "sources": agreed}
         release.assemble(self.given(version, parts), out, about, parts)
         return out
 
@@ -228,6 +231,27 @@ class Files(unittest.TestCase):
         subprocess.run(["sh", "-n", str(out / "install.sh")], check=True)
         self.assertIn("/download/aulora-$version/$name", text)
         self.assertIn("/download/aulora-$Version/$Name", windows)
+
+    def test_the_source_of_the_images_goes_along(self):
+        # Nothing of it before the owner has agreed.
+        out = self.assemble("2.0.0-rc.1", ready=False)
+        self.assertEqual([path for path in out.iterdir() if "sources" in path.name], [])
+        self.assertNotIn("GPL", (out / "RELEASE_NOTES.md").read_text())
+
+    def test_agreed_and_missing_stops_it(self):
+        with self.assertRaisesRegex(Refused, "source of the packages .* missing"):
+            self.assemble("2.0.0-rc.1", ready=False, agreed=True)
+
+    def test_agreed_and_there_it_is_a_file_of_the_release(self):
+        name = "aulora-sources-2.0.0-rc.1.tar"
+        lock = {"format": 1, "bases": {}, "sources": []}
+        (self.place / "in/sources").mkdir(parents=True)
+        (self.place / "lock").write_text(json.dumps(lock))
+        sources.pack(self.place, self.place / "in/sources" / name, lock, "2.0.0-rc.1")
+        with mock.patch.object(sources, "LOCK", self.place / "lock"):
+            out = self.assemble("2.0.0-rc.1", ready=False, agreed=True)
+        self.assertIn(f"  {name}\n", (out / "SHA256SUMS").read_text())
+        self.assertIn(name, (out / "RELEASE_NOTES.md").read_text())
 
     def test_a_preview_reaches_nobody_by_itself(self):
         out = self.assemble("2.0.0-rc.1", ready=True)

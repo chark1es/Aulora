@@ -1,0 +1,58 @@
+What the image aulora-server contains beside Aulora
+
+Aulora itself is under the PolyForm Noncommercial License 1.0.0 or a commercial one. The packages
+below come unchanged from Debian, Alpine, PostgreSQL and nginx. Each is under its own licence and
+not under Aulora's, and nothing in Aulora's licence limits what those allow you.
+
+/usr/share/doc/<package>/copyright has the licence of each in full, and
+/usr/share/common-licenses the texts that many share.
+/licenses has the texts of fonts and libraries that belong to no package.
+
+Their source, with the scripts that build them, is a file of the same release that this image
+belongs to: aulora-sources-<version>.tar at https://github.com/chark1es/Aulora/releases
+The label org.opencontainers.image.version of the image says which version it is.
+
+base-files 13.8+deb13u8
+    GPL-2+; verbatim
+ca-certificates 20250419+deb13u1
+    GPL-2+; MPL-2.0
+gcc-14-base 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+libc6 2.41-12+deb13u6
+    from the source glibc
+    BSD-2-clause; BSD-2-clause or GPL-2; BSD-3-clause-Berkeley; BSD-3-clause-Berkeley and BSD-3-clause-WIDE; BSD-3-clause-Berkeley and DEC; BSD-3-clause-Berkeley and DEC and IBM and ISC; BSD-3-clause-Berkeley and DEC and ISC; BSD-3-clause-Berkeley and DEC and ISC and LGPL-2.1+; BSD-3-clause-Berkeley and DEC and LGPL-2.1+; BSD-3-clause-Berkeley and ISC; BSD-3-clause-Berkeley and LGPL-2.1+; BSD-3-clause-Berkeley and LGPL-2.1+ and Univ-Coimbra; BSD-3-clause-Carnegie; BSD-3-clause-Oracle; BSD-3-clause-WIDE; BSD-like-Spencer; BSL-1.0; Carnegie; Carnegie and LGPL-2.1+; CORE-MATH; DEC; FSFAP; GPL-2; GPL-2+; GPL-2+-with-link-exception; GPL-3+; IBM; IBM and ISC; Inner-Net; Inner-Net and LGPL-2.1+; ISC; ISC and LGPL-2.1+; LGPL-2+; LGPL-2.1+; LGPL-2.1+ and GPL-2; LGPL-2.1+ and SunPro; LGPL-2.1+-with-link-exception; LGPL-3+; MIT-like-Lord; PCRE; public-domain; SunPro; Unicode-DFS-2016; Univ-Coimbra
+libgcc-s1 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+libgomp1 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+libssl3t64 3.5.10-1~deb13u1
+    from the source openssl
+    Apache-2.0; Artistic; Artistic or GPL-1+; GPL-1+
+libstdc++6 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+libzstd1 1.5.7+dfsg-1+deb13u1
+    from the source libzstd
+    BSD-3-clause; BSD-3-clause or GPL-2; Expat; GPL-2; zlib
+media-types 13.0.0
+    public-domain
+netbase 6.5
+    GPL-2
+tzdata 2026f-0+deb13u1
+    public-domain
+tzdata-legacy 2026f-0+deb13u1
+    from the source tzdata
+    public-domain
+zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1
+    from the source zlib
+    Zlib
+
+What belongs to no package:
+
+/aulora
+    Aulora itself. aulora-backend-licenses.txt of the release names what is in it
+/usr/lib/aulora/libpdfium.so
+    PDFium, BSD-3-Clause and others, with the texts in /licenses/pdfium

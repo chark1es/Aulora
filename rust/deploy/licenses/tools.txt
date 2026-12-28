@@ -1,0 +1,409 @@
+What the image aulora-tools contains beside Aulora
+
+Aulora itself is under the PolyForm Noncommercial License 1.0.0 or a commercial one. The packages
+below come unchanged from Debian, Alpine, PostgreSQL and nginx. Each is under its own licence and
+not under Aulora's, and nothing in Aulora's licence limits what those allow you.
+
+/usr/share/doc/<package>/copyright has the licence of each in full, and
+/usr/share/common-licenses the texts that many share.
+/licenses has the texts of fonts and libraries that belong to no package.
+
+Their source, with the scripts that build them, is a file of the same release that this image
+belongs to: aulora-sources-<version>.tar at https://github.com/chark1es/Aulora/releases
+The label org.opencontainers.image.version of the image says which version it is.
+
+adduser 3.152
+    GPL-2+
+apt 3.0.4
+    BSD-3-clause; curl; Expat; GPL-2; GPL-2+; GPL-2+ and curl
+base-files 13.8+deb13u7
+    GPL-2+; verbatim
+base-passwd 3.6.7
+    GPL-2; public-domain
+bash 5.2.37-2
+    BSD-4-clause-UC; BSD-4-clause-UC and MIT-like; GFDL-NIV-1.3; GPL-2+; GPL-3+; GPL-3+ with Bison exception; Latex2e; MIT-like; permissive
+bsdutils 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+coreutils 9.7-3
+    BSD-4-clause-UC; FSFULLR; GFDL-NIV-1.3; GPL-3+; GPL-3+ and BSD-4-clause-UC; GPL-3+ and ISC; ISC
+dash 0.5.12-12
+    BSD-3-Clause; BSD-3-clause; GPL-2+; public-domain
+debconf 1.5.91
+    BSD-2-clause
+debian-archive-keyring 2025.1
+    GPL-2+; public-domain
+debianutils 5.23.2
+    GPL-2+; public-domain; SMAIL-GPL
+diffutils 1:3.10-4
+    FSFAP; FSFULLR; GFDL-NIV-1.3; GPL-2+; GPL-3+; GPL-3+ and FSFULLR; GPL-3+ with autoconf exception; GPL-3+ with texinfo exception; LGPL-2.0+; LGPL-2.1+; LGPL-3.0+; LGPL-3.0+ or GPL-2+; public-domain; X11
+dirmngr 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+dpkg 1.22.22
+    GPL-2+; public-domain-s-s-d
+findutils 4.10.0-3
+    BSD-3-clause; BSD-3-clause or GPL-3+; BSD-3-clause or LGPL-2.1+; BSD-3-clause or LGPL-3+; FSFAP; FSFULLR; FSFULLR or GPL or LGPL; GFDL-NIV-1.3+; GFDL-NIV-1.3+ or GFDL-NIV-1.3+; GPL; GPL with automake exception; GPL-2+; GPL-2+ with Autoconf-data exception; GPL-3+; GPL-3+ with Autoconf-data exception; GPL-3+ with Bison-2.2 exception; ISC; ISC or LGPL-2.1+; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3; LGPL-3+; public-domain; X11
+gcc-14-base 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+gnupg 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+gnupg-l10n 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+gpg 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+gpg-agent 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+gpgconf 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+gpgsm 2.4.7-21+deb13u1
+    from the source gnupg2
+    BSD-3-clause; CC0-1.0; Expat; GPL-2+; GPL-3+; GPL-3+ or BSD-3-clause; LGPL-2.1+; LGPL-3+; LGPL-3+ or GPL-2+; permissive; RFC-Reference; TinySCHEME
+grep 3.11-4
+    GPL-3+
+gzip 1.13-1+deb13u1
+    FSF-manpages; GFDL-1.3+-no-invariant; GPL-3+
+hostname 3.25
+    GPL-2
+init-system-helpers 1.69~deb13u1
+    BSD-3-clause; GPL-2+
+less 668-1
+    GPL-3+; GPL-3+ or Less; GPL-3+ or Less, and X11; Less; public-domain; Spencer-86; X11
+libacl1 2.3.2-2
+    from the source acl
+    GPL-2+; LGPL-2+
+libapt-pkg7.0 3.0.4
+    from the source apt
+    BSD-3-clause; curl; Expat; GPL-2; GPL-2+; GPL-2+ and curl
+libassuan9 3.0.2-2
+    from the source libassuan
+    FSFULLR; FSFULLRWD; GPL-2+ with Autoconf-data exception; GPL-2+ with Libtool exception; GPL-2.with.nonstandard.Autoconf-data.exception; GPL-3+; GPL-3+ with Autoconf-2.0~Archive exception; GPL-3+ with Autoconf-data exception; LGPL-2.1; LGPL-2.1+; LGPL-3+; X11
+libattr1 1:2.5.2-3
+    from the source attr
+    GPL-2+; LGPL-2+
+libaudit-common 1:4.0.2-2+deb13u1
+    from the source audit
+    GPL-2; LGPL-2.1
+libaudit1 1:4.0.2-2+deb13u1
+    from the source audit
+    GPL-2; LGPL-2.1
+libblkid1 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+libbsd0 0.12.2-2
+    from the source libbsd
+    Beerware; BSD-2-clause; BSD-2-clause-author; BSD-2-clause-NetBSD; BSD-2-clause-verbatim; BSD-3-clause; BSD-3-clause-author; BSD-3-clause-John-Birrell; BSD-3-clause-Regents; BSD-3-clause-Regents and BSD-2-clause-NetBSD; BSD-5-clause-Peter-Wemm; Expat; ISC; ISC-Original; public-domain
+libbz2-1.0 1.0.8-6
+    from the source bzip2
+    BSD-variant; GPL-2
+libc-bin 2.41-12+deb13u4
+    from the source glibc
+    BSD-2-clause; BSD-2-clause or GPL-2; BSD-3-clause-Berkeley; BSD-3-clause-Berkeley and BSD-3-clause-WIDE; BSD-3-clause-Berkeley and DEC; BSD-3-clause-Berkeley and DEC and IBM and ISC; BSD-3-clause-Berkeley and DEC and ISC; BSD-3-clause-Berkeley and DEC and ISC and LGPL-2.1+; BSD-3-clause-Berkeley and DEC and LGPL-2.1+; BSD-3-clause-Berkeley and ISC; BSD-3-clause-Berkeley and LGPL-2.1+; BSD-3-clause-Berkeley and LGPL-2.1+ and Univ-Coimbra; BSD-3-clause-Carnegie; BSD-3-clause-Oracle; BSD-3-clause-WIDE; BSD-like-Spencer; BSL-1.0; Carnegie; Carnegie and LGPL-2.1+; CORE-MATH; DEC; FSFAP; GPL-2; GPL-2+; GPL-2+-with-link-exception; GPL-3+; IBM; IBM and ISC; Inner-Net; Inner-Net and LGPL-2.1+; ISC; ISC and LGPL-2.1+; LGPL-2+; LGPL-2.1+; LGPL-2.1+ and GPL-2; LGPL-2.1+ and SunPro; LGPL-2.1+-with-link-exception; LGPL-3+; MIT-like-Lord; PCRE; public-domain; SunPro; Unicode-DFS-2016; Univ-Coimbra
+libc-l10n 2.41-12+deb13u4
+    from the source glibc
+    BSD-2-clause; BSD-2-clause or GPL-2; BSD-3-clause-Berkeley; BSD-3-clause-Berkeley and BSD-3-clause-WIDE; BSD-3-clause-Berkeley and DEC; BSD-3-clause-Berkeley and DEC and IBM and ISC; BSD-3-clause-Berkeley and DEC and ISC; BSD-3-clause-Berkeley and DEC and ISC and LGPL-2.1+; BSD-3-clause-Berkeley and DEC and LGPL-2.1+; BSD-3-clause-Berkeley and ISC; BSD-3-clause-Berkeley and LGPL-2.1+; BSD-3-clause-Berkeley and LGPL-2.1+ and Univ-Coimbra; BSD-3-clause-Carnegie; BSD-3-clause-Oracle; BSD-3-clause-WIDE; BSD-like-Spencer; BSL-1.0; Carnegie; Carnegie and LGPL-2.1+; CORE-MATH; DEC; FSFAP; GPL-2; GPL-2+; GPL-2+-with-link-exception; GPL-3+; IBM; IBM and ISC; Inner-Net; Inner-Net and LGPL-2.1+; ISC; ISC and LGPL-2.1+; LGPL-2+; LGPL-2.1+; LGPL-2.1+ and GPL-2; LGPL-2.1+ and SunPro; LGPL-2.1+-with-link-exception; LGPL-3+; MIT-like-Lord; PCRE; public-domain; SunPro; Unicode-DFS-2016; Univ-Coimbra
+libc6 2.41-12+deb13u4
+    from the source glibc
+    BSD-2-clause; BSD-2-clause or GPL-2; BSD-3-clause-Berkeley; BSD-3-clause-Berkeley and BSD-3-clause-WIDE; BSD-3-clause-Berkeley and DEC; BSD-3-clause-Berkeley and DEC and IBM and ISC; BSD-3-clause-Berkeley and DEC and ISC; BSD-3-clause-Berkeley and DEC and ISC and LGPL-2.1+; BSD-3-clause-Berkeley and DEC and LGPL-2.1+; BSD-3-clause-Berkeley and ISC; BSD-3-clause-Berkeley and LGPL-2.1+; BSD-3-clause-Berkeley and LGPL-2.1+ and Univ-Coimbra; BSD-3-clause-Carnegie; BSD-3-clause-Oracle; BSD-3-clause-WIDE; BSD-like-Spencer; BSL-1.0; Carnegie; Carnegie and LGPL-2.1+; CORE-MATH; DEC; FSFAP; GPL-2; GPL-2+; GPL-2+-with-link-exception; GPL-3+; IBM; IBM and ISC; Inner-Net; Inner-Net and LGPL-2.1+; ISC; ISC and LGPL-2.1+; LGPL-2+; LGPL-2.1+; LGPL-2.1+ and GPL-2; LGPL-2.1+ and SunPro; LGPL-2.1+-with-link-exception; LGPL-3+; MIT-like-Lord; PCRE; public-domain; SunPro; Unicode-DFS-2016; Univ-Coimbra
+libcap-ng0 0.8.5-4
+    from the source libcap-ng
+    GPL-2+; GPL-3; LGPL-2.1+
+libcap2 1:2.75-10+deb13u1
+    BSD-3-clause; BSD-3-clause or GPL-2; BSD-3-clause or GPL-2+; GPL-2; GPL-2+
+libcom-err2 1.47.2-3
+    from the source e2fsprogs
+    0BSD; Apache-2; BSD-3-Clause; BSD-3-Clause-Variant; BSD-4-Clause-CMU; Expat; GPL or MIT-US-export; GPL-2; GPL-2+; GPL-2+ with Texinfo exception; ISC; Kazlib; Latex2e; LGPL-2
+libcrypt1 1:4.4.38-1
+    from the source libxcrypt
+    LGPL-2.1+
+libdb5.3t64 5.3.28+dfsg2-9
+    from the source db5.3
+    Artistic or BSD-3-clause; BSD-3-clause; BSD-3-clause-fjord; GPL; GPL or Artistic; GPL-3; MIT-old; Ms-PL; Sleepycat; Sleepycat and BSD-3-clause; TCL-like; X11; zlib
+libdebconfclient0 0.280
+    from the source cdebconf
+    BSD-2-Clause; BSD-2-clause; GPL-2+
+libedit2 3.1-20250104-1
+    from the source libedit
+    BSD-3-clause
+libffi8 3.4.8-2
+    from the source libffi
+    Expat; GPL; GPL-2+; GPL-3+; MPL-1.1 or GPL-2+ or LGPL-2.1+; public-domain; X11
+libgcc-s1 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+libgcrypt20 1.11.0-7+deb13u1
+    GPL-2+; LGPL-2.1+
+libgdbm-compat4t64 1.24-2
+    from the source gdbm
+    GFDL-NIV-1.3+; GPL-2+; GPL-3+
+libgdbm6t64 1.24-2
+    from the source gdbm
+    GFDL-NIV-1.3+; GPL-2+; GPL-3+
+libgmp10 2:6.3.0+dfsg-3
+    from the source gmp
+    GPL-2+; GPL-2+ or LGPL-3+; GPL-3+; GPL-3+ with Bison exception; LGPL-3+
+libgnutls30t64 3.8.9-3+deb13u4
+    from the source gnutls28
+    GPL-3+; LGPL-2.1+
+libgpg-error0 1.51-4
+    from the source libgpg-error
+    BSD-3-clause; g10-permissive; GPL-3+; LGPL-2.1+; LGPL-2.1+ or BSD-3-clause
+libgssapi-krb5-2 1.21.3-5+deb13u1
+    from the source krb5
+    BSD-3-Clause; CC-BY-SA-3.0; MIT
+libhogweed6t64 3.10.1-1
+    from the source nettle
+    Expat; GAP; GPL-2; GPL-2+; GPL-3+ with Autoconf exception; LGPL-2+; LGPL-3+; LGPL-3+ or GPL-2+; public-domain
+libicu76 76.1-4
+    from the source icu
+    GPL-3; MIT
+libidn2-0 2.3.8-2
+    from the source libidn2
+    Expat; GPL-2+; GPL-3+; LGPL-3+; LGPL-3+ or GPL-2+; Unicode
+libjson-perl 4.10000-1
+    Artistic; Artistic or GPL-1+; GPL-1+
+libk5crypto3 1.21.3-5+deb13u1
+    from the source krb5
+    BSD-3-Clause; CC-BY-SA-3.0; MIT
+libkeyutils1 1.6.3-6
+    from the source keyutils
+    GPL-2+; LGPL-2+
+libkrb5-3 1.21.3-5+deb13u1
+    from the source krb5
+    BSD-3-Clause; CC-BY-SA-3.0; MIT
+libkrb5support0 1.21.3-5+deb13u1
+    from the source krb5
+    BSD-3-Clause; CC-BY-SA-3.0; MIT
+libksba8 1.6.7-2
+    from the source libksba
+    GPL-3+; LGPL-3+ or GPL-2+
+liblastlog2-2 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+libldap2 2.6.10+dfsg-1
+    from the source openldap
+    Beerware; BSD-3-clause; BSD-3-clause-California; BSD-3-clause-variant; BSD-4-clause-California; Expat; Expat-ISC; Expat-UNM; F5; FSF-unlimited; FSF-unlimited and GPL-2+ with Autoconf exception; FSF-unlimited and GPL-2+ with Libtool exception; FSF-unlimited and OpenLDAP-2.8; GPL-2+; GPL-2+ with Autoconf exception; GPL-2+ with Libtool exception; GPL-2+ with Libtool exception and GPL-3+ with Libtool exception and GPL-3+; GPL-3+; GPL-3+ with Autoconf exception; GPL-3+ with Libtool exception; JCG; MIT-XC; NeoSoft-permissive; OpenLDAP-2.8; OpenLDAP-2.8 and Beerware; OpenLDAP-2.8 and BSD-3-clause; OpenLDAP-2.8 and BSD-3-clause-variant; OpenLDAP-2.8 and BSD-4-clause-California; OpenLDAP-2.8 and Expat; OpenLDAP-2.8 and Expat-ISC; OpenLDAP-2.8 and Expat-UNM; OpenLDAP-2.8 and FSF-unlimited and GPL-2+ with Libtool exception; OpenLDAP-2.8 and JCG and UMich; OpenLDAP-2.8 and UMich; OpenLDAP-2.8 and UMich and F5; public-domain; UMich
+libllvm19 1:19.1.7-3
+    from the source llvm-toolchain-19
+    APACHE-2-LLVM-EXCEPTIONS; BSD-3-Clause; BSD-3-clause; MIT; Python; solar-public-domain
+liblz4-1 1.10.0-4
+    from the source lz4
+    BSD-2-clause; BSD-2-clause or GPL-2+; GPL-2+
+liblzma5 5.8.1-1+deb13u2
+    from the source xz-utils
+    0BSD; FSFUL; FSFULLR; GPL-2+; GPL-3.0-or-later-WITH-Autoconf-exception-macro; LGPL-2.1+; noderivs; none; PD; PD-debian; permissive-nowarranty
+libmd0 1.1.0-2
+    from the source libmd
+    Beerware; BSD-2-clause; BSD-2-clause-NetBSD; BSD-3-clause; BSD-3-clause-Aaron-D-Gifford; ISC; public-domain-md4; public-domain-md5; public-domain-sha1
+libmount1 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+libncursesw6 6.5+20250216-2
+    from the source ncurses
+    BSD-3-clause; MIT/X11; X11
+libnettle8t64 3.10.1-1
+    from the source nettle
+    Expat; GAP; GPL-2; GPL-2+; GPL-3+ with Autoconf exception; LGPL-2+; LGPL-3+; LGPL-3+ or GPL-2+; public-domain
+libnpth0t64 1.8-3
+    from the source npth
+    LGPL-2.1+
+libnss-wrapper 1.1.16-1
+    from the source nss-wrapper
+    BSD-3-clauses
+libp11-kit0 0.25.5-3
+    from the source p11-kit
+    Apache-2.0; BSD-3-clause; customFSFUL; customFSFULLRWD; FSFAP; FSFULLR; GPL-2+ with Autoconf-data exception; GPL-3+ with Autoconf-data exception; ISC; LGPL-2.1+; X11
+libpam-modules 1.7.0-5
+    from the source pam
+    Beerware; BSD-3-clause or GPL; BSD-tcp_wrappers; GPL-2; GPL-2+; GPL-3; GPL-3+ with Bison exception; LGPL-2+; public-domain
+libpam-modules-bin 1.7.0-5
+    from the source pam
+    Beerware; BSD-3-clause or GPL; BSD-tcp_wrappers; GPL-2; GPL-2+; GPL-3; GPL-3+ with Bison exception; LGPL-2+; public-domain
+libpam-runtime 1.7.0-5
+    from the source pam
+    Beerware; BSD-3-clause or GPL; BSD-tcp_wrappers; GPL-2; GPL-2+; GPL-3; GPL-3+ with Bison exception; LGPL-2+; public-domain
+libpam0g 1.7.0-5
+    from the source pam
+    Beerware; BSD-3-clause or GPL; BSD-tcp_wrappers; GPL-2; GPL-2+; GPL-3; GPL-3+ with Bison exception; LGPL-2+; public-domain
+libpcre2-8-0 10.46-1~deb13u3
+    from the source pcre2
+    BSD-2-clause; BSD-3-clause; BSD-3-clause-Cambridge with BINARY LIBRARY-LIKE PACKAGES exception; public-domain; X11
+libperl5.40 5.40.1-6+deb13u1
+    from the source perl
+    Artistic; Artistic or GPL-1+; Artistic or GPL-1+ or Artistic-dist; Artistic-2; Artistic-dist; BSD-3-clause; BSD-3-clause-GENERIC; BSD-3-clause-with-weird-numbering; BSD-4-clause-POWERDOG; BZIP; CC0-1.0; DONT-CHANGE-THE-GPL; Expat; Expat or GPL-1+ or Artistic; FSFAP; GPL-1+; GPL-1+ or Artistic; GPL-1+ or Artistic or Artistic-dist; GPL-1+ or Artistic, and BSD-3-clause-GENERIC; GPL-1+ or Artistic, and BSD-4-clause-POWERDOG; GPL-1+ or Artistic, and Expat; GPL-1+ or Artistic, and Unicode; GPL-2+; GPL-2+ or Artistic; GPL-3+-WITH-BISON-EXCEPTION; LGPL-2.1; REGCOMP; REGCOMP, and GPL-1+ or Artistic; SDBM-PUBLIC-DOMAIN; TEXT-TABS; Unicode; ZLIB
+libpq5 18.6-1.pgdg13+2
+    from the source postgresql-18
+    BSD-2-clause; BSD-3-Clause; BSD-3-clause; Custom-pg_dump; Custom-regex; Custom-Unicode; double-metaphone; nagaysau-ishii; PostgreSQL; PostgreSQL and Custom-regex and Tcl; Tcl
+libproc2-0 2:4.0.4-9
+    from the source procps
+    GPL-2.0+; LGPL-2.0+; LGPL-2.1+
+libreadline8t64 8.2-6
+    from the source readline
+    GFDL-NIV-1.3+; GPL-2+; GPL-3; GPL-3+; ISC-no-attribution
+libsasl2-2 2.1.28+dfsg1-9
+    from the source cyrus-sasl2
+    BSD-2-clause; BSD-2-clause and MIT-CMU; BSD-2.2-clause; BSD-3-clause; BSD-3-Clause-Attribution; BSD-3-Clause-Attribution and IBM-as-is; BSD-3-Clause-Attribution and MIT-Export; BSD-3-clause-JANET; BSD-3-clause-JANET and BSD-3-Clause-Attribution; BSD-3-clause-PADL; BSD-3-clause-PADL and MIT-OpenVision; BSD-4-clause-UC; FSFULLR; FSFULLR and MIT-CMU; GPL-3; GPL-3+; IBM-as-is; MIT-CMU; MIT-Export; MIT-OpenVision; OpenLDAP; RSA-MD
+libsasl2-modules-db 2.1.28+dfsg1-9
+    from the source cyrus-sasl2
+    BSD-2-clause; BSD-2-clause and MIT-CMU; BSD-2.2-clause; BSD-3-clause; BSD-3-Clause-Attribution; BSD-3-Clause-Attribution and IBM-as-is; BSD-3-Clause-Attribution and MIT-Export; BSD-3-clause-JANET; BSD-3-clause-JANET and BSD-3-Clause-Attribution; BSD-3-clause-PADL; BSD-3-clause-PADL and MIT-OpenVision; BSD-4-clause-UC; FSFULLR; FSFULLR and MIT-CMU; GPL-3; GPL-3+; IBM-as-is; MIT-CMU; MIT-Export; MIT-OpenVision; OpenLDAP; RSA-MD
+libseccomp2 2.6.0-2
+    from the source libseccomp
+    LGPL-2.1
+libselinux1 3.8.1-1
+    from the source libselinux
+    GPL-2; public-domain
+libsemanage-common 3.8.1-1
+    from the source libsemanage
+    GPL-2; LGPL-2.1+
+libsemanage2 3.8.1-1
+    from the source libsemanage
+    GPL-2; LGPL-2.1+
+libsepol2 3.8.1-1
+    from the source libsepol
+    GPL-2; GPL-2+; LGPL-2.1+; Zlib
+libsmartcols1 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+libsqlite3-0 3.46.1-7+deb13u2
+    from the source sqlite3
+    GPL-2+; public-domain
+libssl3t64 3.5.7-1~deb13u3
+    from the source openssl
+    Apache-2.0; Artistic; Artistic or GPL-1+; GPL-1+
+libstdc++6 14.2.0-19
+    from the source gcc-14
+    GPL-3+ with GCC-exception-3.1; LGPL-2.1+
+libsystemd0 257.13-1~deb13u1
+    from the source systemd
+    CC0-1.0; Expat; GPL-2 with Linux-syscall-note exception; GPL-2+; LGPL-2.1+; public-domain
+libtasn1-6 4.20.0-2+deb13u1
+    GPL-3+; LGPL-2.1+
+libtext-charwidth-perl 0.04-11
+    Artistic; Artistic or GPL-1+; GPL-1+
+libtext-wrapi18n-perl 0.06-10
+    Artistic; Artistic or GPL-1+; GPL-1+
+libtinfo6 6.5+20250216-2
+    from the source ncurses
+    BSD-3-clause; MIT/X11; X11
+libudev1 257.13-1~deb13u1
+    from the source systemd
+    CC0-1.0; Expat; GPL-2 with Linux-syscall-note exception; GPL-2+; LGPL-2.1+; public-domain
+libunistring5 1.3-2
+    from the source libunistring
+    bsd-3-clause; BSD-3-clause or LGPL-2.1+; BSD-3-clause or LGPL-3+; FreeSoftware; gfdl-1.2+; GFDL-1.2+ or GPL-3+ or LGPL-3; GFDL-1.3+; gfdl-1.3+; GPL-2+; GPL-2+ with distribution exception; GPL-2+ with distribution exception, Expat and GPL-2+; GPL-3+; isc; ISC or LGPL-2.1+; LGPL-2+; LGPL-2+ or LGPL-3+; LGPL-2.1+; LGPL-3; LGPL-3+; public-domain; Unicode-DFS-2016; unicode-dfs-2016; X11
+libuuid1 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3
+    ISC; MIT-1
+libxslt1.1 1.1.35-1.2+deb13u3
+    from the source libxslt
+    MIT
+libxxhash0 0.8.3-2
+    from the source xxhash
+    BSD-2-clause; BSD-2-clause or GPL-2+; GPL-2+
+libz3-4 4.13.3-1
+    from the source z3
+    Expat; GPL-2+
+libzstd1 1.5.7+dfsg-1
+    from the source libzstd
+    BSD-3-clause; BSD-3-clause or GPL-2; Expat; GPL-2; zlib
+locales 2.41-12+deb13u4
+    from the source glibc
+    BSD-2-clause; BSD-2-clause or GPL-2; BSD-3-clause-Berkeley; BSD-3-clause-Berkeley and BSD-3-clause-WIDE; BSD-3-clause-Berkeley and DEC; BSD-3-clause-Berkeley and DEC and IBM and ISC; BSD-3-clause-Berkeley and DEC and ISC; BSD-3-clause-Berkeley and DEC and ISC and LGPL-2.1+; BSD-3-clause-Berkeley and DEC and LGPL-2.1+; BSD-3-clause-Berkeley and ISC; BSD-3-clause-Berkeley and LGPL-2.1+; BSD-3-clause-Berkeley and LGPL-2.1+ and Univ-Coimbra; BSD-3-clause-Carnegie; BSD-3-clause-Oracle; BSD-3-clause-WIDE; BSD-like-Spencer; BSL-1.0; Carnegie; Carnegie and LGPL-2.1+; CORE-MATH; DEC; FSFAP; GPL-2; GPL-2+; GPL-2+-with-link-exception; GPL-3+; IBM; IBM and ISC; Inner-Net; Inner-Net and LGPL-2.1+; ISC; ISC and LGPL-2.1+; LGPL-2+; LGPL-2.1+; LGPL-2.1+ and GPL-2; LGPL-2.1+ and SunPro; LGPL-2.1+-with-link-exception; LGPL-3+; MIT-like-Lord; PCRE; public-domain; SunPro; Unicode-DFS-2016; Univ-Coimbra
+login 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+login.defs 1:4.17.4-2
+    from the source shadow
+    BSD-3-clause; GPL-1; GPL-2+
+mawk 1.3.4.20250131-1
+    CC-BY-3.0; GPL-2.0-only; X11
+mount 2.41.5-0+deb13u1
+    from the source util-linux
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+ncurses-base 6.5+20250216-2
+    from the source ncurses
+    BSD-3-clause; MIT/X11; X11
+ncurses-bin 6.5+20250216-2
+    from the source ncurses
+    BSD-3-clause; MIT/X11; X11
+netbase 6.5
+    GPL-2
+openssl 3.5.7-1~deb13u3
+    Apache-2.0; Artistic; Artistic or GPL-1+; GPL-1+
+openssl-provider-legacy 3.5.7-1~deb13u3
+    from the source openssl
+    Apache-2.0; Artistic; Artistic or GPL-1+; GPL-1+
+passwd 1:4.17.4-2
+    from the source shadow
+    BSD-3-clause; GPL-1; GPL-2+
+perl 5.40.1-6+deb13u1
+    Artistic; Artistic or GPL-1+; Artistic or GPL-1+ or Artistic-dist; Artistic-2; Artistic-dist; BSD-3-clause; BSD-3-clause-GENERIC; BSD-3-clause-with-weird-numbering; BSD-4-clause-POWERDOG; BZIP; CC0-1.0; DONT-CHANGE-THE-GPL; Expat; Expat or GPL-1+ or Artistic; FSFAP; GPL-1+; GPL-1+ or Artistic; GPL-1+ or Artistic or Artistic-dist; GPL-1+ or Artistic, and BSD-3-clause-GENERIC; GPL-1+ or Artistic, and BSD-4-clause-POWERDOG; GPL-1+ or Artistic, and Expat; GPL-1+ or Artistic, and Unicode; GPL-2+; GPL-2+ or Artistic; GPL-3+-WITH-BISON-EXCEPTION; LGPL-2.1; REGCOMP; REGCOMP, and GPL-1+ or Artistic; SDBM-PUBLIC-DOMAIN; TEXT-TABS; Unicode; ZLIB
+perl-base 5.40.1-6+deb13u1
+    from the source perl
+    Artistic; Artistic or GPL-1+; Artistic or GPL-1+ or Artistic-dist; Artistic-2; Artistic-dist; BSD-3-clause; BSD-3-clause-GENERIC; BSD-3-clause-with-weird-numbering; BSD-4-clause-POWERDOG; BZIP; CC0-1.0; DONT-CHANGE-THE-GPL; Expat; Expat or GPL-1+ or Artistic; FSFAP; GPL-1+; GPL-1+ or Artistic; GPL-1+ or Artistic or Artistic-dist; GPL-1+ or Artistic, and BSD-3-clause-GENERIC; GPL-1+ or Artistic, and BSD-4-clause-POWERDOG; GPL-1+ or Artistic, and Expat; GPL-1+ or Artistic, and Unicode; GPL-2+; GPL-2+ or Artistic; GPL-3+-WITH-BISON-EXCEPTION; LGPL-2.1; REGCOMP; REGCOMP, and GPL-1+ or Artistic; SDBM-PUBLIC-DOMAIN; TEXT-TABS; Unicode; ZLIB
+perl-modules-5.40 5.40.1-6+deb13u1
+    from the source perl
+    Artistic; Artistic or GPL-1+; Artistic or GPL-1+ or Artistic-dist; Artistic-2; Artistic-dist; BSD-3-clause; BSD-3-clause-GENERIC; BSD-3-clause-with-weird-numbering; BSD-4-clause-POWERDOG; BZIP; CC0-1.0; DONT-CHANGE-THE-GPL; Expat; Expat or GPL-1+ or Artistic; FSFAP; GPL-1+; GPL-1+ or Artistic; GPL-1+ or Artistic or Artistic-dist; GPL-1+ or Artistic, and BSD-3-clause-GENERIC; GPL-1+ or Artistic, and BSD-4-clause-POWERDOG; GPL-1+ or Artistic, and Expat; GPL-1+ or Artistic, and Unicode; GPL-2+; GPL-2+ or Artistic; GPL-3+-WITH-BISON-EXCEPTION; LGPL-2.1; REGCOMP; REGCOMP, and GPL-1+ or Artistic; SDBM-PUBLIC-DOMAIN; TEXT-TABS; Unicode; ZLIB
+pinentry-curses 1.3.1-2
+    from the source pinentry
+    GPL-2; GPL-2+; LGPL-3+; LGPL-3+ or GPL-2+; X11
+postgresql-17 17.11-1.pgdg13+2
+    BSD-2-clause; BSD-3-Clause; BSD-3-clause; Custom-pg_dump; Custom-regex; Custom-Unicode; double-metaphone; nagaysau-ishii; PostgreSQL; PostgreSQL and Custom-regex and Tcl; Tcl
+postgresql-client-17 17.11-1.pgdg13+2
+    from the source postgresql-17
+    BSD-2-clause; BSD-3-Clause; BSD-3-clause; Custom-pg_dump; Custom-regex; Custom-Unicode; double-metaphone; nagaysau-ishii; PostgreSQL; PostgreSQL and Custom-regex and Tcl; Tcl
+postgresql-client-common 293.pgdg13+1
+    from the source postgresql-common
+    GPL-2+
+postgresql-common 293.pgdg13+1
+    GPL-2+
+procps 2:4.0.4-9
+    GPL-2.0+; LGPL-2.0+; LGPL-2.1+
+readline-common 8.2-6
+    from the source readline
+    GFDL-NIV-1.3+; GPL-2+; GPL-3; GPL-3+; ISC-no-attribution
+sed 4.9-2+deb13u1
+    BSD-4-clause-UC; BSL-1; GFDL-NIV-1.3+; GPL-3+; GPL-3+ and ISC; ISC; pcre; X11
+sensible-utils 0.0.25
+    All-permissive; configure; GPL-2+; installsh
+sqv 1.3.0-3
+    from the source rust-sequoia-sqv
+    LGPL-2.0-or-later
+ssl-cert 1.1.3
+    BSD-3-clause
+sysvinit-utils 3.14-4
+    from the source sysvinit
+    GPL-2.0; GPL-2.0+; GPL-3.0; LGPL-2.1+
+tar 1.35+dfsg-3.1
+    GPL-2+; GPL-3+; GPL-3+ with Bison exception; LGPL-2.1+; LGPL-3+
+tzdata 2026f-0+deb13u1
+    public-domain
+ucf 3.0052
+    GPL-2
+util-linux 2.41.5-0+deb13u1
+    BSD-2-clause; BSD-3-clause; BSD-4-clause; BSLA; Expat; GPL-2; GPL-2+; GPL-3+; ISC; LGPL; LGPL-2+; LGPL-2.1+; LGPL-3+; public-domain
+xz-utils 5.8.1-1+deb13u2
+    0BSD; FSFUL; FSFULLR; GPL-2+; GPL-3.0-or-later-WITH-Autoconf-exception-macro; LGPL-2.1+; noderivs; none; PD; PD-debian; permissive-nowarranty
+zlib1g 1:1.3.dfsg+really1.3.1-1
+    from the source zlib
+    Zlib
+zstd 1.5.7+dfsg-1
+    from the source libzstd
+    BSD-3-clause; BSD-3-clause or GPL-2; Expat; GPL-2; zlib
+
+What belongs to no package:
+
+/aulora
+    Aulora itself. aulora-backend-licenses.txt of the release names what is in it
+/etc/ssl/certs/ca-certificates.crt
+    The certificates of Debian's ca-certificates, MPL-2.0. The source archive has that package
+/usr/local/bin/gosu
+    gosu, Apache-2.0, from https://github.com/tianon/gosu. It comes with the image of Postgres, and nothing here uses it
