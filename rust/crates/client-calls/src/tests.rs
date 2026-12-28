@@ -355,6 +355,14 @@ fn what_the_engine_gave_up_is_not_tried_again() {
         session.over(1, true, 90_000),
         [Effect::Disconnect(1), leave()]
     );
+    // The list still has the old seat. It was this client's own, so there is no question.
+    let enter = Effect::Enter {
+        ask: 2,
+        target: channel(),
+        takeover: false,
+    };
+    assert_eq!(session.join(channel()), [enter]);
+    assert_eq!(session.question(), None);
 }
 
 #[test]
