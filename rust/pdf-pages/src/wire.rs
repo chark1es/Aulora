@@ -82,6 +82,7 @@ pub(crate) enum Ask {
     Start {
         library: PathBuf,
         fallback: Option<PathBuf>,
+        letters: Option<PathBuf>,
         memory: u64,
     },
     /// The file is the body.

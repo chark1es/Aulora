@@ -1,41 +1,15 @@
-//! The process with the real PDFium. `AULORA_PDFIUM` names its library, and `AULORA_FALLBACK`
-//! the font for Chinese, Japanese and Korean.
+//! The process with the real PDFium. `AULORA_PDFIUM` names its library.
 use aulora_pdf_pages::{Area, Fault, Limits, MOST_SIDE, Pages, Refusal, Setup, Size, Tile};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
+mod common;
 #[path = "../src/damage.rs"]
 mod damage;
-#[path = "../src/synthetic.rs"]
-mod synthetic;
+use common::{all, page_with, setup, synthetic};
 use synthetic::{Dice, damaged, hostile, report, simple};
-
-fn setup() -> Option<Setup> {
-    let Some(library) = std::env::var_os("AULORA_PDFIUM") else {
-        // CI always has it, so nothing passes there without having run.
-        assert!(std::env::var_os("CI").is_none(), "AULORA_PDFIUM isn't set");
-        eprintln!("skipped: AULORA_PDFIUM isn't set");
-        return None;
-    };
-    Some(Setup {
-        worker: env!("CARGO_BIN_EXE_aulora-pdf-worker").into(),
-        argument: None,
-        library: library.into(),
-        fallback: None,
-        limits: Limits::default(),
-    })
-}
-
-fn all(size: Size, scale: f32) -> Area {
-    Area {
-        x: 0,
-        y: 0,
-        width: (size.width * scale) as u32,
-        height: (size.height * scale) as u32,
-    }
-}
 
 /// Blue, green and red.
 fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 3] {
@@ -274,6 +248,7 @@ fn another_program_in_its_place_is_not_believed() {
         argument: None,
         library: "/nowhere".into(),
         fallback: None,
+        letters: None,
         limits: Limits::default(),
     };
     // This one sends every question back.
@@ -348,24 +323,6 @@ fn damage_gets_inside_of_every_stream_but_a_picture() {
     assert!(inner > 50, "{inner}");
 }
 
-/// A page of 100 by 100 points with these entries, this content, and more objects from 5 on.
-fn page_with(catalog: &str, entries: &str, content: &str, more: &[String]) -> Vec<u8> {
-    let mut objects = vec![
-        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R {entries} >>"
-        ),
-        format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        ),
-    ];
-    objects.extend_from_slice(more);
-    let objects: Vec<Vec<u8>> = objects.into_iter().map(String::into_bytes).collect();
-    synthetic::pdf(&objects)
-}
-
 /// Whoever fills in a form wants others to see it.
 #[test]
 fn a_field_shows_what_was_filled_in() {
@@ -409,63 +366,6 @@ endstream",
     let mut pages = Pages::open(&setup, &field(2), None).unwrap();
     let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
     assert_eq!(pixel(&tile, 30, 70), [255; 3]);
-}
-
-/// Japanese whose font isn't in the file.
-#[test]
-fn missing_letters_of_the_far_east_come_from_one_font() {
-    let Some(setup) = setup() else { return };
-    let Some(font) = std::env::var_os("AULORA_FALLBACK") else {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "AULORA_FALLBACK isn't set"
-        );
-        return;
-    };
-    let info = "<< /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >>";
-    let more = [
-        "<< /Type /Font /Subtype /Type0 /BaseFont /MS-Gothic /Encoding /Identity-H
-            /DescendantFonts [6 0 R] >>"
-            .to_owned(),
-        format!(
-            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MS-Gothic /CIDSystemInfo {info}
-                /FontDescriptor 7 0 R /DW 1000 >>"
-        ),
-        "<< /Type /FontDescriptor /FontName /MS-Gothic /Flags 4 /FontBBox [0 -200 1000 900]
-            /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>"
-            .to_owned(),
-    ];
-    // Two letters of the hiragana, which have the numbers 843 and 845 there. PDFium leaves a
-    // letter without a shape out of the text if it is all that a piece of text has.
-    let file = page_with(
-        "",
-        "/Resources << /Font << /F1 5 0 R >> >>",
-        "BT /F1 40 Tf 10 20 Td <034B034D> Tj ET",
-        &more,
-    );
-    let dark = |setup: &Setup| {
-        let mut pages = Pages::open(setup, &file, None).unwrap();
-        let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
-        let text = pages.text(0).unwrap();
-        assert_eq!(text.text.trim(), "\u{3042}\u{3044}");
-        let (pixels, _) = tile.pixels.as_chunks::<4>();
-        let dark = pixels.iter().filter(|it| it[0] < 128).count();
-        assert_eq!(text.missing, dark == 0, "it is said if there is a hole");
-        dark
-    };
-    assert_eq!(dark(&setup), 0, "without it there is a hole");
-    let with = Setup {
-        fallback: Some(font.into()),
-        ..setup.clone()
-    };
-    assert!(dark(&with) > 200, "{}", dark(&with));
-    // One that is named and isn't there is a mistake that shows.
-    let missing = Setup {
-        fallback: Some("/nowhere/font.ttf".into()),
-        ..setup
-    };
-    let found = Pages::open(&missing, &file, None).map(drop);
-    assert!(matches!(found, Err(Fault::Broken(_))), "{found:?}");
 }
 
 /// What other programs show although the file doesn't say how it looks.
@@ -560,11 +460,4 @@ endstream"
     for (is, should) in text.boxes[first].iter().zip([40.0, 8.0, 53.75, 24.0]) {
         assert!((is - should).abs() < 0.1, "{:?}", text.boxes[first]);
     }
-}
-
-#[test]
-fn a_usual_page_has_no_holes() {
-    let Some(setup) = setup() else { return };
-    let mut pages = Pages::open(&setup, &report(1), None).unwrap();
-    assert!(!pages.text(0).unwrap().missing);
 }

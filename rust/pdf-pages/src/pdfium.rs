@@ -4,23 +4,23 @@
 //!
 //! PDFium gets no fonts of the system. It would read them from disk while it draws, which
 //! the sandbox forbids, and a file would look different on each computer. Fonts that a file
-//! brings along are drawn, and PDFium has its own ones for Latin letters. For Chinese,
-//! Japanese and Korean there can be one font, which is opened before the sandbox closes.
+//! brings along are drawn, and PDFium has its own ones for Latin letters. For other letters
+//! there can be two more, which are opened before the sandbox closes.
 use crate::{
     MOST_LETTERS, MOST_PAGE, MOST_PAGES, MOST_SIDE,
     wire::{Area, Refusal, Size, Text},
 };
+use fonts::Fonts;
 use libloading::Library;
 use std::{
     collections::HashMap,
     ffi::{CString, c_char, c_int, c_uint, c_ulong, c_ushort, c_void},
-    fs::File,
-    io::{Read, Seek},
     path::Path,
     ptr::{NonNull, null, null_mut},
 };
 
 mod fields;
+mod fonts;
 
 /// `FPDF_LIBRARY_CONFIG` in its second version.
 #[repr(C)]
@@ -45,97 +45,6 @@ struct RawBox {
     top: f32,
     right: f32,
     bottom: f32,
-}
-
-/// `FPDF_SYSFONTINFO` in its first version.
-#[repr(C)]
-struct Fonts {
-    version: c_int,
-    release: extern "C" fn(*mut Fonts),
-    list: extern "C" fn(*mut Fonts, *mut c_void),
-    map: extern "C" fn(
-        *mut Fonts,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *const c_char,
-        *mut c_int,
-    ) -> *mut c_void,
-    get: extern "C" fn(*mut Fonts, *const c_char) -> *mut c_void,
-    data: extern "C" fn(*mut Fonts, *mut c_void, c_uint, *mut u8, c_ulong) -> c_ulong,
-    name: extern "C" fn(*mut Fonts, *mut c_void, *mut c_char, c_ulong) -> c_ulong,
-    charset: extern "C" fn(*mut Fonts, *mut c_void) -> c_int,
-    delete: extern "C" fn(*mut Fonts, *mut c_void),
-    // From here on it is ours, and PDFium knows nothing of it.
-    /// Open, and how long it is.
-    fallback: Option<(File, usize)>,
-}
-
-/// The answers to PDFium's questions for fonts. There is one, for text in Chinese, Japanese
-/// and Korean whose font isn't in the file: PDFium has nothing for that, and the page would
-/// have holes. For everything else it has its own.
-mod fonts {
-    use super::*;
-
-    /// Japanese, Korean, and simplified and traditional Chinese.
-    const EASTERN: [c_int; 4] = [128, 129, 134, 136];
-
-    pub extern "C" fn release(_: *mut Fonts) {}
-    pub extern "C" fn list(_: *mut Fonts, _: *mut c_void) {}
-    pub extern "C" fn map(
-        own: *mut Fonts,
-        _: c_int,
-        _: c_int,
-        charset: c_int,
-        _: c_int,
-        _: *const c_char,
-        _: *mut c_int,
-    ) -> *mut c_void {
-        // SAFETY: PDFium gives back the pointer that it got, to something that is never freed.
-        let fallback = unsafe { &(*own).fallback };
-        match fallback.is_some() && EASTERN.contains(&charset) {
-            // There is only one, so any name for it will do.
-            true => own.cast(),
-            false => null_mut(),
-        }
-    }
-    pub extern "C" fn get(_: *mut Fonts, _: *const c_char) -> *mut c_void {
-        null_mut()
-    }
-    /// The whole file for table 0. Without a place for it only its length.
-    pub extern "C" fn data(
-        own: *mut Fonts,
-        _: *mut c_void,
-        table: c_uint,
-        to: *mut u8,
-        size: c_ulong,
-    ) -> c_ulong {
-        // SAFETY: as above. Nothing else holds it, since all of PDFium runs on one thread.
-        let fallback = unsafe { &mut (*own).fallback };
-        let Some((file, length)) = fallback else {
-            return 0;
-        };
-        let Some(whole) = c_ulong::try_from(*length).ok().filter(|_| table == 0) else {
-            return 0;
-        };
-        if to.is_null() || size < whole {
-            return whole;
-        }
-        // SAFETY: PDFium has made room for `size` bytes there.
-        let to = unsafe { std::slice::from_raw_parts_mut(to, *length) };
-        match file.rewind().and_then(|()| file.read_exact(to)) {
-            Ok(()) => whole,
-            Err(_) => 0,
-        }
-    }
-    pub extern "C" fn name(_: *mut Fonts, _: *mut c_void, _: *mut c_char, _: c_ulong) -> c_ulong {
-        0
-    }
-    pub extern "C" fn charset(_: *mut Fonts, _: *mut c_void) -> c_int {
-        0
-    }
-    pub extern "C" fn delete(_: *mut Fonts, _: *mut c_void) {}
 }
 
 /// `FPDF_SYSTEMTIME`.
@@ -279,6 +188,8 @@ const FINE: f32 = 64.0;
 
 pub(crate) struct Pdfium {
     api: Api,
+    /// PDFium has it too, and it is never freed.
+    fonts: &'static Fonts,
     /// One for all documents, and never freed.
     forms: *mut Forms,
     /// Never unloaded: PDFium doesn't promise that it can be.
@@ -286,10 +197,14 @@ pub(crate) struct Pdfium {
 }
 
 impl Pdfium {
-    /// `fallback` is a font for text in Chinese, Japanese and Korean whose own one is missing.
-    pub fn load(path: &Path, fallback: Option<&Path>) -> Result<Self, String> {
-        let fallback = fallback.map(open_font).transpose();
-        let fallback = fallback.map_err(|e| format!("the fallback font can't be opened: {e}"))?;
+    /// `fallback` is a font for text in Chinese, Japanese and Korean whose own one is missing,
+    /// and `letters` one for other letters that are missing.
+    pub fn load(
+        path: &Path,
+        fallback: Option<&Path>,
+        letters: Option<&Path>,
+    ) -> Result<Self, String> {
+        let fonts = Fonts::open(fallback, letters)?;
         let odd = |e: libloading::Error| format!("PDFium can't be loaded: {e}");
         // SAFETY: the app names the library that it brought along, whose checksum was
         // checked when the app was built. Loading it runs its code, as is the purpose.
@@ -302,19 +217,7 @@ impl Pdfium {
             isolate: null_mut(),
             slot: 0,
         };
-        // PDFium keeps the pointer.
-        let fonts: *mut Fonts = Box::leak(Box::new(Fonts {
-            version: 1,
-            release: fonts::release,
-            list: fonts::list,
-            map: fonts::map,
-            get: fonts::get,
-            data: fonts::data,
-            name: fonts::name,
-            charset: fonts::charset,
-            delete: fonts::delete,
-            fallback,
-        }));
+        let fonts: *mut Fonts = Box::leak(Box::new(fonts));
         let forms = Box::leak(Box::new(Forms {
             version: 1,
             release: None,
@@ -338,22 +241,18 @@ impl Pdfium {
         }
         Ok(Self {
             api,
+            // SAFETY: it is never freed, and neither side ever borrows it to change it.
+            fonts: unsafe { &*fonts },
             forms,
             _library: std::mem::ManuallyDrop::new(library),
         })
     }
 }
 
-/// Its length is asked for now, since the sandbox allows no such question later.
-fn open_font(path: &Path) -> std::io::Result<(File, usize)> {
-    let file = File::open(path)?;
-    let length = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
-    Ok((file, length))
-}
-
 /// An open file, and the page that was used last.
 pub(crate) struct Document<'a> {
     api: &'a Api,
+    fonts: &'static Fonts,
     raw: NonNull<c_void>,
     /// What draws its fields, if it has any.
     form: Option<NonNull<c_void>>,
@@ -412,6 +311,7 @@ impl<'a> Document<'a> {
         };
         Ok(Self {
             api,
+            fonts: pdfium.fonts,
             raw,
             form,
             count: u32::try_from(count).unwrap_or(0).min(MOST_PAGES),
@@ -469,13 +369,16 @@ impl<'a> Document<'a> {
             return Ok((raw, size));
         }
         self.close_page();
+        self.fonts.loading.set(true);
         // SAFETY: the document is open.
         let raw = unsafe { (self.api.FPDF_LoadPage)(self.raw.as_ptr(), number(page)) };
-        let raw = NonNull::new(raw).ok_or(Refusal::Damaged)?;
-        if let Some(form) = self.form {
+        let raw = NonNull::new(raw);
+        if let (Some(raw), Some(form)) = (raw, self.form) {
             // SAFETY: both are open.
             unsafe { (self.api.FORM_OnAfterLoadPage)(raw.as_ptr(), form.as_ptr()) }
         }
+        self.fonts.loading.set(false);
+        let raw = raw.ok_or(Refusal::Damaged)?;
         self.page = Some((page, raw));
         Ok((raw, size))
     }
