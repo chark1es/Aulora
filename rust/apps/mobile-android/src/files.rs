@@ -14,16 +14,18 @@ use std::{
     os::fd::FromRawFd as _,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         mpsc::{Receiver, Sender, channel},
     },
     thread,
 };
 
 use aulora_account::Bytes;
+use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
     chores::{Done as Helped, Goal, Helper, Loaded, Source},
     files::{Chore, Fetched, Lost, Picked, Read},
+    pictures::shrink,
 };
 use aulora_storage::SqliteBackend;
 use jni::{
@@ -36,6 +38,7 @@ use jni::{
 
 use crate::{
     android::*,
+    callbacks::pictures::measured,
     net::{waker, with_env},
 };
 
@@ -82,12 +85,26 @@ pub enum Done {
 
 pub type Picture = (Global<Bitmap<'static>>, usize);
 
+/// A file that is open and known, and can be copied.
+struct Ready {
+    account: u64,
+    file: u64,
+    owner: String,
+    about: About,
+    source: Source,
+    most: Option<u64>,
+    random: [u8; 16],
+}
+
 /// What the threads for files need.
 struct Desk {
     resolver: Global<ContentResolver<'static>>,
     /// Of this app. Its own files never go into a message by way of another app.
     package: String,
+    /// For pictures that this app has made, until they are copied.
+    drafts: Option<PathBuf>,
     done: Sender<Done>,
+    ready: Sender<Ready>,
     wake: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -102,10 +119,11 @@ impl Desk {
 pub struct Files {
     desk: Arc<Desk>,
     done: Receiver<Done>,
+    ready: Receiver<Ready>,
     /// Without a folder nothing is added or saved.
     helper: Option<Helper>,
     /// What other apps say about the files that are being copied, by account and file.
-    picks: RefCell<HashMap<(u64, u64), Told>>,
+    picks: RefCell<HashMap<(u64, u64), About>>,
     /// By account and load.
     saves: RefCell<HashMap<(u64, u64), Saving>>,
     /// The longest side that each picture needs, by the same.
@@ -120,10 +138,18 @@ impl Files {
         let context = context.get_application_context(env)?;
         let resolver = context.get_content_resolver(env)?;
         let (sender, done) = channel();
+        let (opened, ready) = channel();
+        let drafts = folder.map(|folder| folder.join("drafts"));
+        if let Some(drafts) = &drafts {
+            // What an earlier run was making. There are only ever a few.
+            let _ = fs::remove_dir_all(drafts);
+        }
         let desk = Arc::new(Desk {
             resolver: env.new_global_ref(&resolver)?,
             package: context.get_package_name(env)?.try_to_string(env)?,
+            drafts,
             done: sender,
+            ready: opened,
             wake: Box::new(waker(env)?),
         });
         let helper = match folder {
@@ -140,6 +166,7 @@ impl Files {
         Ok(Self {
             desk,
             done,
+            ready,
             helper,
             picks: RefCell::default(),
             saves: RefCell::default(),
@@ -154,6 +181,9 @@ impl Files {
     }
 
     pub fn events(&self) -> Vec<Done> {
+        for ready in self.ready.try_iter() {
+            self.copy(ready);
+        }
         let mut all: Vec<Done> = self.done.try_iter().collect();
         let helped = self.helper.iter().flat_map(Helper::events);
         all.extend(helped.filter_map(|done| self.translate(done)));
@@ -172,8 +202,8 @@ impl Files {
                 file,
                 copy,
             } => {
-                let told = self.picks.borrow_mut().remove(&(account, file));
-                let about = told.and_then(|told| take(&told)).unwrap_or_default();
+                let about = self.picks.borrow_mut().remove(&(account, file));
+                let about = about.unwrap_or_default();
                 match copy {
                     Ok((source, size)) => Done::Picked(account, file, about.picked(source, size)),
                     Err(lost) => Done::Lost(account, file, lost),
@@ -263,26 +293,43 @@ impl Files {
         }
     }
 
+    /// Opens a file in a thread of its own, because another app can take its time for that.
     pub fn take(&self, chosen: Chosen) {
-        let key = (chosen.account, chosen.file);
+        let (account, file) = (chosen.account, chosen.file);
+        let desk = self.desk.clone();
+        let begun =
+            thread::Builder::new()
+                .name("pick".into())
+                .spawn(move || match desk.prepare(&chosen) {
+                    Ok((about, source)) => {
+                        let ready = Ready {
+                            account,
+                            file,
+                            owner: chosen.owner,
+                            about,
+                            source,
+                            most: chosen.most,
+                            random: chosen.random,
+                        };
+                        if desk.ready.send(ready).is_ok() {
+                            (desk.wake)();
+                        }
+                    }
+                    Err(lost) => desk.tell(Done::Lost(account, file, lost)),
+                });
+        if begun.is_err() {
+            self.desk.tell(Done::Lost(account, file, Lost::Unreadable));
+        }
+    }
+
+    fn copy(&self, ready: Ready) {
+        let key = (ready.account, ready.file);
         let Some(helper) = &self.helper else {
             self.desk.tell(Done::Lost(key.0, key.1, Lost::Unreadable));
             return;
         };
-        let told = Told::default();
-        self.picks.borrow_mut().insert(key, told.clone());
-        let foreign = Foreign {
-            desk: self.desk.clone(),
-            key,
-            from: chosen.from,
-            told,
-            opened: None,
-            size: None,
-            had: 0,
-            said: 0,
-        };
-        let source = Source::Stream(Box::new(foreign));
-        helper.take(key, chosen.owner, source, chosen.most, chosen.random);
+        self.picks.borrow_mut().insert(key, ready.about);
+        helper.take(key, ready.owner, ready.source, ready.most, ready.random);
     }
 }
 
@@ -292,6 +339,9 @@ struct About {
     name: Option<String>,
     size: Option<u64>,
     mime: Option<String>,
+    /// Of a picture, such as `1280x720`.
+    dimensions: Option<String>,
+    thumbnail_size: Option<u64>,
 }
 
 impl About {
@@ -304,18 +354,20 @@ impl About {
                 .unwrap_or_else(|| "application/octet-stream".into()),
             size,
             modified: None,
-            dimensions: None,
-            thumbnail_size: None,
+            dimensions: self.dimensions,
+            thumbnail_size: self.thumbnail_size,
         }
     }
 }
 
-/// Filled in by the thread that copies the file.
-type Told = Arc<Mutex<Option<About>>>;
-
-fn take(told: &Told) -> Option<About> {
-    told.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
+/// A picture that is larger than this goes as it is, without a small one.
+const LARGEST_PICTURE: u64 = 32 << 20;
+/// The longest side of a small picture, in pixels.
+const SMALL: jint = 640;
+/// A picture that is this small needs no smaller one.
+const LIGHT: usize = 256 << 10;
+/// The longest side of a photo that becomes a JPEG. More than any screen has.
+const JPEG: jint = 4096;
 
 impl Desk {
     /// Whoever has the file can take its time, so this never happens on the main thread.
@@ -329,6 +381,62 @@ impl Desk {
             Ok(file.map(|file| (about, file)))
         });
         opened.ok().flatten()
+    }
+
+    /// Opens a file. A picture is read at once, for a small one that others see first.
+    fn prepare(self: &Arc<Self>, chosen: &Chosen) -> std::result::Result<(About, Source), Lost> {
+        let (mut about, file) = self.open(&chosen.from).ok_or(Lost::Unreadable)?;
+        let mime = about.mime.clone().unwrap_or_default();
+        let is_small = about.size.is_some_and(|size| size < LARGEST_PICTURE);
+        let mut from = Foreign {
+            desk: self.clone(),
+            key: (chosen.account, chosen.file),
+            opened: file,
+            size: about.size.filter(|size| *size > 0),
+            had: 0,
+            said: 0,
+        };
+        let Some(drafts) = self
+            .drafts
+            .as_ref()
+            .filter(|_| is_small && mime.starts_with("image/"))
+        else {
+            return Ok((about, Source::Stream(Box::new(from))));
+        };
+        let mut bytes = Vec::new();
+        let read = from.by_ref().take(LARGEST_PICTURE).read_to_end(&mut bytes);
+        read.map_err(|_| Lost::Unreadable)?;
+        if bytes.len() as u64 == LARGEST_PICTURE {
+            // It is larger than the other app said. What was read comes first.
+            let all = io::Cursor::new(bytes).chain(from);
+            return Ok((about, Source::Stream(Box::new(all))));
+        }
+        // Few others can show these.
+        let turns = matches!(mime.as_str(), "image/heic" | "image/heif");
+        let mut small = None;
+        // One that this phone can't read goes as it is.
+        if let Ok(photo) = with_env(|env| photo(env, &bytes, turns)) {
+            about.dimensions = Some(format!("{}x{}", photo.size.0, photo.size.1));
+            about.thumbnail_size = photo.small.as_ref().map(|small| small.len() as u64);
+            small = photo.small;
+            if let Some(jpeg) = photo.jpeg {
+                bytes = jpeg;
+                about.mime = Some("image/jpeg".into());
+                about.name = about.name.as_deref().map(as_jpeg);
+            }
+        }
+        let name: String = chosen.random.iter().map(|b| format!("{b:02x}")).collect();
+        let path = drafts.join(name);
+        let written = fs::create_dir_all(drafts).and_then(|()| fs::write(&path, &bytes));
+        if written.is_err() {
+            let _ = fs::remove_file(&path);
+            return Err(Lost::Full);
+        }
+        let source = match small {
+            Some(small) => Source::Picture(path, small),
+            None => Source::File(path),
+        };
+        Ok((about, source))
     }
 
     /// Any app can name any address. One of this app itself, or a plain path into its
@@ -356,9 +464,8 @@ impl Desk {
             Some(mime.try_to_string(env)?)
         };
         let mut about = About {
-            name: None,
-            size: None,
             mime,
+            ..About::default()
         };
         let columns = JObjectArray::<JString>::new(env, COLUMNS.len(), JString::null())?;
         for (at, column) in COLUMNS.into_iter().enumerate() {
@@ -393,17 +500,79 @@ impl Desk {
     }
 }
 
-/// Android's own reader of pictures, in the size in which this one is shown. The listener says
-/// that before anything is in memory.
-fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {
+/// The name of a photo once it is a JPEG.
+fn as_jpeg(name: &str) -> String {
+    let (start, _) = name.rsplit_once('.').unwrap_or((name, ""));
+    format!("{start}.jpg")
+}
+
+/// Android's own reader of pictures. None of its sides is longer than `side`: the listener
+/// says so before anything is in memory. For `reading` its pixels stay where they can be read,
+/// and otherwise where they are drawn from.
+fn decode<'local>(
+    env: &mut Env<'local>,
+    bytes: &[u8],
+    side: jint,
+    reading: bool,
+) -> Result<Bitmap<'local>> {
     let bytes = env.byte_array_from_slice(bytes)?;
     let bytes = ByteBuffer::wrap(env, &bytes)?;
     let source = ImageDecoder::create_source(env, &bytes)?;
-    let listener = PictureListener::new(env, side.into(), 0)?;
-    let picture = ImageDecoder::decode_bitmap(env, &source, &listener)?;
+    let listener = PictureListener::new(env, side.into(), reading.into())?;
+    ImageDecoder::decode_bitmap(env, &source, &listener)
+}
+
+fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {
+    let picture = decode(env, bytes, side, false)?;
     let size = picture.get_allocation_byte_count(env)?;
     let size = usize::try_from(size).unwrap_or_default();
     Ok((env.new_global_ref(&picture)?, size))
+}
+
+/// What others get of a picture that someone adds.
+struct Photo {
+    /// As it is shown, so already turned the right way up.
+    size: (jint, jint),
+    /// In place of what it was.
+    jpeg: Option<Vec<u8>>,
+    /// Nothing if the picture itself is small enough.
+    small: Option<Vec<u8>>,
+}
+
+fn photo(env: &mut Env, bytes: &[u8], turns: bool) -> Result<Photo> {
+    let small = decode(env, bytes, SMALL, true)?;
+    let mut size = measured().ok_or(Error::NullPtr("the size of a picture"))?;
+    let mut jpeg = None;
+    if turns {
+        let whole = decode(env, bytes, JPEG, true)?;
+        size = shrink(size, JPEG).unwrap_or(size);
+        let format = CompressFormat::jpeg(env)?;
+        jpeg = Some(compress(env, &whole, &format, 90)?);
+    }
+    let weight = jpeg.as_ref().map_or(bytes.len(), Vec::len);
+    let small = if size.0.max(size.1) > SMALL || weight > LIGHT {
+        // A small WebP can have holes, as a PNG has.
+        let format = CompressFormat::webp(env)?;
+        let small = compress(env, &small, &format, 80)?;
+        Some(small).filter(|small| small.len() as u64 <= MAX_THUMBNAIL)
+    } else {
+        None
+    };
+    Ok(Photo { size, jpeg, small })
+}
+
+fn compress(
+    env: &mut Env,
+    picture: &Bitmap,
+    format: &CompressFormat,
+    quality: jint,
+) -> Result<Vec<u8>> {
+    let out = ByteArrayOutputStream::new(env)?;
+    if !picture.compress(env, format, quality, &out)? {
+        return Err(Error::NullPtr("a compressed picture"));
+    }
+    let bytes = out.to_byte_array(env)?;
+    env.convert_byte_array(&bytes)
 }
 
 /// `mode` is `r` or `w`. Nothing if whoever has the file gives none.
@@ -421,14 +590,12 @@ fn open(env: &mut Env, resolver: &ContentResolver, at: &Uri, mode: &str) -> Resu
     Ok(Some(unsafe { File::from_raw_fd(descriptor) }))
 }
 
-/// What another app hands over. It is opened by whoever begins to read it.
+/// What another app hands over. It says now and then how far it is.
 struct Foreign {
     desk: Arc<Desk>,
     /// Account and file.
     key: (u64, u64),
-    from: Global<Uri<'static>>,
-    told: Told,
-    opened: Option<File>,
+    opened: File,
     size: Option<u64>,
     had: u64,
     said: u64,
@@ -436,20 +603,8 @@ struct Foreign {
 
 impl io::Read for Foreign {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.opened.is_none() {
-            let found = self.desk.open(&self.from);
-            let (about, file) = found.ok_or(io::ErrorKind::PermissionDenied)?;
-            self.size = about.size.filter(|size| *size > 0);
-            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-            *told = Some(about);
-            self.opened = Some(file);
-        }
-        let Some(from) = &mut self.opened else {
-            return Ok(0);
-        };
-        let count = from.read(into)?;
+        let count = self.opened.read(into)?;
         self.had += count as u64;
-        // Now and then somebody hears how far it is.
         if self.had - self.said >= OFTEN {
             self.said = self.had;
             let size = self.size;
@@ -521,4 +676,16 @@ fn put(env: &mut Env, values: &ContentValues, name: &str, value: &str) -> Result
     let name = env.new_string(name)?;
     let value = env.new_string(value)?;
     values.put(env, &name, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_that_becomes_a_jpeg_is_called_one() {
+        assert_eq!(as_jpeg("IMG_0001.HEIC"), "IMG_0001.jpg");
+        assert_eq!(as_jpeg("a.b.heif"), "a.b.jpg");
+        assert_eq!(as_jpeg("photo"), "photo.jpg");
+    }
 }

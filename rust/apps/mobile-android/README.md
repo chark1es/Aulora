@@ -51,6 +51,9 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
 - **Adding.** `+` beside the field opens Android's own app for picking files, which has the photos too. It needs no
   permission, and the app can read only what someone picks. That is copied into the app's private folder, which is
   left out of backups, because Android soon takes the right to read it back.
+- **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
+  pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
+  read goes as it is.
 - **Not everything is taken.** Another app can name any address. Paths, and addresses of this app itself, are
   refused, so that nobody can have it send its own files away.
 - **Saving.** A file is loaded into the private folder and then put into Android's Downloads. Other apps see it once

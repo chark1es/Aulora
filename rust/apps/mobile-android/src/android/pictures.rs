@@ -23,11 +23,27 @@ bind! { ImageDecoder => "android.graphics.ImageDecoder",
             source: ImageSource,
             listener: OnHeaderDecodedListener,
         ) -> Bitmap,
+        fn set_allocator(kind: jint),
         fn set_target_size(width: jint, height: jint),
     },
 }
 bind! { Bitmap => "android.graphics.Bitmap",
-    methods { fn get_allocation_byte_count() -> jint },
+    methods {
+        fn compress(format: CompressFormat, quality: jint, into: OutputStream) -> jboolean,
+        fn get_allocation_byte_count() -> jint,
+    },
+}
+bind! { CompressFormat => "android.graphics.Bitmap$CompressFormat",
+    fields {
+        static jpeg { sig = CompressFormat, name = "JPEG", get = jpeg },
+        static webp { sig = CompressFormat, name = "WEBP", get = webp },
+    },
+}
+bind! { OutputStream => "java.io.OutputStream", }
+bind! { ByteArrayOutputStream => "java.io.ByteArrayOutputStream",
+    is_instance_of = { OutputStream },
+    constructors { fn new() },
+    methods { fn to_byte_array() -> jbyte[] },
 }
 bind! { ImageView => "android.widget.ImageView",
     is_instance_of = { View },
