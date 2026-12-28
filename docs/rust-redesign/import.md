@@ -8,43 +8,27 @@ known, only rehearsals can finish. [What is still missing](#who-imports-what) is
 
 ## Procedure
 
-**The old server stays the real one until traffic goes to the new one.** Everything before that can be
-thrown away.
+[Moving your server](../moving-to-2.md) leads through all of it. **The old server stays the real one until
+traffic goes to the new one.** Everything before that can be thrown away.
 
-1. Export from the frozen old server, and write down the digest that `bridge export` prints.
-2. Copy `manifest.json` and `convex.zip` to the new host. `postgres.dump` isn't read.
-3. Give the new server the old secrets and sign-in settings:
+### Settings that have to come along
 
-   | Variable | Why |
-   | --- | --- |
-   | `AULORA_ENCRYPTION_KEY`, or `INSTANCE_SECRET` if there was no key | Opens the content. With a key manager, copy its variables instead |
-   | `AULORA_ENCRYPTION_KEY_VERSION` | Must be the version that the old server used. Change the key later |
-   | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
-   | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
-   | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
-   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
-   | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
+`auloractl import --old-env <the old .env>` lists by name what is missing or different, and takes over what
+you allow.
 
-   After step 4, `auloractl import --old-env <the old .env>` can do this for you. It lists by name what is
-   missing or different, and takes over what you allow.
-4. Write the new server's settings without starting it: `auloractl install --no-start`. See
-   [the deployment guide](../../rust/deploy/README.md#moving-from-aulora-1).
-5. Import, then verify:
+| Variable | Why |
+| --- | --- |
+| `AULORA_ENCRYPTION_KEY`, or `INSTANCE_SECRET` if there was no key | Opens the content. With a key manager, copy its variables instead |
+| `AULORA_ENCRYPTION_KEY_VERSION` | Must be the version that the old server used. Change the key later |
+| `AULORA_RETIRED_KEYS` | Older versions from a key manager |
+| `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
+| `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
+| `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
-   ```sh
-   auloractl import <folder> --digest <sha256>
-   auloractl import <folder> --verify
-   ```
+### If something goes wrong
 
-   Both print a report. `--json` prints all of it, with every ID. `auloractl` runs `aulora import` in a
-   container of its own and keeps the server and the backups stopped.
-6. Start the server with `auloractl install` where only you can reach it. Sign in, read some history and
-   send a test mail. New accounts can't join before a test mail was accepted.
-7. Send traffic to the new server. Keep the old one frozen and offline until you no longer need it.
-8. Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. The export
-   and old backups hold hashes that confirm a guess, so otherwise delete those copies first.
-
-Don't start the server yourself between steps 4 and 6, for example with `docker compose up`. A server that
+Don't start the server yourself before the import is verified, for example with `docker compose up`. A server that
 starts on the empty database makes it unusable for the import.
 
 Without `auloractl`, run `aulora import` with a database that no server has started on and with the
@@ -52,9 +36,9 @@ Without `auloractl`, run `aulora import` with a database that no server has star
 
 **If it stops,** run the same command again. It continues after the last committed batch.
 
-**To go back before step 7,** stop the new server, drop its database and
+**To go back before traffic goes to the new server,** stop the new server, drop its database and
 [unfreeze the old one](bridge-export.md#operator-procedure). What was written on the new server while
-you tested it is lost. **After step 7** the old server misses everything that people have written
+you tested it is lost. **After that** the old server misses everything that people have written
 since. Freeze the new one and repair it instead.
 
 ### What stops an import
