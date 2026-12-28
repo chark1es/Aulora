@@ -13,7 +13,6 @@ use aulora_api::{
 use sqlx::PgConnection;
 
 /// Whether someone may upload a file for this board. Ask before taking bytes.
-#[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn may_upload(
     db: &mut PgConnection,
     user: &Id,
@@ -29,7 +28,6 @@ pub(crate) async fn may_upload(
 
 /// Records a finished upload, in the transaction that finishes it. It checks
 /// everything again, because access may have ended during the upload.
-#[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn file_uploaded(ctx: &mut Ctx, board: &Id, file: &Id) -> Result<()> {
     let (member, board) = super::enter(ctx, board, Permission::EditKanban).await?;
     demand(ctx, Permission::AttachFiles).await?;
@@ -47,31 +45,20 @@ pub(crate) async fn file_uploaded(ctx: &mut Ctx, board: &Id, file: &Id) -> Resul
     Ok(())
 }
 
-/// Whether someone may read a file now. False if it isn't a file of a board.
-/// Ask for every download, also with a link that was signed before.
-#[allow(dead_code)] // The files feature calls it.
+/// Whether someone may read the files of this board now. Ask for every download,
+/// also with a link that was signed before.
 pub(crate) async fn may_download(
     db: &mut PgConnection,
     user: &Id,
-    file: &Id,
+    board: &Id,
     now: i64,
-) -> Result<bool> {
-    let board: Option<String> =
-        sqlx::query_scalar("SELECT board_id FROM board_files WHERE file_id = $1")
-            .bind(file.as_str())
-            .fetch_optional(&mut *db)
-            .await?;
-    let Some(board) = board else {
-        return Ok(false);
-    };
-    see(db, user, &stored_id(board)?, now).await?;
-    Ok(true)
+) -> Result<()> {
+    see(db, user, board, now).await.map(drop)
 }
 
 /// Whether any card shows this file. The files feature asks before it deletes an
 /// upload that was never used, in the transaction that deletes it. If the answer
 /// is no, it stays true until that transaction ends: attaching the file waits.
-#[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn is_shown(db: &mut PgConnection, file: &Id) -> Result<bool> {
     // The lock first. The answer has to be read after the wait for it.
     sqlx::query("SELECT 1 FROM board_files WHERE file_id = $1 FOR UPDATE")
@@ -88,7 +75,6 @@ pub(crate) async fn is_shown(db: &mut PgConnection, file: &Id) -> Result<bool> {
 
 /// The upload is being deleted because nothing shows it. Call it in the same
 /// transaction as [`is_shown`]. Nobody can attach or read the file afterwards.
-#[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn upload_deleted(db: &mut PgConnection, file: &Id) -> Result<()> {
     sqlx::query("DELETE FROM board_files WHERE file_id = $1")
         .bind(file.as_str())
@@ -98,7 +84,6 @@ pub(crate) async fn upload_deleted(db: &mut PgConnection, file: &Id) -> Result<(
 }
 
 /// Files whose bytes can be deleted, longest waiting first.
-#[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn released_files(db: &mut PgConnection, max: i64) -> Result<Vec<Id>> {
     let files: Vec<String> = sqlx::query_scalar(
         "SELECT file_id FROM board_files_released ORDER BY at, file_id LIMIT $1",
@@ -110,7 +95,6 @@ pub(crate) async fn released_files(db: &mut PgConnection, max: i64) -> Result<Ve
 }
 
 /// Call it once the bytes are gone. Until then the file is offered again.
-#[allow(dead_code)] // The files feature calls it.
 pub(crate) async fn forget_released(db: &mut PgConnection, files: &[Id]) -> Result<()> {
     sqlx::query("DELETE FROM board_files_released WHERE file_id = ANY($1)")
         .bind(super::texts_of(files))

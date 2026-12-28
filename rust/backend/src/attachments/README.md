@@ -52,11 +52,9 @@ ends with it.
 - **Pictures of people:** upload for `Place::Profile`, then `attachments.setAvatar`. People keeps which
   picture a profile shows, and the sweep asks it. A replaced picture goes with the next sweep, and a
   removed one within a day.
-- **The board** keeps a table of its own of what its cards show. So it doesn't use `attach`, and
-  [`places.rs`](places.rs) has a function for each question of the uploads: `finished`, `shown`,
-  `deleted` and `released`. For the board they still say "nobody", and name the function to call. The
-  branch for `Place::Board` in `check` needs `may_upload` and `may_download`. Until then no upload for a
-  board starts.
+- **The board** keeps a table of its own of what its cards show. So it doesn't use `attach`, and answers
+  for its files in [`places.rs`](places.rs): `check`, `finished`, `shown`, `deleted` and `released`. A
+  file that a card lets go of goes with the next sweep, and an upload that no card shows within a day.
 - **The logo** is finished: `attachments.setLogo`, and `GET /v2/workspace/logo` for anybody.
 
 **Backups.** A feature that puts objects into the bucket has a view `stored_objects_<feature>` with

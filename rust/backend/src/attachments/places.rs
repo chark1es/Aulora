@@ -1,6 +1,6 @@
 //! Who may read and add files in each place. The feature that owns a kind of
 //! place answers for it, with one line in [`check`].
-use crate::{Ctx, Error, Result, access, people};
+use crate::{Ctx, Error, Result, access, board, people};
 use access::{Permission, Scope};
 use aulora_api::{Id, attachments::Place};
 use sqlx::PgConnection;
@@ -52,9 +52,15 @@ pub(super) async fn check(
             )
             .await
         }
-        // `board::may_upload` to add one, and `board::may_download` to read one, once
-        // the board package is here. Until then no board exists.
-        Place::Board(_) => Err(Error::not_found()),
+        Place::Board(id) => {
+            if want == Want::Commit {
+                access::hold(db).await?;
+            }
+            match want {
+                Want::Read => board::may_download(db, user, id, now).await,
+                Want::Add | Want::Commit => board::may_upload(db, user, id, now).await,
+            }
+        }
         Place::Profile | Place::Workspace if want == Want::Read => {
             access::member(db, user, false, now).await.map(drop)
         }
@@ -102,21 +108,25 @@ async fn permitted(
 
 /// An upload for a place is finished, in the transaction that finishes it. The board
 /// notes it with `board::file_uploaded`.
-pub(super) async fn finished(_ctx: &mut Ctx, _place: &Place, _file: &Id) -> Result<()> {
-    Ok(())
+pub(super) async fn finished(ctx: &mut Ctx, place: &Place, file: &Id) -> Result<()> {
+    match place {
+        Place::Board(id) => board::file_uploaded(ctx, id, file).await,
+        _ => Ok(()),
+    }
 }
 
 /// Whether something shows this file, though `attachment_uses` doesn't know: a card
-/// (`board::is_shown`, once it is here) or a profile. Whoever deletes a file asks. The
-/// logo is held like the files of a message.
+/// (`board::is_shown`) or a profile. Whoever deletes a file asks. The logo is held like
+/// the files of a message.
 pub(super) async fn shown(db: &mut PgConnection, place: &Place, file: &Id) -> Result<bool> {
     #[cfg(test)]
     if pretended(db, file).await? {
         return Ok(true);
     }
     match place {
+        Place::Board(_) => board::is_shown(db, file).await,
         Place::Profile => people::is_avatar(db, file).await,
-        _ => Ok(false),
+        Place::Own | Place::Channel(_) | Place::Workspace => Ok(false),
     }
 }
 
@@ -138,12 +148,17 @@ async fn pretended(db: &mut PgConnection, file: &Id) -> Result<bool> {
 }
 
 /// Nothing does, and it is deleted in this transaction: `board::upload_deleted`.
-pub(super) async fn deleted(_db: &mut PgConnection, _place: &Place, _file: &Id) -> Result<()> {
-    Ok(())
+pub(super) async fn deleted(db: &mut PgConnection, place: &Place, file: &Id) -> Result<()> {
+    match place {
+        Place::Board(_) => board::upload_deleted(db, file).await,
+        _ => Ok(()),
+    }
 }
 
 /// Takes files that a feature let go of, which needn't wait a day more:
 /// `board::released_files`, and then `board::forget_released`.
-pub(super) async fn released(_db: &mut PgConnection, _max: i64) -> Result<Vec<Id>> {
-    Ok(Vec::new())
+pub(super) async fn released(db: &mut PgConnection, max: i64) -> Result<Vec<Id>> {
+    let files = board::released_files(db, max).await?;
+    board::forget_released(db, &files).await?;
+    Ok(files)
 }
