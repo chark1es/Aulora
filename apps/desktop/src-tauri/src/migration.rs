@@ -165,7 +165,9 @@ mod tests {
 
     #[test]
     fn replaces_the_whole_file_and_leaves_no_temporary() {
-        let root = std::env::temp_dir().join(format!("aulora-migration-{}", std::process::id()));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("migration-test-{}", std::process::id()));
         let path = root.join("migration").join("v1").join("profiles.json");
         replace_file(&path, b"a longer first version").expect("first write");
         replace_file(&path, b"second").expect("second write");

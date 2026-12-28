@@ -43,8 +43,8 @@ export interface ProfileHandoffStore {
  */
 export function withProfileHandoff(
   store: ProfileStore,
-  write: (handoff: ProfileHandoff) => Promise<void>,
-  onError: (error: unknown) => void,
+  write: (_handoff: ProfileHandoff) => Promise<void>,
+  onError: (_error: unknown) => void,
 ): ProfileHandoffStore {
   let pending = Promise.resolve();
   const refresh = () => {

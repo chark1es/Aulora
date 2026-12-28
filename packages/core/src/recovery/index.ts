@@ -117,7 +117,11 @@ export function recoveryDraft(key: string | null, body: string): RecoveryItem {
 
 /** The app-private copy native clients keep for 2.0 to read offline. */
 export function recoverySnapshot(accounts: readonly RecoveryAccount[]): string {
-  return JSON.stringify({ format: "aulora-recovery-snapshot", version: RECOVERY_VERSION, accounts });
+  return JSON.stringify({
+    format: "aulora-recovery-snapshot",
+    version: RECOVERY_VERSION,
+    accounts,
+  });
 }
 
 export interface RecoveryArchiveInput {
@@ -126,7 +130,7 @@ export interface RecoveryArchiveInput {
   readonly workspace: string | null;
   readonly client: { readonly platform: string; readonly version: string };
   /** Returns the bytes of an attachment kept on this device, or null. */
-  readonly readAttachment?: (attachment: RecoveryAttachment) => Promise<Uint8Array | null>;
+  readonly readAttachment?: (_attachment: RecoveryAttachment) => Promise<Uint8Array | null>;
   readonly now?: Date;
 }
 
@@ -168,36 +172,58 @@ Nothing here was sent, and Aulora never sends it for you. A message marked
 send it again.
 `;
 
-/** Packs one account, or the unassigned legacy data, into a ZIP. Sends nothing. */
-export async function createRecoveryArchive(input: RecoveryArchiveInput): Promise<RecoveryArchive> {
-  const { account, workspace, client, readAttachment, now = new Date() } = input;
+interface PackedItems {
+  readonly files: readonly ZipEntry[];
+  readonly items: readonly unknown[];
+  readonly text: string;
+  readonly missingFiles: number;
+}
+
+function itemHeading(item: RecoveryItem): string[] {
+  const { createdAt, channelId, threadRootId, failureReason } = item;
+  return [
+    `--- ${STATE_LABELS[item.state]} ---`,
+    ...(createdAt === null ? [] : [`Written: ${new Date(createdAt).toISOString()}`]),
+    ...(channelId === null ? [] : [`Conversation: ${channelId}`]),
+    ...(threadRootId === null ? [] : [`Thread: ${threadRootId}`]),
+    ...(failureReason === null ? [] : [`Reason: ${failureReason}`]),
+  ];
+}
+
+async function packItems({ account, readAttachment }: RecoveryArchiveInput): Promise<PackedItems> {
   const files: ZipEntry[] = [];
   const items: unknown[] = [];
   const lines: string[] = [];
   let missingFiles = 0;
   for (const item of account.items) {
     const attachments: unknown[] = [];
-    lines.push(
-      `--- ${STATE_LABELS[item.state]} ---`,
-      ...(item.createdAt === null ? [] : [`Written: ${new Date(item.createdAt).toISOString()}`]),
-      ...(item.channelId === null ? [] : [`Conversation: ${item.channelId}`]),
-      ...(item.threadRootId === null ? [] : [`Thread: ${item.threadRootId}`]),
-      ...(item.failureReason === null ? [] : [`Reason: ${item.failureReason}`]),
-    );
+    lines.push(...itemHeading(item));
     for (const attachment of item.attachments) {
       // An unreadable local copy counts as missing; the text must still export.
       const bytes = (await readAttachment?.(attachment).catch(() => null)) ?? null;
-      const path = bytes === null ? null : attachmentPath(files.length + 1, attachment.name);
-      if (bytes === null || path === null) missingFiles++;
-      else files.push({ path, bytes });
-      attachments.push({ ...attachment, status: path === null ? "missing" : "included", path });
-      lines.push(
-        path === null ? `Missing file: ${attachment.name} (not on this device)` : `File: ${path}`,
-      );
+      if (bytes === null) {
+        missingFiles++;
+        attachments.push({ ...attachment, status: "missing", path: null });
+        lines.push(`Missing file: ${attachment.name} (not on this device)`);
+        continue;
+      }
+      const path = attachmentPath(files.length + 1, attachment.name);
+      files.push({ path, bytes });
+      attachments.push({ ...attachment, status: "included", path });
+      lines.push(`File: ${path}`);
     }
     lines.push("", item.text, "");
     items.push({ ...item, attachments });
   }
+  return { files, items, text: lines.join("\n"), missingFiles };
+}
+
+/** Packs one account, or the unassigned legacy data, into a ZIP. Sends nothing. */
+export async function createRecoveryArchive(input: RecoveryArchiveInput): Promise<RecoveryArchive> {
+  const { account, workspace, client, now = new Date() } = input;
+  const { files, items, text: messages, missingFiles } = await packItems(input);
+  const count = (state: RecoveryState) =>
+    account.items.filter((item) => item.state === state).length;
   const manifest = {
     format: "aulora-recovery",
     version: RECOVERY_VERSION,
@@ -208,24 +234,21 @@ export async function createRecoveryArchive(input: RecoveryArchiveInput): Promis
     workspace,
     userId: account.userId,
     counts: {
-      drafts: account.items.filter((item) => item.state === "draft").length,
-      uncertainSends: account.items.filter((item) => item.state === "uncertain").length,
-      rejectedSends: account.items.filter((item) => item.state === "rejected").length,
+      drafts: count("draft"),
+      uncertainSends: count("uncertain"),
+      rejectedSends: count("rejected"),
       missingFiles,
     },
     items,
   };
+  const documents: ZipEntry[] = [
+    { path: "README.txt", bytes: utf8Encode(README) },
+    { path: "manifest.json", bytes: utf8Encode(`${JSON.stringify(manifest, null, 2)}\n`) },
+    { path: "messages.txt", bytes: utf8Encode(messages) },
+  ];
   return {
     name: recoveryFileName(now),
     missingFiles,
-    bytes: createZip(
-      [
-        { path: "README.txt", bytes: utf8Encode(README) },
-        { path: "manifest.json", bytes: utf8Encode(`${JSON.stringify(manifest, null, 2)}\n`) },
-        { path: "messages.txt", bytes: utf8Encode(lines.join("\n")) },
-        ...files,
-      ],
-      now,
-    ),
+    bytes: createZip([...documents, ...files], now),
   };
 }

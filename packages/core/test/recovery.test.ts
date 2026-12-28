@@ -42,7 +42,13 @@ const QUEUED = {
   nextAttemptAt: 0,
   status: "pending",
   attachments: [
-    { fileId: "file-1", name: "plan.pdf", mime: "application/pdf", size: 3, url: "https://x/?token=t" },
+    {
+      fileId: "file-1",
+      name: "plan.pdf",
+      mime: "application/pdf",
+      size: 3,
+      url: "https://x/?token=t",
+    },
     { fileId: "file-2", name: "../../photo.jpg", mime: "image/jpeg", size: 5 },
   ],
   token: "synthetic-secret",

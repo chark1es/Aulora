@@ -87,21 +87,15 @@ export default function RecoveryDialog({ onClose }: { readonly onClose: () => vo
   );
 }
 
-function AccountExport({
-  account,
-  workspace,
-  onRemoved,
-}: {
-  readonly account: LocalRecoveryAccount;
-  readonly workspace: string | null;
-  readonly onRemoved: () => Promise<void>;
-}) {
+/** Saving one account, and removing its originals once the person confirms. */
+function useAccountExport(
+  account: LocalRecoveryAccount,
+  workspace: string | null,
+  onRemoved: () => Promise<void>,
+) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [missingFiles, setMissingFiles] = useState<number | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const title = account.userId === null ? "From an older version" : (workspace ?? account.server);
-
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -127,7 +121,25 @@ function AccountExport({
       for (const entry of account.entries) await entry.discard();
       await onRemoved();
     });
+  return { busy, error, missingFiles, save, remove };
+}
 
+function AccountExport({
+  account,
+  workspace,
+  onRemoved,
+}: {
+  readonly account: LocalRecoveryAccount;
+  readonly workspace: string | null;
+  readonly onRemoved: () => Promise<void>;
+}) {
+  const { busy, error, missingFiles, save, remove } = useAccountExport(
+    account,
+    workspace,
+    onRemoved,
+  );
+  const title = account.userId === null ? "From an older version" : (workspace ?? account.server);
+  const owner = account.userId === null ? "The account is unknown." : `Account ${account.userId}`;
   return (
     <section
       aria-label={title ?? undefined}
@@ -139,9 +151,7 @@ function AccountExport({
             {title}
           </Text>
           <Text tone="muted" size="xs">
-            {summary(account)}
-            {account.userId === null && ". The account is unknown."}
-            {account.userId !== null && `. Account ${account.userId}`}
+            {summary(account)}. {owner}
           </Text>
         </div>
         <Button size="sm" loading={busy} onClick={() => void save()}>
@@ -154,30 +164,40 @@ function AccountExport({
           before you send them again.
         </Text>
       )}
-      {missingFiles !== null && (
-        <div className="flex flex-col items-start gap-2" role="status">
-          <Text size="xs">
-            {missingFiles > 0
-              ? `Saved without ${count(missingFiles, "attachment")} not kept on this device. The file names them.`
-              : "Saved."}{" "}
-            Open the file to check it. Your originals are still here.
-          </Text>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setConfirming(true);
-            }}
-          >
-            Remove from this device
-          </Button>
-        </div>
-      )}
+      {missingFiles !== null && <Saved missingFiles={missingFiles} onRemove={remove} />}
       {error !== null && (
         <Text tone="danger" size="xs" role="alert">
           {error}
         </Text>
       )}
+    </section>
+  );
+}
+
+function Saved({
+  missingFiles,
+  onRemove,
+}: {
+  readonly missingFiles: number;
+  readonly onRemove: () => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const missing = count(missingFiles, "attachment");
+  return (
+    <div className="flex flex-col items-start gap-2" role="status">
+      <Text size="xs">
+        {missingFiles > 0 && `The file names ${missing} that this device doesn’t have. `}
+        Saved. Open the file to check it. Your originals are still here.
+      </Text>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          setConfirming(true);
+        }}
+      >
+        Remove from this device
+      </Button>
       <ConfirmDialog
         open={confirming}
         onClose={() => {
@@ -189,9 +209,9 @@ function AccountExport({
         variant="danger"
         onConfirm={() => {
           setConfirming(false);
-          void remove();
+          void onRemove();
         }}
       />
-    </section>
+    </div>
   );
 }

@@ -6,27 +6,21 @@ export interface ZipEntry {
   readonly bytes: Uint8Array;
 }
 
-let crcTable: Uint32Array | undefined;
-
-function table(): Uint32Array {
-  if (crcTable === undefined) {
-    crcTable = new Uint32Array(256);
-    for (let index = 0; index < 256; index++) {
-      let value = index;
-      for (let bit = 0; bit < 8; bit++) {
-        value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
-      }
-      crcTable[index] = value;
-    }
+function crcEntry(index: number): number {
+  let value = index;
+  for (let bit = 0; bit < 8; bit++) {
+    value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
   }
-  return crcTable;
+  return value;
 }
 
+let crcTable: Uint32Array | undefined;
+
 export function crc32(bytes: Uint8Array): number {
-  const lookup = table();
+  crcTable ??= Uint32Array.from({ length: 256 }, (_, index) => crcEntry(index));
   let crc = 0xffffffff;
   for (const byte of bytes) {
-    crc = (crc >>> 8) ^ (lookup[(crc ^ byte) & 0xff] ?? 0);
+    crc = (crc >>> 8) ^ (crcTable.at((crc ^ byte) & 0xff) ?? 0);
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
