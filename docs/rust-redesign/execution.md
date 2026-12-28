@@ -25,10 +25,10 @@ files and how parallel work lands. When it disagrees with those two on behavior,
    a check to get green. Fix the cause of any bug you meet, in your files or by reporting it.
 5. **Authorize every operation on the server,** including downloads, replay and jobs. Never
    log secrets, tokens or message text. Fixtures are synthetic.
-6. **Dependencies.** Record each new crate in `rust/licenses/inventory.toml` and update the
-   last three lines of `rust/evidence/m0a/licenses.txt` with
-   `sha256sum Cargo.lock deny.toml licenses/inventory.toml` run from `rust/`. When these or
-   `Cargo.lock` conflict, take `main`'s version and apply your additions again.
+6. **Dependencies.** Record each new crate in `rust/licenses/inventory.toml`. `quick` checks
+   the inventory and the licence policy. When `Cargo.lock` or the inventory conflicts, take
+   `main`'s version and apply your additions again. Leave `rust/evidence/m0a/licenses.txt`
+   alone: its hashes are recorded again once per milestone.
 7. **Don't claim what wasn't observed.** Physical devices, screen readers, live Google,
    GitHub, Apple and Microsoft accounts and reference-hardware timing need the owner. Build
    the code and its automated tests, then list the check under
@@ -85,6 +85,11 @@ Each feature owns `rust/backend/src/<feature>/`, `rust/backend/tests/<feature>*.
   They go stale with any app, crate, server or lockfile change and are recorded once per
   milestone, after that milestone's changes have merged. Every other Rust check must pass
   before a merge, including `identity`, which runs the real import comparison each time.
+- A branch must contain the latest `main`. If every check passed and the only later change is
+  a clean merge of `main`, then `quick`, the package's own workflow and the required checks
+  are enough on the new head. `main` itself runs everything after each merge.
+- Large files go under `~/.cache/aulora-scratch/`, never in `/tmp`, which is held in RAM on
+  the development machine. Remove them afterwards.
 - When a milestone is complete, the two reviewers read its whole diff independently. Their
   findings are fixed and checked again before the milestone is marked complete.
 
