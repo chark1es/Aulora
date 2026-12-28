@@ -1053,8 +1053,14 @@ fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     };
     app.pass(HOUR);
     assert_eq!(count(&app), 0);
+    // A phone gives this to its system, which shows it while the app is stopped.
+    let ahead = |app: &App| app.services.calendar().ahead(app.now().unix);
+    let next = ahead(&app);
+    assert_eq!(next.len(), 1);
+    assert_eq!((next[0].0, &*next[0].1.title), (from - 10 * MINUTE, "Call"));
     app.pass(50 * MINUTE + 100);
     assert_eq!(count(&app), 1);
+    assert!(ahead(&app).is_empty());
     app.pass(MINUTE);
     app.call(Services::tick);
     assert_eq!(count(&app), 1);
