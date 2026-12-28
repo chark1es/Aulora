@@ -272,6 +272,29 @@ test("whoever signs in where someone's session ended sees nothing of them", asyn
   await expect(composer(page)).toHaveValue("a private draft", { timeout: 30_000 });
 });
 
+test("the browser's tab takes the name of the page that somebody waited for", async ({ member }) => {
+  const theo = await member("Theo Park");
+  let letThrough;
+  const gate = new Promise((open) => (letThrough = open));
+  await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    // Everything after the first snapshot waits with it, so that nothing changes its place.
+    let line = Promise.resolve();
+    server.onMessage((text) => {
+      if (JSON.parse(text).type === "snapshot") line = line.then(() => gate);
+      line = line.then(() => page.send(text));
+    });
+  });
+  const page = await theo.open("/people");
+  await expect(heading(page)).toHaveText("Aulora");
+  // Long enough for whatever names the tab when the page has just come.
+  await page.waitForTimeout(500);
+  await expect(page).toHaveTitle("Aulora");
+  letThrough();
+  await expect(heading(page)).toHaveText("People");
+  await expect(page).toHaveTitle("People · Aulora");
+});
+
 test("every tab signs out and in together", async ({ member }) => {
   const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
   const first = await theo.open("/people");
