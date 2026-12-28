@@ -19,7 +19,7 @@ pub mod words;
 pub use self::{
     acts::{How, Proving},
     asks::{Paged, Seen},
-    form::{Field, Grants, Rescued, parse_rights},
+    form::{Field, Grants, Rescued, parse_rights, words_in},
     making::{Enrolling, NewInvite, Picture, Reveal, Revealed},
     may::{May, Rights, Why},
     page::{Area, Filter, Page},

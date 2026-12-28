@@ -1,0 +1,21 @@
+[package]
+name = "aulora-settings-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+aulora-account = { path = "../account" }
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+aulora-feature = { path = "../feature" }
+aulora-settings = { path = "../settings" }
+aulora-tokens = { path = "../tokens" }
+aulora-ui-gpui = { path = "../ui-gpui" }
+aulora-workspace = { path = "../workspace" }
+# Days and times where the reader is.
+jiff = "0.2.46"
+# The code that a phone scans for a second factor. The web client has the same one.
+qrcodegen = "1.8"
+serde_json = "1"

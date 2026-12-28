@@ -241,3 +241,10 @@ impl Field {
         !numbers.contains(self) && !matches!(self, Self::ForRole(_) | Self::ForMember(_))
     }
 }
+
+/// The words in what [`Settings::keep`](crate::Settings::keep) returned, for someone to copy.
+pub fn words_in(kept: &str) -> Vec<String> {
+    let kept: Vec<(Field, Draft)> = serde_json::from_str(kept).unwrap_or_default();
+    let words = kept.into_iter().filter(|(field, _)| field.is_words());
+    words.map(|(_, draft)| draft.text).collect()
+}

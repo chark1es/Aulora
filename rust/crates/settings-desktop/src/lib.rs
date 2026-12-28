@@ -1,0 +1,188 @@
+//! The desktop's screens for one's own account, the workspace and the server.
+//! `aulora-settings` decides everything, and this draws it. See the README.
+
+mod form;
+mod model;
+mod pages;
+mod view;
+mod when;
+
+use std::rc::Rc;
+
+use aulora_api::Id;
+use aulora_feature::account;
+use aulora_settings::{Area, Page};
+use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
+use aulora_workspace::Route;
+use gpui::{App, AppContext as _, SharedString};
+
+use crate::view::{SettingsScreen, View};
+
+const ACCOUNT: &str = "account";
+const ADMINISTRATION: &str = "administration";
+
+/// Adds both features. Call it once, before the first window opens.
+pub fn register() {
+    add(Pages {
+        id: ACCOUNT,
+        name: "Account",
+        glyph: "lock",
+    });
+    add(Pages {
+        id: ADMINISTRATION,
+        name: "Administration",
+        glyph: "side",
+    });
+}
+
+/// Pages that belong together, with a list of them at the side.
+struct Pages {
+    id: &'static str,
+    name: &'static str,
+    glyph: &'static str,
+}
+
+/// Those that the list of this feature can have.
+pub(crate) fn listed(feature: &str) -> impl Iterator<Item = Page> {
+    let own = feature == ACCOUNT;
+    let all = Page::LISTED.into_iter();
+    all.filter(move |page| (page.area() == Area::Account) == own)
+}
+
+fn name(page: &Page) -> Option<&'static str> {
+    Some(match page {
+        Page::Profile => "profile",
+        Page::Security => "security",
+        Page::Devices => "devices",
+        Page::Workspace => "workspace",
+        Page::Channels => "channels",
+        Page::Roles => "roles",
+        Page::People => "members",
+        Page::Invites => "invites",
+        Page::Bans => "bans",
+        Page::Audit => "audit",
+        Page::Webhooks => "webhooks",
+        Page::Bots => "bots",
+        Page::BotTokens => "bot-tokens",
+        Page::Overview => "server",
+        Page::Storage => "storage",
+        Page::Variables => "variables",
+        Page::SignIn => "sign-in",
+        Page::Mail => "mail",
+        Page::Backups => "backups",
+        Page::Updates => "updates",
+        Page::License => "license",
+        Page::Channel(_) | Page::Category(_) | Page::Role(_) | Page::Person(_) | Page::Bot(_) => {
+            return None;
+        }
+    })
+}
+
+/// The address of a page, such as `administration/role/7`.
+pub(crate) fn route_to(page: &Page) -> Option<Route> {
+    let feature = if page.area() == Area::Account {
+        ACCOUNT
+    } else {
+        ADMINISTRATION
+    };
+    let (kind, id) = match page {
+        Page::Channel(id) => ("channel", id.as_str()),
+        Page::Category(id) => ("category", id.as_str()),
+        Page::Role(id) => ("role", id.as_str()),
+        Page::Person(id) => ("member", id.as_str()),
+        Page::Bot(id) => ("bot", id.as_str()),
+        other => ("page", name(other)?),
+    };
+    Route::object(feature, kind, id).ok()
+}
+
+/// The page at this address. Nothing for the home of a feature, and for a kind that there
+/// isn't.
+pub(crate) fn page_at(route: &Route) -> Option<Page> {
+    let id = route.id()?;
+    if route.kind() == Some("page") {
+        return listed(route.feature()).find(|page| name(page) == Some(id));
+    }
+    if route.feature() != ADMINISTRATION {
+        return None;
+    }
+    let id = Id::new(id)?;
+    match route.kind()? {
+        "channel" => Some(Page::Channel(id)),
+        "category" => Some(Page::Category(id)),
+        "role" => Some(Page::Role(id)),
+        "member" => Some(Page::Person(id)),
+        "bot" => Some(Page::Bot(id)),
+        _ => None,
+    }
+}
+
+impl Feature for Pages {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: self.id,
+            name: self.name,
+            glyph: self.glyph,
+        }
+    }
+
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        if route.is_home() {
+            return Some(self.name.into());
+        }
+        page_at(route).map(|page| page.title().into())
+    }
+
+    fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
+        let Some(access) = account(server, cx) else {
+            return vec![];
+        };
+        let Some(account) = access.workspace(cx) else {
+            return vec![];
+        };
+        let now = access.server_time(cx);
+        let seen = listed(self.id).filter(|page| page.seen_by(account, now).is_ok());
+        seen.filter_map(|page| Some((page.title().into(), route_to(&page)?)))
+            .collect()
+    }
+
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let (feature, page) = (self.id, page_at(route));
+        let view = cx.new(|cx| View::new(feature, page, host, cx));
+        Rc::new(SettingsScreen(view))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_has_an_address_of_its_own() {
+        let id = || Id::new("x7").unwrap();
+        let mut all = Page::LISTED.to_vec();
+        all.extend([
+            Page::Channel(id()),
+            Page::Category(id()),
+            Page::Role(id()),
+            Page::Person(id()),
+            Page::Bot(id()),
+        ]);
+        let mut routes = vec![];
+        for page in all {
+            let route = route_to(&page).unwrap();
+            assert_eq!(page_at(&route), Some(page));
+            assert!(!routes.contains(&route), "{route}");
+            routes.push(route);
+        }
+        for bad in [
+            "account",
+            "account/page/roles",
+            "account/role/x7",
+            "administration/page/nothing",
+            "administration/planet/x7",
+        ] {
+            assert_eq!(page_at(&bad.parse().unwrap()), None, "{bad}");
+        }
+    }
+}

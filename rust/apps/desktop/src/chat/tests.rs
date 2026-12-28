@@ -54,15 +54,15 @@ fn message(seq: i64, author: &str, body: &str) -> Message {
 }
 
 /// Mira's app, with a window on the channel `general`.
-struct Stage {
+pub(crate) struct Stage {
     desktop: Rc<Desktop>,
     people: Entity<People>,
-    window: WindowHandle<Shell>,
+    pub(crate) window: WindowHandle<Shell>,
     socket: u64,
     /// What went to the server on the connection.
     frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
-    asked: Vec<(u64, String)>,
+    pub(crate) asked: Vec<(u64, String)>,
     /// Parts of files on their way to the server: ticket and bytes.
     puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
@@ -71,7 +71,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store has a thread of its own.
         cx.executor().allow_parking();
@@ -131,9 +131,7 @@ impl Stage {
         general["permissions"] = json!(rights.to_string());
         let workspace = fixtures::workspace(&[], &[general]);
         this.snapshot("workspace", 1, workspace, cx);
-        let id = this.server(cx);
-        let link = format!("aulora://open/{id}/chat/channel/general");
-        cx.update(|cx| this.desktop.follow(&link, cx));
+        this.go("chat/channel/general", cx);
         this.wait("the channel's stream", cx, |this, _| {
             let own =
                 |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == "chat:general";
@@ -142,13 +140,19 @@ impl Stage {
         this
     }
 
+    /// Opens this route in the window.
+    pub(crate) fn go(&self, route: &str, cx: &mut TestAppContext) {
+        let link = format!("aulora://open/{}/{route}", self.server(cx));
+        cx.update(|cx| self.desktop.follow(&link, cx));
+    }
+
     /// The account's name in the shell.
     fn server(&self, cx: &mut TestAppContext) -> SharedString {
         cx.update(|cx| id_of(&self.people.read(cx).accounts().all()[0]).unwrap())
     }
 
     /// Until `done`, which can depend on the store's thread.
-    fn wait(
+    pub(crate) fn wait(
         &mut self,
         what: &str,
         cx: &mut TestAppContext,
@@ -176,7 +180,7 @@ impl Stage {
         panic!("{what} never came. The server got {:?}", self.frames);
     }
 
-    fn happens(&self, event: Event, cx: &mut TestAppContext) {
+    pub(crate) fn happens(&self, event: Event, cx: &mut TestAppContext) {
         cx.update(|cx| {
             self.people
                 .update(cx, |people, cx| people.hear_of(event, cx))
@@ -184,12 +188,12 @@ impl Stage {
         cx.run_until_parked();
     }
 
-    fn hear(&self, frame: Server, cx: &mut TestAppContext) {
+    pub(crate) fn hear(&self, frame: Server, cx: &mut TestAppContext) {
         let socket = self.socket;
         self.happens(Event::Received { socket, frame }, cx);
     }
 
-    fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
+    pub(crate) fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
         let stream = stream.to_owned();
         let frame = Server::Snapshot {
             stream: stream.clone(),
@@ -223,7 +227,7 @@ impl Stage {
     }
 
     /// Waits for a question of this kind, and answers all of them.
-    fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
+    pub(crate) fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
         let path = format!("/{query}");
         self.wait(query, cx, |this, _| {
             this.asked.iter().any(|(_, to)| to.ends_with(&path))
@@ -270,7 +274,7 @@ impl Stage {
     }
 
     /// Everything that a screen reader finds in the window.
-    fn page(&self, cx: &mut TestAppContext) -> String {
+    pub(crate) fn page(&self, cx: &mut TestAppContext) -> String {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         view.update(|w, cx| {
             w.simulate_next_frame(cx);
@@ -278,7 +282,7 @@ impl Stage {
         })
     }
 
-    fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
+    pub(crate) fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         for key in keys.split(' ') {
             view.simulate_keystrokes(key);
@@ -290,7 +294,7 @@ impl Stage {
     }
 
     /// The name of what has the keyboard.
-    fn focused(&self, cx: &mut TestAppContext) -> String {
+    pub(crate) fn focused(&self, cx: &mut TestAppContext) -> String {
         let page: Value = serde_json::from_str(&self.page(cx)).unwrap();
         let focus = page["gpui_focus"].as_str().unwrap_or_default();
         let label = page["nodes"][focus]["aria"]["label"].as_str();
@@ -298,7 +302,7 @@ impl Stage {
     }
 
     /// Goes on with Tab until something with this name has the keyboard.
-    fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
+    pub(crate) fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
         let mut passed = vec![];
         for _ in 0..60 {
             let here = self.focused(cx);
@@ -312,7 +316,7 @@ impl Stage {
     }
 
     /// The operations with this name that went out.
-    fn left(&self, name: &str) -> Vec<&Value> {
+    pub(crate) fn left(&self, name: &str) -> Vec<&Value> {
         let own = self.frames.iter().filter(|frame| frame["name"] == name);
         own.collect()
     }

@@ -1,4 +1,3 @@
-mod account;
 mod body;
 mod chat;
 mod desktop;
@@ -8,6 +7,8 @@ mod motion;
 mod people;
 mod picture;
 mod session;
+#[cfg(test)]
+mod settings_tests;
 mod sign_in;
 mod spare;
 mod tray;

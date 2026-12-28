@@ -353,6 +353,13 @@ impl Settings {
         own.map(|(field, _)| field.clone()).collect()
     }
 
+    /// The pages with something that isn't saved.
+    pub fn changed_pages(&self) -> Vec<Page> {
+        let mut pages = self.drafts.pages();
+        pages.retain(|page| self.is_changed(page));
+        pages
+    }
+
     /// What isn't saved, for the app to keep until [`Settings::restore`]. Nothing if all is.
     /// It has nothing secret in it.
     pub fn keep(&self, page: &Page) -> Option<String> {
