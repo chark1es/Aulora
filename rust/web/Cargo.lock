@@ -288,6 +288,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-clean"
+version = "0.1.0"
+
+[[package]]
+name = "aulora-client-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+]
+
+[[package]]
 name = "aulora-client-notes"
 version = "0.1.0"
 dependencies = [
@@ -337,10 +349,12 @@ name = "aulora-web"
 version = "2.0.0"
 dependencies = [
  "aulora-api",
+ "aulora-web-attachments",
  "aulora-web-board",
  "aulora-web-bots",
  "aulora-web-calls",
  "aulora-web-chat",
+ "aulora-web-files",
  "aulora-web-identity",
  "aulora-web-notes",
  "aulora-web-server",
@@ -351,12 +365,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web-attachments"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-clean",
+ "aulora-client-files",
+ "aulora-web-client",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "futures-channel",
+ "js-sys",
+ "leptos",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "aulora-web-board"
 version = "2.0.0"
 dependencies = [
  "aulora-api",
  "aulora-client-board",
  "aulora-client-chat",
+ "aulora-web-attachments",
  "aulora-web-client",
  "aulora-web-identity",
  "aulora-web-shell",
@@ -440,6 +473,7 @@ dependencies = [
  "aulora-api",
  "aulora-client-chat",
  "aulora-storage",
+ "aulora-web-attachments",
  "aulora-web-client",
  "aulora-web-identity",
  "aulora-web-shell",
@@ -499,6 +533,23 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "aulora-web-files"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-files",
+ "aulora-web-attachments",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "leptos",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

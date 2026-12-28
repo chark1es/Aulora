@@ -132,9 +132,27 @@ part!(
 );
 pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
 part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+part!(attached, draw_attached, ATTACHED, |shell, _| {
+    aulora_web_attachments::draw_shown(shell)
+});
+part!(attach, draw_tray, TRAY, |shell, _| {
+    aulora_web_attachments::draw_tray(shell)
+});
+pub const ATTACHMENTS: aulora_web_attachments::Parts = aulora_web_attachments::Parts {
+    shown: ATTACHED,
+    tray: TRAY,
+};
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
         || ().into_any(),
         |place| aulora_web_notes::one(shell, place),
+    )
+});
+pub const SHELVES: aulora_web_files::Files = aulora_web_files::Files { file: FILE };
+part!(files, draw_files, FILES, feature!(SHELVES));
+part!(file, draw_file, FILE, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_files::one(shell, place),
     )
 });

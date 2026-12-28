@@ -3,7 +3,7 @@ use crate::{
     card::Whole,
     checklist::Checklist,
     comments::{History, Talk},
-    facts::{Clock, Facts, Labels, Links, People},
+    facts::{Clock, Facts, Files, Labels, Links, People},
     menu::{AskToDelete, archive, delete, share},
     model::Open,
     words::{Description, LineForm},
@@ -115,6 +115,7 @@ fn CardPanel(open: Open, board: Id, card: Id, moving: RwSignal<Option<Id>>) -> i
                 <People whole />
                 <Labels whole />
                 <Checklist whole />
+                <Files whole />
                 <Links whole />
                 <Clock whole />
                 <Talk whole />
