@@ -1,13 +1,17 @@
 //! What a screen shows, as plain data. There are two kinds: a form, and a list. An app draws
 //! either one without knowing what it is about.
 
-use aulora_api::Id;
+use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
 
 use crate::{
+    asking::{Ask, Pick},
+    calling::Act,
     chat::{Does, Room},
     paper::Paper,
+    pictures::Key,
     prose::Prose,
+    reacting::in_words,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -79,12 +83,22 @@ pub enum Action {
     Message(Room, Id, Does),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// Something in a call, or to come into one, by its account.
+    Call(u64, Act),
+    /// The screen of the call that someone is in.
+    OpenCall(u64),
     /// What others made that is in the app.
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
+    /// Asks before something happens, in the workspace of this account.
+    Ask(u64, Box<Ask>),
+    /// Lets someone choose one out of several there.
+    Pick(u64, Box<Pick>),
+    /// One of those, by its place.
+    Chosen(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +107,8 @@ pub struct Button {
     pub label: String,
     /// There is one at most, and it stands out.
     pub main: bool,
+    /// It takes something away, or can't be undone. Red, and the keyboard never presses it.
+    pub is_danger: bool,
 }
 
 impl Button {
@@ -101,6 +117,14 @@ impl Button {
             action,
             label: label.into(),
             main: true,
+            is_danger: false,
+        }
+    }
+
+    pub fn danger(action: Action, label: impl Into<String>) -> Self {
+        Self {
+            is_danger: true,
+            ..Self::other(action, label)
         }
     }
 
@@ -157,6 +181,10 @@ pub struct Shape {
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
+    /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
+    pub emojis: bool,
+    /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
+    pub call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +229,12 @@ pub struct Row {
     /// Whether it is chosen, or ticked, if that can be said of it. The app draws it, and says
     /// it to a screen reader as the system does.
     pub check: Option<bool>,
+    /// What `check` is, which only matters if there is one.
+    pub sign: Sign,
+    /// Someone or something, drawn before the title.
+    pub face: Option<Face>,
+    /// What a tap does takes something away, or can't be undone. Red, and the words say it too.
+    pub is_danger: bool,
     /// A dot before the title, `#rrggbb`. Its name is in the words too.
     pub color: Option<String>,
     /// How far it is indented, because it belongs to a row above it.
@@ -217,9 +251,91 @@ impl Row {
             return prose.spoken(&self.detail);
         }
         let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
+        let status = self.face.as_ref().and_then(Face::spoken);
         let filled = |text| Some(text).filter(|text: &&str| !text.is_empty());
-        let parts = [filled(&self.title), waits, filled(&self.detail)];
+        let title = match &self.tap {
+            Some((Action::Message(_, _, Does::React(emoji, _)), _)) => {
+                in_words(&self.title, &[emoji])
+            }
+            _ => self.title.clone(),
+        };
+        let parts = [filled(&title), status, waits, filled(&self.detail)];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// What a [`Row::check`] is. The row comes back with the other value after a tap, so the app
+/// never turns it by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sign {
+    /// It is ticked or not, and several can be.
+    #[default]
+    Tick,
+    /// A switch at the end of the row. A tap anywhere on the row turns it.
+    Switch,
+    /// One out of several under the same heading, of which exactly one is chosen.
+    One,
+}
+
+/// A person or a workspace, as a small picture. It says nothing to a screen reader by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Face {
+    /// An uploaded picture, by its account.
+    pub picture: Option<(u64, Id)>,
+    /// What a generated picture is made from: the ID of a person, or a workspace's seed.
+    pub seed: String,
+    /// White, for as long as there is no picture: two letters at most.
+    pub letters: String,
+    /// Behind the letters, `#rrggbb`.
+    pub color: String,
+    /// A workspace has corners, and a person is round.
+    pub is_square: bool,
+    /// Whether they are there, as a dot at the edge. Its shape must tell it too, not only its
+    /// color.
+    pub status: Option<Status>,
+}
+
+impl Face {
+    /// Dark enough for white letters on them.
+    const COLORS: [&'static str; 8] = [
+        "#8a4b2a", "#7a5a12", "#3f6b2e", "#1f6b63", "#2a5d8f", "#5a4fa0", "#8a3f7a", "#9a3b46",
+    ];
+
+    /// `id` decides the color, so that it stays when the name changes.
+    pub fn new(id: &Id, name: &str) -> Self {
+        let first = |word: &str| word.chars().find(|c| c.is_alphanumeric());
+        let mut words = name.split_whitespace().filter_map(first);
+        let ends = words.next().into_iter().chain(words.last());
+        let sum = id.as_str().bytes().fold(0_usize, |sum, byte| {
+            sum.wrapping_mul(31).wrapping_add(usize::from(byte))
+        });
+        Self {
+            seed: id.as_str().into(),
+            letters: ends.flat_map(char::to_uppercase).take(2).collect(),
+            color: Self::COLORS[sum % Self::COLORS.len()].into(),
+            ..Self::default()
+        }
+    }
+
+    /// The picture to load, with the longest side that the app draws, in pixels.
+    pub fn key(&self, side: i32) -> Option<Key> {
+        let (account, file) = self.picture.clone()?;
+        Some(Key {
+            account,
+            file,
+            // The server has no small one of these.
+            variant: Variant::Original,
+            side,
+        })
+    }
+
+    fn spoken(&self) -> Option<&'static str> {
+        self.status.map(|status| match status {
+            Status::Online => "online",
+            Status::Idle => "idle",
+            Status::Dnd => "do not disturb",
+            Status::Offline => "offline",
+        })
     }
 }
 
@@ -261,6 +377,39 @@ impl Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_face_has_letters_and_a_color_that_stay() {
+        let id = |text: &str| Id::new(text).unwrap();
+        let face = |name: &str| Face::new(&id("u1"), name);
+        assert_eq!(face("Mira Okafor Lind").letters, "ML");
+        assert_eq!(face("theo").letters, "T");
+        assert_eq!(face("(Ana) 7").letters, "A7");
+        assert_eq!(face("🌲").letters, "");
+        // It becomes two letters, and there is no room for a third.
+        assert_eq!(face("ßa b").letters.chars().count(), 2);
+        assert_eq!(face("Mira").color, face("Someone else").color);
+        assert_eq!(face("Mira").key(40), None);
+        let with = Face {
+            picture: Some((1, id("p1"))),
+            ..face("Mira")
+        };
+        assert_eq!(with.key(40).unwrap().side, 40);
+    }
+
+    #[test]
+    fn whether_someone_is_there_is_said_and_not_only_drawn() {
+        let row = Row {
+            title: "Mira".into(),
+            detail: "On holiday".into(),
+            face: Some(Face {
+                status: Some(Status::Dnd),
+                ..Face::default()
+            }),
+            ..Row::default()
+        };
+        assert_eq!(row.spoken(), "Mira, do not disturb, On holiday");
+    }
 
     #[test]
     fn a_password_is_neither_kept_nor_printed() {

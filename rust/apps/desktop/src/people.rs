@@ -14,10 +14,12 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
+use aulora_calls::{Calls, Unsent, concerns};
 use aulora_client_chat::{Names, text::Unsendable};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
 };
+use aulora_media::{control::JoinTarget, engine::Command};
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
 };
@@ -28,8 +30,8 @@ use aulora_ui_gpui::{
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
     collections::BTreeMap,
-    hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -96,6 +98,10 @@ pub struct People {
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
+    /// The calls of everyone here, and the engine for the one that someone is in.
+    calls: Calls,
+    /// Where this app keeps what belongs to no account. Nothing is kept without it.
+    folder: Option<PathBuf>,
     /// What came of work on a store, in its order.
     backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
@@ -141,6 +147,10 @@ pub struct Heard {
 }
 impl EventEmitter<Heard> for People {}
 
+/// Something about calls may have changed. Read [`People::calls`].
+pub struct CallsMoved;
+impl EventEmitter<CallsMoved> for People {}
+
 /// Names the account in links, layouts and the column. It says nothing about whose it is.
 pub fn id_of(account: &Account) -> Option<SharedString> {
     let owner = Owner::new(account.kept.origin.as_str(), account.kept.user.as_str()).ok()?;
@@ -184,11 +194,35 @@ fn device() -> Device {
     }
 }
 
+/// Names this installation to a server, which knows by it whose seat in a call is this
+/// app's. It stays the same between starts, and is new each time if it can't be kept.
+fn client(folder: Option<&Path>) -> Id {
+    let file = folder.map(|folder| folder.join("installation"));
+    let kept = file
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    if let Some(id) = kept.and_then(|text| Id::new(text.trim())) {
+        return id;
+    }
+    // Chance, without another package for it. Nobody has to be unable to guess it.
+    let part = || RandomState::new().build_hasher().finish();
+    let text = format!("{:016x}{:016x}", part(), part());
+    if let Some((folder, file)) = folder.zip(file) {
+        let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(file, &text));
+        if let Err(error) = written {
+            record(Level::Warning, "calls", format!("installation: {error}"));
+        }
+    }
+    Id::new(text).expect("letters and digits")
+}
+
 impl People {
     /// Nothing is kept without a `folder`.
     pub fn start(folder: Option<PathBuf>, cx: &mut App) -> std::io::Result<Entity<Self>> {
         let (sender, happened) = async_channel::unbounded();
         let device = device();
+        let client = client(folder.as_deref());
+        let own = folder.clone();
         // Fails only once the app is ending.
         let tell = move |it| drop(sender.try_send(it));
         let setup = Setup {
@@ -200,15 +234,27 @@ impl People {
             keys: || VaultKeys(KeyStore),
             vault: KeyStore,
         };
-        Ok(Self::with_desk(Desk::new(setup, tell)?, happened, cx))
+        Ok(Self::with_desk(
+            Desk::new(setup, tell)?,
+            happened,
+            (client, crate::calls::engine()),
+            own,
+            cx,
+        ))
     }
 
     /// A test plays the network, the key store and the server.
     #[cfg(test)]
     pub fn played(cx: &mut App) -> Entity<Self> {
+        Self::played_with(crate::calls::engine(), cx)
+    }
+
+    /// The same with these devices for calls.
+    #[cfg(test)]
+    pub fn played_with(hosts: Option<aulora_calls::MakeHosts>, cx: &mut App) -> Entity<Self> {
         let (sender, happened) = async_channel::unbounded();
         let desk = Desk::played(move |it| drop(sender.try_send(it)));
-        Self::with_desk(desk, happened, cx)
+        Self::with_desk(desk, happened, (client(None), hosts), None, cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -227,9 +273,16 @@ impl People {
     fn with_desk(
         desk: Desk<VaultKeys<KeyStore>>,
         happened: async_channel::Receiver<Happened>,
+        (client, hosts): (Id, Option<aulora_calls::MakeHosts>),
+        folder: Option<PathBuf>,
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
+        // One is enough, however often the engine calls.
+        let (wake, woken) = async_channel::bounded(1);
+        let calls = Calls::new(client, hosts, move || {
+            let _ = wake.try_send(());
+        });
         let people = cx.new(|_| Self {
             desk,
             names: BTreeMap::new(),
@@ -240,11 +293,23 @@ impl People {
             said: vec![],
             spare: false,
             talking: BTreeMap::new(),
+            calls,
+            folder,
             backs,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            while woken.recv().await.is_ok() {
+                let worked = this.update(cx, |this, cx| this.follow_calls(cx, Calls::work));
+                if worked.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok((number, backs)) = came.recv().await {
@@ -456,6 +521,43 @@ impl People {
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
         }
+        self.follow_calls(cx, Calls::follow_accounts);
+    }
+
+    pub fn calls(&self) -> &Calls {
+        &self.calls
+    }
+
+    /// For what changes only the calls themselves, such as their settings.
+    pub fn calls_mut(&mut self) -> &mut Calls {
+        &mut self.calls
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// Joins a call, and leaves one with another account first. Ask before that.
+    pub fn switch_call(&mut self, number: u64, target: JoinTarget) -> Result<(), Unsent> {
+        self.calls.switch(number, target, self.desk.accounts())
+    }
+
+    /// Lets the calls do something, and does what comes of it.
+    pub fn follow_calls(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Calls, &mut Accounts, Now) -> Vec<Do>,
+    ) {
+        let calls = &mut self.calls;
+        let step = self.desk.act(|accounts, now| call(calls, accounts, now));
+        self.follow(step, cx);
+        cx.emit(CallsMoved);
+    }
+
+    /// What someone does about calls with this account. What comes of it is in
+    /// [`Self::calls`] soon.
+    pub fn call(&mut self, number: u64, command: Command) -> Result<(), Unsent> {
+        self.calls.send(number, command, self.desk.accounts())
     }
 
     pub fn conversation(&self, number: u64, channel: &Id) -> Option<&Conversation> {
@@ -682,6 +784,9 @@ impl People {
                     talks.told(accounts, told, now)
                 });
             }
+            if concerns(&told) {
+                self.follow_calls(cx, |calls, accounts, now| calls.told(&told, accounts, now));
+            }
             self.take(told, cx);
         }
         for trouble in step.trouble {
@@ -727,6 +832,7 @@ impl People {
             } => {
                 self.names.remove(number);
                 self.talking.remove(number);
+                self.follow_calls(cx, Calls::follow_accounts);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }

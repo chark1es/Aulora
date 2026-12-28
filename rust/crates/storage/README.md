@@ -25,6 +25,7 @@ a UI thread or an async worker.
 | Connection ready | `authorize`, then `retain` for each kind of stream, with those the server lists |
 | Snapshot, events, older page | `snapshot`, `apply`, `history` |
 | Send | `enqueue`, and `confirm_save` until it succeeds after `Uncertain` |
+| A feature remembers something small, such as recent emojis | `save_setting`, and `setting` to read it |
 | Every tick on a ready connection | `due`, then `sent` for each completed write |
 | Ack, Conflict, Expired, Absent | `resolve` |
 | Access to a channel removed | `purge` |
@@ -105,7 +106,7 @@ words, drafts and the lease are not. Callers must keep `position` free of
 meaning.
 
 Record kinds are 1 metadata, 2 streams, 3 outbox, 4 drafts, 5 windows,
-6 search segments, 7 deletion markers, and 32 upwards for collections.
+6 search segments, 7 deletion markers, 8 settings, and 32 upwards for collections.
 
 ### Without secure storage
 

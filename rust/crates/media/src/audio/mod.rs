@@ -10,6 +10,7 @@ mod level;
 mod mixer;
 mod pipeline;
 mod resample;
+mod ring;
 pub mod suppress;
 mod voice;
 
@@ -17,6 +18,7 @@ pub use level::{Meter, SpeakingDetector};
 pub use mixer::Mixer;
 pub use pipeline::{MicPipeline, Processed, Processing, Unprocessed, VoiceProcessor};
 pub use resample::Resampler;
+pub use ring::{Ringing, ringtone};
 pub use voice::{Playback, Voice, VoiceEvent, VoiceOptions};
 
 pub const RATE: u32 = 48_000;
