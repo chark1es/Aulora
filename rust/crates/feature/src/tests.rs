@@ -391,14 +391,14 @@ fn a_notice_reaches_the_app_until_someone_signs_out(cx: &mut TestAppContext) {
         words: "The tiles are here".into(),
         route: route.clone(),
     };
-    assert_eq!(say(cx), [notice.clone()]);
+    assert_eq!(say(cx), std::slice::from_ref(&notice));
     // Another place has nothing to do with it.
     for (route, left) in [(Route::home("mail").unwrap(), 1), (route.clone(), 0)] {
         cx.update(|cx| stage.access.take_back(route, cx));
         cx.run_until_parked();
         assert_eq!(shade.read_with(cx, |shade, _| shade.said.len()), left);
     }
-    assert_eq!(say(cx), [notice.clone()]);
+    assert_eq!(say(cx), std::slice::from_ref(&notice));
     stage.play(cx, Played::sign_out);
     assert_eq!(say(cx), [notice]);
 }
