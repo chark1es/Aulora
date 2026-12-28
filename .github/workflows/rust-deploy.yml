@@ -230,10 +230,12 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           # The newest release of 2.x that this grew from. Before there is one, what this
-          # change is based on: so a migration that was edited afterwards is found too.
+          # change is based on: so a migration that was edited afterwards is found too. Whoever
+          # starts this by hand names no base, so it is where the branch left main.
+          base=${BASE:-$(git merge-base HEAD origin/main || true)}
           source=$PWD
           here=$(git rev-parse HEAD)
-          for ref in $(git -c versionsort.suffix=- tag --list 'aulora-[0-9]*' --merged HEAD --sort=-v:refname) "$BASE"; do
+          for ref in $(git -c versionsort.suffix=- tag --list 'aulora-[0-9]*' --merged HEAD --sort=-v:refname) "$base"; do
             commit=$(git rev-parse -q --verify "$ref^{commit}" || true)
             if [ -n "$commit" ] && [ "$commit" != "$here" ] &&
               git cat-file -e "$commit:rust/deploy/test/release.sh" 2>/dev/null; then

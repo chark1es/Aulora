@@ -12,6 +12,12 @@ api=http://localhost:8080
 echo "The version before is $(cat "$share/previous-source")"
 version() { get "$api/v2/config" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])'; }
 client() { python3 -I "$here/client.py" $api "$@"; }
+# How the bucket has the file. The first bytes name the form, which a later version can change.
+form() {
+  local key
+  key=$(sql "SELECT object_key FROM file_object_refs WHERE file_id = '$file'")
+  object -f -r 0-3 "$(url "$key")"
+}
 # As the program compares it: a migration can also be added below the newest.
 schema() { sql "SELECT max(version) || ':' || count(*) FROM _sqlx_migrations"; }
 # named_by <release>: whether the settings name exactly its version and images. An image can
@@ -53,8 +59,8 @@ python3 -I "$here/owner.py" $api "$(setup_token)" > /dev/null
 client enroll > "$work/factor"
 token=$(client sign-in "$(cat "$work/factor")" | tail -n 1)
 file=$(printf '%032x' 21)
-# A version without files has nothing to keep here.
-if client make-file "$token" "$file" > "$work/content" 2> "$work/errors"; then files=yes; else files=no; fi
+client make-file "$token" "$file" > "$work/content"
+echo "The file is sealed as $(form)"
 sql "UPDATE workspace SET name = 'Since the old version'"
 before=$(schema)
 ctl backup
@@ -74,9 +80,8 @@ everything_is_there() {
   [ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
   client alive "$token" | has -x owner@example.com || fail 'the update ended sessions'
   client new-codes "$token" || fail 'the second factor is unreadable'
-  if [ "$files" = yes ]; then
-    client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file is another one now'
-  fi
+  client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file is another one now'
+  echo "The file is still sealed as $(form)"
 }
 part 'people find everything as it was' everything_is_there
 
@@ -130,6 +135,21 @@ proxy_ready
 named_by previous
 [ "$(schema)" = "$before" ]
 [ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
+
+step 'this version once more, and then the backup of the one before for real'
+ctl update --yes
+proxy_ready
+[ "$(version)" = "$to" ]
+sql "UPDATE workspace SET name = 'After the backup'"
+ctl restore "$backup" --replace
+proxy_ready
+ctl go-live
+server_ready
+[ "$(sql 'SELECT name FROM workspace')" = 'Since the old version' ]
+# Nobody is signed in after a restore.
+token=$(client sign-in "$(cat "$work/factor")" | tail -n 1)
+echo "The restored file is sealed as $(form)"
+client open-file "$token" "$file" | cmp - "$work/content" || fail 'a file of the backup is another one'
 
 step 'nothing stays behind'
 docker rm --force "$relay"
