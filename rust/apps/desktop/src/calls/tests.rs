@@ -338,7 +338,7 @@ fn the_notice_about_a_transcript_counts_once_it_is_drawn(cx: &mut TestAppContext
 #[gpui::test]
 fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    stage.join(None, cx);
+    let entered = stage.join(None, cx);
     assert!(!stage.page(cx).contains("Start a transcript"));
     let mut voice = fixtures::channel("voice", "voice", 0);
     let bits = |some: &[Permission]| {
@@ -363,9 +363,10 @@ fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppCont
     stage.sees("Download a speech model first.", cx);
 
     // It begins, and she may stop it.
-    let mut running = call(3, &[("theo", 1), ("mira", 4)]);
+    let mut running = entered;
+    running["version"] = json!(3);
     running["transcript"] = json!("t1");
-    stage.event(3, &running, cx);
+    stage.event(2, &running, cx);
     stage.sees(words::TRANSCRIBED, cx);
     stage.choose("Stop the transcript", cx);
     let (_, args) = stage.command("transcripts.stop", cx);
