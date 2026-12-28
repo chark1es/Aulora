@@ -94,7 +94,8 @@ fn is_hex(text: &str, length: usize) -> bool {
 /// `registry/name@sha256:…`, without anything that Compose would interpret.
 fn is_pinned(image: &str) -> bool {
     image.split_once("@sha256:").is_some_and(|(name, digest)| {
-        !name.is_empty()
+        // It is an argument of `docker pull`, where a dash would begin an option.
+        name.starts_with(|c: char| c.is_ascii_alphanumeric())
             && is_hex(digest, 64)
             && name
                 .bytes()
@@ -221,6 +222,7 @@ mod tests {
             "ghcr.io/aulora/server:latest",
             "ghcr.io/aulora/server@sha256:abc",
             &format!("$(id)@sha256:{}", "ab".repeat(32)),
+            &format!("--synthetic@sha256:{}", "ab".repeat(32)),
         ] {
             let mut release = example("2.1.0");
             release.images.insert("server".into(), bad.into());

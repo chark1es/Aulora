@@ -404,17 +404,18 @@ services:
     cpu_shares: 2048
     environment:
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
+      TURN_REALM: ${TURN_REALM:-aulora}
       NODE_IP: ${NODE_IP:-}
-    # The image's entrypoint expands each argument in a shell, so the secret
-    # and the address are filled in there.
+    # The image's entrypoint runs each argument through a shell. So values come from
+    # the environment, in quotes. Compose would put them into the text of a command.
     command:
       - --log-file=stdout
       - --fingerprint
       - --lt-cred-mech
       - --use-auth-secret
       - '--static-auth-secret="$$TURN_SECRET"'
-      - --realm=${TURN_REALM:-aulora}
-      - --server-name=${TURN_REALM:-aulora}
+      - '--realm="$$TURN_REALM"'
+      - '--server-name="$$TURN_REALM"'
       - --stale-nonce=600
       - --listening-port=3478
       - --no-tls

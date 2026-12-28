@@ -49,6 +49,8 @@ if it owns its tables, or if the database has other migrations than its own.
   `auloractl reload-certificate` with the same options, for example as certbot's deploy hook. The proxy
   and the relay take it over without ending a call. The key stays readable for you alone: each of the
   two gets a copy that only its own account can read, in a volume that only root can enter.
+  `auloractl` never makes a certificate. With an authority of your own, let yours be valid for
+  825 days at most, because iPhones refuse a longer one.
 - **Another proxy has it** (Caddy, Traefik, a tunnel): send it to `127.0.0.1:8080` with WebSockets, and
   put its address into `AULORA_OUTER_PROXIES` as the bundled proxy sees it. That is usually the first
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.

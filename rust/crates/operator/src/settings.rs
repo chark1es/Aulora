@@ -1562,7 +1562,56 @@ mod tests {
         }
     }
 
-    /// The relay's image expands each argument with `eval "echo …"`.
+    /// Its image makes one argument of each with `eval "echo …"`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_value_becomes_an_option_or_a_command_of_the_relay() {
+        for file in [COMPOSE, COOLIFY] {
+            let relay = &services(file)["coturn"];
+            let list = relay.split("    command:\n").nth(1).unwrap();
+            let lines = list.lines().take_while(|line| line.starts_with("      "));
+            let given: Vec<String> = lines
+                .filter_map(|line| line.trim().strip_prefix("- "))
+                .map(|line| line.trim_matches('\'').replace("$$", "$"))
+                .collect();
+            assert!(given.len() > 25, "{given:?}");
+            for text in &given {
+                assert!(!text.contains("${"), "Compose fills in {text}");
+            }
+            for value in [
+                "--synthetic",
+                "a --no-auth",
+                "$(echo b)",
+                "`echo c`",
+                "d; echo e",
+                "\"f",
+            ] {
+                let script = r#"for i in "$@"; do printf '%s\0' "$(eval "echo $i")"; done"#;
+                let run = std::process::Command::new("bash")
+                    .args(["-c", script, "bash"])
+                    .args(&given)
+                    .env("TURN_SECRET", value)
+                    .env("TURN_REALM", value)
+                    .env("NODE_IP", value)
+                    .env("AULORA_TLS", value)
+                    .output()
+                    .unwrap();
+                assert!(run.stderr.is_empty(), "{run:?}");
+                let made = String::from_utf8(run.stdout).unwrap();
+                let made: Vec<&str> = made.trim_end_matches('\0').split('\0').collect();
+                assert_eq!(made.len(), given.len(), "{value}");
+                for name in ["static-auth-secret", "realm", "server-name"] {
+                    assert!(
+                        made.contains(&format!("--{name}={value}").as_str()),
+                        "{made:?}"
+                    );
+                }
+                let own = made.iter().filter(|text| text.contains(value)).count();
+                assert_eq!(own, 3, "{value} is somewhere else too: {made:?}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_reaches_one_private_address_and_never_a_range() {

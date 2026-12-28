@@ -21,7 +21,7 @@ cat "$work/vault.log"
 [ "$(stat -c %a "$site/vault-unseal.json")" = 600 ]
 for secret in VAULT_TOKEN AULORA_KEK_WRAPPED AULORA_ENCRYPTION_KEY; do
   [ -n "$(setting $secret)" ] || fail "$secret is missing"
-  if grep -qF "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
+  if grep -qF -- "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
 done
 server_ready || fail 'it did not start with both keys'
 [ "$(active)" = '2 vault' ]
@@ -102,7 +102,7 @@ if ctl vault unseal; then fail 'it opened without a key'; fi
 wrong=$(head -c 32 /dev/zero | base64)
 if ctl vault unseal --ask <<<"$wrong"; then fail 'a wrong key opened it'; fi
 ctl vault unseal --ask <<<"$unseal" > "$work/vault.log"
-if grep -qF "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
+if grep -qF -- "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
 server_ready || fail 'the server did not come back'
 [ "$(since)" = "$started" ] || fail 'the server had to be restarted'
 ctl vault unseal | has 'open already'

@@ -32,6 +32,8 @@ want=$(printf '%s\n' "$digests" | sed -n "s/^\([0-9a-f]\{64\}\)  $name\$/\1/p")
 [ -n "$want" ] || fail "this copy names no version. Take install.sh from a release, or set AULORACTL"
 
 folder=${AULORA_BIN:-$HOME/.local/bin}
+# A name that begins with a dash would be an option of the commands below.
+case $folder in -*) folder=./$folder ;; esac
 mkdir -p "$folder"
 new=$(mktemp "$folder/auloractl.XXXXXX")
 trap 'rm -f -- "${new:?}"' EXIT
