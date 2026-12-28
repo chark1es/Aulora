@@ -67,6 +67,7 @@ extern "C" fn register() {
         testServerNews: server::hears,
         testServerGivesUp: server::gives_up,
         testTalkAnswer: talk::answers,
+        testTalkMembers: talk::leads_to_members,
         testTalkReaction: talk::reacts,
         testTalkPhoto: talk::sends_a_photo,
         testTalkSearch: talk::searches,

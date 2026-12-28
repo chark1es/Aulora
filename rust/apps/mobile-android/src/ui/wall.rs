@@ -44,14 +44,14 @@ const ADD: jint = 97;
 const FIRST_NAME: jint = 200;
 
 /// Values of `MotionEvent.ACTION_*`.
-const DOWN: jint = 0;
+pub(super) const DOWN: jint = 0;
 const UP: jint = 1;
-const MOVE: jint = 2;
+pub(super) const MOVE: jint = 2;
 const CANCEL: jint = 3;
 /// One of several fingers. The place after that can be the one of another finger.
 const ONE_UP: jint = 6;
-/// How far a finger goes across before that means another column.
-const SWIPE: f32 = 48.;
+/// How far a finger goes across before that means another column, or what lies beside a list.
+pub(super) const SWIPE: f32 = 48.;
 
 /// So far a finger has to go before it carries what it has lifted.
 const STILL: f32 = 8.;
@@ -129,9 +129,9 @@ fn scrolled(y: f32, height: f32, sizes: Sizes) -> jint {
     (down * sizes.scroll).round() as jint
 }
 
-/// Whether a finger that went so far wants the next column, or the one before. Nothing while
+/// Whether a finger that went so far wants what comes next, or what was before. Nothing while
 /// it goes up or down, or not far enough.
-fn swiped((x, y): (f32, f32), far: f32, right_to_left: bool) -> Option<bool> {
+pub(super) fn swiped((x, y): (f32, f32), far: f32, right_to_left: bool) -> Option<bool> {
     (x.abs() > far && x.abs() > 2. * y.abs()).then_some((x < 0.) != right_to_left)
 }
 

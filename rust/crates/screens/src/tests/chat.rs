@@ -308,7 +308,10 @@ fn someone_opens_a_channel_and_writes() {
     phone.send();
     // The field has to be emptied, and the message waits below the others.
     assert_eq!(phone.board().field.fill.as_deref(), Some(""));
-    assert_eq!(phone.client.hints(), [Hint::End(phone.room())]);
+    let hints = phone.client.hints();
+    assert!(hints.contains(&Hint::End(phone.room())), "{hints:?}");
+    let ticks = hints.iter().filter(|hint| **hint == Hint::Tick);
+    assert_eq!(ticks.count(), 1);
     let waiting = phone.rows().pop().unwrap();
     assert_eq!(waiting.text, Text::Message("hello".into()));
     assert_eq!(waiting.state, State::Sending);

@@ -293,6 +293,11 @@ fn menu(
         let pins = Action::OpenPins(number, id.clone());
         list.tap("pins", "Pinned messages", "", pins, "Open");
     }
+    // For whoever can't swipe to them.
+    if people::members_of(account, id).is_some() {
+        let members = Action::OpenMembers(number, id.clone());
+        list.tap("members", "Members", "", members, "Open");
+    }
     if !channel.kind.is_direct() {
         let copy = action(number, Act::CopyLink(id.clone()));
         list.tap("link", "Copy link", "", copy, "Copy");

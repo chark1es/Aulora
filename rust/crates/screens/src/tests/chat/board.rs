@@ -304,7 +304,12 @@ fn a_board_is_a_column_at_a_time_with_counts() {
     // Nobody makes a card in a full column.
     assert!(wall.columns[0].add.is_some() && wall.columns[1].add.is_none());
     assert_eq!(phone.column(0), ["Card c1", "Card c2"]);
-    phone.client.show_column(phone.account, &id("b"), "doing");
+    phone.client.hints();
+    // The second time, somebody is there already.
+    for _ in 0..2 {
+        phone.client.show_column(phone.account, &id("b"), "doing");
+    }
+    assert_eq!(phone.client.hints(), [Hint::Tick]);
     assert_eq!(phone.client.wall(phone.account, &id("b")).unwrap().at, 1);
     // Somebody removes the column in view.
     let mut less = board();

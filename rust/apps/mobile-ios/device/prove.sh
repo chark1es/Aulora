@@ -338,6 +338,7 @@ check_server() {
   step "no draft of a meeting is made up" "${run[@]}" testMeetingPlan 0/1 type || true
   step "a message that isn't an answer doesn't look like one" \
     "${run[@]}" testTalkAnswer 0/1 reply || true
+  step "no members come by themselves" "${run[@]}" testTalkMembers 0/1 swipe || true
   step "another emoji isn't taken for the right one" \
     "${run[@]}" testTalkReaction 0/1 rocket || true
   step "nobody else's reaction is made up" "${run[@]}" testTalkReaction 0/1 chat.react || true
@@ -395,6 +396,7 @@ check_server() {
     testNoteTyping passed "a letter is as fast in a long note" \
     testTalkAnswer passed "they answer one message" \
     testTalkAudit passed "everyone can use the conversations" \
+    testTalkMembers passed "a swipe leads from a conversation to its members" \
     testTalkNoCalls passed "a server without calls says so" \
     ${photos[@]+"${photos[@]}"} \
     testTalkReaction passed "an emoji is found by its name, and said by it" \

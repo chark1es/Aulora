@@ -145,6 +145,8 @@ pub enum Action {
     /// The pinned messages of a channel, and more of them.
     OpenPins(u64, Id),
     MorePins(u64, Id),
+    /// Everybody who can read along in a conversation.
+    OpenMembers(u64, Id),
     /// The threads that someone follows, and more of them.
     OpenThreads(u64),
     MoreThreads(u64),
@@ -251,6 +253,8 @@ pub enum Spot {
     Licences(u64),
     Search(u64),
     Members(u64),
+    /// The members of one conversation.
+    Inside(u64),
     Threads(u64),
     ForYou(u64),
     Meetings(u64),
@@ -281,6 +285,7 @@ impl Spot {
             | Self::Licences(number)
             | Self::Search(number)
             | Self::Members(number)
+            | Self::Inside(number)
             | Self::Threads(number)
             | Self::ForYou(number)
             | Self::Meetings(number)

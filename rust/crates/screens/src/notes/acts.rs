@@ -383,6 +383,7 @@ impl Client {
             Change::Send(command) | Change::Contested(_, command) => command,
         };
         (naming.waits, naming.writes) = (true, writes);
+        self.hints.push(Hint::Tick);
         self.command(account, command, After::Named, now)
     }
 

@@ -152,6 +152,7 @@ pub(crate) struct Sections {
     pub notes: notes::Desks,
     pub setting: Desks,
     pub people: people::Desks,
+    pub inside: people::Inside,
     pub threads: Threads,
     pub searches: Searches,
     pub services: services::Desks,
@@ -160,12 +161,13 @@ pub(crate) struct Sections {
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 9] {
+    fn all(&self) -> [&dyn Part; 10] {
         [
             &self.board,
             &self.notes,
             &self.setting,
             &self.people,
+            &self.inside,
             &self.threads,
             &self.searches,
             &self.services,
@@ -174,12 +176,13 @@ impl Sections {
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 9] {
+    fn all_mut(&mut self) -> [&mut dyn Part; 10] {
         [
             &mut self.board,
             &mut self.notes,
             &mut self.setting,
             &mut self.people,
+            &mut self.inside,
             &mut self.threads,
             &mut self.searches,
             &mut self.services,

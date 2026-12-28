@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     Client, Numbers,
+    chat::Hint,
     view::{Action, Button, View},
 };
 
@@ -189,11 +190,16 @@ impl Client {
         })
     }
 
-    /// Someone swiped to this column, or it came into view by itself.
+    /// Someone went to this column, with a swipe, its name, or a card in their hand.
     pub fn show_column(&mut self, account: u64, board: &Id, column: &str) {
+        let mut is_other = false;
         self.look_at(account, board, |looking: &mut Looking| {
+            is_other = looking.column.as_deref() != Some(column);
             looking.column = Some(column.to_owned());
         });
+        if is_other {
+            self.hints.push(Hint::Tick);
+        }
     }
 
     /// Someone dragged a card and let it go in this column, in front of the first one of the

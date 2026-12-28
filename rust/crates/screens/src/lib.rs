@@ -53,6 +53,7 @@ mod sharing;
 pub mod stores;
 pub mod text;
 mod threads;
+mod ticks;
 mod tuning;
 pub mod view;
 
@@ -846,6 +847,9 @@ impl Client {
     }
 
     pub fn act(&mut self, action: &Action, typed: &Typed, now: Now) -> Vec<Do> {
+        if ticks::is_felt(action) {
+            self.hints.push(Hint::Tick);
+        }
         let mut out = self.decide(action, typed, now);
         self.settled(&mut out, now);
         out
@@ -955,6 +959,9 @@ impl Client {
             }
             Action::MoreResults(number) => return self.more_results(*number, now),
             Action::OpenPins(account, channel) => return self.open_pins(*account, channel, now),
+            Action::OpenMembers(account, channel) => {
+                return self.open_beside(*account, channel, now);
+            }
             Action::MorePins(account, channel) => {
                 let room = Room {
                     account: *account,

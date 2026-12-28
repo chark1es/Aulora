@@ -130,6 +130,63 @@ fn the_members_stand_in_sections_and_lead_to_their_profiles() {
 }
 
 #[test]
+fn a_conversation_leads_to_its_own_members() {
+    const MEMBERS: &str = "/v2/query/access.channel_members";
+    const BY_ID: &str = "/v2/query/people.by_id";
+    let mut phone = Phone::new();
+    let mut huts = channel("huts", "text", 1);
+    huts["private"] = true.into();
+    phone.may(&[], &[channel("general", "text", 0), huts]);
+    let account = phone.account;
+    phone.client.hints();
+    phone.act(&Action::OpenMembers(account, id("huts")));
+    assert_eq!(phone.client.hints(), [Hint::Tick]);
+    assert_eq!(phone.title(), "Members");
+    assert_eq!(status(&mut phone.client), "Loading…");
+    assert_eq!(phone.body(MEMBERS)["channel"], "huts");
+    let next = json!({"at": 5, "id": "theo"});
+    phone.answer(MEMBERS, json!({"items": ["theo", "mira"], "next": next}));
+    // Their names are here before anyone knows whether they are.
+    assert_eq!(phone.row("Show more").detail, "");
+    phone.press("Show more");
+    assert_eq!(phone.body(MEMBERS)["before"], next);
+    // One of them came again meanwhile.
+    phone.answer(MEMBERS, json!({"items": ["theo", "ana"], "next": null}));
+    phone.pass(100);
+    let mut ana = person("ana", "Ana", None);
+    ana["presence"]["status"] = "offline".into();
+    let mira = person("mira", "Mira", None);
+    assert!(phone.answer(BY_ID, json!([theo(), ana, mira])));
+    let shown = titles(&mut phone.client);
+    let wanted = [
+        "Here now, 2",
+        "Mira (you)",
+        "Theo Park",
+        "Offline, 1",
+        "Ana",
+    ];
+    assert_eq!(shown, wanted);
+
+    // A conversation knows its people, so nobody is asked.
+    phone.act(&Action::Back);
+    phone.out.clear();
+    phone.tell("user:mira", "direct", direct("d1", &["mira", "theo"]));
+    phone.act(&Action::OpenMembers(account, id("d1")));
+    assert!(phone.body_of(MEMBERS).is_none());
+    phone.pass(100);
+    phone.answer(BY_ID, json!([theo()]));
+    assert!(titles(&mut phone.client).contains(&"Theo Park".to_owned()));
+    phone.act(&Action::Back);
+
+    // Everybody can read in a public channel. Its menu leads there too, and is gone then.
+    phone.act(&crate::channels::menu_of(account, &id("general")));
+    phone.press("Members");
+    assert!(phone.body_of(MEMBERS).is_none() && phone.body_of(SECTIONS).is_some());
+    let open = phone.client.panes.open(&account);
+    assert_eq!(open, [crate::Pane::People(Of::Members)]);
+}
+
+#[test]
 fn someone_writes_to_a_person_from_their_profile() {
     let mut phone = Phone::new();
     phone.at_theo();

@@ -50,6 +50,10 @@ const SERVER: &[(&str, Check)] = &[
         server::writes,
     ),
     (
+        "server: a swipe leads from a conversation to its members",
+        server::leads_to_members,
+    ),
+    (
         "server: an emoji is found by its name, and said by it",
         server::reacts,
     ),
@@ -165,6 +169,11 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "sign out",
     ),
     ("a card that nobody carries stays", boards::carries, "carry"),
+    (
+        "no members come by themselves",
+        server::leads_to_members,
+        "swipe",
+    ),
     (
         "nobody else's title is made up",
         boards::two_write,

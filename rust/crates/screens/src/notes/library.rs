@@ -11,7 +11,7 @@ use crate::{
     view::{Action, Button, Kind, Sign, View},
 };
 
-/// The same choices as in 1.x.
+/// What a list can go by, as someone reads it.
 const ORDERS: [(Order, &str); 3] = [
     (Order::Updated, "Recently updated"),
     (Order::Created, "Recently created"),

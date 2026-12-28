@@ -18,7 +18,9 @@ use aulora_ui_uikit::{input, speech};
 use block2::StackBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_foundation::{
     NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
@@ -28,9 +30,11 @@ use objc2_ui_kit::{
     UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIFontTextStyleBody,
     UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElement,
     UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView,
-    UIStackViewAlignment, UISwitch, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
-    UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition,
-    UITableViewStyle, UITextView, UITextViewDelegate, UITraitEnvironment, UIView, UIViewController,
+    UIStackViewAlignment, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection, UISwitch,
+    UITableView, UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource,
+    UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
+    UITextView, UITextViewDelegate, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
+    UIViewController,
 };
 
 use crate::app;
@@ -203,6 +207,14 @@ define_class!(
             if self.ivars().size.replace(size) != size && !self.is_scrolling() {
                 self.go(self.ivars().reading.get());
             }
+        }
+
+        /// To whoever can read along here.
+        #[unsafe(method(swiped:))]
+        fn swiped(&self, _: &UISwipeGestureRecognizer) {
+            let room = &self.ivars().room;
+            let members = Action::OpenMembers(room.account, room.channel.clone());
+            app::act(&members, &Typed::default());
         }
     }
 
@@ -451,6 +463,7 @@ impl Talk {
             table.setDelegate(Some(ProtocolObject::from_ref(self)));
         }
         table.setDataSource(Some(ProtocolObject::from_ref(self)));
+        self.lead_to_members(&table);
 
         let gap = f64::from(tokens::space(2));
         let field = Entry::new(&self.ivars().room, mtm);
@@ -547,6 +560,29 @@ impl Talk {
         self.place_jumps(&parts);
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
+    }
+
+    /// A swipe the other way than the one that goes back. A thread has no members of its own.
+    fn lead_to_members(&self, table: &UITableView) {
+        if self.ivars().room.thread.is_some() {
+            return;
+        }
+        // SAFETY: this has the method, and UIKit holds it weakly.
+        let swipe = unsafe {
+            UISwipeGestureRecognizer::initWithTarget_action(
+                self.mtm().alloc(),
+                Some(self),
+                Some(sel!(swiped:)),
+            )
+        };
+        let mirrored = table.effectiveUserInterfaceLayoutDirection()
+            == UIUserInterfaceLayoutDirection::RightToLeft;
+        swipe.setDirection(if mirrored {
+            UISwipeGestureRecognizerDirection::Right
+        } else {
+            UISwipeGestureRecognizerDirection::Left
+        });
+        table.addGestureRecognizer(&swipe);
     }
 
     fn place(&self, parts: &Parts) {

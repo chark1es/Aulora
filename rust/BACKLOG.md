@@ -42,6 +42,8 @@ The measurements above still decide whether it is enough.
   the next column comes, how fast the cards scroll near the top and the bottom, and, on an iPhone, whether the names of
   the columns open under a finger that stays on them. The times and sizes are in
   [`board::drag`](crates/screens/src/board/drag.rs) and [`wall.rs`](apps/mobile-android/src/ui/wall.rs).
+- **The same goes for the ticks** and the swipe to the members: whether they are too many, or too easy to do by mistake.
+  Every tick is the same now. A stronger one for sending could be worth a try.
 
 ## Desktop shell (M1)
 
