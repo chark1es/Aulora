@@ -941,6 +941,109 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// So many bytes of a photo come late.
+    const REST: usize = 20;
+
+    /// Another app that hands a photo over a piece at a time.
+    struct Pieces(Receiver<io::Result<Vec<u8>>>);
+
+    impl Stream for Pieces {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            // It is over once nothing more can come.
+            let piece = self.0.recv().unwrap_or_else(|_| Ok(vec![]))?;
+            into[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+    }
+
+    /// Takes a photo with a place that comes like this, and says what came of it.
+    fn comes(helper: &Helper, file: u64, name: u8, rest: Option<io::Result<Vec<u8>>>) -> Done {
+        let (hand, pieces) = channel();
+        let source = Source::Stream(Box::new(Pieces(pieces)));
+        helper.take((1, file), MIRA.into(), source, None, [name; 16]);
+        let photo = picture(PLACE);
+        hand.send(Ok(photo[..photo.len() - REST].to_vec())).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        // Nobody hears of it before all of it is there.
+        assert!(helper.events().is_empty());
+        if let Some(rest) = rest {
+            hand.send(rest).unwrap();
+        }
+        drop(hand);
+        wait(helper)
+    }
+
+    /// The number of a file for a message, and that of one for Drive.
+    const BOTH: [u64; 2] = [2, 1 << 62];
+
+    #[test]
+    fn a_photo_that_comes_slowly_never_goes_with_its_place_unasked() {
+        let phone = Phone::new("slowly");
+        let helper = phone.helper();
+        let has = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|own| own == word);
+        let look = |source: &str| {
+            let what = Copying::Look {
+                account: 1,
+                file: BOTH[1],
+                source: source.into(),
+            };
+            let owner = MIRA.into();
+            helper.carry_out(Chore::Copy { owner, what });
+            match wait(&helper) {
+                Done::Copied {
+                    what: Copied::Looked { finding, .. },
+                    ..
+                } => finding,
+                other => panic!("{other:?}"),
+            }
+        };
+        let whole = || {
+            let photo = picture(PLACE);
+            Some(Ok(photo[photo.len() - REST..].to_vec()))
+        };
+        // The rest never comes, although the other app says that this was all.
+        for (name, rest, is_whole) in [(1, whole(), true), (2, None, false)] {
+            let copy = |done| match done {
+                Done::Taken { copy: Ok(copy), .. } => copy,
+                other => panic!("{other:?}"),
+            };
+            let [message, drive] = BOTH;
+            let rest_again = if is_whole { whole() } else { None };
+            // In a message the place goes at once. Otherwise someone is asked.
+            let own = copy(comes(&helper, message, name, rest));
+            assert_eq!(own.asks, !is_whole);
+            let bytes = helper.copies.read(MIRA, &own.source, false, 0..own.size);
+            assert_eq!(has(&bytes.unwrap(), b"GPS"), !is_whole);
+            // In Drive someone is always asked.
+            let own = copy(comes(&helper, drive, name, rest_again));
+            match look(&own.source) {
+                Finding::Tells(_, tells) => assert!(is_whole && tells.place),
+                finding => assert!(!is_whole && finding == Finding::Unsure),
+            }
+        }
+        // Without a copy nobody can say what is in it.
+        assert_eq!(look(&"03".repeat(16)), Finding::Unsure);
+    }
+
+    #[test]
+    fn a_photo_that_can_not_be_read_to_its_end_goes_nowhere() {
+        let phone = Phone::new("breaks");
+        let helper = phone.helper();
+        for file in BOTH {
+            let breaks = Some(Err(io::ErrorKind::BrokenPipe.into()));
+            let copy = Err(Lost::Unreadable);
+            let taken = Done::Taken {
+                account: 1,
+                file,
+                copy,
+            };
+            assert_eq!(comes(&helper, file, 1, breaks), taken);
+        }
+        for copies in [&helper.copies, &helper.originals] {
+            assert_eq!(copies.read(MIRA, &"01".repeat(16), false, 0..0), None);
+        }
+    }
+
     #[test]
     fn nobody_is_asked_about_a_file_that_says_no_place() {
         let phone = Phone::new("no-place");

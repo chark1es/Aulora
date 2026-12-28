@@ -289,6 +289,30 @@ fn a_question_that_comes_after_the_message_is_answered_there() {
     assert!(phone.frees_the_copy());
 }
 
+/// Picked, pasted and dropped files all come this way.
+#[test]
+fn nothing_of_a_photo_leaves_while_the_app_still_reads_it() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.attach("Lake.dng"));
+    phone.write("the lake");
+    phone.send();
+    let waits = |phone: &mut Phone| {
+        for _ in 0..5 {
+            phone.pass(2_000);
+        }
+        assert!(phone.left("attachments.start").is_empty());
+        assert!(phone.left("chat.send").is_empty());
+    };
+    waits(&mut phone);
+    // The place couldn't be taken out, and nobody answers for a while.
+    phone.client.ask_about(account, file, raw());
+    waits(&mut phone);
+    let message = phone.rows().pop().unwrap().message.as_str().to_owned();
+    phone.does(&message, Does::Anyway(file));
+    phone.upload("a1");
+    assert_eq!(phone.left("chat.send").len(), 1);
+}
+
 #[test]
 fn a_file_that_is_too_large_says_how_large_one_can_be() {
     let mut phone = Phone::with(vec![message(1, "theo")]);

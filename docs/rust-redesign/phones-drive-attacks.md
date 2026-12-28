@@ -63,6 +63,8 @@ now, see below, but it is why the first part matters more here than on a compute
 | Read the names of channels and people on the disk | Holds: a phone keeps them since 28 December 2026, so that its messages and files can be reached without a connection. They are sealed in the account's store, and go when somebody signs out or the server says that they left | `tests/chat/lists`, `a_start_without_a_connection_shows_what_the_phone_knows` ◦ |
 | Read names of files in what the app writes unsealed | Holds: the saved place has only IDs, and what somebody types is sealed | By reading, `Pane::lasts` |
 | Find names or content in a log | Holds: these parts write none | By reading |
+| Learn from a photo where it was taken, because the phone reads it slowly or not to its end | Holds: until all of it is there and was looked at, nothing leaves. If nobody can say what is in it, somebody is asked | `chores`, `a_photo_that_comes_slowly_never_goes_with_its_place_unasked` ◦, `tests/chat/drive` ◦ and `tests/chat/files` ◦ |
+| The same from a photo in one's own files of Drive | It is kept there as it is. Nobody is asked before somebody else may read it: by moving, sharing or saving it | `tests/chat/drive` |
 | A copy that somebody saved | Stays. It is theirs, in Downloads, Photos or another app | |
 
 ## What other apps get
