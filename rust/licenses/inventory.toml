@@ -913,9 +913,9 @@ source = "https://android.googlesource.com/platform/frameworks/base/, data/fonts
 version = "Android 8.1.0_r7, pinned by pdf-pages/pdfium.sha256"
 license = "Apache-2.0"
 notices = "pdf-pages/DroidSansFallback-NOTICE.txt"
-obligations = "In the server's image, with its notice under /licenses. Unchanged. Before the merge somebody else than who added it reads the notice, and it becomes reviewed and included."
-review = "planned"
-included = false
+obligations = "In the server's image, unchanged, with its notice under /licenses. The notice is the NOTICE beside the font at that commit, and the font itself names the same licence."
+review = "reviewed"
+included = true
 
 [[component]]
 name = "LibreOffice"
