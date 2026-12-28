@@ -248,12 +248,11 @@ async fn own(ctx: &mut Ctx, owner: &Owner, password_hash: &str) -> Result<Id> {
     access::claim_owner(ctx, &user, &owner.workspace).await?;
     let now = ctx.now;
     sqlx::query(
-        "UPDATE setup SET owner_id = $1, claimed_at = $2, workspace = $3, token_hash = NULL,
+        "UPDATE setup SET owner_id = $1, claimed_at = $2, token_hash = NULL,
             token_expires_at = NULL",
     )
     .bind(user.as_str())
     .bind(now)
-    .bind(&owner.workspace)
     .execute(ctx.db())
     .await?;
     Ok(user)
