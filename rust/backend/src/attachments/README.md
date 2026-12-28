@@ -101,7 +101,8 @@ An account that is deleted takes its unused uploads with it. What it shared stay
   on replaces what the last one left, and never touches what another database wrote to the same bucket.
 - **What 1.x couldn't open** is still named, without content. The report lists it.
 - **An SVG logo or profile picture is drawn once,** as a PNG whose longest side is 1024 or 512 pixels.
-  [`drawing.rs`](drawing.rs) loads nothing and has no fonts. It refuses text, pictures inside the picture,
+  [`drawing.rs`](drawing.rs) loads nothing. Words are set in DM Sans, which the program brings along,
+  whatever their font was. It refuses letters that DM Sans doesn't have, pictures inside the picture,
   markers, patterns and a few effects, because the result would be another picture. It also refuses what is
   nested, repeated or painted too much. Such a file stays an SVG that can only be saved. The report has a
-  line for both. Uploads aren't drawn: they are limited to PNG, JPEG, GIF, WebP and AVIF.
+  line for each of these. Uploads aren't drawn: they are limited to PNG, JPEG, GIF, WebP and AVIF.

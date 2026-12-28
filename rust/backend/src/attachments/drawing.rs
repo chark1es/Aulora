@@ -2,14 +2,25 @@
 //!
 //! Browsers showed them, and 2.0 serves no SVG, because one can hold a script. The file
 //! comes from a person, so nothing in it is followed or loaded, and what would take too
-//! much memory or time isn't drawn. What this can't draw as a browser would isn't drawn
-//! either: a logo without its words is worse than none.
+//! much memory or time isn't drawn. Most of what this can't draw as a browser would isn't
+//! drawn either. Words are: every font becomes DM Sans, and the report says so.
 use resvg::{
     tiny_skia::{Pixmap, Transform},
-    usvg::{self, Group, ImageHrefResolver, Options, Path, Tree, roxmltree},
+    usvg::{
+        self, FontResolver, Group, ImageHrefResolver, Options, Path, Tree,
+        fontdb::{Database, ID, Source},
+        roxmltree,
+    },
 };
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 use tokio::sync::oneshot;
 
 /// The longest side of a picture.
@@ -26,6 +37,8 @@ const DEEPEST: usize = 32;
 const MOST_REPEATED: usize = 8 * 1024 * 1024;
 /// What an element counts beside its values.
 const ELEMENT: usize = 100;
+/// And a letter, which becomes a shape of its own.
+const LETTER: usize = 1000;
 const MOST_PARTS: usize = 100_000;
 /// In whole pictures: what is painted one after another, and what is held at once.
 const MOST_PAINTED: f32 = 2000.0;
@@ -36,7 +49,68 @@ const WIDEST: f32 = 5.0;
 const STACK: usize = 64 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// The weights of the only font, lightest first. It has Latin letters.
+const FONTS: [(u16, &[u8]); 4] = [
+    (
+        400,
+        include_bytes!("../../../crates/ui-gpui/assets/fonts/dmsans-400.ttf"),
+    ),
+    (
+        500,
+        include_bytes!("../../../crates/ui-gpui/assets/fonts/dmsans-500.ttf"),
+    ),
+    (
+        600,
+        include_bytes!("../../../crates/ui-gpui/assets/fonts/dmsans-600.ttf"),
+    ),
+    (
+        700,
+        include_bytes!("../../../crates/ui-gpui/assets/fonts/dmsans-700.ttf"),
+    ),
+];
+
 type Why = &'static str;
+
+#[derive(Debug)]
+pub(super) struct Drawing {
+    pub png: Vec<u8>,
+    /// It has words, in another font than before.
+    pub replaced: bool,
+}
+
+/// What happened while words were set.
+#[derive(Default)]
+struct Words {
+    any: AtomicBool,
+    /// A letter that the font doesn't have. The library would draw a box.
+    missing: AtomicBool,
+}
+
+/// One font for every name, in the nearest weight. Nothing is looked for on this machine.
+fn fonts(words: &Arc<Words>) -> (Database, FontResolver<'static>) {
+    let mut database = Database::new();
+    let mut weights: Vec<(u16, ID)> = Vec::new();
+    for (weight, bytes) in FONTS {
+        let faces = database.load_font_source(Source::Binary(Arc::new(bytes)));
+        weights.extend(faces.first().map(|face| (weight, *face)));
+    }
+    let (any, missing) = (words.clone(), words.clone());
+    let resolver = FontResolver {
+        select_font: Box::new(move |font: &usvg::Font, _: &mut Arc<Database>| {
+            any.any.store(true, Relaxed);
+            let nearest = weights
+                .iter()
+                .min_by_key(|(w, _)| w.abs_diff(font.weight()));
+            nearest.map(|(_, face)| *face)
+        }),
+        // Asked only for a letter that the first one lacks.
+        select_fallback: Box::new(move |_: char, _: &[ID], _: &mut Arc<Database>| {
+            missing.missing.store(true, Relaxed);
+            None
+        }),
+    };
+    (database, resolver)
+}
 
 /// Whether this is meant to be an SVG, whatever its type says.
 pub(super) fn looks_like_svg(bytes: &[u8]) -> bool {
@@ -47,7 +121,7 @@ pub(super) fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 /// Draws away from everything else, so that a damaged file can end nothing but this.
-pub(super) async fn drawn(svg: Vec<u8>, longest: u32) -> Result<Vec<u8>, Why> {
+pub(super) async fn drawn(svg: Vec<u8>, longest: u32) -> Result<Drawing, Why> {
     let (send, receive) = oneshot::channel();
     let work = move || {
         let drawn = std::panic::catch_unwind(|| draw(&svg, longest));
@@ -64,7 +138,7 @@ pub(super) async fn drawn(svg: Vec<u8>, longest: u32) -> Result<Vec<u8>, Why> {
     }
 }
 
-fn draw(svg: &[u8], longest: u32) -> Result<Vec<u8>, Why> {
+fn draw(svg: &[u8], longest: u32) -> Result<Drawing, Why> {
     let text = std::str::from_utf8(svg).map_err(|_| "it isn't text")?;
     let entities = text.contains("<!ENTITY");
     if text.len() > MOST_BYTES || (entities && text.len() > MOST_WITH_ENTITIES) {
@@ -78,7 +152,11 @@ fn draw(svg: &[u8], longest: u32) -> Result<Vec<u8>, Why> {
     let document =
         Document::parse_with_options(text, reading).map_err(|_| "it is damaged or too large")?;
     check(&document)?;
+    let words = Arc::new(Words::default());
+    let (fontdb, font_resolver) = fonts(&words);
     let options = Options {
+        fontdb: Arc::new(fontdb),
+        font_resolver,
         // Neither files nor what is packed into the text. `check` has refused both.
         image_href_resolver: ImageHrefResolver {
             resolve_data: Box::new(|_: &str, _: Arc<Vec<u8>>, _: &Options| None),
@@ -87,6 +165,9 @@ fn draw(svg: &[u8], longest: u32) -> Result<Vec<u8>, Why> {
         ..Options::default()
     };
     let tree = Tree::from_xmltree(&document, &options).map_err(|_| "it is damaged")?;
+    if words.missing.load(Relaxed) {
+        return Err("it has letters that the replacement font doesn't have");
+    }
     let (width, height) = (tree.size().width(), tree.size().height());
     let scale = longest as f32 / width.max(height);
     if !scale.is_finite() || scale <= 0.0 {
@@ -109,7 +190,9 @@ fn draw(svg: &[u8], longest: u32) -> Result<Vec<u8>, Why> {
     if canvas.pixels().iter().all(|pixel| pixel.alpha() == 0) {
         return Err("nothing in it can be drawn");
     }
-    canvas.encode_png().map_err(|_| "it couldn't be stored")
+    let png = canvas.encode_png().map_err(|_| "it couldn't be stored")?;
+    let replaced = words.any.load(Relaxed);
+    Ok(Drawing { png, replaced })
 }
 
 const REPEATS: Why = "it repeats too much";
@@ -130,7 +213,6 @@ fn check(document: &Document) -> Result<(), Why> {
             }
         }
         match node.tag_name().name() {
-            "text" => return Err("it has text, which needs the fonts of a browser"),
             "image" | "feImage" => return Err("it has another picture in it"),
             // Drawing programs put their own data there, for themselves only.
             "foreignObject" if node.has_attribute("requiredExtensions") => {}
@@ -175,6 +257,11 @@ fn weight<'a, 'input>(
     let mut sum = 0usize;
     for part in node.descendants().filter(Node::is_element) {
         sum += ELEMENT;
+        if part.tag_name().name() == "text" {
+            let texts = part.descendants().filter(Node::is_text);
+            let letters = texts.filter_map(|text| text.text()).map(str::len);
+            sum = sum.saturating_add(letters.sum::<usize>().saturating_mul(LETTER));
+        }
         for attribute in part.attributes() {
             let value = attribute.value();
             sum += value.len();
@@ -266,9 +353,8 @@ impl Work {
             match node {
                 usvg::Node::Group(group) => self.group(group, held, place)?,
                 usvg::Node::Path(path) => self.path(path, held, place)?,
-                usvg::Node::Image(_) | usvg::Node::Text(_) => {
-                    return Err("it has text or another picture in it");
-                }
+                usvg::Node::Text(text) => self.group(text.flattened(), held, place)?,
+                usvg::Node::Image(_) => return Err("it has another picture in it"),
             }
         }
         Ok(())
@@ -301,8 +387,9 @@ mod tests {
 
     /// Width, height and the pixels of a drawn picture.
     fn seen(text: &str, longest: u32) -> Pixmap {
-        let png = draw(text.as_bytes(), longest).unwrap();
-        Pixmap::decode_png(&png).unwrap()
+        let drawing = draw(text.as_bytes(), longest).unwrap();
+        assert_eq!(drawing.replaced, text.contains("<text"));
+        Pixmap::decode_png(&drawing.png).unwrap()
     }
 
     #[test]
@@ -347,6 +434,26 @@ mod tests {
     }
 
     #[test]
+    fn words_are_set_in_our_font_whatever_theirs_was() {
+        let ink = |picture: &Pixmap| -> usize {
+            let pixels = picture.pixels().iter();
+            pixels.map(|pixel| usize::from(pixel.alpha())).sum()
+        };
+        let set = |style: &str| {
+            let text = format!(r#"<text x="2" y="15" font-size="14" {style}>Grüße</text>"#);
+            seen(&svg(r#"viewBox="0 0 60 20""#, &text), 600)
+        };
+        let plain = set("");
+        assert!(ink(&plain) > 0);
+        // Another name changes nothing, and a heavier one is heavier.
+        let named = set(r#"font-family="Missing Sans, monospace" font-style="italic""#);
+        assert_eq!(plain.data(), named.data());
+        let medium = set(r#"font-weight="500""#);
+        let black = set(r#"font-weight="900""#);
+        assert!(ink(&plain) < ink(&medium) && ink(&medium) < ink(&black));
+    }
+
+    #[test]
     fn what_would_look_different_or_cost_too_much_is_refused() {
         let deep = format!("{}<rect/>{}", "<g>".repeat(500), "</g>".repeat(500));
         // Ten times ten times ten, and so on.
@@ -366,9 +473,14 @@ mod tests {
             let parts = part.replace("{}", &(level - 1).to_string()).repeat(10);
             masks.push_str(&format!(r#"<mask id="m{level}">{parts}</mask>"#));
         }
+        let letters = format!(r#"<text y="6">{}</text>"#, "a".repeat(20_000));
         let many = "<rect/>".repeat(60_000);
         for inside in [
-            "<text>Ridgeline</text>",
+            // No font for these: Cyrillic, Chinese, and a symbol of an icon font.
+            "<text y=\"6\">Хребет</text>",
+            "<text y=\"6\">Ridge 山脊</text>",
+            "<text y=\"6\">\u{e001}</text>",
+            letters.as_str(),
             r#"<image href="/etc/passwd"/>"#,
             r#"<image href="data:image/png;base64,AAAA"/>"#,
             r#"<image href="http://example.test/a.png"/>"#,

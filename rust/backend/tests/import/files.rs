@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
 const LOGO: &[u8] = br##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"
     viewBox="0 0 20 10"><circle cx="5" cy="5" r="4" fill="#0a7"/></svg>"##;
-/// 1.x showed it. Its words need a font, so it isn't drawn.
-const WORDS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg"><text>Sam</text></svg>"#;
+const NAMED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">
+    <text x="4" y="24" font-family="Corporate Sans">Ridgeline</text></svg>"#;
+/// 1.x showed it. Our font doesn't have these letters, so it isn't drawn.
+const WORDS: &[u8] =
+    "<svg xmlns='http://www.w3.org/2000/svg'><text y='9'>山脊</text></svg>".as_bytes();
 
 /// Width and height, if this is a PNG.
 fn size(png: &[u8]) -> Option<(u32, u32)> {
@@ -113,7 +116,7 @@ fn with_files(photo: &[u8]) -> Export {
         ("face", PNG),
         ("sketch", LOGO),
         ("words", WORDS),
-        ("logo", LOGO),
+        ("logo", NAMED),
         ("unused", b"left over"),
         ("ghost", PNG),
     ] {
@@ -185,7 +188,12 @@ async fn every_file_moves_with_its_bytes_and_its_id() {
         assert!(said(&report, "noted", drawn, "is a PNG now"), "{report}");
         assert!(!said(&report, "noted", drawn, "browsers"), "{report}");
     }
-    for part in ["couldn't be drawn as a PNG: it has text", "browsers"] {
+    assert!(
+        said(&report, "noted", "logo", "a replacement font"),
+        "{report}"
+    );
+    assert!(!said(&report, "noted", "sketch", "font"), "{report}");
+    for part in ["couldn't be drawn as a PNG: it has letters", "browsers"] {
         assert!(said(&report, "noted", "words", part), "{report}");
     }
     let report = world.verify(0).await.unwrap();

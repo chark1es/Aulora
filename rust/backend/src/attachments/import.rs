@@ -603,11 +603,16 @@ async fn redraw(to: &mut Target, storage: &Storage, wanted: &Wanted) -> Result<O
         _ => ("this profile picture", drawing::AVATAR),
     };
     match drawing::drawn(content, longest).await {
-        Ok(png) => {
-            let kept = import_bytes::replace(to, storage, wanted, &png).await?;
+        Ok(drawing) => {
+            let kept = import_bytes::replace(to, storage, wanted, &drawing.png).await?;
+            let font = if drawing.replaced {
+                ", drawn with a replacement font. Compare it with the old one"
+            } else {
+                ""
+            };
             to.noted(
                 &wanted.storage,
-                format!("{what} was an SVG, and is a PNG now"),
+                format!("{what} was an SVG, and is a PNG now{font}"),
             );
             Ok(Some(kept))
         }
