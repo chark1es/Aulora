@@ -148,7 +148,7 @@ The other 98% went to a save that the next save in Drive had displaced before an
 head read saw it. Drive's replies do not tell the two apart. A listing has no
 `version`, and the council ruled out times as proof. Refusing to guess is what the
 gate asks for, and it uses up a busy file's slots in weeks. After that every loss is
-a G5 with a notice, and sync goes on. **This needs the owner's decision.** It is in
+a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
 [the backlog](../../BACKLOG.md#drive-sync-m0d-slices-3a-and-3b).
 
 ## Two workers and the ledger
