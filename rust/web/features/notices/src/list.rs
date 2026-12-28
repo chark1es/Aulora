@@ -11,8 +11,11 @@ use aulora_web_workspace::for_members;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+/// The ID of its heading, the heading, and what belongs to it.
+type Part = (&'static str, &'static str, fn(&Entry) -> bool);
+
 /// New ones first, then what waits on GitHub, then the rest.
-const PARTS: [(&str, &str, fn(&Entry) -> bool); 3] = [
+const PARTS: [Part; 3] = [
     ("for-you-new", "New", |one| {
         one.new && one.kind != Kind::Review
     }),
