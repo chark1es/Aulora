@@ -94,7 +94,7 @@ impl Sending {
             stage: Stage::Waiting,
             layers: match source {
                 Source::Camera => layers::camera(width, height, rate),
-                Source::Share => layers::share(width, height, rate),
+                Source::Share => vec![layers::share(width, height, rate)],
                 _ => Vec::new(),
             },
             transceiver: None,
@@ -145,7 +145,15 @@ impl Sending {
     /// Adds the track to the connection. Returns what asks the server for it.
     pub fn begin(&mut self, peer: &Peer, muted: bool) -> Result<Vec<u8>, JsValue> {
         let capture = self.capture.as_ref().ok_or(JsValue::UNDEFINED)?;
-        self.transceiver = Some(peer.send(&capture.track, &self.layers)?);
+        let is_share = self.source == Source::Share;
+        if is_share {
+            // The encoder keeps letters sharp instead of movement smooth.
+            js::set(&capture.track, "contentHint", &"detail".into());
+        }
+        let send = |in_steps| peer.send(&capture.track, &self.layers, in_steps);
+        // Not every browser can leave out pictures.
+        let sent = send(is_share).or_else(|_| send(false))?;
+        self.transceiver = Some(sent);
         self.stage = Stage::Asked;
         self.cid = capture.track.id();
         Ok(add_track(&NewTrack {

@@ -366,6 +366,8 @@ const scenarios = {
       .sees("a", "b", { source: "share", size: (width) => width >= 1920, most: 25_000 })
       .catch(explained(room, "a", "b", "share", false));
     const took = Date.now() - began;
+    // It is there to be read, and a small one can't be.
+    if (took > 8_000) throw new Error(`the screen was in its whole size only after ${took} ms`);
     await room.hears("a", ["b", "d"]);
     // The sound goes on while the picture is out of sight.
     await room.show("a", "b", "share", 0, 0);

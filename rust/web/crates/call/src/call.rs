@@ -242,8 +242,6 @@ impl Call {
         let asked = devices()?.get_display_media_with_constraints(&options)?;
         let stream: MediaStream = JsFuture::from(asked).await?.unchecked_into();
         let track = first(&stream.get_video_tracks()).ok_or(JsValue::UNDEFINED)?;
-        // The encoder keeps letters sharp instead of movement smooth.
-        js::set(&track, "contentHint", &"detail".into());
         let settings = track.get_settings();
         let (width, height) = (
             js::number(&settings, "width"),
