@@ -21,6 +21,7 @@ use aulora_media::{
     transcriber::{StoppedBecause, TranscriberState},
     transport::Source,
 };
+use aulora_ui_connections::{GuestsView, Hosted};
 use aulora_ui_gpui::{
     features::{self, Host},
     kit::{self, Kind},
@@ -37,6 +38,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beside {
     People,
+    Guests,
     Devices,
 }
 
@@ -57,6 +59,8 @@ pub struct CallsView {
     /// The page before a call shows how someone sounds and looks, too.
     pub(super) tunes: bool,
     beside: Option<Beside>,
+    /// Beside the stage, with whose guests they are.
+    guests: Option<(Hosted, Entity<GuestsView>)>,
     stage: Stage,
     /// Of the button for push-to-talk.
     talk: FocusHandle,
@@ -77,7 +81,10 @@ impl CallsView {
         let pictures = calling.read(cx).pictures.clone();
         let mut follows = vec![
             cx.observe(&people, |_, _, cx| cx.notify()),
-            cx.observe(&calling, |_, _, cx| cx.notify()),
+            cx.observe(&calling, |this, _, cx| {
+                this.follow_guests(cx);
+                cx.notify();
+            }),
             cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.on_release(|this, cx| {
                 // Its tab is closed. Nothing of it may stay open or be loaded.
@@ -120,6 +127,7 @@ impl CallsView {
             meter: None,
             tunes: false,
             beside: None,
+            guests: None,
             stage: Stage::default(),
             talk: cx.focus_handle().tab_stop(true),
             talking: false,
@@ -162,7 +170,7 @@ impl CallsView {
     }
 
     pub(super) fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.beside = None;
+        (self.beside, self.guests) = (None, None);
         self.meter = None;
         if let Some(picker) = self.picker.take() {
             picker.close(cx);
@@ -176,7 +184,28 @@ impl CallsView {
         if !again {
             self.beside = Some(beside);
             self.run_meter(beside == Beside::Devices, cx);
+            self.follow_guests(cx);
         }
+    }
+
+    /// The panel with the guests goes with the call. Another call has other ones.
+    fn follow_guests(&mut self, cx: &mut Context<Self>) {
+        if self.beside != Some(Beside::Guests) {
+            return;
+        }
+        let hosted = self.calling.read(cx).hosted(cx).cloned();
+        let known = self.guests.as_ref().map(|(hosted, _)| hosted);
+        if known == hosted.as_ref() && hosted.is_some() {
+            return;
+        }
+        let guests = hosted.and_then(|hosted| {
+            let view = GuestsView::open(&self.host, hosted.clone(), cx)?;
+            Some((hosted, view))
+        });
+        if guests.is_none() {
+            self.beside = None;
+        }
+        self.guests = guests;
     }
 
     pub(super) fn act(
@@ -509,6 +538,26 @@ impl CallsView {
                 .child(div().flex().child(stay));
             all.push(notice.into_any_element());
         }
+        let waits = self.calling.read(cx).guests_wait(cx);
+        // The panel says it too, with the answers.
+        if let Some(words) = waits.filter(|_| self.beside != Some(Beside::Guests)) {
+            let show = self.act(
+                "guests.show",
+                "Show guests",
+                Kind::Main,
+                cx,
+                |this, _, cx| {
+                    this.open_panel(Beside::Guests, cx);
+                },
+            );
+            let notice = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(kit::status(colors, self.id("guests.wait"), words, true))
+                .child(div().flex().child(show));
+            all.push(notice.into_any_element());
+        }
         all.extend(self.background_question(view, cx));
         let said = view.problems.iter();
         let said = said.filter(|one| **one != Problem::BackgroundUnavailable);
@@ -816,6 +865,7 @@ impl CallsView {
         let calling = self.calling.read(cx);
         let holds = calling.settings(cx).push_to_talk;
         let can_share = calling.screens.is_some();
+        let hosts = calling.hosted(cx).is_some();
         let share = if media.sharing {
             Some(flip("share", "Share screen", true, Command::StopSharing))
         } else {
@@ -879,6 +929,7 @@ impl CallsView {
             ))
             .children(share)
             .child(beside("people", "People", Beside::People))
+            .children(hosts.then(|| beside("guests", "Guests", Beside::Guests)))
             .child(beside("devices", "Devices", Beside::Devices))
             .children(self.transcript_button(view, account, cx))
             .children(on_top)
@@ -1039,6 +1090,10 @@ impl CallsView {
         let beside = match (&self.picker, self.beside) {
             (Some(picker), _) => Some(self.picker(picker, cx)),
             (None, Some(Beside::People)) => Some(self.everyone(view, account, cx)),
+            (None, Some(Beside::Guests)) => self.guests.as_ref().map(|(_, guests)| {
+                let panel = self.panel("Guests", cx).child(guests.clone());
+                panel.into_any_element()
+            }),
             (None, Some(Beside::Devices)) => {
                 let panel = self.panel("Devices", cx).child(self.level(cx));
                 let panel = panel.children(self.devices(view, cx));
