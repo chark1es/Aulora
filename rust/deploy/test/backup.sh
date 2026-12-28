@@ -136,8 +136,7 @@ token=$(python3 -I "$here/client.py" $api sign-in "$(cat "$work/factor")" | tail
 ctl backup
 earlier=$(newest)
 python3 -I "$here/client.py" $api make-file "$token" "$later" > "$work/later"
-key=$(sql "SELECT object_key FROM file_object_refs JOIN file_revisions ON id = revision_id
-  WHERE file_id = '$later'")
+key=$(sql "SELECT object_key FROM file_object_refs WHERE file_id = '$later'")
 object -f -o /dev/null "$(url "$key")"
 # An upload of which only the bucket knows.
 object -f -T "$work/one" "$(url "$stray")"
