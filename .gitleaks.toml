@@ -56,3 +56,23 @@ condition = "AND"
 paths = ['rust/files/tests/upload\.rs$']
 regexTarget = "line"
 regexes = ['let key = "o/0123456789abcdef0123456789abcdef";']
+
+[[allowlists]]
+description = "Published AWS Signature Version 4 test vector, not a credential"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/crates/crypto/src/sigv4\.rs$']
+regexTarget = "line"
+regexes = ['SignedHeaders=host;x-amz-date;x-amz-security-token, Signature=85d96828115b5dc0cfc3bd16ad9e210dd772bbebba041836c64533a82be05ead"']
+
+[[allowlists]]
+description = "Synthetic keys and one value sealed with them, printed by the generator beside this fixture"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/crates/crypto/fixtures/v1\.json$']
+regexTarget = "line"
+regexes = [
+  '"(AULORA_ENCRYPTION_KEY|key)": " ?ID9efZy72vkYN1Z1lLPS8RAvTm2Mq8rpCCdGZYSjwuE',
+  '"AULORA_ENCRYPTION_KEY": " ?QF9[+-]nbzb[+-]hk4V3aVtNPyETBPbo2sy[+-]oJKEdmhaTD4gE',
+  '"sealedSecret": "c83122db9ca5368ff099cac3c40dde77180172abec75865f677dc43fa009213a',
+]
