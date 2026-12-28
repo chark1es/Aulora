@@ -91,6 +91,9 @@ pub(super) struct TextInput {
     /// How many lines show at most. A field of one never holds a line break, and
     /// scrolls to the side.
     pub(super) rows: usize,
+    /// Enter begins a new line, as in a document. Elsewhere it is for what is around the
+    /// field, such as sending.
+    pub(super) enters: bool,
     /// Up and Down belong to a list beside the field for now.
     pub(super) lends_arrows: bool,
     /// Files in the clipboard are for what is around the field.
@@ -175,7 +178,7 @@ impl TextInput {
 
     /// The order of the current text on screen. A key can arrive before an edit
     /// is painted, so shape the text again when the last layout is out of date.
-    fn lines(&self, window: &Window, cx: &App) -> Lines {
+    fn lines(&self, window: &Window, cx: &App) -> Rc<Lines> {
         if let Some(shaped) = self.last_layout.as_ref().filter(|it| it.fits(self)) {
             return shaped.visual();
         }
@@ -752,6 +755,7 @@ pub(super) fn field(
         leading: false,
         marked_range: None,
         rows: 1,
+        enters: false,
         lends_arrows: false,
         leaves_files: false,
         hidden: false,
@@ -809,6 +813,7 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new("shift-up", SelectUp, Some("TextArea")),
         KeyBinding::new("shift-down", SelectDown, Some("TextArea")),
         KeyBinding::new("shift-enter", NewLine, Some("TextArea")),
+        KeyBinding::new("enter", NewLine, Some("TextPage")),
     ]);
     // Alt with an arrow is Back and Forward outside macOS.
     if cfg!(target_os = "macos") {
@@ -874,6 +879,21 @@ impl TextInput {
             && let Some(text) = self.accepted(text)
         {
             self.replace(Some(range), &text, Kind::Whole, window, cx);
+        }
+    }
+
+    /// What is selected, or an empty part where the caret is.
+    pub(super) fn chosen(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// Selects a part of the text. It doesn't split a letter.
+    pub(super) fn choose(&mut self, part: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+        let whole = |at: usize| self.content.floor_char_boundary(at);
+        let part = whole(part.start)..whole(part.end.max(part.start));
+        self.move_to(part.start, window, cx);
+        if !part.is_empty() {
+            self.select_to(part.end, window, cx);
         }
     }
 
