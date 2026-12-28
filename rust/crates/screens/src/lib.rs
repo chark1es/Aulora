@@ -53,7 +53,7 @@ pub mod view;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{
-    Account, Accounts, Chance, Do, Event, Now, Refusal, Standing, Status, Told, explain,
+    Account, Accounts, Chance, Do, Event, Gone, Now, Refusal, Standing, Status, Told, explain,
 };
 use aulora_api::{Id, chat::Unread, identity::Device};
 use aulora_client_chat::unread::{describe, label};
@@ -406,7 +406,6 @@ impl Client {
                 continue;
             }
             for told in told {
-                let told = self.sections.setting.ended(told);
                 out.extend(self.rooms.told(&mut self.accounts, &told, now));
                 out.extend(self.notices_told(&told, now));
                 let outcome = self.sections.told(&mut self.accounts, &told, now);
@@ -600,16 +599,13 @@ impl Client {
                 self.panes.go(Some(number));
             }
             Told::Left {
-                number,
-                name,
-                by_server,
-                ..
+                number, name, why, ..
             } => {
                 // It has nothing to write down any more.
                 self.rested(number);
-                let farewell = self.sections.setting.farewell(number);
-                let ended = || by_server.then(|| format!("You were signed out of {name}."));
-                self.notice = farewell.or_else(ended);
+                let ended = why == Gone::ByServer;
+                let ended = ended.then(|| format!("You were signed out of {name}."));
+                self.notice = why.farewell(&name).or(ended);
                 self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
                     self.begin();

@@ -58,6 +58,7 @@ fn kept(user: &str) -> Kept {
         user: Id::new(user).unwrap(),
         session: Id::new("s1").unwrap(),
         token: Secret::new("t0ken"),
+        deleting: false,
     }
 }
 

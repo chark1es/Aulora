@@ -102,18 +102,16 @@ impl Rooms {
                 self.settle(accounts, now);
                 vec![]
             }
-            Told::Left {
-                number, by_server, ..
-            } => {
+            Told::Left { number, why, .. } => {
                 if let Some(Room { owner, .. }) = self.rooms.remove(number) {
                     // Another sign-in to the same account goes on with them.
-                    if !by_server && self.rooms.values().all(|room| room.owner != owner) {
+                    if why.clears() && self.rooms.values().all(|room| room.owner != owner) {
                         self.chores.push(Chore::Clear { owner });
                     }
-                    self.errands.push(if *by_server {
-                        Errand::Close(*number)
-                    } else {
+                    self.errands.push(if why.clears() {
                         Errand::Clear(*number)
+                    } else {
+                        Errand::Close(*number)
                     });
                 }
                 vec![]

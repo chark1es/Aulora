@@ -535,6 +535,7 @@ impl Client {
         let mut rescued = self.rescued.iter();
         let may_have_more = !has_none
             || !settings.changed_pages().is_empty()
+            || self.sections.people.has_words(account)
             || rescued.any(|(number, _)| *number == account);
         let in_notes = self.sections.notes.has_unsaved(account);
         match (has_messages, on_boards, in_notes) {
@@ -637,11 +638,10 @@ impl Client {
                     settings.change(accounts, &Page::Devices, RevokeDevice { device }, now)
                 })
             }
-            Act::Delete => {
-                let desks = &mut self.sections.setting;
-                let outcome = desks.delete_account(&mut self.accounts, account, now);
-                self.take(outcome)
-            }
+            // `aulora-account` knows it when it sees it, and the account leaves with everything.
+            Act::Delete => self.with_settings(account, now, |settings, accounts, now| {
+                settings.change(accounts, &security, DeleteAccount {}, now)
+            }),
             Act::Turn(turn) => self.turn_notices(*turn, now),
             Act::Wish(wish) => self.choose_notices(account, &(*wish).into(), now),
             Act::CopyLog => {
