@@ -149,7 +149,10 @@ impl Lane {
             let (message, file) = (message.clone(), file.clone());
             button(word)
                 .tab_stop(stops)
-                .when_some(focus, |x, focus: &FocusHandle| x.track_focus(focus))
+                // A given handle says by itself whether Tab stops there.
+                .when_some(focus, |x, focus: &FocusHandle| {
+                    x.track_focus(&focus.clone().tab_stop(stops))
+                })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.open_play(message.clone(), file.clone(), w, cx);
                 }))
@@ -186,8 +189,11 @@ impl Lane {
                 };
                 let id = self.id(&format!("play.loading.{file}"));
                 let stop = ends("Stop loading");
-                row.child(kit::status(colors, id, words, false))
-                    .child(stop.when_some(focus, |x, focus: &FocusHandle| x.track_focus(focus)))
+                row.child(kit::status(colors, id, words, false)).child(
+                    stop.when_some(focus, |x, focus: &FocusHandle| {
+                        x.track_focus(&focus.clone().tab_stop(true))
+                    }),
+                )
             }
         };
         Some(row.into_any_element())

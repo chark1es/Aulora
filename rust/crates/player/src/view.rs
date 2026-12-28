@@ -306,7 +306,8 @@ impl View {
             .child(
                 kit::button(colors, self.control_id("play"), does, Button::Other, true)
                     .aria_label(format!("{does} {}", self.name))
-                    .track_focus(&self.focus)
+                    // A given handle says by itself whether Tab stops there.
+                    .track_focus(&self.focus.clone().tab_stop(true))
                     .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
             )
             .children(position)
