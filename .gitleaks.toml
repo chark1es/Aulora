@@ -127,7 +127,7 @@ regexes = ["-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='"]
 description = "A shell call that reads a CI job's own storage password from its .env, not the password"
 targetRules = ["curl-auth-user"]
 condition = "AND"
-paths = ['rust/deploy/test/backup\.sh$']
+paths = ['rust/deploy/test/lib\.sh$']
 regexTarget = "line"
 regexes = ['--user "aulora:\$\(setting S3_SECRET_KEY\)" "\$@"$']
 
