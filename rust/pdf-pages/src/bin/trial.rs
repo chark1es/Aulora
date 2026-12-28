@@ -221,6 +221,8 @@ fn run() -> Result<bool> {
         worker: std::env::current_exe()?.with_file_name(name),
         argument: None,
         library: std::path::absolute(library)?,
+        fallback: None,
+        letters: None,
         limits: Limits::default(),
     };
     println!(

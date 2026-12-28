@@ -19,7 +19,12 @@ import { ClientVersionRequired } from "../src/components/ClientVersionGate";
 type Element = ReactElement<{ children?: ReactNode; onPress?: () => void }>;
 
 /** The labels of the screen's buttons, with what each does. */
-function buttons(minimum: string, serverVersion: string, onSwitchServer = vi.fn()) {
+function buttons(
+  minimum: string,
+  serverVersion: string,
+  onSwitchServer = vi.fn(),
+  needs: string | null = null,
+) {
   const found = new Map<string, () => void>();
   const visit = (node: ReactNode): void => {
     if (Array.isArray(node)) {
@@ -32,7 +37,8 @@ function buttons(minimum: string, serverVersion: string, onSwitchServer = vi.fn(
     else visit(props.children);
   };
   const policy = { minClientVersion: minimum };
-  visit(ClientVersionRequired({ policy, serverVersion, onSwitchServer }));
+  const address = "https://chat.example.com";
+  visit(ClientVersionRequired({ policy, serverVersion, address, needs, onSwitchServer }));
   return found;
 }
 
@@ -55,6 +61,18 @@ describe("mobile update screen", () => {
     expect(openURL).toHaveBeenCalledWith(
       "https://github.com/chark1es/Aulora/releases/tag/apps-stable",
     );
+  });
+
+  it("leads a phone that is too old for 2.x to the browser", () => {
+    const found = buttons("2.0.0", "2.0.0", vi.fn(), "iOS 18");
+    expect([...found.keys()]).toEqual(["Open in browser", "Use a different server"]);
+    found.get("Open in browser")?.();
+    expect(openURL).toHaveBeenCalledWith("https://chat.example.com");
+  });
+
+  it("says nothing about the phone’s age while the server still moves", () => {
+    const found = buttons("2.0.0", "1.9.2", vi.fn(), "iOS 18");
+    expect([...found.keys()]).toEqual(["Use a different server"]);
   });
 
   it("offers nothing to install while the server still moves", () => {

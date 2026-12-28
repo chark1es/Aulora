@@ -494,6 +494,7 @@ crates = [
   { name = "proptest-macro", version = "0.6.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e99782ea31698c2206c6887c1220d2f594b291c26cb9ec5b6d7cf175320bc212", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "pxfm", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f", license = "BSD-3-Clause OR Apache-2.0", notices = "LICENSE-APACHE.md, LICENSE.md", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
   { name = "qoi", version = "0.4.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "qrcodegen", version = "1.8.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142", license = "MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "quick-error", version = "1.2.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "quick-error", version = "2.0.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "quick-xml", version = "0.41.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1", license = "MIT", notices = "LICENSE-MIT.md", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -921,27 +922,49 @@ name = "PDFium"
 source = "https://pdfium.googlesource.com/pdfium/ at 2be387ab2df44893ceeafda0a692c20c48bad941, built by https://github.com/bblanchon/pdfium-binaries"
 version = "162.0.8230.0 (chromium/8230), without V8 and XFA, pinned by pdf-pages/pdfium.sha256"
 license = "BSD-3-Clause AND Apache-2.0, with the parts below"
-notices = "LICENSE and licenses/ of each archive: abseil, AGG, brotli, dragonbox, fast_float, FreeType, HarfBuzz, highway, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libyuv, llvm-libc, PDFium, the Rust library, simdutf and zlib"
-obligations = "In the server's image, with LICENSE and all of licenses/ under /licenses/pdfium. The apps don't have it yet. Before the merge somebody else than who added it reads the notices, and it becomes reviewed and included. The texts name the GPL for two scripts that build ICU, with an exception, and the LGPL for GMP, which tests of the Rust library use. Neither is in the library."
-review = "planned"
+notices = "LICENSE and licenses/ of each archive: abseil, AGG, brotli, dragonbox, fast_float, FreeType, HarfBuzz, highway, ICU, Little CMS, libjpeg-turbo, OpenJPEG, libyuv, llvm-libc, PDFium, the Rust library, simdutf and zlib. Also pdf-pages/OpenJPEG-LICENSE.txt, pdf-pages/libcxx-LICENSE.txt and pdf-pages/libcxxabi-LICENSE.txt, since the archives have only a part of the first and nothing of libc++ and libc++abi"
+obligations = "In the server's image, with LICENSE, all of licenses/ and the three texts from pdf-pages under /licenses/pdfium. The apps don't have it yet, and need the same texts with it. Neither V8 nor any Rust code is in the libraries for Linux. The texts name the GPL for two scripts that build ICU, with an exception, and the LGPL for GMP, which tests of the Rust library use. Neither is in the library."
+review = "reviewed"
+included = true
+
+[[component]]
+name = "Droid Sans Fallback"
+source = "https://android.googlesource.com/platform/frameworks/base/, data/fonts, by the mirror at github.com/aosp-mirror"
+version = "Android 8.1.0_r7, pinned by pdf-pages/pdfium.sha256"
+license = "Apache-2.0"
+notices = "pdf-pages/DroidSansFallback-NOTICE.txt"
+obligations = "In the server's image, unchanged, with its notice under /licenses. The notice is the NOTICE beside the font at that commit, and the font itself names the same licence."
+review = "reviewed"
+included = true
+
+[[component]]
+name = "Liberation Sans Regular"
+source = "https://github.com/liberationfonts/liberation-fonts, release 2.1.5"
+version = "2.1.5, pinned by pdf-pages/pdfium.sha256"
+license = "OFL-1.1"
+notices = "LICENSE of the release"
+obligations = "In the server's image, with its licence as /licenses/LiberationSans-LICENSE.txt. Unchanged and under its own name, which is reserved. Not sold by itself."
+review = "reviewed"
+included = true
+
+[[component]]
+name = "LibreOffice for tests"
+source = "https://www.libreoffice.org/, in the image https://hub.docker.com/r/gotenberg/gotenberg"
+version = "26.8.2.2, gotenberg/gotenberg@sha256:ce2fc1d0a43de0ecc6bbaa2d1ec7b3df06384408dd74f5826c33eedfa4dec7ab"
+license = "MPL-2.0"
+notices = "The licences in the image"
+obligations = "Runs only in CI, where it judges our edits of Office files. D5 of the architecture allows it for that. CI pulls the image itself, and nothing that we distribute has any of it."
+review = "reviewed"
 included = false
 
 [[component]]
-name = "LibreOffice"
-source = "https://www.libreoffice.org/"
-version = "unpinned"
-notices = "Distribution and third-party notices pending"
-obligations = "Block packaging until pinned and reviewed."
-review = "planned"
-included = false
-
-[[component]]
-name = "LiveKit"
-source = "https://github.com/livekit/livekit"
-version = "unpinned"
-notices = "Server and SDK notices pending"
-obligations = "Block packaging until pinned and reviewed."
-review = "planned"
+name = "LiveKit server"
+source = "https://github.com/livekit/livekit, in the image https://hub.docker.com/r/livekit/livekit-server"
+version = "v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
+license = "Apache-2.0"
+notices = "LICENSE and NOTICE of the release"
+obligations = "Not distributed by us: our Compose files only name the image, and each operator pulls it from Docker Hub. Our server speaks to it over HTTP with code of its own and has none of LiveKit's. Its client library is in the call engine, which crates/media/licenses/inventory.toml covers. If we ever copy the image to a registry of ours or build one with it, LICENSE and NOTICE have to go along."
+review = "reviewed"
 included = false
 
 # Crate-bundled native code. Inclusion depends on the build target and features.
@@ -1254,4 +1277,13 @@ version = "ee6e06c648e85d601756b573d356327d4e51031d"
 license = "MIT"
 notices = "crates/client-emoji/licenses/GEMOJI.txt"
 obligations = "Ship the copyright and permission notice with every client that contains the codes."
+review = "reviewed"
+
+[[component]]
+name = "Blobatar"
+source = "https://www.npmjs.com/package/blobatar (its rules and numbers, written again in Rust)"
+version = "2.7.0"
+license = "MIT"
+notices = "crates/client-avatars/LICENSE-blobatar.txt"
+obligations = "Ship the copyright and permission notice with every client that draws the generated pictures."
 review = "reviewed"

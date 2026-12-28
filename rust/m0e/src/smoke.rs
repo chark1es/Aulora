@@ -229,6 +229,8 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
         .await?;
     ana2.engine.send(Command::TakeOver);
     ana2.live().await?;
+    // Otherwise the old token still works, and the check on it below blames the token.
+    server.removed()?;
     let old = ana
         .until("takeover", SOON, |view| view.phase == Phase::Idle)
         .await?;
@@ -244,7 +246,7 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
     )
     .await?;
 
-    server.remove("ben").await;
+    server.remove("ben").await?;
     let gone = ben
         .until("removal", SOON, |view| view.phase == Phase::Idle)
         .await?;

@@ -28,6 +28,8 @@ bind! { Paint => "android.graphics.Paint",
     methods {
         fn has_glyph(text: JString) -> jboolean,
         fn measure_text(text: JString) -> jfloat,
+        fn set_anti_alias(smooth: jboolean),
+        fn set_color(color: jint),
         fn set_text_size(pixels: jfloat),
     },
 }

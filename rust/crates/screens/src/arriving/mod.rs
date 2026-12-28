@@ -35,7 +35,8 @@ use crate::{
 // `update.sh` of the Android app looks for this title, for "Don’t show again" and "Don’t show it
 // again", and for the names of workspaces. Change them there too.
 pub const TITLE: &str = "Unsent messages from the earlier app";
-const ABOUT: &str = "Nothing here was sent, and Aulora never sends it for you.";
+const ABOUT: &str = "Aulora never sends any of this by itself. The earlier app may have sent \
+    something after it wrote this list, so look in the conversation first.";
 const NOTHING: &str = "There is nothing left here.";
 const GONE: &str = "You can’t write in this conversation, or it isn’t here. You can still copy the \
     text.";
@@ -274,6 +275,16 @@ impl Arriving {
     pub fn has_workspaces(&self) -> bool {
         let past = self.past.as_ref();
         past.is_some_and(|past| !past.workspaces().is_empty())
+    }
+
+    /// Whether a page about 1.x's messages lies on everything else.
+    pub fn is_covering(&self) -> bool {
+        !self.cover.is_empty()
+    }
+
+    /// Somebody goes to a place that it would lie on. The messages stay where they are.
+    pub fn uncover(&mut self) {
+        self.cover.clear();
     }
 
     /// What the first step of adding a workspace has beside the field for an address.
@@ -587,6 +598,19 @@ impl Client {
         out
     }
 
+    /// Hands on what someone chose for this phone in 1.x: the `choices` of [`Disk::found`]. Call it
+    /// at every start, also with nothing. True once everything of it was on the disk already when
+    /// the app started. Only then may 1.x's text go, with [`Disk::took_choices`].
+    pub fn choices_from_1x(&mut self, text: Option<&str>, now: Now) -> (Vec<Do>, bool) {
+        let out = text.map_or_else(Vec::new, |text| self.sounds_from_1x(text, now));
+        // An empty one can't be read, today or later.
+        let sounds = self.has_sounds_of_1x() || text.is_none_or(str::is_empty);
+        // The calls take their part of the same text: `self.calls_from_1x(text)` belongs here, and
+        // says the same. Until it does, the text has to stay for them.
+        let calls = false;
+        (out, sounds && calls)
+    }
+
     /// The page about 1.x's messages that lies on everything.
     pub(crate) fn earlier(&self) -> Option<View> {
         let at = self.arriving.cover.last()?;
@@ -636,7 +660,7 @@ impl Client {
         }
     }
 
-    pub(crate) fn arrive(
+    pub(crate) fn do_arriving(
         &mut self,
         account: Option<u64>,
         what: &Does,
@@ -781,11 +805,6 @@ impl Client {
     pub(crate) fn is_too_old(&self) -> bool {
         let here = self.panes.here();
         here.is_some_and(|here| self.arriving.is_too_old(*here))
-    }
-
-    /// The version of this app, to compare with what a server recommends.
-    pub fn runs(&mut self, version: &'static str) {
-        self.arriving.own = version;
     }
 
     /// Looks for the conversation of an unsent message, and puts the text into its field.

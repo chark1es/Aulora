@@ -38,6 +38,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
 aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
+aulora-client-notices = { path = "../../crates/notices" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-screens = { path = "../../crates/screens" }
 aulora-storage = { path = "../../crates/storage" }
@@ -106,10 +107,12 @@ features = [
     "NSArray",
     "NSAttributedString",
     "NSBundle",
+    "NSData",
     "NSDate",
     "NSDateFormatter",
     "NSDictionary",
     "NSError",
+    "NSFileManager",
     "NSFormatter",
     "NSGeometry",
     "NSIndexPath",
@@ -124,9 +127,28 @@ features = [
     "NSRange",
     "NSSet",
     "NSString",
+    "NSTimeZone",
     "NSURL",
     "NSValue",
     "objc2-core-foundation",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-user-notifications]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "bitflags",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationServiceExtension",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
 ]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]
@@ -143,7 +165,6 @@ features = [
     "NSLayoutAnchor",
     "NSLayoutConstraint",
     "NSParagraphStyle",
-    "NSStringDrawing",
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",

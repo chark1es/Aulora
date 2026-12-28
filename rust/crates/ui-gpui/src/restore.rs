@@ -287,8 +287,10 @@ impl Shell {
         format!("{}:{hidden}:{back}:{forward}:{anchor}", token(route))
     }
 
-    /// One record per visited fixture server. No input text, identities,
-    /// message bodies, open menus or connection information go into the file.
+    /// One record per visited server. No input text, identities, message bodies,
+    /// open menus or connection information go into the file. It isn't sealed, so
+    /// each feature says which of its routes may: see [`features::Feature::restore`].
+    /// Of a server that someone isn't a member of, only its ID does.
     pub fn snapshot(&self, cx: &App) -> Option<String> {
         if self.live.is_some() || self.trace.is_some() {
             return None;
@@ -322,10 +324,15 @@ impl Shell {
         }
         let mut lines = trees.len();
         let open: HashSet<_> = trees.iter().filter_map(|tree| id(tree.0)).collect();
+        let outside = |slot: usize| {
+            let left = profile.at(slot).is_some_and(|server| !server.member);
+            left && reader != Reader::Window
+        };
         for (server, workspace, ratio, empty) in trees {
             let Some(code) = id(server) else {
                 continue;
             };
+            let empty = empty || outside(server);
             let mut leaves = workspace.root().leaves().into_iter();
             if !empty && !leaves.all(|leaf| keep(leaf.active())) {
                 continue;
@@ -344,7 +351,8 @@ impl Shell {
         for line in waiting.into_iter().flatten() {
             let code = line.split(' ').next().unwrap_or_default();
             let fits = lines < MAX_SERVERS && out.len() + line.len() < MAX_LAYOUT;
-            if fits && !open.contains(code) {
+            let left = profile.slot(code).is_some_and(outside);
+            if fits && !left && !open.contains(code) {
                 out.push('\n');
                 out.push_str(line);
                 lines += 1;
@@ -534,6 +542,23 @@ impl Shell {
 
 /// In place of a server that was on screen, if nobody was signed in to any.
 const NOBODY: &str = "-";
+
+/// A saved layout without anything about these servers, for a file that no window
+/// writes again.
+pub fn without_servers(layout: &str, gone: &[SharedString]) -> String {
+    let is_gone = |code: Option<&str>| gone.iter().any(|id| code == Some(&**id));
+    let mut lines = layout.lines();
+    let mut head: Vec<_> = lines.next().unwrap_or_default().split(' ').collect();
+    if is_gone(head.get(1).copied()) {
+        head[1] = NOBODY;
+    }
+    let mut out = head.join(" ");
+    for line in lines.filter(|line| !is_gone(line.split(' ').next())) {
+        out.push('\n');
+        out.push_str(line);
+    }
+    out
+}
 
 struct WindowLayout {
     /// `None` if none of the servers is there.
@@ -911,6 +936,25 @@ mod tests {
                 assert_eq!(s.views.routes[&tab], INBOX);
             })
         });
+    }
+
+    #[test]
+    fn a_layout_forgets_servers_without_a_window() {
+        let saved = "v1 a true\na 0.5 0 L 0 0 1 board/card/7:false:::\nab 0.4 -\nb 0.5 -";
+        let without = |gone: &[&'static str]| {
+            let gone: Vec<SharedString> = gone.iter().map(|id| (*id).into()).collect();
+            without_servers(saved, &gone)
+        };
+        assert_eq!(without(&["c"]), saved);
+        assert_eq!(without(&["a"]), "v1 - true\nab 0.4 -\nb 0.5 -");
+        let head = "v1 a true\na 0.5 0 L 0 0 1 board/card/7:false:::";
+        assert_eq!(without(&["b", "ab"]), head);
+        // What is left can be read.
+        for gone in [&["a"][..], &["a", "ab", "b"]] {
+            let (mut v, s) = shell();
+            let left = without(gone);
+            v.update(|w, cx| s.update(cx, |s, cx| assert!(s.restore_layout(&left, w, cx))));
+        }
     }
 
     #[test]

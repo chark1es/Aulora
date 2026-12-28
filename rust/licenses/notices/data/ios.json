@@ -125,6 +125,17 @@
    ]
   },
   {
+   "name": "Blobatar",
+   "version": "2.7.0",
+   "license": "MIT",
+   "texts": [
+    [
+     "LICENSE-blobatar.txt",
+     12
+    ]
+   ]
+  },
+  {
    "name": "block-buffer",
    "version": "0.10.4",
    "license": "MIT OR Apache-2.0",
@@ -135,7 +146,7 @@
     ],
     [
      "LICENSE-MIT",
-     12
+     13
     ]
    ]
   },
@@ -158,7 +169,7 @@
    "texts": [
     [
      "LICENSE",
-     13
+     14
     ]
    ]
   },
@@ -173,7 +184,7 @@
     ],
     [
      "LICENSE-MIT",
-     14
+     15
     ]
    ]
   },
@@ -188,7 +199,7 @@
     ],
     [
      "LICENSE-MIT",
-     15
+     16
     ]
    ]
   },
@@ -203,7 +214,7 @@
     ],
     [
      "LICENSE-MIT",
-     16
+     17
     ]
    ]
   },
@@ -214,7 +225,7 @@
    "texts": [
     [
      "LICENSE",
-     17
+     18
     ]
    ]
   },
@@ -229,7 +240,7 @@
     ],
     [
      "LICENSE-MIT",
-     18
+     19
     ]
    ]
   },
@@ -240,7 +251,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own. It names as its authors: Mads Marquart, Mary."
@@ -252,7 +263,7 @@
    "texts": [
     [
      "dmsans-OFL.txt",
-     20
+     21
     ]
    ]
   },
@@ -263,11 +274,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     21
+     22
     ],
     [
      "LICENSE-MIT",
-     22
+     23
     ]
    ]
   },
@@ -278,11 +289,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     21
+     22
     ],
     [
      "LICENSE-MIT",
-     23
+     24
     ]
    ]
   },
@@ -293,11 +304,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     21
+     22
     ],
     [
      "LICENSE-MIT",
-     24
+     25
     ]
    ]
   },
@@ -312,7 +323,7 @@
     ],
     [
      "LICENSE-MIT",
-     25
+     26
     ]
    ]
   },
@@ -323,11 +334,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     26
+     27
     ],
     [
      "LICENSE-MIT",
-     27
+     28
     ]
    ]
   },
@@ -338,11 +349,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     26
+     27
     ],
     [
      "LICENSE-MIT",
-     27
+     28
     ]
    ]
   },
@@ -353,11 +364,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     26
+     27
     ],
     [
      "LICENSE-MIT",
-     27
+     28
     ]
    ]
   },
@@ -368,11 +379,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     26
+     27
     ],
     [
      "LICENSE-MIT",
-     27
+     28
     ]
    ]
   },
@@ -383,11 +394,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     26
+     27
     ],
     [
      "LICENSE-MIT",
-     27
+     28
     ]
    ]
   },
@@ -398,7 +409,7 @@
    "texts": [
     [
      "GEMOJI.txt",
-     28
+     29
     ]
    ]
   },
@@ -409,7 +420,7 @@
    "texts": [
     [
      "LICENSE",
-     29
+     30
     ]
    ]
   },
@@ -420,11 +431,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     21
+     22
     ],
     [
      "LICENSE-MIT",
-     22
+     23
     ]
    ]
   },
@@ -435,11 +446,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     30
+     31
     ],
     [
      "LICENSE-MIT",
-     31
+     32
     ]
    ]
   },
@@ -450,11 +461,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     30
+     31
     ],
     [
      "LICENSE-MIT",
-     32
+     33
     ]
    ]
   },
@@ -469,7 +480,7 @@
     ],
     [
      "LICENSE-MIT",
-     33
+     34
     ]
    ]
   },
@@ -484,7 +495,7 @@
     ],
     [
      "LICENSE-MIT",
-     34
+     35
     ]
    ]
   },
@@ -495,11 +506,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     35
+     36
     ],
     [
      "LICENSE-MIT",
-     36
+     37
     ]
    ]
   },
@@ -510,7 +521,7 @@
    "texts": [
     [
      "LICENSE",
-     37
+     38
     ]
    ]
   },
@@ -521,7 +532,7 @@
    "texts": [
     [
      "LICENSE",
-     37
+     38
     ]
    ]
   },
@@ -536,7 +547,7 @@
     ],
     [
      "LICENSE-MIT",
-     38
+     39
     ]
    ]
   },
@@ -547,7 +558,7 @@
    "texts": [
     [
      "LICENSE",
-     39
+     40
     ]
    ]
   },
@@ -562,11 +573,11 @@
     ],
     [
      "LICENSE-ISC",
-     40
+     41
     ],
     [
      "LICENSE-MIT",
-     41
+     42
     ]
    ]
   },
@@ -577,7 +588,7 @@
    "texts": [
     [
      "LICENSE",
-     42
+     43
     ]
    ]
   },
@@ -588,7 +599,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -599,7 +610,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -610,7 +621,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -621,7 +632,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -632,7 +643,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -643,7 +654,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -654,7 +665,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -669,7 +680,7 @@
     ],
     [
      "LICENSE-MIT",
-     44
+     45
     ]
    ]
   },
@@ -684,7 +695,7 @@
     ],
     [
      "LICENSE-MIT",
-     45
+     46
     ]
    ]
   },
@@ -695,11 +706,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     46
+     47
     ],
     [
      "LICENSE-MIT",
-     47
+     48
     ]
    ]
   },
@@ -710,7 +721,7 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
@@ -725,11 +736,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
-     48
+     49
     ]
    ]
   },
@@ -740,7 +751,7 @@
    "texts": [
     [
      "LICENSE",
-     49
+     50
     ]
    ]
   },
@@ -751,7 +762,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -766,7 +777,7 @@
     ],
     [
      "LICENSE-MIT",
-     50
+     51
     ]
    ]
   },
@@ -796,7 +807,7 @@
     ],
     [
      "LICENSE-MIT",
-     51
+     52
     ]
    ]
   },
@@ -807,15 +818,15 @@
    "texts": [
     [
      "COPYING",
-     52
-    ],
-    [
-     "LICENSE-MIT",
      53
     ],
     [
-     "UNLICENSE",
+     "LICENSE-MIT",
      54
+    ],
+    [
+     "UNLICENSE",
+     55
     ]
    ]
   },
@@ -826,19 +837,19 @@
    "texts": [
     [
      "LICENSE",
-     55
+     56
     ],
     [
      "LICENSE-APACHE.md",
-     19
+     20
     ],
     [
      "LICENSE-MIT.md",
-     55
+     56
     ],
     [
      "LICENSE-ZLIB.md",
-     56
+     57
     ]
    ]
   },
@@ -849,7 +860,7 @@
    "texts": [
     [
      "LICENSE",
-     57
+     58
     ]
    ]
   },
@@ -860,7 +871,7 @@
    "texts": [
     [
      "COPYING",
-     58
+     59
     ]
    ]
   },
@@ -928,7 +939,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -940,7 +951,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -952,7 +963,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -988,7 +999,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -1000,7 +1011,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -1012,7 +1023,7 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -1024,7 +1035,19 @@
    "texts": [
     [
      "Apache-2.0",
-     19
+     20
+    ]
+   ],
+   "note": "This package names its licence and brings no text, so this is the licence’s own."
+  },
+  {
+   "name": "objc2-user-notifications",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "texts": [
+    [
+     "Apache-2.0",
+     20
     ]
    ],
    "note": "This package names its licence and brings no text, so this is the licence’s own."
@@ -1055,7 +1078,7 @@
     ],
     [
      "LICENSE-MIT",
-     14
+     15
     ]
    ]
   },
@@ -1070,7 +1093,7 @@
     ],
     [
      "LICENSE-MIT",
-     50
+     51
     ]
    ]
   },
@@ -1085,7 +1108,7 @@
     ],
     [
      "LICENSE-MIT",
-     50
+     51
     ]
    ]
   },
@@ -1100,7 +1123,7 @@
     ],
     [
      "LICENSE-MIT",
-     44
+     45
     ]
    ]
   },
@@ -1111,7 +1134,7 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
@@ -1126,7 +1149,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -1137,11 +1160,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     59
+     60
     ],
     [
      "LICENSE-MIT",
-     60
+     61
     ]
    ]
   },
@@ -1156,7 +1179,7 @@
     ],
     [
      "LICENSE-MIT",
-     61
+     62
     ]
    ]
   },
@@ -1167,15 +1190,15 @@
    "texts": [
     [
      "COPYRIGHT",
-     62
-    ],
-    [
-     "LICENSE-APACHE",
      63
     ],
     [
-     "LICENSE-MIT",
+     "LICENSE-APACHE",
      64
+    ],
+    [
+     "LICENSE-MIT",
+     65
     ]
    ]
   },
@@ -1186,15 +1209,15 @@
    "texts": [
     [
      "COPYRIGHT",
-     62
-    ],
-    [
-     "LICENSE-APACHE",
      63
     ],
     [
-     "LICENSE-MIT",
+     "LICENSE-APACHE",
      64
+    ],
+    [
+     "LICENSE-MIT",
+     65
     ]
    ]
   },
@@ -1205,15 +1228,15 @@
    "texts": [
     [
      "COPYRIGHT",
-     62
+     63
     ],
     [
      "LICENSE-APACHE",
-     65
+     66
     ],
     [
      "LICENSE-MIT",
-     64
+     65
     ]
    ]
   },
@@ -1224,7 +1247,7 @@
    "texts": [
     [
      "LICENSE",
-     66
+     67
     ]
    ]
   },
@@ -1235,11 +1258,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     67
+     68
     ],
     [
      "LICENSE-MIT",
-     68
+     69
     ]
    ]
   },
@@ -1250,15 +1273,15 @@
    "texts": [
     [
      "LICENSE",
-     69
-    ],
-    [
-     "LICENSE-BoringSSL",
      70
     ],
     [
-     "LICENSE-other-bits",
+     "LICENSE-BoringSSL",
      71
+    ],
+    [
+     "LICENSE-other-bits",
+     72
     ],
     [
      "src/polyfill/once_cell/LICENSE-APACHE",
@@ -1266,11 +1289,11 @@
     ],
     [
      "src/polyfill/once_cell/LICENSE-MIT",
-     72
+     73
     ],
     [
      "third_party/fiat/LICENSE",
-     73
+     74
     ]
    ]
   },
@@ -1296,7 +1319,7 @@
    "texts": [
     [
      "LICENSE",
-     49
+     50
     ]
    ]
   },
@@ -1307,11 +1330,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     21
+     22
     ],
     [
      "LICENSE-MIT",
-     22
+     23
     ]
    ]
   },
@@ -1326,11 +1349,11 @@
     ],
     [
      "LICENSE-ISC",
-     40
+     41
     ],
     [
      "LICENSE-MIT",
-     41
+     42
     ]
    ]
   },
@@ -1341,7 +1364,7 @@
    "texts": [
     [
      "LICENSE",
-     74
+     75
     ],
     [
      "LICENSE-APACHE",
@@ -1349,11 +1372,11 @@
     ],
     [
      "LICENSE-ISC",
-     40
+     41
     ],
     [
      "LICENSE-MIT",
-     41
+     42
     ]
    ]
   },
@@ -1364,11 +1387,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     75
+     76
     ],
     [
      "LICENSE-MIT",
-     76
+     77
     ]
    ]
   },
@@ -1379,7 +1402,7 @@
    "texts": [
     [
      "LICENSE",
-     77
+     78
     ]
    ]
   },
@@ -1390,11 +1413,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-BOOST",
-     78
+     79
     ]
    ]
   },
@@ -1409,7 +1432,7 @@
     ],
     [
      "LICENSE-MIT",
-     79
+     80
     ]
    ]
   },
@@ -1420,7 +1443,7 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
@@ -1435,7 +1458,7 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
@@ -1450,7 +1473,7 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
@@ -1465,11 +1488,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
-     80
+     81
     ]
    ]
   },
@@ -1484,7 +1507,7 @@
     ],
     [
      "LICENSE-MIT",
-     51
+     52
     ]
    ]
   },
@@ -1499,7 +1522,7 @@
     ],
     [
      "LICENSE-MIT",
-     51
+     52
     ]
    ]
   },
@@ -1510,7 +1533,7 @@
    "texts": [
     [
      "LICENSE",
-     81
+     82
     ]
    ]
   },
@@ -1525,7 +1548,7 @@
     ],
     [
      "LICENSE-MIT",
-     82
+     83
     ]
    ]
   },
@@ -1540,7 +1563,7 @@
     ],
     [
      "LICENSE-MIT",
-     14
+     15
     ]
    ]
   },
@@ -1551,7 +1574,7 @@
    "texts": [
     [
      "spacegrotesk-OFL.txt",
-     83
+     84
     ]
    ]
   },
@@ -1562,7 +1585,7 @@
    "texts": [
     [
      "SQLite",
-     84
+     85
     ]
    ]
   },
@@ -1577,7 +1600,7 @@
     ],
     [
      "LICENSE-MIT",
-     85
+     86
     ]
    ]
   },
@@ -1588,11 +1611,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     21
+     22
     ],
     [
      "LICENSE-MIT",
-     22
+     23
     ]
    ]
   },
@@ -1603,7 +1626,7 @@
    "texts": [
     [
      "LICENSE",
-     86
+     87
     ]
    ]
   },
@@ -1614,7 +1637,7 @@
    "texts": [
     [
      "LICENSE",
-     19
+     20
     ]
    ]
   },
@@ -1625,7 +1648,7 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     19
+     20
     ],
     [
      "LICENSE-MIT",
@@ -1640,7 +1663,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -1659,7 +1682,7 @@
     ],
     [
      "LICENSE-ZLIB.md",
-     87
+     88
     ]
    ]
   },
@@ -1670,7 +1693,7 @@
    "texts": [
     [
      "LICENSE",
-     88
+     89
     ]
    ]
   },
@@ -1681,11 +1704,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     89
+     90
     ],
     [
      "LICENSE-MIT",
-     90
+     91
     ]
    ]
   },
@@ -1696,7 +1719,7 @@
    "texts": [
     [
      "LICENSE",
-     91
+     92
     ]
    ]
   },
@@ -1707,7 +1730,7 @@
    "texts": [
     [
      "LICENSE",
-     92
+     93
     ]
    ]
   },
@@ -1718,7 +1741,7 @@
    "texts": [
     [
      "LICENSE",
-     93
+     94
     ]
    ]
   },
@@ -1729,7 +1752,7 @@
    "texts": [
     [
      "LICENSE",
-     92
+     93
     ]
    ]
   },
@@ -1740,7 +1763,7 @@
    "texts": [
     [
      "LICENSE",
-     92
+     93
     ]
    ]
   },
@@ -1751,7 +1774,7 @@
    "texts": [
     [
      "LICENSE",
-     94
+     95
     ]
    ]
   },
@@ -1762,11 +1785,11 @@
    "texts": [
     [
      "LICENSE",
-     94
+     95
     ],
     [
      "src/spin/LICENSE",
-     95
+     96
     ]
    ]
   },
@@ -1777,11 +1800,11 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     96
+     97
     ],
     [
      "LICENSE-MIT",
-     97
+     98
     ]
    ]
   },
@@ -1792,7 +1815,7 @@
    "texts": [
     [
      "LICENSE",
-     98
+     99
     ]
    ]
   },
@@ -1807,7 +1830,7 @@
     ],
     [
      "LICENSE-MIT",
-     99
+     100
     ]
    ]
   },
@@ -1818,15 +1841,15 @@
    "texts": [
     [
      "LICENSE",
-     100
-    ],
-    [
-     "LICENSE-APACHE",
      101
     ],
     [
-     "LICENSE-MIT",
+     "LICENSE-APACHE",
      102
+    ],
+    [
+     "LICENSE-MIT",
+     103
     ]
    ]
   },
@@ -1837,7 +1860,7 @@
    "texts": [
     [
      "UNICODE.txt",
-     103
+     104
     ]
    ]
   },
@@ -1848,7 +1871,7 @@
    "texts": [
     [
      "COPYRIGHT",
-     104
+     105
     ],
     [
      "LICENSE-APACHE",
@@ -1856,11 +1879,11 @@
     ],
     [
      "LICENSE-MIT",
-     105
+     106
     ],
     [
      "LICENSE-UNICODE",
-     106
+     107
     ]
    ]
   },
@@ -1871,7 +1894,7 @@
    "texts": [
     [
      "LICENSE.txt",
-     107
+     108
     ]
    ]
   },
@@ -1886,7 +1909,7 @@
     ],
     [
      "LICENSE-MIT",
-     44
+     45
     ]
    ]
   },
@@ -1897,7 +1920,7 @@
    "texts": [
     [
      "COPYRIGHT",
-     108
+     109
     ],
     [
      "LICENSE-APACHE",
@@ -1905,7 +1928,7 @@
     ],
     [
      "LICENSE-MIT",
-     109
+     110
     ]
    ]
   },
@@ -1916,7 +1939,7 @@
    "texts": [
     [
      "COPYRIGHT",
-     110
+     111
     ],
     [
      "LICENSE-APACHE",
@@ -1924,7 +1947,7 @@
     ],
     [
      "LICENSE-MIT",
-     109
+     110
     ]
    ]
   },
@@ -1935,7 +1958,7 @@
    "texts": [
     [
      "LICENSE",
-     111
+     112
     ]
    ]
   },
@@ -1946,7 +1969,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -1957,7 +1980,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -1968,15 +1991,15 @@
    "texts": [
     [
      "LICENSE-APACHE",
-     112
-    ],
-    [
-     "LICENSE-BSD",
      113
     ],
     [
-     "LICENSE-MIT",
+     "LICENSE-BSD",
      114
+    ],
+    [
+     "LICENSE-MIT",
+     115
     ]
    ]
   },
@@ -1987,7 +2010,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -2002,7 +2025,7 @@
     ],
     [
      "LICENSE-MIT",
-     115
+     116
     ]
    ]
   },
@@ -2013,7 +2036,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -2024,7 +2047,7 @@
    "texts": [
     [
      "LICENSE",
-     43
+     44
     ]
    ]
   },
@@ -2053,6 +2076,7 @@
   "The MIT License (MIT)\n\nCopyright (c) 2015 Alice Maz\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",
   "The MIT License (MIT)\n\nCopyright (c) 2025 Alice Maz, Marshall Pierce\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",
   "Copyright (c) 2014 The Rust Project Developers\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
+  "MIT License\n\nCopyright (c) 2026 Alain\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR OTHER DEALINGS IN THE SOFTWARE.",
   "Copyright (c) 2018-2019 The RustCrypto Project Developers\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Copyright (c) 2018 Carl Lerche\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Copyright (c) 2014 Alex Crichton\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",

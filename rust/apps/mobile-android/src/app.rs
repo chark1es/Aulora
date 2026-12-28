@@ -10,11 +10,12 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::mpsc::Sender,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
-use aulora_api::{Id, attachments::Variant, identity::Device};
+use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_screens::{
     Client,
@@ -35,7 +36,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::JObjectArray,
+    objects::{JCharSequence, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -45,6 +46,7 @@ use crate::{
     call,
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
+    notices::{self, Heard, Touch},
     play, ui,
 };
 
@@ -64,6 +66,8 @@ const CONNECTIVITY_SERVICE: &str = "connectivity";
 const POWER_SERVICE: &str = "power";
 /// Marks the answer of the app where someone picks files.
 pub const PICK: jint = 1;
+/// The same for the picture of a profile.
+pub const PICK_PORTRAIT: jint = 2;
 const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
 const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
@@ -71,6 +75,8 @@ const EXTRA_INITIAL_INTENTS: &str = "android.intent.extra.INITIAL_INTENTS";
 const ACTION_IMAGE_CAPTURE: &str = "android.media.action.IMAGE_CAPTURE";
 const EXTRA_OUTPUT: &str = "output";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
+const ACTION_SEND: &str = "android.intent.action.SEND";
+const NOT_SHARED: &str = "This phone has no app to share it with. Copy it instead.";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
 const COPIED: &str = "Copied";
@@ -79,6 +85,7 @@ const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
+const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://play.google.com/store/apps/details?id=dev.spwnd.aulora";
@@ -105,6 +112,8 @@ pub struct App {
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
     picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    /// Whose profile someone picks a picture for.
+    portrait: Cell<Option<u64>>,
     /// What another app shares, until someone has chosen where it goes.
     shared: RefCell<Vec<Held>>,
     /// For photos that are being taken. Empty after a start.
@@ -126,6 +135,10 @@ pub struct App {
     field: RefCell<Option<(ui::At, usize, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
+    context: Global<Context<'static>>,
+    notices: notices::Files,
+    /// The threads of Google's that wait until everything about their push is done.
+    pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
@@ -188,10 +201,9 @@ const CHANCE: Chance = Chance {
 };
 
 fn now(env: &mut Env) -> Result<Now> {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
     Ok(Now {
         ticks: SystemClock::elapsed_realtime(env)?.cast_unsigned(),
-        unix: unix.map_or(0, |since| since.as_millis() as i64),
+        unix: unix(),
     })
 }
 
@@ -200,12 +212,17 @@ pub fn running() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
 }
 
-/// The app, which starts with its first activity.
-pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
+/// By the phone's clock, in Unix milliseconds.
+pub fn unix() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The app, which starts with its first activity, or with a push.
+pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     if let Some(app) = running() {
         return Ok(app);
     }
-    let context: &Context = activity.as_ref();
     let folder = private_folder(env, context);
     let net = net::start(env, folder.as_deref())?;
     let stores = net::stores(env, folder.as_deref())?;
@@ -216,7 +233,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         platform: "android".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
-    client.runs(VERSION);
+    client.version(VERSION);
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
@@ -230,6 +247,9 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
             wake();
         });
     }
+    let own = notices::Files::new(folder.as_deref());
+    client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
+    let context = context.get_application_context(env)?;
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -240,8 +260,9 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         beat: Timer::new(env)?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        portrait: Cell::new(None),
         shared: RefCell::default(),
-        photos: photo_folder(env, context),
+        photos: photo_folder(env, &context),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         field: RefCell::new(None),
@@ -250,7 +271,10 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         view: RefCell::new(None),
         asked: Cell::new(None),
         cursor: Cell::new(None),
-        _network: listen(env, context),
+        _network: listen(env, &context),
+        context: env.new_global_ref(&context)?,
+        notices: own,
+        pushes: RefCell::default(),
     });
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
@@ -312,7 +336,8 @@ fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
 }
 
 /// Looks for what 1.x has left. This app took its place, so it has the same folders, beside the
-/// one for what stays out of backups.
+/// one for what stays out of backups. A push can start the app without a window. Then the sign-ins
+/// of 1.x go too if nothing is unsent, because nobody has to see anything before that.
 fn past(env: &mut Env, folder: Option<&Path>) -> Result<Option<Disk>> {
     let Some((folder, all)) = folder.and_then(|folder| Some((folder, folder.parent()?))) else {
         return Ok(None);
@@ -441,15 +466,22 @@ impl App {
                 order => self.net.order(order),
             }
         }
-        let (errands, chores, wake) = {
+        let (errands, chores, alerts, wake) = {
             let mut client = self.client.borrow_mut();
-            (client.errands(), client.chores(), client.wake())
+            let alerts = client.alerts();
+            (client.errands(), client.chores(), alerts, client.wake())
         };
         for chore in chores {
             self.files.carry_out(chore);
         }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
+        }
+        for alert in alerts {
+            // One notice that Android refuses must not take the rest with it.
+            if notices::carry_out(env, self, alert).is_err() {
+                env.exception_clear();
+            }
         }
         self.timer.set(env, wake)
     }
@@ -511,6 +543,10 @@ impl App {
             match hint {
                 Hint::Say(_)
                 | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Share(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
@@ -536,12 +572,27 @@ impl App {
         let activity = &window.host.activity;
         for hint in after {
             let text = match hint {
-                Hint::Copy(text) if ui::set_clipboard(env, activity.as_ref(), &text).is_ok() => {
-                    COPIED.to_owned()
+                Hint::Copy(text) => copied(env, activity.as_ref(), &text, false).to_owned(),
+                Hint::CopySecret(text) => {
+                    copied(env, activity.as_ref(), text.expose(), true).to_owned()
                 }
-                Hint::Copy(_) => {
+                Hint::Share(text) => {
+                    if share(env, activity.as_ref(), text.expose()).is_ok() {
+                        continue;
+                    }
                     env.exception_clear();
-                    NOT_COPIED.to_owned()
+                    NOT_SHARED.to_owned()
+                }
+                Hint::Authenticator(address) => {
+                    if open_page(env, activity.as_ref(), address.expose()).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NO_AUTHENTICATOR.to_owned()
+                }
+                Hint::Picture(account) => {
+                    self.choose_portrait(env, account)?;
+                    continue;
                 }
                 Hint::Open(address) => {
                     if open_page(env, activity.as_ref(), &address).is_ok() {
@@ -666,6 +717,35 @@ impl App {
             }
         }
         self.add(env, &room, found)
+    }
+
+    fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
+        let Some(window) = self.newest() else {
+            return Ok(());
+        };
+        if pick_picture(env, &window.host.activity).is_ok() {
+            self.portrait.set(Some(account));
+            return Ok(());
+        }
+        env.exception_clear();
+        self.run(env, |client, _| {
+            client.inform(NO_PICKER);
+            Vec::new()
+        })
+    }
+
+    /// Someone came back from picking a picture for their profile, if `is_done` with one.
+    pub fn portrait(&self, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
+        let (Some(window), Some(account)) = (self.newest(), self.portrait.take()) else {
+            return Ok(());
+        };
+        if is_done && !intent.is_null() {
+            let found = named(env, window.host.activity.as_ref(), intent)?;
+            if let Some(Held::App(from)) = found.into_iter().next() {
+                self.files.take_portrait(account, from);
+            }
+        }
+        Ok(())
     }
 
     /// Adds these files to what someone writes in this room.
@@ -1038,21 +1118,43 @@ impl App {
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let (events, stored) = (self.net.events(), self.stores.borrow().events());
         let files = self.files.events();
-        let past = self.past.as_ref().and_then(Disk::found);
+        let left = self.past.as_ref().and_then(Disk::found);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         self.beat.at.set(None);
         let can_play = play::take_ready(env, self);
+        let heard = notices::take();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
+            for heard in heard {
+                match heard {
+                    Heard::Address(token) => {
+                        let address = token.map(|token| PushTarget::Android { token });
+                        todo.extend(client.reachable_at(address, now));
+                    }
+                    Heard::Declined(id, place) => {
+                        todo.extend(client.declined(&id, place, now));
+                    }
+                    Heard::Push { server, wake, done } => {
+                        let wake = wake.and_then(Id::new);
+                        self.pushes.borrow_mut().push((wake.clone(), done));
+                        todo.extend(client.woken(&server, wake, now));
+                    }
+                }
+            }
             for event in events {
                 todo.extend(client.handle(event, now));
             }
             for event in stored {
                 todo.extend(client.stored(event, now));
             }
-            if let Some(past) = past {
-                todo.extend(client.found_past(past.past, now));
+            if let Some(left) = left {
+                todo.extend(client.found_past(left.past, now));
+                let (more, is_done) = client.choices_from_1x(left.choices.as_deref(), now);
+                todo.extend(more);
+                if let Some(past) = self.past.as_ref().filter(|_| is_done) {
+                    past.took_choices();
+                }
             }
             if !can_play {
                 client.cannot_play();
@@ -1090,12 +1192,66 @@ impl App {
             past.look();
         }
         self.run(env, |client, now| client.shown(shown, now))?;
+        if !shown {
+            return Ok(());
+        }
+        // Both can be others since someone last looked.
+        let zone = notices::zone(env, unix())?;
+        self.run(env, |client, now| client.zone(zone, now))?;
+        notices::hide_unknown(env, &self.context)?;
+        self.look_at_permission(env)?;
         // Android can only ask while the app is in front, so the question may have waited.
-        let waits = shown && self.call().is_some_and(|call| call.wants_microphone);
+        let waits = self.call().is_some_and(|call| call.wants_microphone);
         match self.newest() {
             Some(window) if waits => call::ask_for_microphone(env, self, &window.host.activity),
             _ => Ok(()),
         }
+    }
+
+    /// Whether Android lets the app show notices.
+    pub fn look_at_permission(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        let allowed = notices::allowed(env, &self.context, &self.notices)?;
+        self.run(env, |client, now| client.allowed(allowed, now))
+    }
+
+    /// Where Google finds this phone, or nothing if it couldn't say.
+    pub fn found(self: &Rc<Self>, env: &mut Env, token: Option<String>) -> Result<()> {
+        let address = token.map(|token| PushTarget::Android { token });
+        self.run(env, |client, now| client.reachable_at(address, now))
+    }
+
+    /// Someone touched a notice.
+    pub fn touched(self: &Rc<Self>, env: &mut Env, touch: Touch) -> Result<()> {
+        self.run(env, |client, now| match touch {
+            Touch::Notice(id, place) => client.tapped(&id, place, now),
+            Touch::Answer(id, place) => client.answered(&id, place, now),
+            Touch::Push(server, wake) => client.tapped_push(&server, wake, now),
+        })
+    }
+
+    /// Everything about this push is done.
+    pub fn woke(&self, wake: Option<&Id>) {
+        self.pushes.borrow_mut().retain(|(own, done)| {
+            let waits = own.as_ref() != wake;
+            if !waits {
+                // Google's thread may have given up.
+                let _ = done.send(());
+            }
+            waits
+        });
+    }
+
+    pub fn context(&self) -> &Context<'static> {
+        &self.context
+    }
+
+    pub fn notice_files(&self) -> &notices::Files {
+        &self.notices
+    }
+
+    /// The activity that someone looks at, if there is one.
+    pub fn activity(&self) -> Option<Rc<Host>> {
+        self.newest().map(|window| window.host.clone())
     }
 
     /// The system opened an activity with this address.
@@ -1158,6 +1314,7 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Track(account, load, what) => {
             return client.loaded_track(account, load, what, now);
         }
+        Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
             client.stop(account, load);
@@ -1227,6 +1384,18 @@ fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> 
     activity.start_activity_for_result(env, &intent, PICK)
 }
 
+/// The same for one picture, without the camera.
+fn pick_picture(env: &mut Env, activity: &Activity) -> Result<()> {
+    let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
+    let category = env.new_string(CATEGORY_OPENABLE)?;
+    let pictures = env.new_string("image/*")?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .add_category(env, &category)?
+        .set_type(env, &pictures)?;
+    activity.start_activity_for_result(env, &intent, PICK_PORTRAIT)
+}
+
 /// `FileProvider` in the manifest knows the folder under this name.
 fn camera<'local>(
     env: &mut Env<'local>,
@@ -1266,6 +1435,28 @@ fn limits(env: &mut Env, context: &Context) -> Result<(bool, bool)> {
         network.is_active_network_metered(env)?,
         power.is_power_save_mode(env)?,
     ))
+}
+
+/// Copies a text, and says what came of it.
+fn copied(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> &'static str {
+    if ui::set_clipboard(env, context, text, is_secret).is_ok() {
+        return COPIED;
+    }
+    env.exception_clear();
+    NOT_COPIED
+}
+
+/// Hands a text to the system, for an app that someone chooses.
+fn share(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+    let text = env.new_string(text)?;
+    let (action, kind) = (env.new_string(ACTION_SEND)?, env.new_string("text/plain")?);
+    let name = env.new_string(EXTRA_TEXT)?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .set_type(env, &kind)?
+        .put_text(env, &name, &text)?;
+    let chooser = Intent::create_chooser(env, &intent, JCharSequence::null())?;
+    context.start_activity(env, &chooser)
 }
 
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {

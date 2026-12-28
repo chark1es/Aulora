@@ -1,6 +1,7 @@
 //! The kinds of screen that draw what `aulora-screens` describes: a form, a list, the messages
 //! of a conversation, all emojis, and texts that stay.
 
+mod avatar;
 mod call;
 mod emoji;
 mod form;
@@ -59,14 +60,23 @@ pub fn is_same(old: &view::Shape, new: &view::Shape) -> bool {
             }
 }
 
-/// Android can refuse, such as while the app isn't in front.
-pub fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+/// Android can refuse, such as while the app isn't in front. `is_secret` keeps what is copied
+/// out of the preview that Android shows of it.
+pub fn set_clipboard(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> Result<()> {
+    // The value of `ClipDescription.EXTRA_IS_SENSITIVE`. Before Android 13, nothing reads it.
+    const SENSITIVE: &str = "android.content.extra.IS_SENSITIVE";
     let name = env.new_string(CLIPBOARD_SERVICE)?;
     let service = context.get_system_service(env, &name)?;
     let clipboard = env.cast_local::<ClipboardManager>(service)?;
     let label = env.new_string("Message")?;
     let text = env.new_string(text)?;
     let clip = ClipData::new_plain_text(env, &label, &text)?;
+    if is_secret {
+        let extras = PersistableBundle::new(env)?;
+        let name = env.new_string(SENSITIVE)?;
+        extras.put_boolean(env, &name, true)?;
+        clip.get_description(env)?.set_extras(env, &extras)?;
+    }
     clipboard.set_primary_clip(env, &clip)
 }
 

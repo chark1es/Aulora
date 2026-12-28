@@ -51,12 +51,12 @@
 	<!-- iOS shows this once, when someone first takes a photo, and ends the app without it. -->
 	<key>NSCameraUsageDescription</key>
 	<string>Aulora uses the camera when you take a photo for a message.</string>
-	<!-- iOS shows this once, when someone first wants to be heard in a call. -->
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Aulora uses the microphone so that others in a call can hear you.</string>
 	<!-- iOS shows this once, when the server is at home or in an office. -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Aulora connects to a workspace server you run yourself, which can be on your local network.</string>
+	<!-- iOS shows this once, when someone first wants to be heard in a call. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Aulora uses the microphone so that others in a call can hear you.</string>
 	<!-- The sheet for saving a file offers the photo library, and iOS ends the app without this. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Aulora adds a picture to your photos only when you choose to save it there.</string>

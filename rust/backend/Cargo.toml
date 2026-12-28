@@ -15,6 +15,7 @@ rehearsal = []
 [dependencies]
 anyhow = "1"
 aulora-api = { path = "../crates/api" }
+aulora-client-clean = { path = "../crates/client-clean" }
 aulora-crypto = { path = "../crates/crypto" }
 aulora-documents = { path = "../files/documents" }
 aulora-drive-sync = { path = "../files/sync", default-features = false }

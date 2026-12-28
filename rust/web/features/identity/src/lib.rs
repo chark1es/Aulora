@@ -4,6 +4,7 @@
 #![cfg(target_family = "wasm")]
 mod account;
 mod act;
+mod elsewhere;
 mod preferences;
 mod profile;
 mod security;
@@ -13,7 +14,7 @@ mod sign_in;
 mod visits;
 pub use account::{Account, account};
 pub use act::{act, run, with_proof};
-pub use preferences::Preferences;
+pub use preferences::{Group, Preferences};
 pub use server::{MailPage, SignInPage, unfinished};
 pub(crate) use sessions::NOTHING;
 pub use sessions::{moment, sign_out};

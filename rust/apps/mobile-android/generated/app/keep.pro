@@ -68,3 +68,23 @@
 -keep class dev.spwnd.aulora.NetworkListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.EngineNotice { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PictureListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.PushService { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.TokenListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.NoticeReceiver { <init>(...); native <methods>; }
+-keep class com.google.firebase.messaging.FirebaseMessaging {
+    com.google.firebase.messaging.FirebaseMessaging getInstance();
+    com.google.android.gms.tasks.Task getToken();
+    com.google.android.gms.tasks.Task deleteToken();
+}
+-keep class com.google.firebase.messaging.RemoteMessage {
+    java.util.Map getData();
+}
+-keep class com.google.android.gms.tasks.Task {
+    com.google.android.gms.tasks.Task addOnCompleteListener(com.google.android.gms.tasks.OnCompleteListener);
+    boolean isSuccessful();
+    java.lang.Object getResult();
+}
+-keep class com.google.firebase.messaging.FirebaseMessagingService {
+}
+-keep class com.google.android.gms.tasks.OnCompleteListener {
+}

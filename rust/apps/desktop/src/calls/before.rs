@@ -7,7 +7,7 @@ use aulora_calls::words;
 use aulora_media::{
     audio::device::Device,
     control::{CallKind, JoinTarget},
-    engine::{CallView, Command, TileKey},
+    engine::{CallView, Command, Problem, TileKey},
     settings::Settings,
 };
 use aulora_ui_gpui::kit::{self, Kind, Row};
@@ -63,8 +63,15 @@ impl Before {
         match &self.target {
             JoinTarget::Call(id) => id.0 == call.id.as_str(),
             JoinTarget::Channel { .. } => self.channel.is_some() && call.channel == self.channel,
+            // Its own page has the way in.
+            JoinTarget::Meeting { .. } => false,
         }
     }
+}
+
+/// Whether the camera waits for the person's answer about their background.
+fn asks_about_background(view: &CallView) -> bool {
+    view.problems.contains(&Problem::BackgroundUnavailable)
 }
 
 /// Devices of one kind, and how to change the one in the settings.
@@ -119,9 +126,63 @@ impl CallsView {
         cx.notify();
     }
 
+    /// They hid their background, which this version can't do. Nobody sees their room before
+    /// they have agreed to that, once.
+    pub(super) fn background_question(
+        &self,
+        view: &CallView,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !asks_about_background(view) {
+            return None;
+        }
+        let colors = self.host.colors(cx);
+        let words = words::problem(&Problem::BackgroundUnavailable);
+        let in_call = view.call.is_some();
+        let yes = "Turn on the camera anyway";
+        let yes = self.act(
+            "background.yes",
+            yes,
+            Kind::Other,
+            cx,
+            move |this, _, cx| {
+                this.calling.update(cx, |calling, cx| {
+                    calling.set(|settings| settings.background_shown = true, cx);
+                });
+                this.command(Command::Dismiss, cx);
+                if in_call {
+                    this.command(Command::Camera(true), cx);
+                } else {
+                    this.check_camera(true, cx);
+                }
+            },
+        );
+        let no = self.act(
+            "background.no",
+            "Leave it off",
+            Kind::Main,
+            cx,
+            |this, _, cx| {
+                this.command(Command::Dismiss, cx);
+                if let Some(before) = &mut this.before {
+                    before.camera = false;
+                }
+            },
+        );
+        let question = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(kit::status(colors, self.id("background"), words, true))
+            .child(div().flex().flex_wrap().gap_2().child(no).child(yes));
+        Some(question.into_any_element())
+    }
+
     fn enter(&mut self, cx: &mut Context<Self>) {
         let Some(before) = &self.before else { return };
-        let (target, camera) = (before.target.clone(), before.camera);
+        let view = self.calling.read(cx).view();
+        let camera = before.camera && !view.is_some_and(asks_about_background);
+        let target = before.target.clone();
         let listens = before.microphone;
         let busy = self.calling.read(cx).is_busy();
         let Some(number) = self.account(cx).map(|account| account.number) else {
@@ -196,7 +257,7 @@ impl CallsView {
                 });
             },
         );
-        let camera = before.camera;
+        let camera = before.camera && !view.is_some_and(asks_about_background);
         // During another call the camera and the microphone are what the others there get.
         let checks = (!busy).then(|| {
             let listens = before.microphone;
@@ -233,7 +294,9 @@ impl CallsView {
                 .child(self.measured(TileKey::OwnCamera, cx))
         });
         let meter = before.microphone.then(|| self.level(cx));
+        let question = view.and_then(|view| self.background_question(view, cx));
         let problems = view.into_iter().flat_map(|view| &view.problems);
+        let problems = problems.filter(|one| **one != Problem::BackgroundUnavailable);
         let problems = problems.enumerate().map(|(at, problem)| {
             let id = self.id(&format!("before.problem.{at}"));
             kit::status(colors, id, words::problem(problem), true).into_any_element()
@@ -272,10 +335,23 @@ impl CallsView {
         all.push(microphone.into_any_element());
         all.extend(checks.map(IntoElement::into_any_element));
         all.extend(meter);
+        all.extend(question);
         all.extend(problems);
         all.extend(devices.into_iter().flatten());
         all.extend(switch.map(IntoElement::into_any_element));
         all.push(buttons.into_any_element());
+        let words = "More about sound and camera";
+        let tunes = self.tunes;
+        let more = self
+            .act("before.more", words, Kind::Quiet, cx, |this, _, cx| {
+                this.tunes = !this.tunes;
+                cx.notify();
+            })
+            .aria_expanded(tunes);
+        all.push(div().flex().child(more).into_any_element());
+        if tunes {
+            all.extend(self.tuning(cx));
+        }
         all
     }
 

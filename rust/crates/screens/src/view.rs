@@ -3,16 +3,21 @@
 
 use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
+use aulora_client_avatars::{self as avatars, Drawing};
+use aulora_client_notices::{Cue, Place};
 
 use crate::{
-    arriving,
+    account, arriving,
     asking::{Ask, Pick},
     calling::Act,
+    channels,
     chat::{Does, Room},
     paper::Paper,
+    people,
     pictures::Key,
     prose::Prose,
     reacting::in_words,
+    setting,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -21,7 +26,12 @@ pub enum Kind {
     Address,
     Email,
     Password,
+    /// For an account that someone makes.
     NewPassword,
+    /// The one that someone has, beside the next one.
+    CurrentPassword,
+    /// The one that takes its place.
+    ChangedPassword,
     Name,
     Code,
     Invite,
@@ -31,6 +41,8 @@ pub enum Kind {
     Workspace,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for people. The keyboard waits for a tap, because the list is there without it.
+    Find,
 }
 
 impl Kind {
@@ -39,18 +51,34 @@ impl Kind {
             Self::Address => "Server address",
             Self::Email => "Email",
             Self::Password | Self::NewPassword => "Password",
+            Self::CurrentPassword => "Current password",
+            Self::ChangedPassword => "New password",
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
             Self::SetupToken => "Setup token",
             Self::Workspace => "Name of the workspace",
             Self::Search => "Search messages",
+            Self::Find => "Find by name",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        self == Self::Search
+        matches!(self, Self::Search | Self::Find)
+    }
+
+    /// Whether the keyboard opens with the screen.
+    pub fn opens_keyboard(self) -> bool {
+        self != Self::Find
+    }
+
+    /// Whether nobody may read it over someone's shoulder.
+    pub fn is_secret(self) -> bool {
+        matches!(
+            self,
+            Self::Password | Self::NewPassword | Self::CurrentPassword | Self::ChangedPassword
+        )
     }
 
     /// Whether the app may put it back into its field after a rotation.
@@ -81,8 +109,6 @@ pub enum Action {
     SignOut(u64),
     /// The workspace takes this account without an invite.
     Join,
-    /// Asks first.
-    EndSession(u64, String),
     OpenChannel(u64, Id),
     OpenSearch(u64),
     /// Puts what another app shares into the field of this conversation.
@@ -104,8 +130,29 @@ pub enum Action {
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
+    /// Something of one's own account, or of this phone.
+    Own(u64, account::Act),
+    /// A button below the fields of a page of settings.
+    Setting(u64, setting::Act),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
+    /// Something about people, or about channels beside what is said in them.
+    People(u64, people::Act),
+    Channels(u64, channels::Act),
+    /// Everything that waits for someone in a workspace.
+    OpenForYou(u64),
+    /// Where an entry of that leads.
+    GoTo(u64, Place),
+    /// Marks everything there as seen.
+    SeeAll(u64),
+    /// Brings the system's question about notices, or its settings if it can't ask again.
+    AllowNotices,
+    /// They don't want to be asked about notices in the list of channels.
+    NoNotices,
+    /// The system's settings for the notices of this app.
+    OpenNoticeSettings,
+    /// Shows a notice of this kind, so that someone sees and hears what it is like.
+    TryNotice(Cue),
     /// Asks before something happens, in the workspace of this account.
     Ask(u64, Box<Ask>),
     /// Lets someone choose one out of several there.
@@ -156,9 +203,13 @@ impl Button {
 pub enum Spot {
     Workspaces,
     Channels(u64),
+    Account(u64),
     Devices(u64),
+    Notices(u64),
     Licences(u64),
     Search(u64),
+    Members(u64),
+    ForYou(u64),
     /// Where something from another app goes.
     Sharing,
     /// Unsent messages of 1.x: this account's, or everybody's.
@@ -171,9 +222,13 @@ impl Spot {
         match self {
             Self::Workspaces | Self::Sharing => None,
             Self::Channels(number)
+            | Self::Account(number)
             | Self::Devices(number)
+            | Self::Notices(number)
             | Self::Licences(number)
-            | Self::Search(number) => Some(number),
+            | Self::Search(number)
+            | Self::Members(number)
+            | Self::ForYou(number) => Some(number),
             Self::Earlier(number) => number,
         }
     }
@@ -339,6 +394,15 @@ impl Face {
             letters: ends.flat_map(char::to_uppercase).take(2).collect(),
             color: Self::COLORS[sum % Self::COLORS.len()].into(),
             ..Self::default()
+        }
+    }
+
+    /// The generated picture, on `surface-3`. Draw it as long as there is no uploaded one.
+    pub fn drawing(&self) -> Drawing {
+        if self.is_square {
+            avatars::drawing(&self.seed)
+        } else {
+            avatars::drawing(&avatars::person(&self.seed))
         }
     }
 

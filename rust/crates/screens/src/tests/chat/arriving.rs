@@ -125,7 +125,7 @@ fn someone_from_1x_finds_their_workspaces_and_messages_before_signing_in() {
     tap(&mut client, &messages);
     let list = view(&mut client);
     assert_eq!((list.shape.title.as_str(), list.rows.len()), (TITLE, 5));
-    assert!(list.rows[0].detail.contains("never sends it"));
+    assert!(list.rows[0].detail.contains("never sends any of this"));
     assert_eq!(list.rows[1].title, "Tiles at noon");
     assert!(list.rows[1].detail.contains("may have arrived"));
     assert!(list.rows[1].detail.contains("api.example.com"));
@@ -469,7 +469,7 @@ fn recommends(version: &str) -> Gate {
 #[test]
 fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
     let mut phone = Phone::with(vec![]);
-    phone.client.runs("2.1.0");
+    phone.client.version("2.1.0");
     phone.write("half a thought");
     // Not again with every connection, but some time later.
     phone.out.clear();
@@ -511,7 +511,7 @@ fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
 #[test]
 fn a_recommended_version_is_a_row_and_stops_nobody() {
     let mut phone = Phone::with(vec![]);
-    phone.client.runs("2.1.0");
+    phone.client.version("2.1.0");
     phone.act(&Action::Back);
     let before = titles(&mut phone.client);
     phone.ticks += 11 * 60 * 1000;
@@ -597,4 +597,35 @@ fn what_has_no_owner_can_be_copied_and_goes_out_in_nobodys_name() {
     phone.tap("Whose");
     assert!(text(&mut phone.client).contains("didn’t note who wrote this"));
     assert_eq!(labels(&mut phone.client), ["Copy", "Don’t show again"]);
+}
+
+#[test]
+fn a_notice_leads_past_the_list_of_earlier_messages() {
+    let left = Left::new("notice");
+    let mut phone = Phone::with_past(&left);
+    phone.client.use_notices(None, 0);
+    phone.act(&Action::Arriving(None, Arrive::Open));
+    assert_eq!(view(&mut phone.client).shape.title, TITLE);
+    phone.call(|client, now| client.tapped_push("ridge", None, now));
+    assert_ne!(view(&mut phone.client).shape.title, TITLE);
+    // They only looked at the list, so all of it is still there.
+    assert_eq!(left.count(), 4);
+}
+
+#[test]
+fn the_choices_of_1x_count_and_stay_until_everyone_has_them() {
+    let text = r#"{"format": "aulora-choices-handoff", "version": 1, "voice": {"joinMuted": true},
+        "sounds": {"enabled": true, "volume": 0.3, "events": {"message": false}}}"#;
+    let mut phone = Phone::new();
+    phone.client.use_notices(None, 0);
+    let mut is_done = false;
+    phone.call(|client, now| {
+        let (out, done) = client.choices_from_1x(Some(text), now);
+        is_done = done;
+        out
+    });
+    let sounds = phone.client.notice_settings().unwrap().sounds;
+    assert!(!sounds.message && sounds.mention && sounds.volume == 30);
+    // The app can end before any of that is on its disk.
+    assert!(!is_done);
 }

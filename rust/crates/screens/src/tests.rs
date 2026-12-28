@@ -149,7 +149,27 @@ fn status(client: &mut Client) -> String {
 }
 
 fn titles(client: &mut Client) -> Vec<String> {
-    view(client).rows.into_iter().map(|row| row.title).collect()
+    rows(client).into_iter().map(|row| row.title).collect()
+}
+
+/// Without those at the top of a workspace that lead to its people and its channels.
+fn rows(client: &mut Client) -> Vec<Row> {
+    use crate::{channels, people};
+    let mut rows = view(client).rows;
+    rows.retain(|row| {
+        let leads = matches!(
+            &row.tap,
+            Some((
+                Action::People(
+                    _,
+                    people::Act::Open(people::Pane::Members | people::Pane::New)
+                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                _
+            ))
+        );
+        !leads
+    });
+    rows
 }
 
 fn frame(client: &mut Client, socket: u64, frame: Server) -> Vec<Do> {
@@ -278,7 +298,7 @@ fn someone_signs_in_and_sees_their_channels() {
     assert_eq!(view(&mut client).status, None);
 
     // The rows that stay are the same rows.
-    let before = view(&mut client).rows;
+    let before = rows(&mut client);
     let fewer = Server::Event {
         stream: "user:mira".into(),
         seq: 2,
@@ -286,7 +306,7 @@ fn someone_signs_in_and_sees_their_channels() {
         data: Some(access(&[], false)),
     };
     frame(&mut client, socket, fewer);
-    assert_eq!(view(&mut client).rows, before[2..]);
+    assert_eq!(rows(&mut client), before[2..]);
     assert!(client.back());
     assert_eq!(titles(&mut client), ["Ridgeline"]);
     assert!(!client.back());
@@ -460,50 +480,6 @@ fn a_question_that_a_busy_server_left_open_is_asked_again() {
 }
 
 #[test]
-fn another_device_is_signed_out_after_a_question() {
-    let (mut client, out) = one_account();
-    let socket = socket(&out);
-    frame(&mut client, socket, welcome());
-    let number = client.accounts.all()[0].number;
-    let out = client.act(&Action::OpenAccount(number), &Typed::default(), NOW);
-    let (ticket, _) = only(&out, "/v2/query/identity.sessions");
-    let device = |id: &str, name: &str, current: bool| {
-        json!({"id": id, "device": {"name": name, "platform": "web"}, "createdAt": 0,
-            "seenAt": 0, "current": current})
-    };
-    let list = json!([
-        device("s2", "Firefox on Linux", false),
-        device("s1", "Pixel 8", true)
-    ]);
-    client.handle(reply(ticket, 200, list), NOW);
-    let rows = view(&mut client).rows;
-    assert_eq!(rows[0].spoken(), "Pixel 8, This phone");
-    // This one has its own button.
-    assert_eq!(rows[0].tap, None);
-    let (tap, _) = rows[1].tap.clone().unwrap();
-    client.act(&tap, &Typed::default(), NOW);
-    assert_eq!(view(&mut client).shape.title, "Sign out Firefox on Linux?");
-    let out = go(&mut client, &[]);
-    let [Do::Frame { text, .. }, ..] = &out[..] else {
-        panic!("{out:?}")
-    };
-    let call: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(call["name"], "identity.revoke_session");
-    assert_eq!(call["args"], json!({"session": "s2"}));
-    assert_eq!(
-        view(&mut client).rows[1].spoken(),
-        "Firefox on Linux, Signing out…"
-    );
-    let op = Id::new(call["op"].as_str().unwrap()).unwrap();
-    let done = Server::Done {
-        op,
-        output: Value::Null,
-    };
-    frame(&mut client, socket, done);
-    assert_eq!(titles(&mut client), ["Pixel 8", "About", "Licences"]);
-}
-
-#[test]
 fn someone_outside_joins_with_a_link_that_they_paste() {
     let (mut client, out) = one_account();
     let socket = socket(&out);
@@ -659,11 +635,10 @@ fn a_workspace_is_found_again_as_it_was_left() {
     tap(&mut client, Action::Switch);
     tap(&mut client, Action::OpenWorkspace(second));
     assert_eq!(view(&mut client).shape.title, "team.example.com");
-    // The first still shows its devices, and asks for them again.
+    // The first still shows the account.
     tap(&mut client, Action::Switch);
-    let out = tap(&mut client, Action::OpenWorkspace(first));
-    only(&out, "/v2/query/identity.sessions");
-    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    tap(&mut client, Action::OpenWorkspace(first));
+    assert_eq!(view(&mut client).shape.title, "Account");
     // Back closes one after the other, and then leaves the app.
     assert!(client.back());
     assert_eq!(view(&mut client).shape.title, "chat.example.org");
@@ -689,10 +664,10 @@ fn a_list_keeps_its_place_as_long_as_its_account() {
     assert_eq!(client.spot(spot), None);
     client.leave_spot(spot, Some((4, 0.5)));
     assert_eq!(client.spot(spot), Some((4, 0.5)));
-    // The devices begin at the top each time that someone opens them.
-    client.leave_spot(Spot::Devices(number), Some((9, 0.)));
+    // The account begins at the top each time that someone opens them.
+    client.leave_spot(Spot::Account(number), Some((9, 0.)));
     tap(&mut client, Action::OpenAccount(number));
-    assert_eq!(client.spot(Spot::Devices(number)), None);
+    assert_eq!(client.spot(Spot::Account(number)), None);
 
     tap(&mut client, Action::SignOut(number));
     // The list closes last, and must not bring it back.
@@ -718,7 +693,7 @@ fn signing_out_asks_first() {
     let place = serde_json::to_string(&client.place()).unwrap();
     assert!(!place.contains("Ask"), "{place}");
     press(&mut client, "Cancel");
-    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    assert_eq!(view(&mut client).shape.title, "Account");
     assert!(client.has(number));
     press(&mut client, "Sign out");
     assert!(press(&mut client, "Sign out"));
@@ -766,8 +741,9 @@ fn the_licences_are_under_the_account() {
     let (mut client, _) = one_account();
     let number = client.accounts.all()[0].number;
     tap(&mut client, Action::OpenAccount(number));
-    let last = view(&mut client).rows.pop().unwrap();
-    tap(&mut client, last.tap.unwrap().0);
+    let rows = view(&mut client).rows;
+    let row = rows.into_iter().find(|row| row.title == "Licences");
+    tap(&mut client, row.unwrap().tap.unwrap().0);
     let list = view(&mut client);
     assert_eq!(list.shape.title, "Licences");
     let ring = list.rows.iter().find(|row| row.title == "ring").unwrap();
@@ -784,7 +760,7 @@ fn the_licences_are_under_the_account() {
     for _ in 0..2 {
         tap(&mut client, Action::Back);
     }
-    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    assert_eq!(view(&mut client).shape.title, "Account");
     assert!(client.licences.is_none());
 }
 
@@ -799,20 +775,17 @@ fn the_screens_below_are_there_for_a_swipe() {
     let (mut client, _) = one_account();
     let number = client.accounts.all()[0].number;
     tap(&mut client, Action::OpenAccount(number));
-    tap(&mut client, Action::EndSession(number, "s2".into()));
+    let open = account::Act::Open(account::Pane::Devices);
+    tap(&mut client, Action::Own(number, open));
     assert_eq!(
         stack(&mut client),
-        [
-            "chat.example.org",
-            "Signed-in devices",
-            "Sign out this device?"
-        ]
+        ["chat.example.org", "Account", "Devices"]
     );
     // One that was let go halfway, and one that wasn't.
     client.settle(number, 3);
     assert_eq!(stack(&mut client).len(), 3);
     client.settle(number, 2);
-    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    assert_eq!(view(&mut client).shape.title, "Account");
     // What was closed isn't what the next tap means.
     assert!(go(&mut client, &[]).is_empty());
     client.settle(number, 1);
@@ -825,7 +798,7 @@ fn the_screens_below_are_there_for_a_swipe() {
     assert_eq!(open.cover.unwrap().shape.fields, [Kind::Address]);
     assert_eq!(stack(&mut client).len(), 2);
     assert!(client.back());
-    assert_eq!(view(&mut client).shape.title, "Signed-in devices");
+    assert_eq!(view(&mut client).shape.title, "Account");
 }
 
 #[test]
@@ -870,7 +843,7 @@ fn what_waits_is_on_the_channel_and_on_its_workspace() {
     };
     let counts = json!([count("c1", 120, 2), count("c2", 1, 0)]);
     client.handle(reply(ticket, 200, counts), NOW);
-    let rows = view(&mut client).rows;
+    let rows = rows(&mut client);
     let badge = |at: usize| rows[at].badge.clone().and_then(|badge| badge.count);
     assert_eq!((badge(1), badge(2)), (Some("2".into()), None));
     assert_eq!(rows[1].spoken(), "c1, 2 mentions, 99+ unread messages");
@@ -905,23 +878,16 @@ fn the_next_run_opens_what_was_open() {
     assert_eq!(view(&mut client).shape.title, "Workspaces");
     let second = client.accounts.all()[1].number;
     tap(&mut client, Action::OpenAccount(second));
-    tap(&mut client, Action::EndSession(second, "s2".into()));
+    let open = account::Act::Open(account::Pane::Password);
+    tap(&mut client, Action::Own(second, open));
     let place = client.place();
     let text = serde_json::to_string(&place).unwrap();
     let read: Option<Place> = serde_json::from_str(&text).unwrap();
     assert_eq!(read, place);
 
-    // The question isn't asked again, and the list is new.
-    let (mut client, out) = run(two(), read);
-    assert_eq!(
-        stack(&mut client),
-        ["chat.example.org", "Signed-in devices"]
-    );
-    assert!(
-        sent(&out)
-            .iter()
-            .any(|(_, path, _)| path.ends_with("identity.sessions"))
-    );
+    // Nobody finds a form that they had half filled in.
+    let (mut client, _) = run(two(), read);
+    assert_eq!(stack(&mut client), ["chat.example.org", "Account"]);
     // An account that is gone takes its place along.
     let (mut client, _) = run(two()[..1].to_vec(), place);
     assert_eq!(stack(&mut client), ["team.example.com"]);

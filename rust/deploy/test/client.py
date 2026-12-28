@@ -158,4 +158,6 @@ def main():
         sys.exit(f"unknown: {what}")
 
 
-main()
+# load.py imports this file.
+if __name__ == "__main__":
+    main()

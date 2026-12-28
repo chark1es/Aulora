@@ -1,5 +1,7 @@
 //! One tab about calls: the call that someone is in, the way into one, or those that go on.
-use super::{Calling, before::Before, elapsed, name, pictures::Pictures, place, share::Picker};
+use super::{
+    Calling, above, before::Before, elapsed, name, pictures::Pictures, place, share::Picker,
+};
 use crate::people::People;
 use aulora_account::Account;
 use aulora_api::{
@@ -14,15 +16,16 @@ use aulora_calls::{
     words,
 };
 use aulora_media::{
-    control::{CallSnapshot, UserId},
-    engine::{CallView, Command, ParticipantView, Phase, TileKey},
+    control::{CallSnapshot, Refusal, UserId},
+    engine::{CallView, Command, ParticipantView, Phase, Problem, TileKey},
     transcriber::{StoppedBecause, TranscriberState},
     transport::Source,
 };
 use aulora_ui_gpui::{
-    features::Host,
+    features::{self, Host},
     kit::{self, Kind},
 };
+use aulora_workspace::Route;
 use gpui::{
     AnyElement, Context, Div, Entity, EntityId, FocusHandle, KeyDownEvent, MouseButton, ObjectFit,
     PromptButton, PromptLevel, Role, SharedString, Stateful, Subscription, Task, Window, canvas,
@@ -51,6 +54,8 @@ pub struct CallsView {
     pub(super) unsent: Option<SharedString>,
     pub(super) picker: Option<Picker>,
     pub(super) meter: Option<Task<()>>,
+    /// The page before a call shows how someone sounds and looks, too.
+    pub(super) tunes: bool,
     beside: Option<Beside>,
     stage: Stage,
     /// Of the button for push-to-talk.
@@ -113,6 +118,7 @@ impl CallsView {
             unsent: None,
             picker: None,
             meter: None,
+            tunes: false,
             beside: None,
             stage: Stage::default(),
             talk: cx.focus_handle().tab_stop(true),
@@ -272,6 +278,16 @@ impl CallsView {
                 self.tells("stay", "Leave it there", Kind::Other, Command::Dismiss, cx),
             ]));
         }
+        if let Some(Refusal::InUse { again, count }) = &view.refusal {
+            let words = words::in_use(*count);
+            all.push(kit::status(colors, self.id("in_use"), words, true).into_any_element());
+            let again = Command::Join(again.clone());
+            all.push(row([
+                self.tells("claim", "Start the meeting", Kind::Main, again, cx),
+                self.tells("dismiss", "Cancel", Kind::Other, Command::Dismiss, cx),
+            ]));
+            return all;
+        }
         let ended = view.refusal.as_ref().map(words::refusal);
         if let Some(words) = ended.or(words::notice(view)) {
             all.push(kit::status(colors, self.id("ended"), words, true).into_any_element());
@@ -391,7 +407,23 @@ impl CallsView {
     ) -> AnyElement {
         let colors = self.host.colors(cx);
         let channel = call.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
-        let title = call.map_or("Call".into(), |_| place(account, channel.as_ref()));
+        let calling = self.calling.read(cx);
+        let title = call.map_or("Call".into(), |_| calling.place(account, channel.as_ref()));
+        let meeting = calling.meeting.as_ref().filter(|_| call.is_some());
+        let meeting = meeting.and_then(|(id, _)| {
+            let route = Route::object("meetings", "meeting", id.as_str()).ok()?;
+            let words = "About the meeting";
+            let open = self.act(
+                "call.meeting",
+                words,
+                Kind::Other,
+                cx,
+                move |this, w, cx| {
+                    this.host.open(&route, features::Place::OtherPane, w, cx);
+                },
+            );
+            Some(open)
+        });
         let state = match (view.phase, call) {
             (Phase::Connected, Some(call)) => {
                 let seconds = elapsed(account, call.started_at).as_secs();
@@ -421,6 +453,7 @@ impl CallsView {
                     .child(kit::title(self.id("call.title"), title))
                     .child(kit::note(colors, self.id("call.state"), state)),
             )
+            .children(meeting)
             .child(kit::spoken(self.id("call.phase"), spoken))
             .into_any_element()
     }
@@ -476,14 +509,18 @@ impl CallsView {
                 .child(div().flex().child(stay));
             all.push(notice.into_any_element());
         }
-        let said = view.problems.iter().map(words::problem);
+        all.extend(self.background_question(view, cx));
+        let said = view.problems.iter();
+        let said = said.filter(|one| **one != Problem::BackgroundUnavailable);
+        let said = said.map(words::problem);
         let said = said.map(SharedString::from);
         let said = said.chain(self.calling.read(cx).refused.clone());
         for (at, words) in said.enumerate() {
             let id = self.id(&format!("problem.{at}"));
             all.push(kit::status(colors, id, words, true).into_any_element());
         }
-        if !view.problems.is_empty() {
+        let others = |one: &Problem| *one != Problem::BackgroundUnavailable;
+        if view.problems.iter().any(others) {
             let close = self.tells(
                 "problem.dismiss",
                 "Dismiss",
@@ -794,6 +831,14 @@ impl CallsView {
                 .aria_expanded(open)
             })
         };
+        let is_above = calling.above.is_some();
+        let on_top = above::is_offered().then(|| {
+            self.toggle("above", "Keep on top", is_above, cx, |this, _, cx| {
+                let (calling, host) = (this.calling.clone(), this.host.clone());
+                // It draws itself at once, and reads what this page is part of.
+                cx.defer(move |cx| above::toggle(&calling, &host, cx));
+            })
+        });
         let beside = |name: &str, words: &'static str, which: Beside| {
             let open = self.beside == Some(which);
             self.act(name, words, Kind::Other, cx, move |this, _, cx| {
@@ -836,6 +881,7 @@ impl CallsView {
             .child(beside("people", "People", Beside::People))
             .child(beside("devices", "Devices", Beside::Devices))
             .children(self.transcript_button(view, account, cx))
+            .children(on_top)
             .child(
                 self.act("leave", "Leave call", Kind::Other, cx, |this, _, cx| {
                     this.command(Command::Leave, cx);
@@ -994,15 +1040,9 @@ impl CallsView {
             (Some(picker), _) => Some(self.picker(picker, cx)),
             (None, Some(Beside::People)) => Some(self.everyone(view, account, cx)),
             (None, Some(Beside::Devices)) => {
-                let holds = self.calling.read(cx).settings(cx).push_to_talk;
-                let words = "Only be heard while you hold Space";
-                let hold = self.toggle("devices.talk", words, holds, cx, move |this, _, cx| {
-                    this.calling.update(cx, |calling, cx| {
-                        calling.set(|settings| settings.push_to_talk = !holds, cx);
-                    });
-                });
-                let panel = self.panel("Devices", cx).child(self.level(cx)).child(hold);
-                Some(panel.children(self.devices(view, cx)).into_any_element())
+                let panel = self.panel("Devices", cx).child(self.level(cx));
+                let panel = panel.children(self.devices(view, cx));
+                Some(panel.children(self.tuning(cx)).into_any_element())
             }
             (None, None) => None,
         };

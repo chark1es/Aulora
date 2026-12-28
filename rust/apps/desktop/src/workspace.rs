@@ -8,12 +8,13 @@ use crate::{
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
 use aulora_api::{Id, chat::Unread};
+use aulora_client_chat::unread::label;
 use aulora_ui_gpui::{
     Field,
     features::{Feature, Host, Manifest, Place, Screen},
     kit::{self, Kind},
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, SharedString, Stateful, Subscription, Window, div, prelude::*,
@@ -21,6 +22,7 @@ use gpui::{
 use std::{collections::HashSet, rc::Rc};
 
 const GONE: &str = "This conversation isn’t here. It may be gone, or you may not see it any more.";
+const FOR_YOU: &str = "For you";
 const SEARCH: &str = "Search messages";
 const EMPTY: &str = "There is nothing here yet that you can see.";
 
@@ -42,6 +44,10 @@ impl Feature for WorkspaceFeature {
             Some("earlier") => Some(PAST.into()),
             Some(_) => None,
         }
+    }
+    /// The IDs are those of channels, or words that everybody has.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
         let account = self.0.read(cx).account(server);
@@ -99,6 +105,12 @@ impl Screen for WorkspaceScreen {
         chat.or_else(find)
             .or_else(past)
             .unwrap_or_else(|| view.focus.clone())
+    }
+    fn within(&self, cx: &App) -> Option<Vec<String>> {
+        match &self.0.read(cx).chat {
+            Some(chat) => chat.read(cx).within(),
+            None => Some(vec![]),
+        }
     }
     /// The place in a conversation is one of its messages.
     fn show(&self, anchor: &str, cx: &mut App) {
@@ -364,6 +376,27 @@ impl WorkspaceView {
         )
     }
 
+    /// The way to everything that waits. It is always there, so that the list doesn't jump.
+    fn for_you(&self, account: &Account, cx: &Context<Self>) -> Stateful<Div> {
+        let count = self.people.read(cx).waiting(account).for_you;
+        let spoken = match count {
+            0 => FOR_YOU.to_owned(),
+            count => format!("{FOR_YOU}, {} waiting", label(count)),
+        };
+        let look = kit::Row {
+            count,
+            ..kit::Row::default()
+        };
+        let id = self.host.control_id("workspace.page.for-you");
+        kit::row(self.host.colors(cx), id, FOR_YOU, spoken, look).on_click(cx.listener(
+            |this, event: &ClickEvent, w, cx| {
+                if let Some(route) = aulora_for_you::route() {
+                    this.host.open(&route, place_of(event, cx), w, cx);
+                }
+            },
+        ))
+    }
+
     fn list(&self, account: &Account, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
@@ -380,6 +413,10 @@ impl WorkspaceView {
         });
         // Whoever looks for something finds it in closed groups, too.
         let searches = !phrase.trim().is_empty();
+        let named = FOR_YOU
+            .to_lowercase()
+            .contains(&phrase.trim().to_lowercase());
+        let for_you = named.then(|| self.for_you(account, cx));
         let groups = groups.into_iter().map(|group| {
             let key = key_of(&group);
             let open = searches || !self.closed.contains(&key);
@@ -413,6 +450,7 @@ impl WorkspaceView {
         });
         kit::side_list(colors, id("list"), "Conversations")
             .child(self.filter.show_bare(colors, w, cx))
+            .children(for_you)
             .children(past)
             .children(nothing)
             .children(groups)

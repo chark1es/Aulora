@@ -267,7 +267,7 @@ impl Handle for Deploy {
         if bot.deployed == Some(self.revision) {
             return Ok(());
         }
-        sqlx::query("UPDATE bots SET deployed = $2 WHERE id = $1")
+        sqlx::query("UPDATE bots SET deployed = $2, stands_still = false WHERE id = $1")
             .bind(bot.id.as_str())
             .bind(self.revision)
             .execute(ctx.db())

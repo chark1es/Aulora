@@ -56,6 +56,14 @@ fn sessions_of_different_classes_never_share_a_number() {
         first("MainActivity"),
         "private static long sessions = 2L << 32;"
     );
+    assert_eq!(
+        first("PushService"),
+        "private static long sessions = 3L << 32;"
+    );
+    assert_eq!(
+        first("NoticeReceiver"),
+        "private static long sessions = 4L << 32;"
+    );
 }
 
 #[test]
@@ -83,7 +91,8 @@ fn only_classes_that_need_androidx_are_kept_apart() {
         for source in bridge.java("some_library") {
             let apart = source.path.starts_with("java-androidx/");
             assert!(apart || source.path.starts_with("java/"));
-            assert_eq!(source.text.contains("androidx."), apart, "{}", source.path);
+            let needs = ["androidx.", "com.google."].map(|from| source.text.contains(from));
+            assert_eq!(needs.contains(&true), apart, "{}", source.path);
         }
     }
 }
@@ -106,7 +115,8 @@ fn the_shrinker_keeps_every_class_and_member_that_rust_names() {
                 continue;
             };
             let java = java.trim_end_matches("\",");
-            if java.starts_with("androidx.") || java.starts_with(bridge.package) {
+            let comes_along = ["androidx.", "com.google.", bridge.package];
+            if comes_along.iter().any(|from| java.starts_with(from)) {
                 assert!(rules.contains(&format!("-keep class {java} {{")), "{java}");
             }
         }
