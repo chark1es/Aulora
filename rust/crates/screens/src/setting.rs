@@ -3,7 +3,7 @@
 //! screens, asks for the password when the server wants it, and keeps what isn't saved.
 //!
 //! A screen names its pages in `Pane::settings_pages`. For fields it has a
-//! [`Paper::Setting`], and [`label`], [`is_long`], [`most`] and [`may_write`] say how they are.
+//! [`Paper::Setting`], and `label`, `is_long`, `most` and `Desk::may_write` say how they are.
 
 use std::collections::{BTreeMap, BTreeSet};
 

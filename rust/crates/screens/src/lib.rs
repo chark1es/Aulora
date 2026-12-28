@@ -260,10 +260,7 @@ impl Client {
     /// `authority` is said about a certificate whose issuer the phone doesn't know, and says
     /// where its settings take one from an organization.
     pub fn new(device: Device, chance: Chance, authority: &'static str) -> (Self, Vec<Do>) {
-        let log = Log {
-            app: format!("Aulora on {}", device.platform),
-            ..Log::default()
-        };
+        let log = Log::new(&device.platform);
         let (accounts, first) = Accounts::new(device, chance);
         let this = Self {
             accounts,
@@ -309,8 +306,7 @@ impl Client {
 
     /// Which version of the app this is, for a copy of the error log.
     pub fn version(&mut self, version: &str) {
-        let named = format!("Aulora {version}");
-        self.log.app = self.log.app.replacen("Aulora", &named, 1);
+        self.log.version(version);
     }
 
     /// Lets the accounts decide, and then goes where that leads.

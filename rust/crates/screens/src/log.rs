@@ -42,8 +42,9 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Log {
-    /// Which app this is, and on what.
-    pub app: String,
+    /// What the app runs on, and which version it is, once it has said so.
+    platform: String,
+    version: String,
     entries: VecDeque<Entry>,
     last: i64,
     /// How many there was no room for.
@@ -109,6 +110,17 @@ struct Refused {
 }
 
 impl Log {
+    pub fn new(platform: &str) -> Self {
+        Self {
+            platform: platform.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn version(&mut self, version: &str) {
+        version.clone_into(&mut self.version);
+    }
+
     pub fn add(&mut self, what: &'static str, about: String, code: Option<i64>, now: Now) {
         self.last += 1;
         self.entries.push_back(Entry {
@@ -254,7 +266,7 @@ impl Log {
     /// All of it as a text to send to someone.
     pub fn report(&self, now: i64) -> String {
         let mut lines = vec![
-            format!("Error log of {}", self.app),
+            format!("Error log of Aulora {} on {}", self.version, self.platform),
             format!("Copied {}", utc(now)),
             "What I did, and what happened: ".to_owned(),
             String::new(),
@@ -334,10 +346,8 @@ mod tests {
 
     #[test]
     fn a_failure_says_what_it_was_about_and_nothing_private() {
-        let mut log = Log {
-            app: "Aulora 2.0.0 on Android".into(),
-            ..Log::default()
-        };
+        let mut log = Log::new("android");
+        log.version("2.0.0");
         log.sent(&[
             send(1, "/v2/query/people.profile"),
             send(2, "/v2/attachments/mira/original/0"),
@@ -361,7 +371,7 @@ mod tests {
         log.heard(&Event::Received { socket: 1, frame }, NOW);
         let report = log.report(NOW.unix);
         for there in [
-            "Aulora 2.0.0 on Android",
+            "Error log of Aulora 2.0.0 on android",
             "2027-01-15 08:00:00 UTC Not allowed (people.profile, code 403)",
             "Not allowed (v2/attachments, code 403)",
             "It lost to another change (chat.send)",

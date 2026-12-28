@@ -29,6 +29,7 @@ use crate::{
     paper::Paper,
     people,
     rows::List,
+    sections::Fits,
     signing_out, state,
     view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
     with_switch,
@@ -563,13 +564,13 @@ impl Client {
             return vec![];
         };
         // Such a form is done as soon as this has worked.
-        // Unless it was the answer to a question that came up on the way.
-        let goes: Option<crate::sections::Fits> = match pane {
+        let goes: Option<Fits> = match pane {
             Pane::Password => Some(|pane| *pane == crate::Pane::Own(Pane::Password)),
             Pane::Address => Some(|pane| *pane == crate::Pane::Own(Pane::Address)),
             Pane::FactorOff => Some(|pane| *pane == crate::Pane::Own(Pane::FactorOff)),
             _ => None,
         };
+        // The answer to a question on the way doesn't change what waits for it.
         if *pane != Pane::Prove {
             desk.closes = goes;
         }
