@@ -11,6 +11,8 @@ mod frame;
 #[cfg(target_family = "wasm")]
 pub mod push;
 #[cfg(target_family = "wasm")]
+mod session;
+#[cfg(target_family = "wasm")]
 mod shell;
 #[cfg(target_family = "wasm")]
 mod theme;
@@ -19,6 +21,7 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     frame::{Options, run},
+    session::pause,
     shell::{Phase, Shell, Storage},
     theme::ThemePicker,
 };

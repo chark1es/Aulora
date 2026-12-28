@@ -24,10 +24,10 @@ const refusal = (stream, code) => ({
 test("two people talk, and the client says nothing to the console", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("field-guide");
+  const id = await newChannel("field-guide");
   const errors = [];
   owner.context.on("console", (line) => line.type() === "error" && errors.push(line.text()));
   owner.context.on("weberror", (error) => errors.push(String(error.error())));
@@ -51,10 +51,10 @@ test("two people talk, and the client says nothing to the console", async ({
 test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("changes");
+  const id = await newChannel("changes");
   const [mine, theirs] = [await owner.open(`/chat/${id}`), await theo.open(`/chat/${id}`)];
   await write(mine, "Meet at eigth");
   await choose(mine, "Meet at eigth", "Edit");
@@ -77,7 +77,10 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
 
   await choose(theirs, "Meet at eight", "Reply");
   await expect(view(theirs).getByText(/^Replying to/)).toBeVisible();
-  await write(theirs, "I'll bring tea");
+  // One can type at once, without going to the field.
+  await expect(composer(theirs)).toBeFocused();
+  await theirs.keyboard.type("I'll bring tea");
+  await theirs.keyboard.press("Enter");
   const reply = row(mine, "I'll bring tea");
   await expect(reply.getByRole("link", { name: /Meet at eight/ })).toBeVisible();
 
@@ -90,10 +93,13 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   }
   await theirs.keyboard.press("Escape");
 
-  await choose(mine, "Meet at eight", "Pin");
+  // The first, because the reply quotes these words too.
+  await row(mine, "Meet at eight").first().getByRole("button", { name: /^Actions for/ }).click();
+  await mine.getByRole("dialog").getByRole("button", { name: "Pin", exact: true }).click();
   await expect(messages(theirs).getByText("pinned a message")).toBeVisible();
   await menu(theirs, "Pinned messages");
   await expect(theirs.getByRole("dialog")).toContainText("Meet at eight");
+  await expect(theirs.getByRole("dialog")).not.toContainText("I'll bring tea");
   await theirs.getByRole("dialog").getByRole("button", { name: "Close" }).click();
 
   await row(mine, "Meet at eight").first().getByRole("button", { name: /^Actions for/ }).click();
@@ -107,10 +113,10 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
 test("a thread has its own place, and can answer in the channel too", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("threads");
+  const id = await newChannel("threads");
   const { id: root } = await owner.say(id, "Which map do we print?");
   const page = await theo.open(`/chat/${id}`);
   await choose(page, "Which map", "Open thread");
@@ -136,10 +142,10 @@ test("a thread has its own place, and can answer in the channel too", async ({
 test("a name can be chosen by keyboard, and calls that person", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("mentions");
+  const id = await newChannel("mentions");
   const theirs = await theo.open("/people");
   const mine = await owner.open(`/chat/${id}`);
   await composer(mine).click();
@@ -156,17 +162,17 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(rail.getByRole("link", { name: "Chat, 1 for you" })).toBeVisible();
   await theirs.goto(`/chat/${id}`);
   await expect(row(theirs, "Look,")).toBeVisible();
-  // Reading it takes the badge away.
-  await expect(rail.getByRole("link", { name: "Chat", exact: true })).toBeVisible();
+  // Reading it takes the number away. Channels of other tests can be unread.
+  await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
 });
 
 test("unread messages are marked, and reading moves the mark", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("unread");
+  const id = await newChannel("unread");
   await owner.say(id, "seen before");
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "seen before")).toBeVisible();
@@ -187,9 +193,72 @@ test("unread messages are marked, and reading moves the mark", async ({
   await expect(row(page, /line 1(?!\d)/)).toContainText("New");
 });
 
-test("typing is shown and ends", async ({ owner, member, channel }) => {
+test("a slow answer about what is unread doesn't lose the place", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
   const theo = await member("Theo Park");
-  const id = await channel("typing");
+  const id = await newChannel("slow");
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  const read = async () => (await theo.ask("chat.unread", { channels: [id] }))[0];
+  await expect.poll(async () => (await read()).unread).toBe(0);
+  const { read: before } = await read();
+  await page.goto("/people");
+  await expect(heading(page)).toHaveText("People");
+  for (let n = 1; n <= 30; n++) await owner.say(id, `line ${n}`);
+  // The messages come from this browser and the socket, long before this.
+  await stage(owner.context, "hold", { path: "/v2/query/chat.unread" });
+  await page.goto(`/chat/${id}`);
+  await expect(row(page, "line 30")).toBeVisible();
+  // Longer than it takes to count as read.
+  await page.waitForTimeout(1_500);
+  expect((await read()).read).toBe(before);
+  await stage(owner.context, "hold");
+  await view(page).getByRole("button", { name: "Go to the first unread message" }).click();
+  await expect(row(page, /line 1(?!\d)/)).toContainText("New");
+  // Now it counts what is read, up to the end.
+  await expect(row(page, /line 1(?!\d)/)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(row(page, "line 30")).toBeInViewport();
+  await expect.poll(async () => (await read()).unread).toBe(0);
+});
+
+test("the mark stands over the first missed message, and nothing missed is spoken", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  test.skip(phone(), "The list of channels isn't beside another view there.");
+  const theo = await member("Theo Park");
+  const id = await newChannel("missed");
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await page.goto("/chat");
+  for (let n = 1; n <= 3; n++) await owner.say(id, `line ${n}`);
+  const list = page.getByRole("navigation", { name: "Channels" });
+  // The counts are known before the channel is opened.
+  await list.getByRole("link", { name: /^missed-.*3 unread messages/ }).click();
+  await expect(row(page, "line 3")).toBeVisible();
+  await expect(row(page, "line 1")).toContainText("New");
+  await expect(row(page, "line 2")).not.toContainText("New");
+  await expect(page.getByText(/^Mira Solen: line/)).toHaveCount(0);
+  // What arrives now is spoken.
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+  // Each group of channels has the name of its own heading.
+  await expect(list.getByRole("list", { name: "Conversations" })).toHaveCount(1);
+  await expect(list.getByRole("list", { name: "Channels" })).toHaveCount(1);
+});
+
+test("typing is shown and ends", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("typing");
   const [mine, theirs] = [await owner.open(`/chat/${id}`), await theo.open(`/chat/${id}`)];
   await expect(composer(theirs)).toBeVisible();
   await expect(composer(mine)).toBeVisible();
@@ -199,8 +268,8 @@ test("typing is shown and ends", async ({ owner, member, channel }) => {
   await expect(view(mine).getByText("Theo Park is typing…")).toHaveCount(0);
 });
 
-test("older messages load, and a link leads to one of them", async ({ owner, channel }) => {
-  const id = await channel("history");
+test("older messages load, and a link leads to one of them", async ({ owner, newChannel }) => {
+  const id = await newChannel("history");
   const sent = [];
   for (let n = 1; n <= 250; n++) sent.push(await owner.say(id, `entry ${n}.`));
   const began = Date.now();
@@ -231,9 +300,9 @@ test("older messages load, and a link leads to one of them", async ({ owner, cha
 
 test("a draft survives a reload, and an unsent message survives an outage", async ({
   owner,
-  channel,
+  newChannel,
 }) => {
-  const id = await channel("offline");
+  const id = await newChannel("offline");
   const page = await owner.open(`/chat/${id}`);
   await composer(page).fill("half a thought");
   await page.reload();
@@ -259,8 +328,94 @@ test("a draft survives a reload, and an unsent message survives an outage", asyn
   expect(held.map((m) => m.body)).toEqual(["written without a connection", "and a second one"]);
 });
 
-test("a busy server costs nobody a draft or an unsent message", async ({ owner, channel }) => {
-  const id = await channel("busy");
+test("the first words on a new device survive closing the tab at once", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("first-words");
+  await owner.say(id, "What do you think?");
+  const page = await theo.open(`/chat/${id}`);
+  await composer(page).fill("half a thought");
+  const closed = page.waitForEvent("close");
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  const next = await theo.open(`/chat/${id}`);
+  await expect(composer(next)).toHaveValue("half a thought");
+});
+
+/** Writes many messages in one channel, and checks what the server has then. */
+async function flood(owner, id) {
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  const waiting = view(page).getByRole("list", { name: "Not sent yet" });
+  const all = [];
+  return {
+    page,
+    waiting,
+    async send(count, what) {
+      for (let n = 1; n <= count; n++) {
+        all.push(`${what} ${n}`);
+        await write(page, all.at(-1));
+      }
+    },
+    async arrived() {
+      await expect(waiting).toHaveCount(0, { timeout: 60_000 });
+      const question = { channel: id, from: { type: "newest" }, limit: 100 };
+      const { messages: held } = await owner.ask("chat.history", question);
+      expect(held.map((message) => message.body)).toEqual(all);
+      await expect(row(page, all.at(-1))).toHaveCount(1);
+    },
+  };
+}
+
+test("many messages at once arrive once and in order", async ({ owner, newChannel }) => {
+  const { page, waiting, send, arrived } = await flood(owner, await newChannel("many"));
+  await send(20, "quickly");
+  await arrived();
+  // These are all due together once the server is back.
+  await stage(owner.context, "outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await send(20, "offline");
+  await expect(waiting.getByRole("listitem")).toHaveCount(20);
+  await stage(owner.context, "outage", { on: false });
+  await arrived();
+});
+
+test("a message that the server refuses for its limit keeps its place", async ({
+  owner,
+  newChannel,
+}) => {
+  const [id, other] = [await newChannel("limit"), await newChannel("other-device")];
+  // As released: thirty at once, and then three a second.
+  await stage(owner.context, "limit", { on: true });
+  let refused = 0;
+  owner.context.on("page", (page) =>
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        if (String(payload).includes('"rate_limited"')) refused++;
+      }),
+    ),
+  );
+  const { send, arrived } = await flood(owner, id);
+  // Another device of the same person uses all of it up. What comes right after
+  // that is more than the server takes in this time.
+  const taken = () =>
+    owner.say(other, "filler").then(
+      () => true,
+      () => false,
+    );
+  let fillers = 0;
+  while (await taken()) expect(++fillers).toBeLessThan(200);
+  await send(15, "after that");
+  await arrived();
+  // Otherwise this has shown nothing.
+  expect(refused).toBeGreaterThan(0);
+});
+
+test("a busy server costs nobody a draft or an unsent message", async ({ owner, newChannel }) => {
+  const id = await newChannel("busy");
   await owner.say(id, "already here");
   const page = await owner.open(`/chat/${id}`);
   await expect(row(page, "already here")).toBeVisible();
@@ -274,14 +429,20 @@ test("a busy server costs nobody a draft or an unsent message", async ({ owner, 
   await expect(row(page, "already here")).toBeVisible();
   await expect(composer(page)).toHaveValue("still thinking");
 
-  await stage(owner.context, "outage", { on: true });
+  // Now with a message that the server can't have yet, and a draft.
+  await stage(owner.context, "mute", { on: true });
   await write(page, "waits in line");
-  await stage(owner.context, "outage", { on: false });
-  await stage(owner.context, "say", refusal(`chat:${id}`, "unavailable"));
-  await expect(row(page, "waits in line")).toHaveCount(1);
   await composer(page).fill("one more");
+  const waiting = view(page).getByRole("list", { name: "Not sent yet" });
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
   await stage(owner.context, "say", refusal(`chat:${id}`, "unavailable"));
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+  await expect(composer(page)).toHaveValue("one more");
+  await expect(view(page).getByText(/^Newer messages may be missing/)).toBeVisible();
+  await stage(owner.context, "mute", { on: false });
   await page.reload();
+  await expect(row(page, "waits in line")).toHaveCount(1);
+  await expect(waiting).toHaveCount(0);
   await expect(composer(page)).toHaveValue("one more");
   await expect(page.getByText(/unsent message/)).toHaveCount(0);
 });
@@ -289,10 +450,10 @@ test("a busy server costs nobody a draft or an unsent message", async ({ owner, 
 test("losing a channel takes it away at once, also from this browser", async ({
   owner,
   member,
-  channel,
+  newChannel,
 }) => {
   const theo = await member("Theo Park");
-  const id = await channel("secret-plans", [theo]);
+  const id = await newChannel("secret-plans", [theo]);
   await owner.say(id, "The hut is behind the ridge");
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "The hut is behind the ridge")).toBeVisible();
@@ -309,8 +470,33 @@ test("losing a channel takes it away at once, also from this browser", async ({
   await expect(composer(page)).toHaveValue("");
 });
 
-test("search finds words here, and forgets what was deleted", async ({ owner, channel }) => {
-  const id = await channel("archive");
+test("a channel lost while the browser was closed leaves no draft in it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("old-plans", [theo]);
+  await owner.say(id, "The hut is behind the ridge");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "The hut is behind the ridge")).toBeVisible();
+  await composer(page).fill("a private draft");
+  await page.close();
+  await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
+  const again = await theo.open(`/chat/${id}`);
+  await expect(heading(again)).toHaveText("Not available");
+  await expect(again.getByText("The hut is behind the ridge")).toHaveCount(0);
+  await expect(composer(again)).toHaveCount(0);
+  // Closed at once, so that the next start has to finish the deletion.
+  await again.close();
+  await owner.run("access.add_channel_member", { channel: id, user: theo.user });
+  const last = await theo.open(`/chat/${id}`);
+  await expect(row(last, "The hut is behind the ridge")).toBeVisible();
+  await expect(composer(last)).toHaveValue("");
+});
+
+test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
+  const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
   for (let n = 0; n < 120; n++) await owner.say(id, `filler ${n}`);
   const page = await owner.open(`/chat/${id}`);
@@ -333,9 +519,9 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ch
   await expect(dialog.getByText("Nothing found.")).toBeVisible();
 });
 
-test("without the right to write there is no composer", async ({ owner, member, channel }) => {
+test("without the right to write there is no composer", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
-  const id = await channel("news");
+  const id = await newChannel("news");
   const page = await theo.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   // Bit 12 is `SendMessages`.
@@ -351,9 +537,9 @@ test("without the right to write there is no composer", async ({ owner, member, 
   await expect(view(page).getByText("This channel is archived.")).toBeVisible();
 });
 
-test("looks right with real messages", async ({ owner, member, channel }) => {
+test("looks right with real messages", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
-  const id = await channel("looks");
+  const id = await newChannel("looks");
   await owner.say(id, "Packing list:\n```\npaper map\nwater filter\n```");
   const root = await theo.say(id, "Who has the *spare* batteries? See https://example.org/list.");
   await owner.say(id, "I do", { thread: root.id });

@@ -82,6 +82,7 @@ pub fn TextArea(
             <textarea
                 id=id
                 rows="3"
+                autocomplete="off"
                 node_ref=node
                 prop:value=move || value.get()
                 on:input=move |event| value.set(event_target_value(&event))
@@ -103,6 +104,7 @@ pub fn Toggle(
         <label class="toggle">
             <input
                 type="checkbox"
+                autocomplete="off"
                 prop:checked=move || checked.get()
                 disabled=move || disabled.get()
                 on:change=move |event| on_change.run(event_target_checked(&event))
@@ -124,7 +126,11 @@ pub fn Choice(
     view! {
         <div class="field">
             <label for=id.clone()>{label}</label>
-            <select id=id on:change=move |event| on_change.run(event_target_value(&event))>
+            <select
+                id=id
+                autocomplete="off"
+                on:change=move |event| on_change.run(event_target_value(&event))
+            >
                 {move || {
                     options
                         .get()

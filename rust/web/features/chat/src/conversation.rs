@@ -100,13 +100,18 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
     };
     view! {
         <div class="messages">
+            <Show when=move || line.loaded.get() && room.behind.get()>
+                <p class="hint" role="status">
+                    "Newer messages may be missing. Aulora is asking for them."
+                </p>
+            </Show>
             <Show when=move || !line.loaded.get()>
                 <p class="hint" role="status">
                     "Loading…"
                 </p>
             </Show>
             <Show when=move || jump().is_some()>
-                <button class="button jump" type="button" on:click=move |_| room.to_first_unread()>
+                <button class="button jump" type="button" on:click=move |_| room.jump_to_first_unread()>
                     "Go to the first unread message"
                 </button>
             </Show>

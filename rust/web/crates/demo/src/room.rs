@@ -100,6 +100,7 @@ fn room(shell: Shell, place: Place) -> impl IntoView {
                 held.update_value(|h| h.messages.push_back(message));
                 rows.append(1);
             }
+            StreamUpdate::Closed(_) => shell.tell("This conversation is gone."),
             _ => {}
         },
     )));

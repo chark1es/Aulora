@@ -113,8 +113,14 @@ impl Flow {
         self.rules.with_value(part)
     }
 
+    /// What someone does takes back what was said before.
     fn act(&self, act: impl FnOnce(&mut SignIn) -> Option<Todo>) {
-        self.note.set(None);
+        self.note.try_set(None);
+        self.go_on(act);
+    }
+
+    /// An answer doesn't: the first one comes without anyone doing anything.
+    fn go_on(&self, act: impl FnOnce(&mut SignIn) -> Option<Todo>) {
         let Some(todo) = self.rules.try_update_value(act) else {
             // The page went elsewhere meanwhile.
             return;
@@ -131,7 +137,7 @@ impl Flow {
             Todo::Send(ticket, request) => spawn_local(async move {
                 let reply = flow.shell.http().carry(&request).await;
                 if flow.changed.try_get_untracked().is_some() {
-                    flow.act(|rules| rules.reply(ticket, reply));
+                    flow.go_on(|rules| rules.reply(ticket, reply));
                 }
             }),
             Todo::Open { page, visit } => {

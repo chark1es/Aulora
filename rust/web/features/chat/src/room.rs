@@ -6,11 +6,11 @@ use aulora_api::{
     access::Channel,
     chat::{
         Anchor, ChannelSnapshot, Locate, MAX_MESSAGES, MarkRead, Message, MessagesById, SeeThread,
-        Typing, Typist, Window,
+        Typing, Typist, UnreadCounts, Window,
     },
 };
 use aulora_client_chat::{Rights, Typists};
-use aulora_web_client::{StreamUpdate, Subscription};
+use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_workspace::{chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -34,11 +34,17 @@ pub struct Room {
     pub root: RwSignal<Option<Message>>,
     /// A reply that a link leads to, for that view.
     pub target: StoredValue<Option<Message>>,
-    /// Up to where this account has read.
-    read: RwSignal<i64>,
+    /// Up to where this account has read. `None` until that is known: messages
+    /// from this browser can be on screen before the server says it.
+    read: RwSignal<Option<i64>>,
+    /// The stream has caught up once. What came before that was missed, and
+    /// didn't arrive while someone was reading.
+    caught_up: StoredValue<bool>,
     typists: RwSignal<Typists>,
     /// Moves on when someone stops typing without saying so.
     clock: RwSignal<i64>,
+    /// The server can't serve the channel now, so newer messages may exist.
+    pub behind: RwSignal<bool>,
     /// Access ended while this was open.
     pub closed: RwSignal<bool>,
     subscription: StoredValue<Option<Subscription>, LocalStorage>,
@@ -71,13 +77,16 @@ impl Room {
             thread: RwSignal::new(None),
             root: RwSignal::new(None),
             target: StoredValue::new(None),
-            read: RwSignal::new(0),
+            read: RwSignal::new(None),
+            caught_up: StoredValue::new(false),
             typists: RwSignal::new(Typists::default()),
             clock: RwSignal::new(0),
+            behind: RwSignal::new(false),
             closed: RwSignal::new(false),
             subscription: StoredValue::new_local(None),
         };
         room.start();
+        room.recall();
         room.read_along();
         on_cleanup(move || {
             room.subscription.try_set_value(None);
@@ -113,13 +122,7 @@ impl Room {
             let cursor = shelf::cursor(&local, &stream)?;
             Some((cursor, shelf::newest(&local, &stream)?))
         });
-        let read = counts().unread().with_untracked(|unread| {
-            self.id
-                .with_value(|id| unread.get(id).map(|counts| counts.read))
-        });
         let cursor = kept.map(|(cursor, window)| {
-            self.main.mark.set(read);
-            self.read.set(read.unwrap_or(0));
             let missing = shelf::missing_quotes(&window.messages);
             self.main.show(window);
             self.fill_quotes(missing);
@@ -129,6 +132,43 @@ impl Room {
         let live = self.shell.live();
         let subscription = live.subscribe_from(&stream, cursor, move |update| room.hear(update));
         self.subscription.set_value(Some(subscription));
+    }
+
+    /// Finds out where this account left off, if the stream doesn't say it. It
+    /// only does with a snapshot, and not when it goes on from a stored event.
+    fn recall(&self) {
+        let room = *self;
+        let link = self.shell.link();
+        Effect::new(move |_| {
+            if room.read.with(Option::is_some) {
+                return;
+            }
+            let id = room.id();
+            if let Some(found) = counts().of(&id) {
+                room.left_off(found.read);
+                return;
+            }
+            // Nobody counts what is unread in an archived channel.
+            let archived = room.channel().is_some_and(|channel| channel.archived);
+            if !archived || link.get() != Link::Online {
+                return;
+            }
+            spawn_local(async move {
+                let question = UnreadCounts { channels: vec![id] };
+                let found = room.shell.http().ask(&question).await;
+                let read = found.ok().and_then(|found| Some(found.first()?.read));
+                if let Some(read) = read.filter(|_| room.main.alive()) {
+                    room.left_off(read);
+                }
+            });
+        });
+    }
+
+    fn left_off(&self, read: i64) {
+        if self.read.with_untracked(Option::is_none) {
+            self.main.mark.set(Some(read));
+            self.read.set(Some(read));
+        }
     }
 
     fn fill_quotes(&self, missing: Vec<Id>) {
@@ -168,10 +208,11 @@ impl Room {
                 if let Some(local) = self.shell.local() {
                     shelf::snapshot(&local, &stream, *head, &found);
                 }
-                self.read.set(found.read);
-                if !self.main.loaded.get_untracked() {
+                let known = self.read.with_untracked(Option::is_some);
+                if !(known && self.main.loaded.get_untracked()) {
                     self.main.mark.set(Some(found.read));
                 }
+                self.read.set(Some(found.read));
                 self.main.show(found.window);
             }
             StreamUpdate::Event {
@@ -195,6 +236,11 @@ impl Room {
                     self.watch_typists();
                 }
             }
+            StreamUpdate::Delayed => self.behind.set(true),
+            StreamUpdate::Ready => {
+                self.caught_up.set_value(true);
+                self.behind.set(false);
+            }
             StreamUpdate::Closed(_) => {
                 self.closed.set(true);
                 self.thread.set(None);
@@ -215,9 +261,10 @@ impl Room {
 
     fn receive(&self, message: &Message) {
         let read = self.read.get_untracked();
-        let caught_up = self.main.last().is_none_or(|last| last.seq <= read);
+        let all_read = read.is_some_and(|read| self.main.last().is_none_or(|m| m.seq <= read));
+        let here = self.caught_up.get_value() && self.looking();
         let new = self.main.receive(message);
-        if new && caught_up && self.looking() {
+        if new && all_read && here {
             // The line shows where someone left off, not where they are.
             self.main.mark.set(Some(message.seq));
         }
@@ -229,7 +276,7 @@ impl Room {
         }
         self.typists.update(|t| t.wrote(&message.author));
         let own = self.shell.user().get_untracked().as_ref() == Some(&message.author);
-        if new && !own && self.looking() && message.system.is_none() {
+        if new && !own && here && message.system.is_none() {
             let (shell, author) = (self.shell, message.author.clone());
             let text = message.body.clone().unwrap_or_default();
             spawn_local(async move {
@@ -278,9 +325,11 @@ impl Room {
         let room = *self;
         let seen = self.main.rows.seen();
         let (visible, shown) = (self.visible, page_shown());
+        // Marking anything before this would lose the place for good.
+        let known = Memo::new(move |_| room.read.with(Option::is_some));
         Effect::new(move |_| {
             room.main.loaded.track();
-            let looking = visible.get() && shown.get();
+            let looking = visible.get() && shown.get() && known.get();
             let Some(row) = seen.get().filter(|_| looking) else {
                 return;
             };
@@ -299,17 +348,17 @@ impl Room {
         Effect::new(move |before: Option<bool>| {
             let now = visible.get();
             if now && before == Some(false) {
-                room.main.mark.set(Some(room.read.get_untracked()));
+                room.main.mark.set(room.read.get_untracked());
             }
             now
         });
     }
 
     fn mark_read(&self, seq: i64) {
-        if seq <= self.read.get_untracked() {
+        if self.read.get_untracked().is_none_or(|read| seq <= read) {
             return;
         }
-        self.read.set(seq);
+        self.read.set(Some(seq));
         let (channel, live) = (self.id(), self.shell.live());
         spawn_local(async move {
             // The next message that is read repeats it.
@@ -331,7 +380,7 @@ impl Room {
         });
     }
 
-    pub fn to_first_unread(&self) {
+    pub fn jump_to_first_unread(&self) {
         let reader = self.shell.user().get_untracked();
         let row = reader.and_then(|reader| self.main.first_unread(&reader));
         match row {

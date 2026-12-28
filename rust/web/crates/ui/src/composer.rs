@@ -59,8 +59,10 @@ pub fn Composer(
                 }
             }
         >
+            // Off, or a browser may put a text back that was taken away.
             <textarea
                 rows="1"
+                autocomplete="off"
                 aria-label=label
                 enterkeyhint="send"
                 node_ref=node

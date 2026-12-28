@@ -71,11 +71,64 @@ fn frame(
             }
             Phase::Blocked(gate) => blocked(shell, &gate),
             Phase::SignedOut => sign_in(shell),
+            Phase::Leaving => leaving(shell),
+            Phase::SomeoneElse => someone_else(shell),
             Phase::Open => open(shell, above),
         }}
         {told(shell)}
         <p class="quiet" role="status">{move || announcement.get()}</p>
     }
+}
+
+/// Says it before anything of the other account is shown.
+fn someone_else(shell: Shell) -> AnyView {
+    let (newcomer, stays) = (shell.newcomer, shell.stays);
+    view! {
+        <main class="starting">
+            <h1>"Someone else is signed in now"</h1>
+            <p role="status">
+                {move || match newcomer.get() {
+                    Some(email) => {
+                        format!("Another tab has signed this browser in as {email}.")
+                    }
+                    None => "Another tab has signed this browser in to a different account.".into(),
+                }}
+            </p>
+            <p>
+                {move || if stays.get() {
+                    "Drafts and unsent messages of the account that was open here wait until it signs in again."
+                } else {
+                    "This tab couldn't store unsent work, so what the server hadn't received is lost."
+                }}
+            </p>
+            <p>
+                <button class="button primary" type="button" on:click=move |_| shell.go_on()>
+                    "Continue"
+                </button>
+            </p>
+        </main>
+    }
+    .into_any()
+}
+
+/// Until the server has ended the session, its cookie still opens the account.
+fn leaving(shell: Shell) -> AnyView {
+    let stuck = shell.stuck;
+    view! {
+        <main class="starting">
+            <h1>"Signing out"</h1>
+            <p role="status">
+                {move || {
+                    if stuck.get() {
+                        "What this browser stored is gone. The server can't be reached to end your session. This finishes by itself once there is a connection, also if you close this page and open it again."
+                    } else {
+                        "One moment…"
+                    }
+                }}
+            </p>
+        </main>
+    }
+    .into_any()
 }
 
 /// What [`Shell::tell`] said, wherever the reader is.

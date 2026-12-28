@@ -68,6 +68,7 @@ impl View for Pads {
                 <h1>{format!("Pad {id}")}</h1>
                 <textarea
                     aria-label="Text"
+                    autocomplete="off"
                     prop:value=move || text.get()
                     on:input=move |event| text.set(event_target_value(&event))
                 ></textarea>

@@ -9,9 +9,9 @@ use aulora_api::{
 };
 use aulora_storage::ArchivePage;
 use aulora_web_client::{Link, StreamUpdate};
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, pause};
 use aulora_web_ui::{Dialog, TextField};
-use aulora_web_workspace::{Workspace, chat_stream, pause, workspace};
+use aulora_web_workspace::{Workspace, chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
@@ -144,7 +144,7 @@ impl Index {
                 shelf::event(&local, &name, *seq, message.as_ref());
             }
             StreamUpdate::Ready | StreamUpdate::Closed(_) => ready.set(true),
-            StreamUpdate::Signal { .. } => {}
+            StreamUpdate::Signal { .. } | StreamUpdate::Delayed => {}
         });
         for _ in 0..PATIENCE {
             if done.get() {

@@ -1,19 +1,13 @@
 //! Writing: the composer with its draft, names to choose from, the message
 //! that is quoted, and what is still on its way.
-use crate::{
-    actions::Actions,
-    draft::Draft,
-    outbox::{Unsent, outbox},
-    room::Room,
-    when,
-};
+use crate::{actions::Actions, draft::Draft, outbox::outbox, room::Room, when};
 use aulora_api::{
     Id,
     access::{EVERYONE, Readers},
     chat::SendMessage,
 };
 use aulora_client_chat::{
-    Announcer, Names, Refusal, Token,
+    Announcer, Names, Refusal, Token, Unsent,
     mentions::{complete, suggest, token},
     text::{Unsendable, check, from_utf16, to_utf16},
     typing::line,
@@ -389,6 +383,7 @@ pub fn Writer(
                             <label class="toggle">
                                 <input
                                     type="checkbox"
+                                    autocomplete="off"
                                     prop:checked=move || also.get()
                                     on:change=move |event| also.set(event_target_checked(&event))
                                 />
