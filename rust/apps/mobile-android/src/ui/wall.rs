@@ -93,6 +93,9 @@ impl Wall {
 
         let strip = HorizontalScrollView::new(env, context)?;
         let line = LinearLayout::new(env, context)?;
+        // Android would line up their letters. The dot of the one in view comes from another
+        // font, so all others would stand a pixel lower, and be cut off there.
+        line.set_baseline_aligned(env, false)?;
         let mut names = Vec::new();
         for id in (FIRST_NAME..).take(MAX_COLUMNS) {
             let button = style.button(env, context, id, "", None, &frame.click)?;

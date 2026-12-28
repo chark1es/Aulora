@@ -161,6 +161,9 @@ impl Names {
         let context: &Context = host.activity.as_ref();
         let scroll = HorizontalScrollView::new(env, context)?;
         let line = LinearLayout::new(env, context)?;
+        // Android would line up their letters. A name or an emoji can have some from another
+        // font, and then the others would lose a pixel at the bottom.
+        line.set_baseline_aligned(env, false)?;
         let mut buttons = Vec::new();
         for id in (first..).take(NAMES as usize) {
             let button = host.style.button(env, context, id, "", None, click)?;
