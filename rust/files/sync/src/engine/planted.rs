@@ -15,6 +15,27 @@ pub enum Planted {
     /// leaves is older than the push's base. Nothing else is looked for but at
     /// the commit and when the watch retires.
     OlderBySeq,
+    /// Read a conflicted copy that has not been made.
+    ReadUnmadeCopy,
+    /// Make the conflicted copy with another grant than the link's.
+    BorrowedGrant,
+    /// Go on with an upload to a copy although somebody has lost the original.
+    SendBeforeAccess,
+    /// Leave what Drive displaced owed by name while the sides differ, as long as
+    /// Aulora has not written to the file.
+    OwedWhileDiverged,
+    /// Commit whatever the capture of a revision was served.
+    UnverifiedCapture,
+    /// Let a capture follow the one with the next earlier time.
+    ChainByTime,
+    /// Pin what is to be captured without asking whether it is the head.
+    PinWithoutLooking,
+    /// Ask for a pin again after a lost answer without reading the flag first.
+    AskAgainUnread,
+    /// Take a gap for the end of the doubt: go over a revision that may be newer
+    /// than the pair once its capture has failed. It is marked as gone, which holds
+    /// until it is seen again: only what Drive then leaves out is gone over.
+    GapEndsDoubt,
     /// The same, with nothing that makes the ledger safe with two workers: no
     /// lock before an insert, and no second look before the final send.
     UnorderedLedger,

@@ -2,8 +2,10 @@
 
 mod address;
 mod book;
+mod calc;
 mod depend;
 mod edit;
+mod form;
 mod formula;
 mod functions;
 mod graph;
@@ -16,7 +18,11 @@ mod syntax;
 mod value;
 mod write;
 
+pub(crate) use calc::calculate;
+pub use calc::{Calculated, Outcome, Scope};
 pub(crate) use edit::plan;
+pub use form::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetEdit, SheetModel};
+pub(crate) use form::{Shape, plan as reshape, read};
 
 /// The largest and smallest sizes of number Excel holds, other than nought.
 const LARGEST: f64 = 9.999_999_999_999_99e307;
@@ -24,6 +30,7 @@ const SMALLEST: f64 = f64::MIN_POSITIVE;
 
 use crate::{Outline, Refusal, parts::Parts, xml::Xml};
 use grid::{Grid, Kind};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Whether text holds `_xHHHH_`, which Excel may read as one character.
@@ -40,7 +47,8 @@ fn starts_code(bytes: &[u8]) -> bool {
 }
 
 /// What a cell is set to, or was seen to hold.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum CellContent {
     Empty,
     Number(f64),
@@ -56,7 +64,7 @@ pub enum CellContent {
     Error(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Cell {
     pub address: String,
     pub content: CellContent,
@@ -66,7 +74,7 @@ pub struct Cell {
     pub style: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Sheet {
     pub name: String,
     /// In row and column order; blank cells without a format are left out.
@@ -82,7 +90,7 @@ impl Sheet {
 }
 
 /// Set one cell of the sheet named, which held `seen`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CellEdit {
     pub sheet: String,
     /// Such as `B7`.

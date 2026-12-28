@@ -3,13 +3,17 @@
 #![allow(dead_code)]
 
 pub mod check;
+mod conflict;
 pub mod fake;
 mod hold;
 pub mod runner;
 pub mod services;
+mod story;
 
 #[allow(unused_imports)]
-pub use fake::{Effect, Failure, Fake, Kind, Lie, Side, State, Writer, rfc3339};
+pub use conflict::{copied, delivered, reaches_copy, user};
+#[allow(unused_imports)]
+pub use fake::{Effect, Failure, Fake, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339};
 #[allow(unused_imports)]
 pub use hold::Hold;
 #[allow(unused_imports)]
@@ -178,6 +182,8 @@ impl World {
         let clock = Clock::at(START);
         let fake = Arc::new(Fake::new(clock.clone()));
         fake.audit_with(base.pool.clone());
+        // Worlds on one database have a seed each.
+        fake.state().drive = shape.seed;
         let drive_file = format!(
             "syn-{}-file-{}",
             if shape.shared { "sd" } else { "md" },
@@ -254,6 +260,25 @@ impl World {
             link,
             grant: self.grant.clone(),
             saves: AtomicU64::new(0),
+            starts: self.starts.clone(),
+        }
+    }
+
+    /// Another link of the same history, as its world.
+    pub fn beside(&self, link: String, drive_file: String) -> World {
+        World {
+            base: self.base.clone(),
+            fake: self.fake.clone(),
+            clock: self.clock.clone(),
+            engine: self.base.engine_now(self),
+            mira: self.mira.clone(),
+            shared: false,
+            shape: self.shape,
+            drive_file,
+            file: self.file.clone(),
+            link,
+            grant: self.grant.clone(),
+            saves: AtomicU64::new(1 << 32),
             starts: self.starts.clone(),
         }
     }

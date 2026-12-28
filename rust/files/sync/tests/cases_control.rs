@@ -209,7 +209,10 @@ both!(
     |shared| {
         let world = World::single(shared).await;
         world.edit_when(Kind::Final, Side::Before, X);
-        world.push(U).await;
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        world.engine.run_next("worker-a").await.unwrap();
+        // X is owed, and not captured yet.
         world.check().await;
         for query in [
             "UPDATE drive_owed SET detail='{}' WHERE link_id=$1",

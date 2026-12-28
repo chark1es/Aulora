@@ -1,6 +1,8 @@
 """What counts as a stale result, and what excuses a file from being judged."""
 
 import math
+import pathlib
+import traceback
 
 
 class CannotOpen(Exception):
@@ -13,6 +15,16 @@ def of_office(error):
     return isinstance(error, (CannotOpen, TimeoutError)) or name.startswith(
         "com.sun.star."
     )
+
+
+def told(error):
+    """An error in a line, with the place in the script if the fault is its own."""
+    said = f"{type(error).__name__}: {error}"[:200]
+    steps = [] if of_office(error) else traceback.extract_tb(error.__traceback__)
+    if steps:
+        last = steps[-1]
+        said += f" ({pathlib.Path(last.filename).name}:{last.lineno}, {last.name})"
+    return said
 
 
 def same_failure(error, unedited):
