@@ -9,9 +9,9 @@ use crate::{
     workspace::route_to,
 };
 use aulora_api::{Id, chat::Message};
-use aulora_client_chat::{Names, Naming, Unsent, rights::Rights, text::Unsendable, typing};
+use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
 use aulora_conversation::{
-    Change, Conversation, Key, Line, Place, Row, Say, Slot, nameable, named,
+    Change, Conversation, Key, Line, Place, Row, Say, Slot, nameable, named, offering::Naming,
 };
 use aulora_ui_gpui::{
     Field,

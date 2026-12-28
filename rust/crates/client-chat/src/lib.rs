@@ -3,7 +3,6 @@
 pub mod document;
 pub mod markup;
 pub mod mentions;
-pub mod naming;
 pub mod outbox;
 pub mod rights;
 pub mod text;
@@ -13,7 +12,6 @@ pub mod unread;
 
 pub use markup::{Block, Span};
 pub use mentions::{Names, Token};
-pub use naming::Naming;
 pub use outbox::{Outbox, Unsent};
 pub use rights::{Refusal, Rights};
 pub use track::Track;

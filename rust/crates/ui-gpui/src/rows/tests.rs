@@ -343,9 +343,14 @@ fn a_list_from_the_top_stays_there_when_rows_are_added() {
     rig.frame();
     let top = rig.list.viewport_bounds().top().as_f32();
     assert_eq!(rig.shown()[0], (0, top), "a short list isn't at the bottom");
-    rig.insert(2, 2..200);
+    assert_eq!(rig.list.in_view(), 0..2);
+    rig.insert(2, 2..3);
+    rig.frame();
+    assert_eq!((rig.shown()[0], rig.list.in_view()), ((0, top), 0..3));
+    rig.insert(3, 3..200);
     rig.frame();
     assert_eq!(rig.shown()[0], (0, top));
+    assert_eq!(rig.list.in_view().start, 0);
     // The end is no other place than the rest.
     rig.list.scroll_to_end();
     rig.frame();

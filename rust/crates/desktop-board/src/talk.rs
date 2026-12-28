@@ -3,9 +3,10 @@
 use aulora_api::{Id, board::Comment};
 use aulora_boards::{FormState, Sheet, Spot};
 use aulora_client_chat::{
-    Names, Naming,
+    Names,
     markup::{self, Block},
 };
+use aulora_conversation::offering::Naming;
 use aulora_prose::Line;
 use aulora_ui_gpui::{
     features::Host,

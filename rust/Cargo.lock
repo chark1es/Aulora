@@ -806,6 +806,7 @@ dependencies = [
  "aulora-client-board",
  "aulora-client-chat",
  "aulora-client-files",
+ "aulora-conversation",
  "aulora-feature",
  "aulora-prose",
  "aulora-tokens",

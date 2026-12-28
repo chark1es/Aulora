@@ -444,6 +444,7 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        // Every section of its own, one a line.
         features::register(BoardFeature::new(crate::disk::Cards));
         let desktop = Rc::downgrade(self);
         cx.observe(&people, move |_, cx| {

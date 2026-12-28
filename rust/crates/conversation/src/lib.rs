@@ -10,6 +10,7 @@ mod drawer;
 mod files;
 mod line;
 mod naming;
+pub mod offering;
 mod post;
 mod search;
 mod shelf;

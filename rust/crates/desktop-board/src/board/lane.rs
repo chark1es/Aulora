@@ -91,8 +91,7 @@ impl BoardView {
 
     /// The row that Tab leads to: where someone was last, or else the first one in view.
     fn stop(&self) -> Option<(usize, usize)> {
-        let seen =
-            |(lane, at): &(usize, usize)| self.lanes[*lane].list.bounds_for_item(*at).is_some();
+        let seen = |(lane, at): &(usize, usize)| self.lanes[*lane].list.in_view().contains(at);
         let current = self.current.as_ref().and_then(|key| self.find(key));
         current.filter(seen).or_else(|| {
             let mut lanes = self.lanes.iter().enumerate();

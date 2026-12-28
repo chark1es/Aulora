@@ -1,5 +1,5 @@
 //! The names to choose from while someone writes `@` or `#`.
-use crate::{
+use aulora_client_chat::{
     Names,
     mentions::{Offer, Token, complete, offers, token},
 };

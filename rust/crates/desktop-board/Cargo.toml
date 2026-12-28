@@ -11,6 +11,7 @@ aulora-boards = { path = "../boards" }
 aulora-client-board = { path = "../client-board" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-client-files = { path = "../client-files" }
+aulora-conversation = { path = "../conversation" }
 aulora-feature = { path = "../feature" }
 aulora-prose = { path = "../prose" }
 aulora-tokens = { path = "../tokens" }
