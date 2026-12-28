@@ -43,7 +43,9 @@ fn switcher_and_account() {
     assert_focus(&mut v, "menu.1");
     v.shell_keys("enter");
     v.update(|_, cx| assert_eq!(s.read(cx).server, 1));
-    v.shell_keys("ctrl-shift-1");
+    // What Windows and Linux report for Ctrl+Shift+1.
+    v.shell_keys("ctrl-!");
+    v.update(|_, cx| assert_eq!(s.read(cx).server, 0));
     assert_focus(&mut v, "composer");
     v.simulate_click(point(px(32.), px(866.)), Modifiers::default());
     assert_focus(&mut v, "menu.1");
@@ -73,7 +75,7 @@ fn preedit_precedes_commands() {
         v.shell_keys("ctrl-shift-m f6 ctrl-w escape enter");
         assert_focus(&mut v, if palette { "query" } else { "composer" });
         v.update(|w, cx| {
-            assert!(!s.read(cx).muted);
+            assert!(!s.read(cx).call_state(cx).muted);
             field.update(cx, |f, cx| f.replace_text_in_range(None, "確定", w, cx))
         });
     }
@@ -152,7 +154,7 @@ fn reopen_restores_the_tab_and_history_only_on_its_own_server() {
     let (mut v, s) = shell();
     v.update(|w, cx| s.update(cx, |s, cx| s.navigate(GENERAL, w, cx)));
     v.run_until_parked();
-    v.shell_keys("m a p ctrl-w ctrl-shift-2 ctrl-shift-t");
+    v.shell_keys("m a p ctrl-w ctrl-@ ctrl-shift-t");
     v.update(|_, cx| {
         let shell = s.read(cx);
         assert_eq!(
@@ -170,7 +172,7 @@ fn reopen_restores_the_tab_and_history_only_on_its_own_server() {
             INBOX
         );
     });
-    v.shell_keys("ctrl-shift-1 ctrl-shift-t");
+    v.shell_keys("ctrl-! ctrl-shift-t");
     v.update(|_, cx| {
         let shell = s.read(cx);
         let leaf = shell.workspace.current();
@@ -225,11 +227,11 @@ fn drafts_follow_conversation_and_server() {
     assert_eq!(value(&mut v), "");
     v.shell_keys("alt-left");
     assert_eq!(value(&mut v), "maps");
-    v.shell_keys("ctrl-shift-2");
+    v.shell_keys("ctrl-@");
     v.update(|w, cx| s.update(cx, |s, cx| s.navigate(DESIGN, w, cx)));
     v.run_until_parked();
     assert_eq!(value(&mut v), "");
-    v.shell_keys("ctrl-shift-1");
+    v.shell_keys("ctrl-!");
     assert_eq!(value(&mut v), "maps");
 }
 

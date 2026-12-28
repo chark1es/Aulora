@@ -1,5 +1,18 @@
 use super::*;
 
+/// New tab, the other pane and All tabs, at the end of a strip.
+const TOOLS: f32 = t::space(23);
+/// All tabs alone, with its margin.
+const ALL_TABS: f32 = t::space(9);
+/// The least of a tab that still shows its icon and its Close button.
+const TAB_MIN: f32 = t::space(10);
+
+/// Whether the strip has room only for the current tab and All tabs, which
+/// then offers the other two buttons.
+pub(crate) fn compact_strip(width: f32) -> bool {
+    width < TOOLS + TAB_MIN
+}
+
 impl Shell {
     fn reorder_tab(
         &mut self,
@@ -37,10 +50,11 @@ impl Shell {
             cx.stop_propagation();
         }
     }
-    fn tab_title(colors: Colors, button: Control, route: Tab) -> Control {
-        let name = features::title_of(route);
+    fn tab_label(colors: Colors, button: Control, route: Tab, name: SharedString) -> Control {
         button
-            .when(route == THEO, |x| x.child(presence(colors, "theo", 4)))
+            .when(route == THEO, |x| {
+                x.child(presence(colors, "theo", 4, profile::Presence::Online))
+            })
             .when(route != THEO, |x| {
                 x.child(icon(
                     colors,
@@ -66,8 +80,9 @@ impl Shell {
         let end = leaf.tabs().len();
         let active = tab == leaf.active();
         let route = self.views.routes[&tab];
-        let name = features::title_of(route);
-        Self::tab_title(
+        let name = self.tab_title(tab);
+        let dragged = name.clone();
+        Self::tab_label(
             colors,
             control(
                 colors,
@@ -75,7 +90,7 @@ impl Shell {
                 if route == THEO {
                     "Theo Park, 1 direct message".into()
                 } else {
-                    name
+                    name.clone()
                 },
             )
             .stable(format!("tab.{}", tab.0))
@@ -105,6 +120,7 @@ impl Shell {
                 }))
             }),
             route,
+            name,
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
             this.command(Command::SelectTab(tab), w, cx);
@@ -130,13 +146,13 @@ impl Shell {
             },
             move |drag, _, _, cx| {
                 transfer::begin(drag, cx);
-                cx.new(|_| Drag(route, colors))
+                cx.new(|_| Drag(dragged.clone(), colors))
             },
         )
     }
     fn close_button(&self, tab: Tab, active: bool, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let name = features::title_of(self.views.routes[&tab]);
+        let name = self.tab_title(tab);
         control(colors, "close", format!("Close {name}"))
             .stable(format!("close.{}", tab.0))
             .debug_selector(|| format!("close.{}", tab.0))
@@ -161,7 +177,17 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, w, cx| this.command(Command::Close(tab), w, cx)))
     }
-    fn tab(&self, leaf: &Leaf, index: usize, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
+    /// `room` is what the strip has for tabs. Only the last one left can be
+    /// wider, and then it gives way to the buttons after it.
+    fn tab(
+        &self,
+        leaf: &Leaf,
+        index: usize,
+        tab: Tab,
+        room: f32,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Control {
         let colors = self.colors();
         let focused = leaf.id == self.workspace.focused();
         let pane = leaf.id;
@@ -172,7 +198,7 @@ impl Shell {
             .group("tab")
             .h_full()
             .flex_none()
-            .w(d(tab_width(self.views.routes[&tab])))
+            .w(d(tab_width(self.views.routes[&tab]).min(room)))
             // 01g .tab.current covers the strip's bottom rule, joining the pane.
             .when(active, |x| x.self_start().h(s(10)))
             .pr_1()
@@ -226,21 +252,28 @@ impl Shell {
             .drag_over::<DragTab>(move |x, _, _, _| x.border_l_2().border_color(c(colors.accent)));
         transfer::accept(plus, Landing::At(pane, end), cx)
     }
-    fn strip_tools(&self, strip: Control, pane: Pane, cx: &Context<Self>) -> Control {
+    fn other_pane_button(&self, pane: Pane, cx: &Context<Self>) -> Control {
+        button(self.colors(), "Show in the other pane", "split")
+            .stable(
+                [
+                    "strip.0.split",
+                    "strip.1.split",
+                    "strip.2.split",
+                    "strip.3.split",
+                ][pane.0 as usize],
+            )
+            .on_click(cx.listener(move |this, _, w, cx| this.show_other(pane, w, cx)))
+    }
+    fn strip_tools(
+        &self,
+        strip: Control,
+        pane: Pane,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Control {
         let colors = self.colors();
         strip
-            .child(
-                button(colors, "Show in the other pane", "split")
-                    .stable(
-                        [
-                            "strip.0.split",
-                            "strip.1.split",
-                            "strip.2.split",
-                            "strip.3.split",
-                        ][pane.0 as usize],
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| this.show_other(pane, w, cx))),
-            )
+            .when(!compact, |x| x.child(self.other_pane_button(pane, cx)))
             .child(
                 self.opener(
                     button(colors, "All tabs", "down").stable(
@@ -262,6 +295,8 @@ impl Shell {
         let pane = leaf.id;
         let end = leaf.tabs().len();
         let visible = self.capacity(leaf, width);
+        let compact = compact_strip(width) && !self.detached;
+        let room = width - if compact { ALL_TABS } else { TOOLS };
         let focused = pane == self.workspace.focused();
         row()
             .id(("strip", pane.0 as usize))
@@ -270,14 +305,7 @@ impl Shell {
             .on_key_down(
                 cx.listener(move |this, e: &KeyDownEvent, w, cx| this.reorder_tab(pane, e, w, cx)),
             )
-            .aria_label(
-                [
-                    "Left pane tabs",
-                    "Right pane tabs",
-                    "Pane 3 tabs",
-                    "Pane 4 tabs",
-                ][pane.0 as usize],
-            )
+            .aria_label(format!("{} tabs", self.pane_name(pane)))
             .h(s(10))
             .flex_none()
             .relative()
@@ -288,10 +316,10 @@ impl Shell {
             .when(!self.detached, |x| {
                 x.children((0..visible).map(|slot| {
                     let i = visible_index(leaf, visible, slot);
-                    self.tab(leaf, i, leaf.tabs()[i], w, cx)
+                    self.tab(leaf, i, leaf.tabs()[i], room, w, cx)
                 }))
             })
-            .child(self.new_tab_button(pane, end, cx))
+            .when(!compact, |x| x.child(self.new_tab_button(pane, end, cx)))
             .child(transfer::accept(
                 spacer()
                     .h_full()
@@ -302,7 +330,9 @@ impl Shell {
                 Landing::At(pane, end),
                 cx,
             ))
-            .when(!self.detached, |strip| self.strip_tools(strip, pane, cx))
+            .when(!self.detached, |strip| {
+                self.strip_tools(strip, pane, compact, cx)
+            })
             // Exactly one strip on screen is focused.
             .when(focused && self.shared_chat.is_some(), |x| {
                 x.child(transfer::watch())
@@ -320,7 +350,7 @@ impl Shell {
             })
     }
     pub(crate) fn capacity(&self, leaf: &Leaf, width: f32) -> usize {
-        let mut space = width - t::space(23);
+        let mut space = width - TOOLS;
         let mut n = 0;
         for tab in leaf.tabs() {
             let size = tab_width(self.views.routes[tab]);

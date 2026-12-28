@@ -3,7 +3,8 @@ use super::*;
 impl View {
     // Each window has its own field. A peer may have changed the entry
     // while this field was blank or still composing. Adopt its text as the
-    // new Escape baseline before processing the next edit or deletion.
+    // new Escape baseline before processing the next edit or deletion. Text
+    // that has been composed here since then joins it.
     fn refresh_edit(&mut self, notes: &Entity<Vec<Notes>>, cx: &mut Context<Shell>) {
         let Some(edit) = &mut self.editing else {
             return;
@@ -21,9 +22,15 @@ impl View {
             return;
         }
         let text = SharedString::from(entry.text().to_owned());
+        let typed = self.field.read(cx).content.clone();
+        let joined = (typed != edit.seen && !typed.trim().is_empty())
+            .then(|| drafts::merge(&edit.seen, &typed, &text));
         edit.before = text.clone();
         edit.seen = text.clone();
-        self.field.update(cx, |field, cx| field.restore(text, cx));
+        self.field.update(cx, |field, cx| match joined {
+            Some((text, caret)) => field.rejoin(text.into(), caret, cx),
+            None => field.restore(text, cx),
+        });
     }
 }
 

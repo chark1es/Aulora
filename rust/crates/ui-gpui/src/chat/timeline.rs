@@ -125,17 +125,30 @@ impl Timeline {
     }
 }
 
+/// The first of `count` places that fits, looking outwards from `near`. Rows
+/// rarely move far, so this doesn't depend on the length of the conversation.
+pub(super) fn nearest(count: usize, near: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
+    let near = near.min(count.checked_sub(1)?);
+    (0..count).find_map(|away| {
+        let after = Some(near + away).filter(|i| *i < count);
+        let mut both = [near.checked_sub(away), after].into_iter().flatten();
+        both.find(|i| fits(*i))
+    })
+}
+
 impl Shell {
     /// Keys on a focused message, following the list and feed convention:
     /// Up and Down move by one message, Home and End go to the first and
     /// last loaded message, and Page Up and Page Down scroll by a viewport
     /// and focus the first message that starts in view. Keys with a
     /// modifier pass on, so Ctrl+Page Up still switches tabs. The composer's
-    /// caret keys are unaffected. Returns whether the key was handled.
+    /// caret keys are unaffected. `near` is where the row was when it was
+    /// drawn. Returns whether the key was handled.
     pub(crate) fn row_key(
         &mut self,
         tab: Tab,
         row: &FocusHandle,
+        near: usize,
         key: &Keystroke,
         w: &mut Window,
         cx: &mut App,
@@ -150,7 +163,8 @@ impl Shell {
         }
         let view = &self.views.timelines[&tab];
         // A snapshot can drop or shift rows after this one rendered.
-        let Some(index) = view.rows.iter().position(|r| &r.focus == row) else {
+        let index = nearest(view.rows.len(), near, |i| &view.rows[i].focus == row);
+        let Some(index) = index else {
             return false;
         };
         let last = view.rows.len() - 1;
