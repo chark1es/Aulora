@@ -8,6 +8,8 @@ mod journal;
 #[cfg(target_family = "wasm")]
 mod local;
 #[cfg(target_family = "wasm")]
+mod unicode;
+#[cfg(target_family = "wasm")]
 mod vault;
 #[cfg(target_family = "wasm")]
 pub use database::Turn;

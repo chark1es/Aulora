@@ -1,16 +1,44 @@
 #!/usr/bin/env bash
 # Builds one client and the guest page into dist/<name>. Run it from rust/web.
-# usage: build.sh <package of the client> <name>
+# usage: build.sh <package of the client> <name> [parts]
+# With "parts", what the client marks in `parts.rs` becomes files of its own,
+# which are loaded later. That needs wasm-split-cli in the PATH.
 set -euo pipefail
 package=$1
 crate=${package//-/_}
 out=dist/$2
 target=wasm32-unknown-unknown
-cargo build --locked --profile web --target $target -p "$package" -p aulora-web-guest
-for each in "$crate" aulora_web_guest; do
-  wasm-bindgen --target web --no-typescript --out-name app --out-dir "target/bindings/$each" \
-    "target/$target/web/$each.wasm"
-done
+# Leptos then has one type for all views instead of one for each.
+flags="--cfg erase_components"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$flags
+
+# bind <crate> <file.wasm> [option]: writes what a page needs to run it
+bind() {
+  rm -rf "target/bindings/$1"
+  wasm-bindgen --target web --no-typescript "${@:3}" \
+    --out-name app --out-dir "target/bindings/$1" "$2"
+}
+
+if [[ ${3:-} == parts ]]; then
+  # The names and relocations say what belongs to which part. The bundler
+  # leaves them out.
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$flags -C link-args=--emit-relocs" \
+    cargo build --locked --profile web --target $target -p "$package" \
+    --config 'profile.web.strip=false'
+  rm -rf target/parts
+  mkdir -p target/parts
+  wasm-split-cli --target web --out-name app "target/$target/web/$crate.wasm" target/parts
+  # The parts need the table of functions, which it would leave out.
+  bind "$crate" target/parts/app.wasm --keep-lld-exports
+  for file in target/parts/*; do
+    [[ $file == */app.wasm ]] || cp "$file" "target/bindings/$crate/"
+  done
+else
+  cargo build --locked --profile web --target $target -p "$package"
+  bind "$crate" "target/$target/web/$crate.wasm"
+fi
+cargo build --locked --profile web --target $target -p aulora-web-guest
+bind aulora_web_guest "target/$target/web/aulora_web_guest.wasm"
 rm -rf "$out"
 mkdir -p "$out"
 cargo run --locked -q -p aulora-web-bundle -- "target/bindings/$crate" \
