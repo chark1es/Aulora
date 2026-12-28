@@ -2,9 +2,9 @@
 use crate::{Outbound, Request, Settings};
 use anyhow::{Context, anyhow, bail};
 use aulora_crypto::{
-    BoxFuture, HttpClient, HttpRequest, HttpResponse, KeyState, Keyring, NewVersion, ProviderKind,
-    Providers, Registry, Remote, RotationError, Secret, Status, StoreError, TransportFailed,
-    VersionRecord, rotate,
+    BoxFuture, ConfigError, HttpClient, HttpRequest, HttpResponse, KeyState, Keyring, NewVersion,
+    ProviderKind, Providers, Registry, Remote, RotationError, Secret, Status, StoreError,
+    TransportFailed, VersionRecord, rotate,
 };
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -17,9 +17,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// A new key version isn't activated here, because every server process must
 /// know the new key first.
 pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> anyhow::Result<Keyring> {
-    let remote = Remote::new(Arc::new(Bridge(settings.outbound.clone())), TIMEOUT);
-    let lookup = |name: &str| settings.env.get(name).map(str::to_owned);
-    let providers = Providers::from_env(&lookup, &remote)?;
+    let providers = providers(settings)?;
     let registry = PgRegistry(pool.clone());
     let mut tries = 0;
     loop {
@@ -42,6 +40,13 @@ pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> anyhow::Result<K
             Err(e) => return Err(e).context("the first encryption key can't be used"),
         }
     }
+}
+
+/// Where the operator's variables say that each key comes from.
+pub(crate) fn providers(settings: &Settings) -> Result<Providers, ConfigError> {
+    let remote = Remote::new(Arc::new(Bridge(settings.outbound.clone())), TIMEOUT);
+    let lookup = |name: &str| settings.env.get(name).map(str::to_owned);
+    Providers::from_env(&lookup, &remote)
 }
 
 /// Without the active key nothing can be stored. Data under another version
@@ -83,7 +88,7 @@ impl HttpClient for Bridge {
     }
 }
 
-struct PgRegistry(PgPool);
+pub(crate) struct PgRegistry(pub PgPool);
 
 impl PgRegistry {
     async fn changed(&self, sql: &str, values: &[&str]) -> Result<bool, StoreError> {

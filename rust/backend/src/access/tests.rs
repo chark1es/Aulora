@@ -1,9 +1,9 @@
 //! What other features call. Commands are tested in `tests/access.rs`.
-#[path = "../../tests/support/mod.rs"]
-mod support;
-
 use super::*;
-use crate::{Env, Error, Settings, State, execute, modules};
+use crate::{
+    Env, Error, Settings, State, execute, modules,
+    support::{self, Fixture, Socket, call, server_with},
+};
 use aulora_api::access::{
     AddChannelMember, Addon, BanUser, Channel, ChannelKind, CreateChannel, CreateInvite, EVERYONE,
     InviteKind, OpenDirect, Override, PinDirect, RedeemInvite, SetOverrides, SetPrivate, Target,
@@ -14,7 +14,6 @@ use aulora_crypto::{ResealStore, SealedRow, StoreError, reseal};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::Duration;
-use support::{Fixture, Socket, call, server_with};
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()

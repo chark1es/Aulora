@@ -1,0 +1,45 @@
+[package]
+name = "aulora-documents-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Apart from the crates it tests: it needs a nightly compiler.
+[workspace]
+
+[dependencies]
+aulora-documents = { path = ".." }
+libfuzzer-sys = "0.4"
+# Builds the packages around the fuzzed parts, as the crate's tests do.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[[bin]]
+name = "file"
+path = "fuzz_targets/file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "structure"
+path = "fuzz_targets/structure.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deck"
+path = "fuzz_targets/deck.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workbook"
+path = "fuzz_targets/workbook.rs"
+test = false
+doc = false
+bench = false

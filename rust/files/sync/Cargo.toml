@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# The Drive sync engine. Nothing here talks to Google: `Drive` is a trait, and
-# the only implementation is the deterministic fake in the tests.
+# The Drive sync engine. Nothing here talks to Google: `Drive` is a trait. Its
+# implementations are the adapter in `google` and the deterministic fake in the tests.
 [dependencies]
 aulora-files = { path = ".." }
 # Drive states content as MD5. It identifies bytes here, and guards nothing.
@@ -20,9 +20,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"
 [features]
 # Deliberate bugs, to show that the simulation catches them. Test builds only.
 planted = []
+# An adapter that can delete revisions, for D17's cleanup. Never on a live grant.
+synthetic = []
 
 [dev-dependencies]
-aulora-sync = { path = ".", features = ["planted"] }
+aulora-sync = { path = ".", features = ["planted", "synthetic"] }
 rand = "0.9"
 rand_chacha = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

@@ -30,6 +30,9 @@ pub enum Match {
     Late,
     /// A record only, with no block (L4 after retirement).
     Retired,
+    /// The upload whose G8 a person has reviewed has shown up. That it might is
+    /// what they were asked about, so it is a record too.
+    Reviewed,
 }
 
 pub fn matches(new: &New<'_>, watched: &Watched) -> Option<Match> {

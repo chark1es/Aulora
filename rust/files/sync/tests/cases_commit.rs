@@ -438,7 +438,7 @@ both!(k14_the_next_push_waits_and_a_late_2xx_is_g8, |shared| {
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Stopped);
     assert_eq!(world.gaps().await, ["G8 suspected late completion"]);
-    assert_eq!(world.owed().await, ["revision", "inspection"]);
+    assert_eq!(world.owed().await, ["revision"], "U, until its review");
     world.check().await;
 });
 

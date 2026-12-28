@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 import uno
 from com.sun.star.beans import PropertyValue
@@ -28,8 +29,10 @@ from com.sun.star.beans import PropertyValue
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import grammar  # noqa: E402
 import judging  # noqa: E402
+import looks  # noqa: E402
 import shared  # noqa: E402
 import stored  # noqa: E402
+import values  # noqa: E402
 
 # A range larger than this is read cell by cell.
 MOST_BLOCK = 4_000_000
@@ -196,6 +199,28 @@ def workbook(desktop, directory, case):
     return result
 
 
+def formed(desktop, directory, case):
+    """A workbook whose cells may have moved. What each cell held before says
+    nothing of where it is now, so every stored result is held to what
+    LibreOffice makes of the file as it is."""
+    path = directory / case["after"]
+    kept = {k: v for k, v in stored.formula_cells(path).items() if v}
+    now = recalculated(desktop, path, kept)
+    wrong = sorted(k for k, v in kept.items() if judging.differs(v, now[k]))
+    document = load(desktop, path)
+    try:
+        document.calculateAll()
+        said = looks.problems(document, "xlsx", case["expect"]["looks"])
+    finally:
+        document.close(True)
+    return {
+        "kept": len(kept),
+        "stale_count": len(wrong),
+        "stale": [[s, stored.name_of(r, c)] for s, r, c in wrong[:8]],
+        "looks": said,
+    }
+
+
 def shape_text(shape):
     # A table answers no when asked whether it supports its own service.
     kind = shape.getShapeType()
@@ -246,17 +271,28 @@ def text_of(desktop, path, kind, folder):
 def read(desktop, folder, directory, case):
     if case["kind"] == "shared":
         return shared.read(load, desktop, directory, case)
-    if case["kind"] == "grammar":
+    if case["kind"] in ("grammar", "values"):
+        reader = grammar if case["kind"] == "grammar" else values
         document = load(desktop, directory / case["file"])
         try:
-            return grammar.read(document, case)
+            return reader.read(document, case)
         finally:
             document.close(True)
+    if case["kind"] == "xlsx" and "looks" in case["expect"]:
+        return formed(desktop, directory, case)
     if case["kind"] == "xlsx":
         return workbook(desktop, directory, case)
-    new = case["expect"]["text"]
-    text = text_of(desktop, directory / case["after"], case["kind"], folder)
-    return {"found": new in text}
+    found = {}
+    if "looks" in case["expect"]:
+        document = load(desktop, directory / case["after"])
+        try:
+            found["looks"] = looks.problems(document, case["kind"], case["expect"]["looks"])
+        finally:
+            document.close(True)
+    if new := case["expect"].get("text"):
+        text = text_of(desktop, directory / case["after"], case["kind"], folder)
+        found["missing"] = [] if new in text else [new]
+    return found
 
 
 class Office:
@@ -318,7 +354,9 @@ def main(root):
         try:
             line.update(office.within(lambda d, f: read(d, f, path.parent, case)))
         except Exception as error:
-            line["error"] = f"{type(error).__name__}: {error}"[:200]
+            line["error"] = judging.told(error)
+            if not judging.of_office(error):
+                traceback.print_exception(error, file=sys.stderr)
             # A failure can leave LibreOffice answering wrongly, so each of
             # the two readings after it gets a fresh one.
             office.close()

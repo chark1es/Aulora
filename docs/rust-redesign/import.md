@@ -1,0 +1,176 @@
+# Moving from 1.x to 2.0
+
+`aulora import` copies the [final 1.x export](bridge-export.md) into an empty 2.0 database, once.
+The code is in [`rust/backend/src/import`](../../rust/backend/src/import/mod.rs).
+
+Until every feature has [brought its importer](#add-an-importer-for-a-feature) and the last 1.x release is
+known, only rehearsals can finish. [What is still missing](#who-imports-what) is listed below.
+
+## Procedure
+
+**The old server stays the real one until traffic goes to the new one.** Everything before that can be
+thrown away.
+
+1. Export from the frozen old server, and write down the digest that `bridge export` prints.
+2. Copy `manifest.json` and `convex.zip` to the new host. `postgres.dump` isn't read.
+3. Give the new server the old secrets and sign-in settings:
+
+   | Variable | Why |
+   | --- | --- |
+   | `AULORA_ENCRYPTION_KEY`, or `INSTANCE_SECRET` if there was no key | Opens the content. With a key manager, copy its variables instead |
+   | `AULORA_ENCRYPTION_KEY_VERSION` | Must be the version that the old server used. Change the key later |
+   | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
+   | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
+   | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+   | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
+
+4. Create a database that no server has started on. Set the
+   [two database roles](../../rust/crates/crypto/README.md#database-roles) as for the server.
+5. Import, then verify:
+
+   ```sh
+   aulora import /export --digest <sha256>
+   aulora import --verify /export
+   ```
+
+   Both print a report. `--json` prints all of it, with every ID.
+6. Start `aulora` where only you can reach it. Sign in, read some history and send a test mail. New
+   accounts can't join before a test mail was accepted.
+7. Send traffic to the new server. Keep the old one frozen and offline until you no longer need it.
+8. Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. The export
+   and old backups hold hashes that confirm a guess, so otherwise delete those copies first.
+
+Don't let Compose start the server between steps 4 and 6. A server that starts on the empty database
+makes it unusable for the import.
+
+**If it stops,** run the same command again. It continues after the last committed batch.
+
+**To go back before step 7,** stop the new server, drop its database and
+[unfreeze the old one](bridge-export.md#operator-procedure). What was written on the new server while
+you tested it is lost. **After step 7** the old server misses everything that people have written
+since. Freeze the new one and repair it instead.
+
+### What stops an import
+
+Nothing is written until all of this is right, and every problem is listed at once:
+
+- the digest, the format, the release and its revision
+- every upgrade step of the old server, and the freeze
+- the archive, each table and each stored file against the manifest
+- every key version, by opening real content with it, and `BETTER_AUTH_SECRET` with a second factor
+- an owner for each table, and an importer for each part of it
+- an empty database, or one with an unfinished import of the same export.
+
+The server refuses to start on an import that is unfinished or unverified. Once it has started, the
+import can't run or be verified again.
+
+### The report
+
+| Part | Meaning |
+| --- | --- |
+| Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
+| Leftovers | Rows that 1.x didn't use either, such as a password whose account is gone |
+| References to something that is gone | The row is there without the part that named it |
+| People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
+| People for whom something changes, and shouldn't | Always stops the move |
+| Differences | The database isn't what the export says. Always stops the move |
+
+It holds IDs and reasons, and the email addresses of people for whom something changes. It never holds
+content.
+
+If a row must be repaired, unfreeze the old server, repair it there, and export again into a new
+database.
+
+### Rehearsals
+
+`--rehearsal` accepts any 1.x build and goes on without the missing importers. All other checks stay.
+Such a database never becomes a real server. To look at it, start the server with
+`AULORA_OPEN_REHEARSAL=1`. It then runs no jobs, so it sends no mail and calls nobody by itself.
+
+## How it works
+
+- **One outcome for each row.** Each batch commits up to 500 rows together with its checkpoint and with
+  what became of each row, in `import_rows`. Verification fails if one is missing.
+- **IDs stay,** because the encryption is bound to them. `@everyone` becomes `everyone`. Other roles
+  keep the name that members and overrides use, which is their key or else their ID.
+- **Nothing leaves the server.** An importer gets the database, the keys and the export. It can't queue
+  a job, send mail or make a request. Verification also fails if a session, a job or an event exists.
+- **Two answers for each permission.** Verification asks 2.0 what everyone may do in each channel. It
+  compares that with a second copy of the 1.x rules, which reads the export and not the database.
+
+## Add an importer for a feature
+
+1. Find your tables in [`tables.rs`](../../rust/backend/src/import/tables.rs). Several features can
+   each take a part of one table. Change the line if a part should belong to someone else.
+2. Implement [`Import`](../../rust/backend/src/import/target.rs) for each part, and add it to your
+   module with `.import::<Messages>()`. No other file changes.
+3. Add rows for your tables to `tests/import/content.rs`, and check them in a test of your own.
+
+```rust,ignore
+struct Reactions;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionRow {
+    message_id: String,
+    user_id: String,
+    emoji_ciphertext: String,
+}
+
+impl Import for Reactions {
+    const FEATURE: &'static str = "chat";
+    const TABLE: &'static str = "reactions";
+    const REFERENCES: &'static [Reference] = &[
+        Reference::needs("messageId", "chat", "messages"),
+        Reference::person("userId"),
+    ];
+    type Row = ReactionRow;
+
+    async fn store(to: &mut Target, rows: Vec<Old<ReactionRow>>) -> Result<()> { /* insert */ }
+    async fn compare(to: &mut Target, rows: Vec<Old<ReactionRow>>) -> Result<()> { /* read back */ }
+}
+```
+
+- **References** decide the order, and are checked before your code runs. `needs` leaves the row behind
+  if the other row is gone, and `may` drops only the field. `person` makes a closed account for someone
+  whom 1.x had deleted. Use it for shared history. Use `needs_person` for what is personal.
+- **Say what you don't store.** `leave` is for leftovers that nobody misses, `reject` for damage, and
+  `pass` for a row that another part of the table takes. Everything else counts as stored.
+- **Rows that name each other,** such as a reply and its thread, may come in any order. Store them
+  first and connect them in `finish`.
+- **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
+- **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
+  open. Read stored files with `to.source().copy_object` on a blocking thread.
+- **Work that was planned** in 1.x, such as opening a scheduled call, comes back from your own records
+  once the server runs. An importer can't queue it.
+- If something should be compared as a whole, implement `Check` and add it with `.import_check`.
+
+## Who imports what
+
+Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
+settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
+permissions, bans, invites, the audit log and the key registry.
+
+| Feature | Still has to import |
+| --- | --- |
+| chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
+| files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
+| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
+| meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
+| board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
+| github | `kanbanGithub` |
+| notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
+| bots | Code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
+| admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
+
+Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
+counts its rows. A table that isn't in `tables.rs` stops the import.
+
+`threadParticipants` can be incomplete, so rebuild it from the messages.
+
+## Before the real move
+
+- Set `RELEASE` in `import/mod.rs` to the version and commit of the last 1.x release.
+- Rehearse with an export of a live 1.x server. The tests use synthetic exports only, so they can't show
+  how the real engine writes its archive, how a large one behaves, or that people really get in with
+  Google, GitHub, Microsoft, Apple or SSO.

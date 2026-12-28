@@ -270,12 +270,52 @@ fn ends(bytes: &[u8], archive: &Archive, now: &Directory) -> Result<Vec<u8>, Ref
     Ok(tail)
 }
 
+/// A new entry: its local header with the data, and its directory record. It
+/// has the earliest time there is, as Office gives every entry.
+fn new_entry(name: &str, content: &[u8], offset: usize) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(content).map_err(|_| DAMAGED)?;
+    let packed = encoder.finish().map_err(|_| DAMAGED)?;
+    let mut crc = Crc::new();
+    crc.update(content);
+    let length = u16::try_from(name.len()).map_err(|_| TOO_LARGE)?;
+    // Version 2.0, no flags, deflated, 1 January 1980.
+    let mut shared = vec![20, 0, 0, 0, 8, 0, 0, 0, 0x21, 0];
+    shared.extend(crc.sum().to_le_bytes());
+    shared.extend(narrow(packed.len())?.to_le_bytes());
+    shared.extend(narrow(content.len())?.to_le_bytes());
+    shared.extend(length.to_le_bytes());
+    shared.extend([0, 0]);
+    let local = [&b"PK\x03\x04"[..], &shared, name.as_bytes(), &packed].concat();
+    // No comment, disk or attributes.
+    let offset = narrow(offset)?.to_le_bytes();
+    let record = [
+        &b"PK\x01\x02\x14\0"[..],
+        &shared,
+        &[0; 10],
+        &offset,
+        name.as_bytes(),
+    ];
+    Ok((local, record.concat()))
+}
+
+/// `added` are new entries, which go after all the others.
 pub(crate) fn rewrite(
     bytes: &[u8],
     archive: &Archive,
     changes: &Changes,
+    added: &[(String, Vec<u8>)],
 ) -> Result<Vec<u8>, Refusal> {
-    let made = bodies(bytes, archive, changes)?;
+    let mut made = bodies(bytes, archive, changes)?;
+    let mut records = Vec::new();
+    for (name, content) in added {
+        if !name.is_ascii() {
+            return Err(DAMAGED);
+        }
+        let (local, record) = new_entry(name, content, made.out.len())?;
+        made.out.extend(local);
+        records.extend(record);
+    }
     let offset = made.out.len();
     let mut directory = Vec::new();
     let mut count = 0;
@@ -286,6 +326,8 @@ pub(crate) fn rewrite(
         directory.extend(record(bytes, entry, &made, i)?);
         count += 1;
     }
+    directory.extend(records);
+    count += added.len() as u64;
     let now = Directory {
         entries: count,
         size: directory.len() as u64,
