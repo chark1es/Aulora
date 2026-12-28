@@ -1169,6 +1169,7 @@ dependencies = [
 name = "aulora-from-1x-phone"
 version = "0.1.0"
 dependencies = [
+ "aulora-api-client",
  "aulora-from-1x",
  "md-5 0.10.6",
  "rusqlite",

@@ -308,7 +308,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         net,
         stores: RefCell::new(stores),
         files,
-        past: past(env, folder.as_deref())?,
+        past: past(env, &context, folder.as_deref())?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
         stage: RefCell::default(),
@@ -454,17 +454,19 @@ fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
 /// Looks for what 1.x has left. This app took its place, so it has the same folders, beside the
 /// one for what stays out of backups. A push can start the app without a window. Then the sign-ins
 /// of 1.x go too if nothing is unsent, because nobody has to see anything before that.
-fn past(env: &mut Env, folder: Option<&Path>) -> Result<Option<Disk>> {
+fn past(env: &mut Env, context: &Context, folder: Option<&Path>) -> Result<Option<Disk>> {
     let Some((folder, all)) = folder.and_then(|folder| Some((folder, folder.parent()?))) else {
         return Ok(None);
     };
     let store = OldStore::of_android(&all.join("databases"));
+    // Android has always put it there, if it doesn't say.
+    let cache = cache_folder(env, context).unwrap_or_else(|| all.join("cache"));
     let wake = net::waker(env, net::NEWS)?;
-    Ok(Some(Disk::start(store, all.join("files"), folder, wake)))
+    let disk = Disk::start(store, all.join("files"), folder, cache, wake);
+    Ok(Some(disk))
 }
 
-/// For photos while they are being taken. What an earlier run left goes.
-fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+fn cache_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     let path = context
         .get_cache_dir(env)
         .and_then(|folder| folder.get_absolute_path(env))
@@ -472,7 +474,12 @@ fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     if path.is_err() {
         env.exception_clear();
     }
-    let folder = PathBuf::from(path.ok()?).join("photos");
+    path.ok().map(PathBuf::from)
+}
+
+/// For photos while they are being taken. What an earlier run left goes.
+fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+    let folder = cache_folder(env, context)?.join("photos");
     let _ = fs::remove_dir_all(&folder);
     Some(folder)
 }
@@ -626,6 +633,13 @@ impl App {
         }
     }
 
+    /// Has everything removed that 1.x still has of a deleted account.
+    fn forget_1x(&self, user: &Id, address: &str) {
+        if let Some(past) = &self.past {
+            past.forget(user.as_str(), address);
+        }
+    }
+
     fn draw(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let view = self.client.borrow_mut().view();
         self.view.replace(view.clone());
@@ -645,6 +659,7 @@ impl App {
                     Hint::KeepCalls(text) => self.keep_calls(&text),
                     // Nobody has to see this, and it isn't said again in this run.
                     Hint::Leave1x { messages } => self.leave_1x(messages),
+                    Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
                     hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
                     _ => {}
                 }
@@ -679,6 +694,7 @@ impl App {
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                 Hint::KeepCalls(text) => self.keep_calls(&text),
                 Hint::Leave1x { messages } => self.leave_1x(messages),
+                Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
@@ -1449,6 +1465,7 @@ impl App {
         let stored = self.stores.borrow().events();
         let files = self.files.events();
         let left = self.past.as_ref().and_then(Disk::found);
+        let left_behind = self.past.as_ref().and_then(Disk::left_behind);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         let heard = notices::take();
@@ -1484,6 +1501,12 @@ impl App {
                 if let Some(past) = self.past.as_ref().filter(|_| is_done) {
                     past.took_choices();
                 }
+            }
+            if let Some(words) = left_behind {
+                client.say_left_behind(words);
+            }
+            if let Some((past, users)) = self.past.as_ref().zip(client.signed_in()) {
+                past.signed_in(users);
             }
             for done in files {
                 if let Done::Shown(account, load, picture) = done {

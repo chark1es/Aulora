@@ -62,7 +62,10 @@ An app tells the client what happened, carries out what it returns, and draws wh
 1. When it wakes the main thread, hand `Disk::found()` to `Client::found_past`.
 2. Call `Disk::look()` whenever the app comes to the front. A phone that nobody has unlocked yet can't read the store of
    1.x, and then this asks again.
-3. Pass `Hint::Leave1x` on to `Disk::leave()`.
+3. Pass `Hint::Leave1x` on to `Disk::leave()`, and `Hint::Forget1x` to `Disk::forget()`. The second one comes when
+   somebody has deleted their account. Hand `Disk::left_behind()` to `Client::say_left_behind`.
+4. Whenever the main thread wakes, hand `Client::signed_in()` to `Disk::signed_in()`. It removes what an earlier start
+   couldn't, but nothing of anybody who is signed in.
 
 The workspaces of 1.x stand by name where someone adds one, and below those where they are signed in. Its unsent messages
 stand in a list, for everybody before the sign-in, and for one person in their workspace. **None is ever sent by itself.**

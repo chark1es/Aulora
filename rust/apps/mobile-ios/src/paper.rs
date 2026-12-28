@@ -71,7 +71,6 @@ struct Field {
 }
 
 struct Parts {
-    cell: Retained<UITableViewCell>,
     status: Line,
     fields: Vec<Field>,
     bar: Retained<UIStackView>,
@@ -99,6 +98,8 @@ pub struct PageIvars {
     place: Place,
     /// Never borrowed across a call to UIKit, like the next one.
     view: RefCell<View>,
+    /// The first row. What someone writes in is in it, as soon as that is there.
+    fields: OnceCell<Retained<UITableViewCell>>,
     /// Built again only if it has other fields, such as when the text came late.
     parts: RefCell<Option<Rc<Parts>>>,
     /// Whether it has been on the screen.
@@ -235,7 +236,7 @@ define_class!(
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn rows(&self, _: &UITableView, section: NSInteger) -> NSInteger {
             let count = if section == FIELDS {
-                usize::from(self.ivars().parts.borrow().is_some())
+                1
             } else {
                 self.ivars().view.borrow().rows.len()
             };
@@ -470,7 +471,7 @@ impl Aimed for PageScreen {
         let mut all = touches::places(&table, ROWS, name);
         if let Some(parts) = self.parts() {
             let buttons = parts.buttons.borrow().clone();
-            all.extend(touches::page(&parts.cell, &buttons));
+            all.extend(touches::page(self.fields_cell(), &buttons));
         }
         all
     }
@@ -507,6 +508,7 @@ impl PageScreen {
             paper: paper.clone(),
             place,
             view: RefCell::new(view.clone()),
+            fields: OnceCell::new(),
             parts: RefCell::new(None),
             was_seen: Cell::new(false),
             has_begun: Cell::new(false),
@@ -607,9 +609,8 @@ impl PageScreen {
     }
 
     fn cell_at(&self, table: &UITableView, path: &NSIndexPath) -> Retained<UITableViewCell> {
-        let parts = self.parts().filter(|_| path.section() == FIELDS);
-        if let Some(parts) = parts {
-            return parts.cell.clone();
+        if path.section() == FIELDS {
+            return self.fields_cell().clone();
         }
         let row = self.row(path);
         let id = row.as_ref().map_or(ns_string!("row"), list::kind);
@@ -644,12 +645,26 @@ impl PageScreen {
         }
     }
 
+    /// The table has it from the beginning, also while it is empty. A text can come from the disk
+    /// after the page is on the screen. Without a row by then, VoiceOver remembers that the table
+    /// has none, and never finds the one that comes later.
+    fn fields_cell(&self) -> &Retained<UITableViewCell> {
+        self.ivars().fields.get_or_init(|| {
+            let cell = UITableViewCell::new(self.mtm());
+            cell.setSelectionStyle(UITableViewCellSelectionStyle::None);
+            cell.setBackgroundColor(Some(&color(|p| p.surface_1)));
+            speech::parts_are(&cell, &[]);
+            cell
+        })
+    }
+
+    /// Puts the fields of this page into their cell, in place of those before.
     fn build(&self, page: &Page) -> Parts {
         let mtm = self.mtm();
-        let cell = UITableViewCell::new(mtm);
-        cell.setSelectionStyle(UITableViewCellSelectionStyle::None);
-        cell.setBackgroundColor(Some(&color(|p| p.surface_1)));
-        let content = cell.contentView();
+        let content = self.fields_cell().contentView();
+        for old in content.subviews().to_vec() {
+            old.removeFromSuperview();
+        }
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(f64::from(tokens::space(3)));
@@ -688,7 +703,6 @@ impl PageScreen {
         bar.setSpacing(f64::from(tokens::space(2)));
         column.addArrangedSubview(&bar);
         Parts {
-            cell,
             status,
             fields,
             bar,
@@ -712,7 +726,9 @@ impl PageScreen {
             let new = Rc::new(self.build(&page));
             ivars.parts.replace(Some(new.clone()));
             parts = Some(new);
-            if let Some(table) = self.tableView() {
+            // On the screen, `fit` gives the row its height. A new row would be another one for
+            // VoiceOver.
+            if let Some(table) = self.tableView().filter(|table| table.window().is_none()) {
                 table.reloadData();
             }
             app::page_is_new(ivars.account, &ivars.paper);
@@ -743,13 +759,14 @@ impl PageScreen {
             self.show_marks(last, page.has_marks);
         }
         are_others |= self.show_buttons(&parts, &page.buttons);
-        self.fit(is_other || are_others);
-        if is_new || is_other || are_others {
-            speech::parts_are(&parts.cell, &parts.in_view());
+        let has_other_parts = is_new || is_other || are_others;
+        self.fit(has_other_parts);
+        if has_other_parts {
+            speech::parts_are(self.fields_cell(), &parts.in_view());
         }
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
-        if are_others && is_seen {
+        if (is_new || are_others) && is_seen {
             // First, because it can cut off what is being said.
             speech::parts_changed(self.mtm());
         }

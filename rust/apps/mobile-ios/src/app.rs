@@ -36,7 +36,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
     NSArray, NSBundle, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
-    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
+    NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL, NSURLCache,
     NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
@@ -223,7 +223,8 @@ fn past(folder: &Path) -> Disk {
     let documents = folder_of(NSSearchPathDirectory::DocumentDirectory);
     // It has a copy of unsent messages for a while.
     without_backup(&folder.join("from-1x"));
-    Disk::start(store, documents, folder, || {
+    let cache = folder_of(NSSearchPathDirectory::CachesDirectory);
+    Disk::start(store, documents, folder, cache, || {
         turn::wake(news);
         true
     })
@@ -347,6 +348,7 @@ fn news() {
     let stored = app.stores.borrow().events();
     let files = app.files.events(&app.client.borrow(), random);
     let left = app.past.found();
+    let left_behind = app.past.left_behind();
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     let mut has_more = false;
@@ -365,6 +367,12 @@ fn news() {
             if is_done {
                 app.past.took_choices();
             }
+        }
+        if let Some(words) = left_behind {
+            client.say_left_behind(words);
+        }
+        if let Some(users) = client.signed_in() {
+            app.past.signed_in(users);
         }
         for done in files {
             todo.extend(match done {
@@ -1449,6 +1457,11 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Leave1x { messages } => self.past.leave(messages),
+                Hint::Forget1x { user, address } => {
+                    self.past.forget(user.as_str(), &address);
+                    // What the system kept of 1.x's requests. This app makes none that way.
+                    NSURLCache::sharedURLCache().removeAllCachedResponses();
+                }
                 to => self.moves.borrow_mut().push(to),
             }
         }

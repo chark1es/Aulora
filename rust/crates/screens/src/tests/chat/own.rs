@@ -185,6 +185,51 @@ fn an_account_is_deleted_with_the_password_and_nothing_of_it_stays() {
 }
 
 #[test]
+fn what_1x_has_of_an_account_goes_only_after_a_deletion() {
+    use super::arriving::Left;
+    let at_home = |left: &Left| {
+        let mut phone = Phone::at_home();
+        phone.call(|client, now| client.found_past(left.open(), now));
+        phone.client.hints();
+        assert_eq!(phone.client.signed_in(), Some(vec!["mira".to_owned()]));
+        phone
+    };
+    let forgets = |phone: &mut Phone| {
+        let hints = phone.client.hints().into_iter();
+        let mut forgets = hints.filter(|hint| matches!(hint, Hint::Forget1x { .. }));
+        forgets.next()
+    };
+    // Both can come back.
+    let left = Left::new("out");
+    let mut phone = at_home(&left);
+    phone.act(&Action::SignOut(phone.account));
+    assert!(!phone.client.has(phone.account));
+    assert_eq!((forgets(&mut phone), left.count()), (None, 4));
+    let left = Left::new("ended");
+    let mut phone = at_home(&left);
+    phone.hear(Server::SignInRequired);
+    assert_eq!((forgets(&mut phone), left.count()), (None, 4));
+
+    let left = Left::new("deleted");
+    let mut phone = at_home(&left);
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.hear(Server::SignInRequired);
+    let forget = Hint::Forget1x {
+        user: id("mira"),
+        address: SERVER.into(),
+    };
+    assert_eq!(forgets(&mut phone), Some(forget));
+    // Theo's is still there.
+    assert_eq!(left.count(), 1);
+    assert_eq!(phone.client.signed_in(), Some(vec![]));
+    // Both are said.
+    phone.client.say_left_behind("Something is left.");
+    let said = status(&mut phone.client);
+    assert!(said.contains("being deleted") && said.ends_with("Something is left."));
+}
+
+#[test]
 fn the_session_can_end_before_the_answer_to_a_deletion() {
     let mut phone = Phone::at_home();
     let account = phone.account;

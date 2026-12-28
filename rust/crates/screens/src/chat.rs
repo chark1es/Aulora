@@ -180,6 +180,13 @@ pub enum Hint {
     Leave1x {
         messages: bool,
     },
+    /// Somebody deleted this account, so what 1.x has of it goes too. It is for
+    /// [`Disk::forget`](crate::arriving::Disk::forget). An iPhone also empties the cache that the
+    /// system kept of 1.x's requests.
+    Forget1x {
+        user: Id,
+        address: String,
+    },
 }
 
 /// Names a row while its message is there, with something that differs when it does.
