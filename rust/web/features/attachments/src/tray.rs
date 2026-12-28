@@ -18,9 +18,6 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, File};
 
-/// For a screen reader. On screen, the line that says it waits goes away.
-const TAKEN_BACK: &str = "The message isn't sent. It is still in the field.";
-
 #[derive(Clone, Debug, PartialEq)]
 enum Stand {
     Beginning,
@@ -230,8 +227,7 @@ pub fn draw(shell: Shell) -> AnyView {
                         on:keydown=move |event| {
                             if event.key() == "Escape" && tray.wish.get_untracked() {
                                 event.prevent_default();
-                                tray.wish.set(false);
-                                shell.say(TAKEN_BACK);
+                                tray.take_back();
                             }
                         }
                     >

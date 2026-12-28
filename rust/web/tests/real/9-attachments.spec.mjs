@@ -176,8 +176,13 @@ test("a file that can't be cleaned waits for an answer", async ({ owner, newChan
   await expect(waits).toHaveCount(0);
   await composer(page).press("Enter");
   await expect(question("one.tif")).toBeFocused();
-  // It leaves with the text as it is after the last answer.
+  // Whoever changes the text has to send it again: no half sentence leaves.
+  await composer(page).fill("Straight from the");
+  await expect(waits).toHaveCount(0);
+  await expect(page.getByText("The message isn't sent. It is still in the field.")).toHaveCount(1);
   await composer(page).fill("Straight from the lake");
+  await composer(page).press("Enter");
+  await expect(question("one.tif")).toBeFocused();
   await question("one.tif").getByRole("button", { name: "Remove" }).click();
   await expect(question("two.tif")).toBeFocused();
   await expect(row(page, "Straight from")).toHaveCount(0);

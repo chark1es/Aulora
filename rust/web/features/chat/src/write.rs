@@ -166,7 +166,11 @@ pub fn Writer(
             }
             // A second press takes it back. The effect below leads to the question.
             Load::Asking => {
-                waiting.update(|waiting| *waiting = !*waiting);
+                if waiting.get_untracked() {
+                    tray.take_back();
+                } else {
+                    waiting.set(true);
+                }
                 return;
             }
             Load::Stuck => {
@@ -248,6 +252,14 @@ pub fn Writer(
         }
         (wish, questions)
     });
+    // Otherwise half a sentence could leave with the last answer or the last file.
+    Effect::new(move |before: Option<String>| {
+        let text = draft.text.get();
+        if before.is_some_and(|before| before != text) {
+            tray.take_back();
+        }
+        text
+    });
     Effect::new(move |_| {
         let load = tray.load();
         if waiting.get() && !matches!(load, Load::Coming | Load::Asking) {
@@ -323,7 +335,7 @@ pub fn Writer(
                             "It is sent as soon as the files have arrived. "
                         }
                     }}
-                    <button class="link" type="button" on:click=move |_| waiting.set(false)>
+                    <button class="link" type="button" on:click=move |_| tray.take_back()>
                         "Don't send it yet"
                     </button>
                 </p>

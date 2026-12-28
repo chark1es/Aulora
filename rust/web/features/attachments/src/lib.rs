@@ -137,7 +137,7 @@ pub struct Tray {
     problem: RwSignal<Option<String>>,
     /// Someone has sent the message, and it leaves by itself once every file has
     /// arrived and every question is answered. Until then it stays where it is
-    /// written, and can still be changed.
+    /// written. Whoever changes it there has to send it again.
     pub wish: RwSignal<bool>,
     /// The ID of its list in the page.
     list: StoredValue<String>,
@@ -216,6 +216,16 @@ impl Tray {
     pub fn take(&self) {
         self.held.set(vec![]);
         self.problem.set(None);
+    }
+
+    /// The message isn't to leave by itself any more. On screen, the line that
+    /// says that it waits goes away. A screen reader hears it.
+    pub fn take_back(&self) {
+        if self.wish.get_untracked() {
+            self.wish.set(false);
+            let shell = known().shell;
+            shell.say("The message isn't sent. It is still in the field.");
+        }
     }
 
     /// How many files wait for an answer of the person.
