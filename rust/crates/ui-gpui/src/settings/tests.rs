@@ -453,7 +453,7 @@ fn a_shortcut_is_changed_with_the_keyboard_alone() {
         v.update(|_, cx| s.read(cx).popup.is_some())
     };
     v.simulate_event(KeyDownEvent {
-        keystroke: Keystroke::parse(&held("f")).unwrap(),
+        keystroke: Keystroke::parse(if mac { "cmd-f" } else { "ctrl-f" }).unwrap(),
         is_held: true,
         prefer_character_input: false,
     });
