@@ -64,9 +64,18 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
-pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards { card: CARD };
+pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
+    card: CARD,
+    settings: BOARD_SETTINGS,
+};
 part!(board, draw_board, BOARD, feature!(BOARDS));
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
+part!(
+    board_settings,
+    draw_board_settings,
+    BOARD_SETTINGS,
+    |_, _| { aulora_web_board::settings() }
+);
 pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
 part!(notes, draw_notes, NOTES, feature!(LIBRARY));
 part!(note, draw_note, NOTE, |shell, place| {

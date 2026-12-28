@@ -49,6 +49,7 @@ pub fn start() {
             parts::SIGN_IN,
             parts::PREFERENCES,
             parts::PEOPLE,
+            parts::BOARD_SETTINGS,
             parts::CARD,
             parts::NOTE,
             parts::NOTES,
