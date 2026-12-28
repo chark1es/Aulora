@@ -1731,7 +1731,17 @@ fn how_long_a_frame_takes_in_a_presentation() {
         prefer_character_input: false,
     });
     view.simulate_mouse_up(middle, left, plain);
-    tab_until(&stage, "Slide 1: ", &mut cx);
+    // The list of slides is in front of the canvas, which has the keyboard, and behind it is every
+    // shape.
+    let is_first = |name: &str| name == "Slide 1" || name.starts_with("Slide 1: ");
+    for _ in 0..30 {
+        if is_first(&stage.focused(&mut cx)) {
+            break;
+        }
+        stage.press("shift-tab", &mut cx);
+    }
+    let here = stage.focused(&mut cx);
+    assert!(is_first(&here), "{here}");
     // Both the key and letting go of it, which is more than one frame.
     let what = "Presentation, another of 20 slides";
     let mut taken = vec![];
