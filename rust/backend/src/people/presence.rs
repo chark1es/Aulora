@@ -30,6 +30,9 @@ use std::{
 
 /// Between two writes about the devices of one account, however often people come and go.
 pub(super) const APART: Duration = Duration::from_secs(3);
+/// [`standings`] can be older than the devices by this: one pause between two writes, and the
+/// time that the write itself takes. So whoever seems to be there has perhaps just left.
+pub(crate) const BEHIND_MS: i64 = APART.as_millis() as i64 + 2_000;
 /// So long at most after writes that failed.
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// How often a process says that it is alive.
@@ -782,7 +785,7 @@ pub(crate) struct Standing {
     pub dnd: bool,
 }
 
-/// Leaves out whoever has never been here.
+/// Leaves out whoever has never been here. It tells how things were up to [`BEHIND_MS`] ago.
 pub(crate) async fn standings(
     db: &mut PgConnection,
     users: &[String],

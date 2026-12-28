@@ -3,7 +3,7 @@ use super::{Audience, Notice, notify, withdraw};
 use crate::{
     Ctx, Delivering, HttpClient, Outbound, Reply, Request, Result, Sending, State, Undelivered,
     Unreachable, execute, modules, new_id, query, run_next,
-    support::{Fixture, call, server_with},
+    support::{Fixture, Socket, call, server_with},
 };
 use aulora_api::{
     Client, Code, Command, Id, Query, Server, access as rights, board, calls, chat,
@@ -706,6 +706,191 @@ async fn whoever_is_at_a_device_is_left_alone() {
         .await
         .unwrap();
     assert!(world.wakes(here()).await.is_empty());
+    world.server.close().await;
+}
+
+/// How many connections of someone the server believes in.
+const MIRA_IS_OPEN: &str =
+    "SELECT count(*) FROM presence_connections WHERE user_id = 'mira' AND gone_at IS NULL";
+const MIRA_IS_THERE: &str = "SELECT count(*) FROM presence_connections WHERE user_id = 'mira'
+    AND gone_at IS NULL AND active";
+
+impl World {
+    /// Someone opens the app, and is at that device.
+    async fn opens(&self, user: &str) -> (Socket, String) {
+        let (_, token) = self.server.sign_in(user).await;
+        let mut socket = self.server.connect(&token).await;
+        socket.send(&Client::Ping).await;
+        assert_eq!(socket.next().await, Some(Server::Pong));
+        (socket, token)
+    }
+
+    /// Waits until the server has written that down. It does so at most every three seconds.
+    async fn until(&self, count: &str, expected: i64) {
+        for _ in 0..400 {
+            if self.count(count).await == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("still not {expected}: {count}");
+    }
+
+    /// Who is woken once it is certain who was there.
+    async fn woken_later(&self) -> Vec<String> {
+        self.server.advance(crate::people::BEHIND_MS);
+        drain(&self.server.state).await;
+        self.services.take()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_just_closed_the_app_is_woken_all_the_same() {
+    let Some(world) = world().await else {
+        return;
+    };
+    world.browsers(&["mira"]).await;
+    let (mut socket, _) = world.opens("mira").await;
+    // The server has just written that they came back. So it writes down only seconds later
+    // that they are gone, and a message in between finds them there.
+    socket.send(&Client::Activity { active: false }).await;
+    world.until(MIRA_IS_THERE, 0).await;
+    socket.send(&Client::Activity { active: true }).await;
+    world.until(MIRA_IS_THERE, 1).await;
+    drop(socket);
+    let mut woken = world.wakes(message("m1", members())).await;
+    world.until(MIRA_IS_OPEN, 0).await;
+    woken.extend(world.woken_later().await);
+    // Once, whenever the server heard of it.
+    assert_eq!(woken, ["mira"]);
+    assert!(world.woken_later().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_reads_it_in_the_app_is_not_woken_for_it_later() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    // The phone lies in a pocket, and the laptop is open.
+    world.browsers(&["mira"]).await;
+    let (laptop, token) = world.opens("mira").await;
+    let first = world.posted("one").await;
+    world.reads(&token).await;
+    drop(laptop);
+    world.until(MIRA_IS_OPEN, 0).await;
+    assert!(world.woken_later().await.is_empty());
+
+    // The same for a reply in a thread, which has a mark of its own.
+    let follow = chat::FollowThread {
+        thread: first.clone(),
+        following: true,
+    };
+    world.run("mira", follow).await.unwrap();
+    for reads in [true, false] {
+        let (laptop, _) = world.opens("mira").await;
+        let reply = chat::SendMessage {
+            thread: Some(first.clone()),
+            ..say("general", "a reply", chat::Mentions::default())
+        };
+        let reply = world.run("theo", reply).await.unwrap();
+        drain(&world.server.state).await;
+        assert!(world.services.take().is_empty());
+        if reads {
+            let see = chat::SeeThread {
+                thread: first.clone(),
+                seq: reply.seq,
+            };
+            world.run("mira", see).await.unwrap();
+        }
+        drop(laptop);
+        world.until(MIRA_IS_OPEN, 0).await;
+        let expected: &[&str] = if reads { &[] } else { &["mira"] };
+        assert_eq!(world.woken_later().await, expected, "reads: {reads}");
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_stays_at_the_device_is_left_alone_for_good() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    world.browsers(&["mira"]).await;
+    let (socket, _) = world.opens("mira").await;
+    world.posted("nobody reads this").await;
+    assert!(world.woken_later().await.is_empty());
+    // It was in front of them. That they leave afterwards doesn't bring it back.
+    drop(socket);
+    world.until(MIRA_IS_OPEN, 0).await;
+    assert!(world.woken_later().await.is_empty());
+    let waiting = "SELECT count(*) FROM wakes WHERE state = 'waiting'";
+    assert_eq!(world.count(waiting).await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_open_device_speaks_for_all_and_so_does_one_that_reads() {
+    let Some(world) = world().await else {
+        return;
+    };
+    talkative(&world).await;
+    let tablet = world.device("mira", web("tablet")).await;
+    world.browsers(&["mira"]).await;
+    // They close one, and are still at the other.
+    let (laptop, _) = world.opens("mira").await;
+    let (desk, _) = world.opens("mira").await;
+    world.posted("one").await;
+    drop(laptop);
+    world.until(MIRA_IS_OPEN, 1).await;
+    assert!(world.woken_later().await.is_empty());
+
+    // They close that one too, and read it on a device that the server doesn't see open.
+    world.posted("two").await;
+    drop(desk);
+    world.reads(&tablet).await;
+    world.until(MIRA_IS_OPEN, 0).await;
+    assert!(world.woken_later().await.is_empty());
+
+    // Nobody reads the next one, so each device is woken, once.
+    let (desk, _) = world.opens("mira").await;
+    world.posted("three").await;
+    assert!(world.services.take().is_empty());
+    drop(desk);
+    world.until(MIRA_IS_OPEN, 0).await;
+    assert_eq!(world.woken_later().await, ["mira", "tablet"]);
+    assert!(world.woken_later().await.is_empty());
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_was_seen_in_the_app_wakes_nobody_later() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let (_, card) = with_a_card(&world).await;
+    world.browsers(&["mira"]).await;
+    for sees in [true, false] {
+        let (socket, token) = world.opens("mira").await;
+        world.run("owner", comment(&card, &["mira"])).await.unwrap();
+        drain(&world.server.state).await;
+        assert!(world.services.take().is_empty());
+        if sees {
+            let until = world.list(&token).await[0].at;
+            let entries = None;
+            world
+                .run("mira", SeeForYou { entries, until })
+                .await
+                .unwrap();
+        }
+        drop(socket);
+        world.until(MIRA_IS_OPEN, 0).await;
+        // What was seen of the first comment doesn't count for the second.
+        let expected: &[&str] = if sees { &[] } else { &["mira"] };
+        assert_eq!(world.woken_later().await, expected, "sees: {sees}");
+    }
     world.server.close().await;
 }
 

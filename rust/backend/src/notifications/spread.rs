@@ -8,7 +8,7 @@ use super::{
     room::Place,
     wakes::{self, Candidate, Reached, Reason},
 };
-use crate::{Ctx, Job, Result, Run, State, stored_id};
+use crate::{Ctx, Job, Result, Run, State, people::BEHIND_MS, stored_id};
 use aulora_api::{Id, notifications::NoticeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -198,6 +198,7 @@ pub(super) struct Stored {
     pub sender: Option<String>,
     pub audience: Audience,
     pub withdrawn: Vec<String>,
+    pub created_at: i64,
     pub expires_at: i64,
     pub reached: Option<String>,
     pub spread: bool,
@@ -211,6 +212,7 @@ type Row = (
     Value,
     Vec<String>,
     i64,
+    i64,
     Option<String>,
     bool,
 );
@@ -218,7 +220,8 @@ type Row = (
 /// Locks a notice. `None` if it was taken back or has ended.
 async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Stored>> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT kind, subject, channel_id, sender, audience, withdrawn, expires_at, reached, spread
+        "SELECT kind, subject, channel_id, sender, audience, withdrawn, created_at, expires_at,
+            reached, spread
          FROM notices WHERE id = $1 AND NOT done AND expires_at > $2 FOR UPDATE",
     )
     .bind(notice.as_str())
@@ -226,7 +229,18 @@ async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Sto
     .fetch_optional(db)
     .await?;
     row.map(
-        |(kind, subject, channel, sender, audience, withdrawn, expires_at, reached, spread)| {
+        |(
+            kind,
+            subject,
+            channel,
+            sender,
+            audience,
+            withdrawn,
+            created,
+            expires,
+            reached,
+            spread,
+        )| {
             Ok(Stored {
                 kind: parse_kind(&kind)?,
                 subject: stored_id(subject)?,
@@ -234,7 +248,8 @@ async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Sto
                 sender,
                 audience: serde_json::from_value(audience)?,
                 withdrawn,
-                expires_at,
+                created_at: created,
+                expires_at: expires,
                 reached,
                 spread,
             })
@@ -409,11 +424,19 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
     let wanted = wakes::wanted(ctx.db(), &notice, &reached, now).await?;
     let found = due.len();
     let (mut sent, mut dropped, mut wakes) = (Vec::new(), Vec::new(), Vec::new());
-    let mut later = Vec::new();
+    let (mut later, mut there) = (Vec::new(), Vec::new());
+    // Whoever is at a device sees it there. But who seems to be there can have closed it just
+    // before this came, and nobody has written that down yet. So it is looked at once more when
+    // that is certain. By then they have read it, are still there, or are woken.
+    let certain_at = notice.created_at + BEHIND_MS;
     for (device, user, kind, sealed, _, _, attempts, unanswered, silent_until) in due {
+        if now < certain_at && wanted.there.contains(&user) {
+            there.push(device);
+            continue;
+        }
         let kind = Kind::parse(&kind).filter(|kind| push.reaches(*kind));
         let address = kind
-            .filter(|_| wanted.contains(&user) && silent_until <= now)
+            .filter(|_| wanted.now.contains(&user) && silent_until <= now)
             .and_then(|kind| Some((kind, address(&run.state, &device, &sealed)?)));
         let Some((kind, address)) = address else {
             dropped.push(device);
@@ -448,11 +471,14 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
     .bind(dropped)
     .execute(ctx.db())
     .await?;
-    if !later.is_empty() {
+    for (devices, at) in [(later, now + NO_ROOM_MS), (there, certain_at)] {
+        if devices.is_empty() {
+            continue;
+        }
         sqlx::query("UPDATE wakes SET next_at = $3 WHERE notice_id = $1 AND device_id = ANY($2)")
             .bind(id.as_str())
-            .bind(later)
-            .bind(now + NO_ROOM_MS)
+            .bind(devices)
+            .bind(at)
             .execute(ctx.db())
             .await?;
     }

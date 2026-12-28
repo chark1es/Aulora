@@ -33,7 +33,9 @@ picture within a day.
   every 20 seconds, for all of its connections together.
 - **One write for each person at a time,** and at most one every 3 seconds, however many devices they have and
   however often they come and go. It tells the state of that moment, so the last one always arrives. It counts
-  as one of the account's changes. Closing doesn't, so that nobody stays online because of a limit.
+  as one of the account's changes. Closing doesn't, so that nobody stays online because of a limit. So `standings` can be
+  behind by that and the time of the write, together `BEHIND_MS`. Whoever drops something for good because somebody is
+  there has to ask again after that time.
 - Whoever isn't a member has no presence. Their open socket gets one when they join.
 - Someone is online while any device is active, idle while devices are only connected, and offline 20
   seconds after the last one closed. A device that reconnects within that time never left.

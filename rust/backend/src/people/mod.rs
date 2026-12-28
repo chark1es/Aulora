@@ -8,7 +8,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use presence::{Connection, Connections, Standing, standings};
+pub(crate) use presence::{BEHIND_MS, Connection, Connections, Standing, standings};
 pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name, store_bot_name};
 
 use crate::{Cleanup, Ctx, Module, Result, State};

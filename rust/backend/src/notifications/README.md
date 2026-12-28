@@ -54,6 +54,9 @@ narrower circle must name only the people in it.
 1. The people of the audience who have a device, without the author.
 2. Not whoever is at one of their devices, because they see it there. A call rings everywhere. `@here` is
    only for those who are connected, not hiding it, and away from the device.
+   **Who is there is written down at most every 3 seconds,** so somebody who has just closed the app still seems to be
+   there. A wake that only this keeps back waits until 5 seconds after its notice, once. Then they are still there and it
+   is dropped, or they are gone and it leaves. It stores nothing for that and asks no device.
 3. The level, mute and broadcast setting of the channel, then of the workspace. Someone who is only in a
    mentioned channel hears of it by the settings of that channel. At the level `mentions` they hear what is
    meant for them. A message in a conversation, with one person or with a group, is, and one in a channel or a
@@ -68,6 +71,7 @@ narrower circle must name only the people in it.
    join a channel for one of its threads.
 6. Someone who switched off reviews or lost connections hears nothing of those.
 7. Whoever may see it at that moment.
+8. Not whoever has read the message or seen the entry in "For you" meanwhile, on any of their devices.
 
 **Everything of a channel is only for those who have joined it.** So whoever sets a channel to `all` joins it in the
 same transaction, and somebody in a timeout, who can't join, can't choose that either. Whoever makes a channel is in it

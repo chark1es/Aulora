@@ -1,5 +1,8 @@
 //! Who hears about a notice, and why.
-use super::{preferences::wishes, spread::Stored, spread::parse_kind};
+use super::{
+    preferences::wishes,
+    spread::{Stored, kind_name, parse_kind},
+};
 use crate::{
     Answer, Error, Result, View,
     access::{self, Permission, Scope},
@@ -199,13 +202,65 @@ async fn sees(
     }
 }
 
-/// Those of these people whose devices should be woken now.
+/// Whose devices should be woken.
+#[derive(Default)]
+pub(super) struct Wanted {
+    pub now: HashSet<String>,
+    /// Only that they seem to be at a device keeps it back.
+    pub there: HashSet<String>,
+}
+
+/// Those of these people who have seen what the notice is about since, on any device.
+async fn seen(
+    db: &mut PgConnection,
+    notice: &Stored,
+    users: &HashSet<String>,
+) -> Result<HashSet<String>> {
+    // Whoever answers a call, or lets it be, ends its ringing.
+    if users.is_empty() || notice.kind == NoticeKind::Ring {
+        return Ok(HashSet::new());
+    }
+    let users: Vec<&str> = users.iter().map(String::as_str).collect();
+    let seen: Vec<String> = match notice.kind {
+        NoticeKind::Message => {
+            sqlx::query_scalar(
+                "SELECT r.user_id FROM messages m JOIN read_states r
+                    ON r.channel_id = m.channel_id AND r.seq >= m.seq
+                 WHERE m.id = $1 AND m.thread_id IS NULL AND r.user_id = ANY($2)
+                 UNION ALL
+                 SELECT p.user_id FROM messages m JOIN thread_participants p
+                    ON p.thread_id = m.thread_id AND p.seen_seq >= m.seq
+                 WHERE m.id = $1 AND p.user_id = ANY($2)",
+            )
+            .bind(notice.subject.as_str())
+            .bind(users)
+            .fetch_all(db)
+            .await?
+        }
+        // What was seen before is about something older.
+        kind => {
+            sqlx::query_scalar(
+                "SELECT user_id FROM for_you WHERE subject = $1 AND user_id = ANY($2)
+                 AND kind = $3 AND seen_at >= $4",
+            )
+            .bind(notice.subject.as_str())
+            .bind(users)
+            .bind(kind_name(kind))
+            .bind(notice.created_at)
+            .fetch_all(db)
+            .await?
+        }
+    };
+    Ok(seen.into_iter().collect())
+}
+
+/// Decides for each of these people at this moment.
 pub(super) async fn wanted(
     db: &mut PgConnection,
     notice: &Stored,
     people: &HashMap<String, Reached>,
     now: i64,
-) -> Result<HashSet<String>> {
+) -> Result<Wanted> {
     let users: Vec<String> = people.keys().cloned().collect();
     let places: Vec<String> = people
         .values()
@@ -224,7 +279,7 @@ pub(super) async fn wanted(
         }
         _ => false,
     };
-    let mut wanted = HashSet::new();
+    let mut wanted = Wanted::default();
     for (name, reached) in people {
         let user = stored_id(name.clone())?;
         let standing = standings.get(&user).copied().unwrap_or_default();
@@ -244,14 +299,28 @@ pub(super) async fn wanted(
         let silent = notice.withdrawn.contains(name)
             || unwanted
             || elsewhere
-            || !hears(reached.reason, standing)
             || !Effective::of(&own.workspace, place, now).wants(reason)
             || (standing.dnd && own.dnd.silences(reason));
+        if silent {
+            continue;
+        }
+        if !hears(reached.reason, standing) {
+            let gone = Standing {
+                at_device: false,
+                ..standing
+            };
+            if hears(reached.reason, gone) {
+                wanted.there.insert(name.clone());
+            }
+            continue;
+        }
         let (kind, channel) = (notice.kind, notice.channel.as_ref());
-        if !silent && sees(db, &user, kind, &notice.subject, channel, now).await? {
-            wanted.insert(name.clone());
+        if sees(db, &user, kind, &notice.subject, channel, now).await? {
+            wanted.now.insert(name.clone());
         }
     }
+    let seen = seen(db, notice, &wanted.now).await?;
+    wanted.now.retain(|user| !seen.contains(user));
     Ok(wanted)
 }
 
