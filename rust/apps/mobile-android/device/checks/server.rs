@@ -15,10 +15,10 @@ use crate::{
     phone::{APP, MAIN, Node, Outcome, Phone},
 };
 
-const SERVER: &str = "localhost:38443";
-const PASSWORD: &str = "a-long-Fixture-passphrase-1";
+pub(super) const SERVER: &str = "localhost:38443";
+pub(super) const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 /// Someone in the workspace, and someone who isn't yet.
-const THEO: &str = "theo@example.test";
+pub(super) const THEO: &str = "theo@example.test";
 const NORA: &str = "nora@example.test";
 
 // What the fields are called.
@@ -26,9 +26,9 @@ const ADDRESS: &str = "Server address";
 const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
-const MESSAGE: &str = "Message";
+pub(super) const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
-const CHANNEL: &str = "north-ridge";
+pub(super) const CHANNEL: &str = "north-ridge";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
 const PHOTO: &str = "aulora-photo.jpg";
 /// Where `start.sh` puts it.
@@ -36,14 +36,14 @@ const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
 /// Where the app saves it, and where it can be picked too.
 const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
 
-fn open(phone: &Phone) -> Outcome {
+pub(super) fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
         "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {MAIN}"
     ))?;
     Ok(())
 }
 
-fn field(phone: &Phone, hint: &str) -> Outcome<String> {
+pub(super) fn field(phone: &Phone, hint: &str) -> Outcome<String> {
     let found = phone.until(&format!("field “{hint}”"), 20, || {
         Ok(phone.app()?.into_iter().find(|node| node.hint == hint))
     })?;
@@ -51,7 +51,7 @@ fn field(phone: &Phone, hint: &str) -> Outcome<String> {
 }
 
 /// As after a new install.
-fn begin(phone: &Phone) -> Outcome {
+pub(super) fn begin(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.shell(&format!("pm clear {APP}"))?;
     open(phone)?;
@@ -59,32 +59,32 @@ fn begin(phone: &Phone) -> Outcome {
 }
 
 /// A title can have the same words as the button.
-fn press_button(phone: &Phone, label: &str) -> Outcome {
+pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
 }
 
-fn choose(phone: &Phone, address: &str) -> Outcome {
+pub(super) fn choose(phone: &Phone, address: &str) -> Outcome {
     phone.set_text(ADDRESS, address)?;
     press_button(phone, "Continue")
 }
 
-fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
+pub(super) fn sign_in(phone: &Phone, email: &str, password: &str) -> Outcome {
     field(phone, EMAIL)?;
     phone.set_text(EMAIL, email)?;
     phone.set_text(SECRET, password)?;
     press_button(phone, "Sign in")
 }
 
-fn authority(phone: &Phone, what: &str) -> Outcome {
+pub(super) fn authority(phone: &Phone, what: &str) -> Outcome {
     let answer = phone.shell(&format!("su 0 sh /data/local/tmp/authority.sh {what}"))?;
     ensure!(answer.trim() == "done", "authority.sh {what}: {answer}");
     Ok(())
 }
 
 /// The row of the channel, whatever waits in it.
-fn channel(phone: &Phone) -> Outcome<Node> {
+pub(super) fn channel(phone: &Phone) -> Outcome<Node> {
     phone.until("the channel", 20, || {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
@@ -388,11 +388,11 @@ fn pick(phone: &Phone) -> Outcome {
 }
 
 /// Everything that Theo sees, in the order of the list.
-fn lists(phone: &Phone) -> Outcome {
+pub(super) fn lists(phone: &Phone) -> Outcome {
     phone.find("Trips")?;
     channel(phone)?;
-    // A name comes in a request of its own.
-    phone.find("Mira Solen")?;
+    // A name comes in a request of its own, and then whether she is there.
+    phone.find_start("Mira Solen, ")?;
     let rows = phone.settled()?;
     // How much is unread stands behind the name.
     let place = |label: &str| rows.iter().position(|row| row.label().starts_with(label));
@@ -482,7 +482,7 @@ pub fn reconnects(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-fn signed_in(phone: &Phone) -> Outcome {
+pub(super) fn signed_in(phone: &Phone) -> Outcome {
     authority(phone, "install")?;
     begin(phone)?;
     choose(phone, SERVER)?;
