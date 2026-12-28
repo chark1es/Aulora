@@ -128,12 +128,12 @@ pub fn theme(phone: &Phone) -> Outcome {
     // `bg` in aulora-tokens, light and dark.
     const LIGHT: u32 = 0x00ef_ece6;
     const DARK: u32 = 0x0017_181a;
-    phone.shell("cmd uimode night no")?;
+    phone.night("no")?;
     phone.fresh("")?;
     phone.set_text("Search", "general")?;
     for (night, wanted) in [("yes", DARK), ("no", LIGHT), ("yes", DARK)] {
         let sessions = phone.counter("sessions")?;
-        phone.shell(&format!("cmd uimode night {night}"))?;
+        phone.night(night)?;
         phone.until_counter("sessions", |now| now > sessions)?;
         until_draft(phone, "Search", "general")?;
         // Left of the list, where nothing is drawn over the background.
