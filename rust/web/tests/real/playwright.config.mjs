@@ -13,6 +13,9 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   // One server and one workspace for all, which the files build up in order.
   workers: 1,
+  // Without an owner or a sign-in nothing else works, and each test would wait
+  // its whole time to say so.
+  maxFailures: 8,
   reporter: [["list"], ["json", { outputFile: `../../results/real-${project}.json` }]],
   webServer: {
     command:

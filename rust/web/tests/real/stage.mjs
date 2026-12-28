@@ -3,6 +3,7 @@
 // and faults on demand under /test/. For browser tests only.
 //
 // usage: stage.mjs <dist> <certificate> <key> <server binary>
+//        stage.mjs --check <server binary>, which ends once the server is ready
 // PG_CONTAINER names the Docker container with Postgres.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -12,7 +13,9 @@ import https from "node:https";
 import net from "node:net";
 import { extname, join, normalize } from "node:path";
 
-const [dist, certificate, key, binary] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const onlyCheck = args[0] === "--check";
+const [dist, certificate, key, binary] = onlyCheck ? [, , , args[1]] : args;
 const SITE = "https://localhost:38443";
 const SERVER = { host: "127.0.0.1", port: 38200 };
 const PROVIDER = "http://localhost:38400";
@@ -194,7 +197,7 @@ http
 
 // The front.
 
-const headers = JSON.parse(readFileSync(join(dist, "headers.json"), "utf8"));
+const headers = onlyCheck ? {} : JSON.parse(readFileSync(join(dist, "headers.json"), "utf8"));
 const kinds = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -283,7 +286,7 @@ async function control(name, request, response) {
 }
 
 const front = https.createServer(
-  { cert: readFileSync(certificate), key: readFileSync(key) },
+  onlyCheck ? {} : { cert: readFileSync(certificate), key: readFileSync(key) },
   (request, response) => {
     const { pathname } = new URL(request.url, SITE);
     if (pathname.startsWith("/test/")) return control(pathname.slice(6), request, response);
@@ -321,4 +324,9 @@ for (let tries = 0; ; tries++) {
   if (tries > 240) throw new Error("the server didn't start");
   await new Promise((done) => setTimeout(done, 250));
 }
-front.listen(38443, "127.0.0.1");
+if (onlyCheck) {
+  console.log("the server is ready");
+  process.kill(process.pid, "SIGTERM");
+} else {
+  front.listen(38443, "127.0.0.1");
+}
