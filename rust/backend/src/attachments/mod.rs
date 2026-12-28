@@ -6,6 +6,7 @@ mod import;
 mod import_bytes;
 pub(crate) mod link;
 mod messages;
+pub(crate) mod pdf;
 mod places;
 mod reseal;
 pub(crate) mod room;
@@ -163,7 +164,14 @@ pub(crate) async fn take(state: &State, user: &Id, id: &Id, max: u64) -> Result<
     if row.size > max {
         return Err(Error::invalid("The file is too large for this."));
     }
-    let parts = store::parts(&mut db, id, api::Variant::Original).await?;
+    drop(db);
+    whole(state, &row).await
+}
+
+/// All of it at once. The caller has checked who asks, and that it isn't too large.
+async fn whole(state: &State, row: &store::Row) -> Result<Vec<u8>> {
+    let mut db = state.pool().acquire().await?;
+    let parts = store::parts(&mut db, &row.id, api::Variant::Original).await?;
     drop(db);
     let mut bytes = Vec::with_capacity(row.size as usize);
     for part in &parts {

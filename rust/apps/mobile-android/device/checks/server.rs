@@ -559,9 +559,15 @@ pub(super) fn signed_in(phone: &Phone) -> Outcome {
 /// they go below it.
 pub fn keeps_the_title(phone: &Phone) -> Outcome {
     signed_in(phone)?;
+    let before = phone.find("Mira Solen")?.bounds.height();
     phone.shell("settings put system font_scale 2.0")?;
-    let row = phone.find_start("Mira Solen")?;
-    phone.press(row.label())?;
+    // Android builds the screen anew for it, and a press on the old one would be lost.
+    phone.until("her name in larger letters", 15, || {
+        let mut nodes = phone.app()?.into_iter();
+        let name = nodes.find(|node| node.label() == "Mira Solen");
+        Ok(name.filter(|name| name.bounds.height() > before))
+    })?;
+    press_row(phone, HER_ROW)?;
     field(phone, MESSAGE)?;
     // Only then the buttons are there.
     phone.find("Call")?;

@@ -11,7 +11,7 @@ keep so that the 1.x updater can install them.
 
 ## Where the native files are
 
-Both files are in `migration/v1` under the private data directory of `dev.spwnd.aulora`. 2.0
+All three files are in `migration/v1` under the private data directory of `dev.spwnd.aulora`. 2.0
 keeps that identifier, so it can read them after replacing the app in place.
 
 | System | Directory |
@@ -23,7 +23,8 @@ keeps that identifier, so it can read them after replacing the app in place.
 | Android | `/data/data/dev.spwnd.aulora/files/migration/v1/` (`Context.getFilesDir()`) |
 
 The web client writes no file. 2.0 on the same origin reads `aulora.profiles.v1` and
-`aulora.activeProfile.v1` from `localStorage`.
+`aulora.activeProfile.v1` from `localStorage`. The choices are there too, under the four keys in
+[`choices-handoff.ts`](../../packages/core/src/choices-handoff.ts).
 
 **Reading.** Each file is written in full to `<name>.new` and then moved over `<name>`.
 Desktop and Android do that in one step. iOS removes the old file first, so if `<name>` is
@@ -63,6 +64,33 @@ desktop update installs. It is plain text inside the app's own directory.
 
 `server` and `userId` are null for legacy data whose account is unknown. Never assign it to
 an account. `server` is the 1.x Convex origin, which can differ from the workspace address.
+
+## `choices.json`
+
+What the person chose for this device, refreshed at startup, when the app is hidden and before a
+desktop update installs. A part that nobody has changed is null, so that 2.0's own default counts.
+[The full example][choices] is what the tests of 1.x compare with.
+
+| Field | Values |
+| --- | --- |
+| `format`, `version` | `aulora-choices-handoff`, `1` |
+| `theme` | `system`, `dark` or `light`. Always null on phones |
+| `messageAlignment` | `left` or `right`. Always null on phones |
+| `voice` | The names, values and limits of `aulora.voiceSettings.v1`: noise suppression, gain, gate, volumes, push-to-talk, camera, background, sharing, joining muted or with the camera |
+| `sounds` | `enabled`, `volume` from 0 to 2, and a switch for each of the six sounds in `events` |
+
+Older apps write no such file. Read it once, check every value again, and never replace a choice that
+somebody has already made in 2.0.
+
+**What stays behind:**
+
+- The chosen microphone, speaker and camera. Their IDs come from the web view and mean nothing outside it.
+  2.0 begins with the system's own.
+- A person's own background picture. If it was in use, `backgroundEffect` is `blur`, so that the room stays
+  hidden.
+- Where windows, side bars and folded groups were, and recent searches.
+
+[choices]: ../../packages/core/test/fixtures/choices.json
 
 ## Items
 

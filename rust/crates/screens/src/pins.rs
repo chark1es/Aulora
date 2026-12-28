@@ -11,7 +11,7 @@ use crate::{
     finding::excerpt,
     rows::List,
     text,
-    view::{Action, Shape, View},
+    view::{Action, Face, Shape, View},
 };
 
 /// What a message says, short and on one line, for a list that leads to it.
@@ -67,7 +67,7 @@ impl Client {
             let key = message.id.as_str();
             let row = list.tap(key, author, brief(own, message), open, "Open");
             row.at = Some(message.at);
-            row.face = face;
+            row.face = face.map(Face::of_author);
         }
         if pinned.is_some_and(|pinned| pinned.next.is_some()) {
             let more = Action::MorePins(room.account, room.channel.clone());

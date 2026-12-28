@@ -3,24 +3,24 @@
 use crate::{
     bucket::Bucket,
     content::workspace,
-    export::{Root, sha256},
+    export::{Root, extend, sha256},
     files::row,
+    memory::{forget_peak, peak},
     support::KEY,
     world::{World, real},
 };
 use aulora_backend::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, write::SimpleFileOptions};
 
 const MIB: usize = 1024 * 1024;
 const LARGEST: usize = 512 * MIB;
@@ -86,28 +86,15 @@ fn write(directory: &Path) -> String {
         manifest["storage"]["bytes"] = stored.values().map(|(_, size)| size).sum::<usize>().into();
         manifest["storage"]["sha256"] = sha256(list.as_bytes()).into();
     });
-    let path = directory.join("convex.zip");
-    let archive = OpenOptions::new().read(true).write(true).open(&path);
-    let mut zip = ZipWriter::new_append(archive.unwrap()).unwrap();
-    // Sealed bytes don't get smaller.
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for (id, size) in files() {
-        zip.start_file(format!("_storage/o{id}.bin"), options)
-            .unwrap();
-        zip.write_all(&sealed(&root, &id, size)).unwrap();
-    }
-    zip.finish().unwrap();
-    let mut hash = Sha256::new();
-    let bytes = io::copy(&mut File::open(&path).unwrap(), &mut hash).unwrap();
-    let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let path = directory.join("manifest.json");
-    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    manifest["artifacts"]["snapshot"] = json!({
-        "file": "convex.zip", "bytes": bytes, "sha256": digest,
-    });
-    let text = manifest.to_string();
-    std::fs::write(&path, &text).unwrap();
-    sha256(text.as_bytes())
+    extend(directory, |zip, _| {
+        // Sealed bytes don't get smaller.
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (id, size) in files() {
+            zip.start_file(format!("_storage/o{id}.bin"), options)
+                .unwrap();
+            zip.write_all(&sealed(&root, &id, size)).unwrap();
+        }
+    })
 }
 
 /// The new server's storage in a folder, so that it takes no memory from the import.
@@ -151,18 +138,6 @@ impl HttpClient for Disk {
     fn send(&self, request: Request) -> Sending<'_> {
         Box::pin(async move { self.answer(request) })
     }
-}
-
-/// The most memory since [`forget_peak`], in MiB.
-fn peak() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-    let number = line.and_then(|line| line.split_whitespace().next());
-    number.unwrap().parse::<u64>().unwrap() / 1024
-}
-
-fn forget_peak() {
-    std::fs::write("/proc/self/clear_refs", "5").unwrap();
 }
 
 fn tell(what: &str, bytes: usize, time: Duration) -> u64 {
