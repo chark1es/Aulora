@@ -7,6 +7,7 @@
 pub mod docs;
 mod fields;
 mod routes;
+pub mod sheets;
 mod uploads;
 
 use axum::{
@@ -129,6 +130,8 @@ pub struct State {
     pub natives: BTreeMap<String, Native>,
     /// What the Docs among them hold.
     pub docs: BTreeMap<String, docs::Document>,
+    /// What the Sheets among them hold.
+    pub books: BTreeMap<String, sheets::Book>,
     /// Why requests to change one were refused.
     pub refusals: Vec<String>,
     /// Another user's write, made just before the final chunk is taken.
@@ -218,6 +221,23 @@ impl Google {
         self.state().docs.insert(id.into(), doc);
     }
 
+    /// A Google Sheet with these sheets.
+    pub fn create_book(&self, id: &str, name: &str, sheets: Vec<sheets::Sheet>) {
+        self.create_native(id, None, "spreadsheet", name);
+        let book = sheets::Book {
+            sheets,
+            ..sheets::Book::default()
+        };
+        self.state().books.insert(id.into(), book);
+    }
+
+    /// Something that happens to a Sheet in Google.
+    pub fn in_book<T>(&self, id: &str, what: impl FnOnce(&mut sheets::Book) -> T) -> T {
+        let mut state = self.state();
+        state.touch(id);
+        what(state.books.get_mut(id).unwrap())
+    }
+
     /// Something that happens to a Doc in Google.
     pub fn in_doc<T>(&self, id: &str, what: impl FnOnce(&mut docs::Document) -> T) -> T {
         what(self.state().docs.get_mut(id).unwrap())
@@ -254,6 +274,20 @@ impl Google {
 }
 
 impl State {
+    /// Its content changed just now.
+    pub fn touch(&mut self, id: &str) {
+        self.next += 1;
+        let second = self.next;
+        if let Some(native) = self.natives.get_mut(id) {
+            native.modified = format!(
+                "2027-01-02T{:02}:{:02}:{:02}.000Z",
+                second / 3600 % 24,
+                second / 60 % 60,
+                second % 60
+            );
+        }
+    }
+
     pub fn id(&mut self, prefix: &str) -> String {
         self.next += 1;
         format!("{prefix}{:05}", self.next)
@@ -330,11 +364,18 @@ pub struct Asked {
     pub method: Method,
     pub path: String,
     pub query: BTreeMap<String, String>,
+    /// With names that come more than once.
+    pub pairs: Vec<(String, String)>,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
 
 impl Asked {
+    pub fn all(&self, name: &str) -> Vec<String> {
+        let found = self.pairs.iter().filter(|(known, _)| known == name);
+        found.map(|(_, value)| value.clone()).collect()
+    }
+
     pub fn get(&self, name: &str) -> Option<&str> {
         self.query.get(name).map(String::as_str)
     }
@@ -375,10 +416,12 @@ async fn asked(request: Request) -> Asked {
     let (parts, body) = request.into_parts();
     let query = parts.uri.query().unwrap_or_default();
     let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    let pairs: Vec<_> = pairs.map(|(k, v)| (decoded(k), decoded(v))).collect();
     Asked {
         method: parts.method,
         path: parts.uri.path().to_owned(),
-        query: pairs.map(|(k, v)| (decoded(k), decoded(v))).collect(),
+        query: pairs.iter().cloned().collect(),
+        pairs,
         headers: parts.headers,
         body: to_bytes(body, usize::MAX)
             .await

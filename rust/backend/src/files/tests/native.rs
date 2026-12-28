@@ -304,8 +304,9 @@ async fn what_was_changed_in_the_copy_is_never_overwritten() {
         .act("mira", &copy(&world, &plan, 1, Format::Pdf))
         .await;
     let made = made.unwrap();
-    let theirs = world.save_as("theo", 1, "a", made.head, &pdf("theo's"));
-    let theirs = theirs.await.unwrap();
+    let bytes = pdf("theo's");
+    let theirs = world.save_as("theo", 1, "a", made.head, &bytes).await;
+    let theirs = theirs.unwrap();
     google.write_native("plan", 2, PDF, &pdf("two"));
     let fetched = world.act("mira", &refresh(&world, "b")).await.unwrap();
     let Refreshed::Saved { saved } = fetched else {

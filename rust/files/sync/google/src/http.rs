@@ -30,6 +30,7 @@ pub(crate) enum Service {
     #[default]
     Drive,
     Docs,
+    Sheets,
 }
 
 /// A request as the API reference names it.

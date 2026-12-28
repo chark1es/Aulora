@@ -613,24 +613,75 @@ async fn a_google_doc_is_changed_once_and_from_the_revision_that_was_seen() {
     rig.google.fault("POST", ":batchUpdate", Does::Lose);
     let lost = rig
         .drive
-        .change_document(&rig.call(), "doc", &insert(&seen, "b"));
-    assert!(!aulora_google_drive::undone(lost.await.unwrap_err()));
+        .change_document(&rig.call(), "doc", &insert(&seen, "b"))
+        .await;
+    assert!(!aulora_google_drive::undone(lost.unwrap_err()));
     assert_eq!(rig.google.seen(":batchUpdate").len(), 2);
     assert_eq!(text().matches('b').count(), 1);
     // These say for certain that nothing was done.
     let before = text();
     let odd = rig
         .drive
-        .change_document(&rig.call(), "doc", &insert("rev-0", "c"));
-    assert!(aulora_google_drive::undone(odd.await.unwrap_err()));
+        .change_document(&rig.call(), "doc", &insert("rev-0", "c"))
+        .await;
+    assert!(aulora_google_drive::undone(odd.unwrap_err()));
     rig.google.in_doc("doc", |doc| doc.read_only = true);
     let refused = rig
         .drive
-        .change_document(&rig.call(), "doc", &insert(&seen, "d"));
-    assert_eq!(refused.await, Err(DriveError::Refused(403)));
+        .change_document(&rig.call(), "doc", &insert(&seen, "d"))
+        .await;
+    assert_eq!(refused, Err(DriveError::Refused(403)));
     let missing = rig.drive.document(&rig.call(), "other").await;
     assert_eq!(missing, Err(DriveError::NotFound));
     assert_eq!(text(), before);
+    let state = rig.google.state();
+    assert!(state.violations.is_empty(), "{:?}", state.violations);
+}
+
+#[tokio::test]
+async fn a_google_sheet_is_read_in_part_and_changed_once() {
+    let rig = Rig::new(false).await;
+    let mut sheet = google::sheets::Sheet::new(0, "It's", 20, 5);
+    sheet.set(1, 1, serde_json::json!({"stringValue": "one"}));
+    rig.google.create_book("book", "Budget", vec![sheet]);
+    let ranges = ["'It''s'!B2:B3".to_owned(), "'It''s'!A1".to_owned()];
+    let mask = "sheets(properties(title),data(startRow,rowData(values(userEnteredValue))))";
+    let bytes = rig
+        .drive
+        .spreadsheet(&rig.call(), "book", &ranges, mask)
+        .await;
+    let body: serde_json::Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
+    // One answer for each range, in the same order, and nothing that wasn't named.
+    let data = &body["sheets"][0]["data"];
+    assert_eq!(data.as_array().unwrap().len(), 2);
+    let cell = &data[0]["rowData"][0]["values"][0];
+    assert_eq!(cell["userEnteredValue"]["stringValue"], "one");
+    assert!(body.get("developerMetadata").is_none());
+    let insert = |id: i64| {
+        let range = serde_json::json!({"sheetId": 0, "dimension": "ROWS",
+            "startIndex": 1, "endIndex": 2});
+        let made = serde_json::json!({"metadataId": id, "metadataKey": "aulora",
+            "metadataValue": "x", "location": {"spreadsheet": true}, "visibility": "PROJECT"});
+        serde_json::json!({"requests": [
+            {"createDeveloperMetadata": {"developerMetadata": made}},
+            {"insertDimension": {"range": range, "inheritFromBefore": true}},
+        ]})
+    };
+    let rows = || rig.google.state().books["book"].sheets[0].rows;
+    let call = rig.call();
+    // An answer that is lost can hide a success, and nothing here tries again.
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let body = insert(5);
+    let lost = rig.drive.change_spreadsheet(&call, "book", &body).await;
+    assert!(!aulora_google_drive::undone(lost.unwrap_err()));
+    assert_eq!((rig.google.seen(":batchUpdate").len(), rows()), (1, 21));
+    // Whoever does gets a refusal, and all of the request with it.
+    let again = rig.drive.change_spreadsheet(&call, "book", &body).await;
+    assert_eq!(again, Err(DriveError::Refused(400)));
+    assert_eq!(rows(), 21);
+    let next = insert(6);
+    let next = rig.drive.change_spreadsheet(&call, "book", &next).await;
+    assert_eq!((next, rows()), (Ok(()), 22));
     let state = rig.google.state();
     assert!(state.violations.is_empty(), "{:?}", state.violations);
 }

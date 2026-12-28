@@ -90,6 +90,7 @@ impl File {
             trashed: self.trashed.ok_or(DriveError::Unreadable)?,
             drive_id: self.drive_id,
             can_download: self.capabilities.can_download,
+            can_edit: self.capabilities.can_modify_content,
         })
     }
 

@@ -1,6 +1,6 @@
-//! Google Docs through its own API, for a person who edits one. The engine has nothing to
-//! do with this. Like everything here a write is sent once, and whoever sent it finds out
-//! what became of it if no answer comes: see [`undone`].
+//! Google Docs and Sheets through their own APIs, for a person who edits one. The engine has
+//! nothing to do with this. Like everything here a write is sent once, and whoever sent it
+//! finds out what became of it if no answer comes: see [`undone`].
 use crate::{
     GoogleDrive,
     http::{self, Method, Request, Service},
@@ -36,6 +36,10 @@ struct Control {
     required_revision_id: Option<String>,
 }
 
+fn spreadsheet(file: &str, rest: &str) -> String {
+    format!("/v4/spreadsheets/{}{rest}", http::segment(file))
+}
+
 fn document(file: &str, rest: &str) -> String {
     format!("/v1/documents/{}{rest}", http::segment(file))
 }
@@ -50,6 +54,36 @@ impl GoogleDrive {
             .query("includeTabsContent", "true")
             .query("suggestionsViewMode", "DEFAULT_FOR_CURRENT_ACCESS");
         self.media(call, request, MOST).await
+    }
+
+    /// What the mask names, and of cells only those in the ranges.
+    pub async fn spreadsheet(
+        &self,
+        call: &Call,
+        file: &str,
+        ranges: &[String],
+        fields: &str,
+    ) -> Reply<Vec<u8>> {
+        let mut request = Request::new("spreadsheets.get", Method::GET, spreadsheet(file, ""))
+            .at(Service::Sheets)
+            .of(file)
+            .query("fields", fields);
+        for range in ranges {
+            request = request.query("ranges", range);
+        }
+        self.media(call, request, MOST).await
+    }
+
+    /// Makes all requests in the body, or none. There is no revision to name: whoever
+    /// writes last wins.
+    pub async fn change_spreadsheet(&self, call: &Call, file: &str, body: &Value) -> Reply<()> {
+        let path = spreadsheet(file, ":batchUpdate");
+        let request = Request::new("spreadsheets.batchUpdate", Method::POST, path)
+            .at(Service::Sheets)
+            .of(file)
+            .once()
+            .body(body.clone());
+        self.done(call, request).await
     }
 
     /// Makes all requests in the body, or none. Gives the revision after it, if Google

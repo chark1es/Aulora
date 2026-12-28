@@ -2,7 +2,7 @@
 //! page lists. Anything else is noted as a violation.
 
 use super::{
-    Answer, Asked, Refusal, State, answer, docs, fields::masked, md5_hex, refuse, uploads,
+    Answer, Asked, Refusal, State, answer, docs, fields::masked, md5_hex, refuse, sheets, uploads,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +46,11 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
         ("POST", ["v1", "documents", file]) if file.ends_with(":batchUpdate") => {
             let file = file.trim_end_matches(":batchUpdate");
             docs::update(state, asked, file)
+        }
+        ("GET", ["v4", "spreadsheets", file]) => sheets::get(state, asked, file),
+        ("POST", ["v4", "spreadsheets", file]) if file.ends_with(":batchUpdate") => {
+            let file = file.trim_end_matches(":batchUpdate");
+            sheets::update(state, asked, file)
         }
         _ => {
             state.violations.push(format!("{method} {}", asked.path));
@@ -92,6 +97,8 @@ pub fn resource(state: &State, file: &str) -> Value {
     if let Some(native) = state.natives.get(&file.id) {
         body["modifiedTime"] = native.modified.as_str().into();
         body["capabilities"]["canDownload"] = (!native.locked).into();
+        let closed = state.books.get(&file.id).is_some_and(|book| book.read_only);
+        body["capabilities"]["canModifyContent"] = (!closed).into();
     }
     // A Docs editors file has no revision, checksum or size (fact A).
     if let Some(head) = file.revisions.last() {

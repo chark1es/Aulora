@@ -6,6 +6,7 @@ mod native;
 mod picked;
 mod restore;
 mod search;
+mod sheets;
 
 use super::{
     edit::{Change, Changed, Editor, Refusal, use_editors},

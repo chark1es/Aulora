@@ -96,6 +96,7 @@ impl Endpoint {
     fn of(&self, service: http::Service) -> &str {
         match service {
             http::Service::Docs if self.origin == GOOGLE => "https://docs.googleapis.com",
+            http::Service::Sheets if self.origin == GOOGLE => "https://sheets.googleapis.com",
             _ => &self.origin,
         }
     }

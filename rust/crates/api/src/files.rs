@@ -603,15 +603,19 @@ pub struct OpenedGoogle {
     pub copies: Vec<Id>,
 }
 
-/// What a Google Doc holds right now, one tab at a time and one part after another. It is
-/// the model of a Word file, so the same editor shows it.
+/// What a Google document holds right now, one tab at a time and one part after another. It
+/// is the model of an Office file, so the same editor shows it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadGoogle {
     pub google: Id,
-    /// The first one without it.
+    /// The first one without it. A sheet of a spreadsheet is named by its title.
     #[serde(default)]
     pub tab: Option<String>,
+    /// The cells to read of a sheet, such as `A1:Z200`, at most 50,000. Ask for more as
+    /// somebody scrolls.
+    #[serde(default)]
+    pub range: Option<String>,
     /// From the answer to the first part, for the others. If an answer has another one,
     /// the document has changed: start again with part 0.
     #[serde(default)]
@@ -643,6 +647,9 @@ pub struct GoogleTab {
     pub title: String,
     /// 0 for one that is inside no other. Those inside a tab follow it.
     pub level: u32,
+    /// Of a sheet: how many rows and columns it has.
+    #[serde(default)]
+    pub size: Option<(u32, u32)>,
 }
 
 /// Changes a Google document in Google, in the name and with the rights of whoever asks.
@@ -655,8 +662,9 @@ pub struct GoogleTab {
 pub struct EditGoogle {
     pub google: Id,
     pub once: Once,
-    /// The revision that the change counts places in.
-    pub revision: String,
+    /// The revision that the change counts places in, from [`GoogleContent`].
+    #[serde(default)]
+    pub revision: Option<String>,
     pub change: GoogleChange,
 }
 action!(EditGoogle, "/v2/files/google/edit", EditedGoogle);
@@ -671,10 +679,12 @@ action!(EditGoogle, "/v2/files/google/edit", EditedGoogle);
 pub enum GoogleChange {
     /// At most 100 steps. All are made, or none.
     Edit {
-        tab: String,
+        /// Of a Google Doc. Steps of a spreadsheet name their sheet.
+        #[serde(default)]
+        tab: Option<String>,
         edits: Edits,
     },
-    /// An empty tab behind this one, or in front of all.
+    /// Of a Google Doc, as the next two: an empty tab behind this one, or in front of all.
     AddTab {
         title: String,
         #[serde(default)]
@@ -703,13 +713,17 @@ pub enum EditedGoogle {
         merged: bool,
         /// Whether the result was compared at all.
         checked: bool,
-        /// Paragraphs of this change that somebody else has changed at the same time.
-        /// Google has put both together. Show each, so that the person can look.
+        /// Paragraphs or cells of this change that hold something else now, because
+        /// somebody wrote at the same time. **Show each with what the person wanted**, so
+        /// that they can look and put it back. Nothing is put back by itself.
         review: Vec<Review>,
     },
-    /// Nothing was changed, because the document is another one by now. Show `revision`
-    /// beside what was typed, and make the change again there.
-    Moved { revision: String, why: String },
+    /// Nothing was changed, because the document is another one by now. Read it again, show
+    /// that beside what was typed, and make the change again there.
+    Moved {
+        revision: Option<String>,
+        why: String,
+    },
     /// Google never answered, and somebody has written since. Nobody can say whether the
     /// change is in, and it isn't sent again by itself. Show the document beside what was
     /// typed and let the person decide.
@@ -722,8 +736,16 @@ pub struct Review {
     /// What it should read.
     pub yours: String,
     /// Where it is and what it reads now, if it can be found.
-    pub paragraph: Option<usize>,
+    pub at: Option<Place>,
     pub now: Option<String>,
+}
+
+/// Named as the edits of its kind name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "in", rename_all = "snake_case")]
+pub enum Place {
+    Paragraph { index: usize },
+    Cell { sheet: String, cell: String },
 }
 
 /// What it holds, by way of a copy that isn't kept. Google writes that as an Office file,

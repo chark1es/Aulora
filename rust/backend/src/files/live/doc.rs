@@ -259,7 +259,7 @@ pub(super) struct Tab {
     pub styles: Vec<Style>,
     pub looks: Vec<TextFormat>,
     pub body: Vec<Node>,
-    /// Names and IDs of the ranges that Aulora left, see `super::marker`.
+    /// Names and IDs of the ranges that Aulora left, see `Plan::mark`.
     pub marks: Vec<(String, String)>,
     /// All places are what Google says they are.
     pub exact: bool,
@@ -590,7 +590,10 @@ fn read_tab(raw: &RawTab, tabs: &mut Vec<Tab>) {
         at += node.size();
     }
     let marks = inside.named_ranges.iter().flat_map(|(name, found)| {
-        let ours = found.named_ranges.iter().filter(|_| super::is_marker(name));
+        let ours = found
+            .named_ranges
+            .iter()
+            .filter(|_| super::docs::is_marker(name));
         ours.map(|range| (name.clone(), range.named_range_id.clone()))
     });
     let known = &raw.tab_properties;

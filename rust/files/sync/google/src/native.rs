@@ -8,7 +8,8 @@ use crate::{
 };
 use aulora_drive_sync::{Call, Reply};
 
-const FIELDS: &str = "id,name,driveId,trashed,mimeType,modifiedTime,capabilities(canDownload)";
+const FIELDS: &str =
+    "id,name,driveId,trashed,mimeType,modifiedTime,capabilities(canDownload,canModifyContent)";
 /// Google exports nothing larger ([files.export][export]).
 ///
 /// [export]: https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export
@@ -25,6 +26,7 @@ pub struct Native {
     pub drive_id: Option<String>,
     /// False if its owner doesn't let this person copy it.
     pub can_download: bool,
+    pub can_edit: bool,
 }
 
 impl GoogleDrive {

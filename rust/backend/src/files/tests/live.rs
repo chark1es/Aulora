@@ -8,7 +8,8 @@ use crate::attachments::tests::world_with;
 use aulora_api::{
     documents::{Align, Block, ListItem, ListKind, Paragraph, TextFormat, Word, WordEdit},
     files::{
-        AddGoogle, EditGoogle, EditedGoogle, GoogleChange, GoogleContent, GoogleFile, ReadGoogle,
+        AddGoogle, EditGoogle, EditedGoogle, GoogleChange, GoogleContent, GoogleFile, Place,
+        ReadGoogle,
     },
 };
 use google::{Does, Google, docs::What};
@@ -43,6 +44,7 @@ impl Rig {
         let read = ReadGoogle {
             google: self.doc.id.clone(),
             tab: tab.map(str::to_owned),
+            range: None,
             revision: None,
             part: 0,
         };
@@ -57,13 +59,13 @@ impl Rig {
         EditGoogle {
             google: self.doc.id.clone(),
             once: once(&self.world, save),
-            revision: revision.into(),
+            revision: Some(revision.into()),
             change,
         }
     }
 
     fn steps(&self, save: &str, revision: &str, steps: Vec<WordEdit>) -> EditGoogle {
-        let tab = "t.0".into();
+        let tab = Some("t.0".into());
         let edits = Edits::Word(steps);
         self.edit(save, revision, GoogleChange::Edit { tab, edits })
     }
@@ -128,7 +130,7 @@ fn parts(content: &GoogleContent) -> (Vec<Paragraph>, Vec<(usize, usize)>) {
 }
 
 /// In the document, as asked for and with nothing of anybody else.
-fn alone(answer: &EditedGoogle) -> String {
+pub(super) fn alone(answer: &EditedGoogle) -> String {
     match answer {
         EditedGoogle::Saved {
             revision: Some(revision),
@@ -246,6 +248,7 @@ async fn a_google_doc_reads_like_a_word_file() {
         let read = ReadGoogle {
             google: rig.doc.id.clone(),
             tab: None,
+            range: None,
             revision: None,
             part: 0,
         };
@@ -410,8 +413,8 @@ async fn others_who_write_at_the_same_time_lose_nothing() {
     assert_eq!(review.len(), 1);
     assert_eq!(review[0].yours, "zwei, two");
     assert_eq!(
-        (review[0].paragraph, review[0].now.as_deref()),
-        (Some(2), Some("zwei, two!"))
+        (&review[0].at, review[0].now.as_deref()),
+        (&Some(Place::Paragraph { index: 2 }), Some("zwei, two!"))
     );
     // A repeat hears the same, and what was typed isn't readable in the database.
     assert_eq!(rig.send(&edit).await.unwrap(), answer);

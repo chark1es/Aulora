@@ -6,7 +6,10 @@ use super::super::{
     engines::{align, nearly},
 };
 use super::{doc::Tab, plan::Plan};
-use aulora_api::{documents::WordEdit, files::Review};
+use aulora_api::{
+    documents::WordEdit,
+    files::{Place, Review},
+};
 
 const PARAGRAPH: &str = "somebody changed or removed that paragraph";
 const TABLE: &str = "somebody changed that table";
@@ -90,7 +93,7 @@ pub(super) fn review(expected: &Tab, now: &Tab) -> (bool, Vec<Review>) {
     let odd = odd.filter(|(at, (_, touched))| *touched && exact[*at].is_none());
     let review = odd.map(|(at, (yours, _))| Review {
         yours,
-        paragraph: near[at],
+        at: near[at].map(|index| Place::Paragraph { index }),
         now: near[at].map(|at| found[at].clone()),
     });
     (true, review.collect())
