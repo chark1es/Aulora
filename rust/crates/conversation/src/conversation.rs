@@ -1,0 +1,1200 @@
+use std::collections::BTreeMap;
+
+use aulora_api::{
+    Failure, Id, Query,
+    access::{Cursor, Readers},
+    chat::{
+        Anchor, ChannelSnapshot, Delete, Edit, FollowThread, GetThread, History, Locate,
+        MAX_MESSAGES, MarkRead, Message, MessagesById, Pin, Pins, React, SeeThread, SendMessage,
+        Typing, Typist, UnreadCounts, Window,
+    },
+};
+use aulora_api_client::{Link, News};
+use aulora_client_chat::{
+    Announcer, Names, Typists, Unsent,
+    text::{Unsendable, check},
+};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::{
+    Act, Now, Out, Place, Question, Rescued, Slot, Want,
+    line::{Change, Line, Page},
+    shelf::{Edge, Keep, missing_quotes},
+};
+
+/// Reading for this long counts. Scrolling past doesn't.
+const READING: u64 = 500;
+/// A little later than the moment itself, so that it is over then.
+const AFTER: u64 = 50;
+
+/// The replies to one message.
+pub struct Thread {
+    pub line: Line,
+    /// What the thread is about, once it is known.
+    pub root: Option<Message>,
+    /// Whether it is in the reader's list of threads.
+    pub following: bool,
+    /// Why it can't be shown.
+    pub problem: Option<String>,
+    /// An event brought the first message, which is as new as any answer or newer.
+    heard: bool,
+    seen: i64,
+}
+
+/// The pinned messages, the newest pin first.
+#[derive(Default)]
+pub struct Pinned {
+    pub messages: Vec<Message>,
+    /// Ask for more with [`Conversation::pins`].
+    pub next: Option<Cursor>,
+    pub is_loaded: bool,
+}
+
+/// What a question was for.
+enum Purpose {
+    /// A page that joins what is there. For one of the channel, how far the stream was.
+    Page(Place, Option<i64>),
+    /// Messages that take the place of all others.
+    Jump(Place, Anchor),
+    /// A thread, and the reply that a link leads to.
+    Thread(Id, Option<Id>),
+    Locate(Id),
+    Quotes,
+    LeftOff,
+    Readers,
+    /// Whether it begins the list anew.
+    Pins(bool),
+}
+
+/// A view, and how long it has shown what it shows.
+struct View {
+    place: Place,
+    /// The last message that is in view with its end.
+    last: Option<i64>,
+    since: u64,
+    counted: bool,
+}
+
+/// One channel or conversation of one account. All views of it share this.
+pub struct Conversation {
+    channel: Id,
+    me: Id,
+    main: Line,
+    threads: BTreeMap<Id, Thread>,
+    pinned: Pinned,
+    /// Up to where this account has read. Nothing until that is known: messages of this
+    /// device can be on screen before the server says it.
+    read: Option<i64>,
+    /// The last event of the stream that is in here.
+    cursor: Option<i64>,
+    /// The stream has caught up. What came before that was missed, and didn't arrive while
+    /// someone was reading.
+    caught_up: bool,
+    delayed: bool,
+    closed: bool,
+    typists: Typists,
+    views: BTreeMap<u32, View>,
+    asks: BTreeMap<u64, Purpose>,
+    acts: BTreeMap<u64, Act>,
+    last: u64,
+    drafts: BTreeMap<Slot, String>,
+    quoting: BTreeMap<Slot, Message>,
+    announcers: BTreeMap<Slot, Announcer>,
+    /// On their way into the store, with the words to give back if that fails.
+    saving: BTreeMap<Id, (Slot, String)>,
+    unsent: Vec<Unsent>,
+    /// Who can read this, for the names to choose from.
+    readers: Option<Vec<Id>>,
+}
+
+fn parse<Q: Query>(answer: &str) -> Option<Q::Output> {
+    serde_json::from_str(answer).ok()
+}
+
+fn take<T: DeserializeOwned>(data: &Value) -> Option<T> {
+    T::deserialize(data).ok()
+}
+
+/// An answer that nobody here can read is as good as none.
+fn unreadable() -> Failure {
+    Failure {
+        code: aulora_api::Code::Unavailable,
+        message: "This app is too old to read the server’s answer.".into(),
+        retry_after_ms: None,
+    }
+}
+
+fn nothing() -> Window {
+    Window {
+        messages: vec![],
+        older: false,
+        newer: false,
+    }
+}
+
+impl Conversation {
+    /// `me` is whose account it is.
+    pub fn new(channel: Id, me: Id) -> (Self, Out) {
+        let this = Self {
+            channel,
+            me,
+            main: Line::default(),
+            threads: BTreeMap::new(),
+            pinned: Pinned::default(),
+            read: None,
+            cursor: None,
+            caught_up: false,
+            delayed: false,
+            closed: false,
+            typists: Typists::default(),
+            views: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            acts: BTreeMap::new(),
+            last: 0,
+            drafts: BTreeMap::new(),
+            quoting: BTreeMap::new(),
+            announcers: BTreeMap::new(),
+            saving: BTreeMap::new(),
+            unsent: vec![],
+            readers: None,
+        };
+        let out = Out {
+            wants: vec![Want::Draft(Slot::Channel), Want::Open],
+            ..Out::default()
+        };
+        (this, out)
+    }
+
+    pub fn channel(&self) -> &Id {
+        &self.channel
+    }
+
+    pub fn stream(&self) -> String {
+        format!("chat:{}", self.channel)
+    }
+
+    pub fn messages(&self) -> &Line {
+        &self.main
+    }
+
+    pub fn thread(&self, root: &Id) -> Option<&Thread> {
+        self.threads.get(root)
+    }
+
+    fn line(&self, place: &Place) -> Option<&Line> {
+        match place {
+            Place::Channel => Some(&self.main),
+            Place::Thread(root) => self.threads.get(root).map(|thread| &thread.line),
+        }
+    }
+
+    fn line_mut(&mut self, place: &Place) -> Option<&mut Line> {
+        match place {
+            Place::Channel => Some(&mut self.main),
+            Place::Thread(root) => self.threads.get_mut(root).map(|thread| &mut thread.line),
+        }
+    }
+
+    pub fn pinned(&self) -> &Pinned {
+        &self.pinned
+    }
+
+    /// Everyone who can read this, once [`Conversation::ask_readers`] has the answer.
+    pub fn readers(&self) -> Option<&[Id]> {
+        self.readers.as_deref()
+    }
+
+    /// The server can't serve this now, so newer messages may exist. Nothing is lost.
+    pub fn is_delayed(&self) -> bool {
+        self.delayed
+    }
+
+    /// Access has ended. Nothing is left here, and nothing comes any more.
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    pub fn typing(&self, place: &Place, now: Now) -> Vec<Id> {
+        let thread = match place {
+            Place::Channel => None,
+            Place::Thread(root) => Some(root),
+        };
+        self.typists.now(thread, now.server)
+    }
+
+    /// What someone is writing there.
+    pub fn draft(&self, slot: &Slot) -> &str {
+        self.drafts.get(slot).map_or("", String::as_str)
+    }
+
+    /// The message that the next one replies to.
+    pub fn quoted(&self, slot: &Slot) -> Option<&Message> {
+        self.quoting.get(slot)
+    }
+
+    /// What the server hasn't confirmed yet, in the order of sending.
+    pub fn unsent(&self, place: &Place) -> impl Iterator<Item = &Unsent> {
+        let thread = match place {
+            Place::Channel => None,
+            Place::Thread(root) => Some(root.clone()),
+        };
+        self.unsent
+            .iter()
+            .filter(move |unsent| unsent.message.thread == thread)
+    }
+
+    // What this device keeps.
+
+    /// What [`Want::Open`] found: messages that can be shown at once, and the last event
+    /// that they know.
+    pub fn opened(&mut self, kept: Option<(i64, Window)>, now: Now) -> Out {
+        let mut out = Out::default();
+        // Access can be gone by now, and the server's own list can't come before `Follow`.
+        if !self.closed {
+            if let Some((cursor, window)) = kept {
+                self.cursor = Some(cursor);
+                self.replace(&Place::Channel, window, &mut out);
+            }
+            out.wants.push(Want::Follow(self.cursor));
+        }
+        self.finish(out, now)
+    }
+
+    pub fn found_draft(&mut self, slot: Slot, text: String) {
+        // What someone has typed since is newer.
+        if !self.closed && !text.is_empty() {
+            self.drafts.entry(slot).or_insert(text);
+        }
+    }
+
+    /// What [`Want::Older`] found, or nothing. Then the server is asked.
+    pub fn found_older(&mut self, ask: u64, found: Option<Window>, now: Now) -> Out {
+        let mut out = Out::default();
+        if !matches!(self.asks.get(&ask), Some(Purpose::Page(Place::Channel, _))) {
+            return self.finish(out, now);
+        }
+        if let Some(window) = found {
+            self.asks.remove(&ask);
+            self.fill_quotes(&window, &mut out);
+            let changes = self.main.end(ask, Some(window), &self.me);
+            self.rows(&Place::Channel, changes, &mut out);
+        } else if let Some(first) = self.main.first() {
+            let from = Anchor::Before(first.seq);
+            let question = self.window(&Place::Channel, from);
+            out.wants.push(Want::Ask { ask, question });
+        }
+        self.finish(out, now)
+    }
+
+    // What the connection says.
+
+    pub fn hear(&mut self, news: &News, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.closed {
+            return out;
+        }
+        let own = self.stream();
+        match news {
+            // What comes after a break was missed.
+            News::Link(link) if *link != Link::Online => self.caught_up = false,
+            News::Snapshot { stream, head, data } if *stream == own => {
+                if let Some(found) = take::<ChannelSnapshot>(data) {
+                    self.snapshot(*head, found, &mut out);
+                }
+            }
+            News::Event {
+                stream,
+                seq,
+                kind,
+                data,
+            } if *stream == own => {
+                // It can be sent again for another view of the stream.
+                if self.cursor.is_none_or(|cursor| cursor < *seq) {
+                    self.cursor = Some(*seq);
+                    let data = data.as_ref().filter(|_| kind == "message");
+                    let message = data.and_then(take::<Message>);
+                    out.wants.push(Want::Keep(Keep::Event {
+                        seq: *seq,
+                        message: message.clone(),
+                    }));
+                    if let Some(message) = message {
+                        self.receive(message, &mut out);
+                    }
+                }
+            }
+            News::Signal { stream, kind, data } if *stream == own && kind == "typing" => {
+                if let Some(typist) = take::<Typist>(data) {
+                    self.typists.received(typist, now.server);
+                }
+            }
+            News::Delayed { stream, .. } if *stream == own => self.delayed = true,
+            News::Ready { stream } if *stream == own => {
+                self.caught_up = true;
+                self.delayed = false;
+                // It says so only in a snapshot, and not when it goes on from an event.
+                if self.read.is_none() {
+                    let channels = vec![self.channel.clone()];
+                    let question = Question::UnreadCounts(UnreadCounts { channels });
+                    self.ask(Purpose::LeftOff, question, &mut out);
+                }
+            }
+            News::Closed { stream, .. } if *stream == own => self.close(&mut out),
+            _ => {}
+        }
+        self.finish(out, now)
+    }
+
+    fn snapshot(&mut self, head: i64, found: ChannelSnapshot, out: &mut Out) {
+        self.cursor = Some(head);
+        out.wants.push(Want::Keep(Keep::Snapshot {
+            head,
+            snapshot: found.clone(),
+        }));
+        let known = self.read.is_some() && self.main.is_loaded();
+        // What was read here can be on its way to the server.
+        let read = self.read.map_or(found.read, |read| read.max(found.read));
+        self.read = Some(read);
+        if !known {
+            self.main.mark = Some(read);
+        }
+        self.replace(&Place::Channel, found.window, out);
+        // Events of the threads can be missing too.
+        for root in self.threads.keys().cloned().collect::<Vec<_>>() {
+            self.load_thread(root, None, out);
+        }
+    }
+
+    fn receive(&mut self, message: Message, out: &mut Out) {
+        let looking = self.caught_up && self.is_seen(&Place::Channel);
+        let last = self.main.last().map_or(i64::MIN, |last| last.seq);
+        let all_read = self.read.is_some_and(|read| last <= read);
+        if self.main.is_next(&message) && all_read && looking {
+            // The line shows where someone left off, not where they are.
+            let changes = self.main.set_mark(Some(message.seq), &self.me);
+            self.rows(&Place::Channel, changes, out);
+        }
+        let (new, changes) = self.main.receive(&message, &self.me);
+        self.rows(&Place::Channel, changes, out);
+        for (root, thread) in &mut self.threads {
+            let (_, changes) = thread.line.receive(&message, &self.me);
+            let place = Place::Thread(root.clone());
+            out.rows
+                .extend(changes.into_iter().map(|one| (place.clone(), one)));
+            if *root == message.id {
+                thread.root = Some(message.clone());
+                thread.heard = true;
+            }
+        }
+        for quoted in self.quoting.values_mut() {
+            if quoted.id == message.id {
+                quoted.clone_from(&message);
+            }
+        }
+        self.repin(&message);
+        self.typists.wrote(&message.author);
+        if message.deleted_at.is_some() {
+            self.quoting.retain(|_, quoted| quoted.id != message.id);
+            // Nothing can come of this edit any more.
+            let slot = Slot::Edit(message.id.clone());
+            if let Some(text) = self.drafts.remove(&slot).filter(|text| !text.is_empty()) {
+                out.wants.push(Want::Rescue(vec![Rescued { slot, text }]));
+            }
+        }
+        if new && looking && message.author != self.me && message.system.is_none() {
+            out.wants.push(Want::Speak(message));
+        }
+    }
+
+    /// Everything goes at once: on screen, in here and on the device. Only what the person
+    /// wrote is handed over.
+    fn close(&mut self, out: &mut Out) {
+        let mut rescued: Vec<Rescued> = std::mem::take(&mut self.drafts)
+            .into_iter()
+            .chain(std::mem::take(&mut self.saving).into_values())
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(slot, text)| Rescued { slot, text })
+            .collect();
+        rescued.extend(self.unsent.drain(..).map(|unsent| Rescued {
+            slot: unsent.message.thread.map_or(Slot::Channel, Slot::Thread),
+            text: unsent.message.body,
+        }));
+        self.closed = true;
+        self.replace(&Place::Channel, nothing(), out);
+        for (root, mut thread) in std::mem::take(&mut self.threads) {
+            let changes = thread.line.show(nothing(), &self.me);
+            self.rows(&Place::Thread(root), changes, out);
+        }
+        self.pinned = Pinned::default();
+        self.typists = Typists::default();
+        self.readers = None;
+        self.quoting.clear();
+        self.announcers.clear();
+        self.asks.clear();
+        self.acts.clear();
+        self.views.clear();
+        // First what the person sees, and then the rest.
+        if !rescued.is_empty() {
+            out.wants.push(Want::Rescue(rescued));
+        }
+        out.wants.push(Want::Keep(Keep::Purge));
+    }
+
+    // Questions.
+
+    fn number(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    fn ask(&mut self, purpose: Purpose, question: Question, out: &mut Out) {
+        let ask = self.number();
+        self.asks.insert(ask, purpose);
+        out.wants.push(Want::Ask { ask, question });
+    }
+
+    fn window(&self, place: &Place, from: Anchor) -> Question {
+        match place {
+            Place::Channel => Question::History(History {
+                channel: self.channel.clone(),
+                from,
+                limit: None,
+            }),
+            Place::Thread(root) => Question::GetThread(GetThread {
+                thread: root.clone(),
+                from,
+                limit: None,
+            }),
+        }
+    }
+
+    /// The answer to [`Want::Ask`], or why there is none.
+    pub fn answered(&mut self, ask: u64, answer: Result<String, Failure>, now: Now) -> Out {
+        let mut out = Out::default();
+        // Without one, it was for something that isn't here any more.
+        if let Some(purpose) = self.asks.remove(&ask) {
+            self.take_answer(ask, purpose, answer, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    fn take_answer(
+        &mut self,
+        ask: u64,
+        purpose: Purpose,
+        answer: Result<String, Failure>,
+        out: &mut Out,
+    ) {
+        fn read<Q: Query>(answer: Result<String, Failure>) -> Result<Q::Output, Failure> {
+            parse::<Q>(&answer?).ok_or_else(unreadable)
+        }
+        match purpose {
+            Purpose::Page(place, as_of) => {
+                let found = match &place {
+                    Place::Channel => read::<History>(answer),
+                    Place::Thread(_) => read::<GetThread>(answer).map(|found| found.replies),
+                };
+                // A failure is quiet: the view asks again when it is near the end.
+                let found = found.ok();
+                if let (Some(as_of), Some(window)) = (as_of, &found) {
+                    let window = window.clone();
+                    out.wants.push(Want::Keep(Keep::Page { as_of, window }));
+                }
+                let me = self.me.clone();
+                if let Some(line) = self.line_mut(&place) {
+                    let changes = line.end(ask, found, &me);
+                    self.rows(&place, changes, out);
+                }
+            }
+            Purpose::Jump(place, anchor) => {
+                let found = match &place {
+                    Place::Channel => read::<History>(answer),
+                    Place::Thread(_) => read::<GetThread>(answer).map(|found| found.replies),
+                };
+                match found {
+                    Ok(window) => {
+                        self.replace(&place, window, out);
+                        match (anchor, self.first_fresh(&place)) {
+                            (Anchor::Around(_), Some(message)) => {
+                                out.wants.push(Want::Show { place, message });
+                            }
+                            (Anchor::Newest, _) => out.wants.push(Want::End(place)),
+                            _ => {}
+                        }
+                    }
+                    Err(failure) => self.gave_up(&place, failure, out),
+                }
+            }
+            Purpose::Thread(root, target) => {
+                let found = read::<GetThread>(answer);
+                let Some(thread) = self.threads.get_mut(&root) else {
+                    return;
+                };
+                match found {
+                    Ok(found) => {
+                        thread.following = found.following;
+                        thread.problem = None;
+                        if !thread.heard {
+                            thread.root = Some(found.root);
+                        }
+                        let place = Place::Thread(root);
+                        self.replace(&place, found.replies, out);
+                        let there = |id: &Id| self.line(&place)?.position(id);
+                        if let Some(message) = target.filter(|id| there(id).is_some()) {
+                            out.wants.push(Want::Show { place, message });
+                        }
+                    }
+                    Err(failure) => {
+                        thread.line.gave_up();
+                        // What is here stays, and is only not the newest.
+                        if thread.line.is_loaded() {
+                            out.wants.push(Want::Tell(failure.message));
+                        } else {
+                            thread.problem = Some(failure.message);
+                        }
+                    }
+                }
+            }
+            Purpose::Locate(message) => match read::<Locate>(answer) {
+                Ok(found) => {
+                    let anchor = found.root.as_ref().map_or(&message, |root| &root.id).clone();
+                    if self.main.position(&anchor).is_none() {
+                        self.replace(&Place::Channel, found.window, out);
+                    } else {
+                        self.main.gave_up();
+                    }
+                    if self.main.position(&anchor).is_some() {
+                        let place = Place::Channel;
+                        out.wants.push(Want::Show {
+                            place,
+                            message: anchor,
+                        });
+                    }
+                    if let Some(root) = found.root {
+                        self.open_at(root.id, Some(found.message), out);
+                    }
+                }
+                Err(failure) => self.gave_up(&Place::Channel, failure, out),
+            },
+            Purpose::Quotes => {
+                for message in read::<MessagesById>(answer).unwrap_or_default() {
+                    let (_, changes) = self.main.receive(&message, &self.me);
+                    self.rows(&Place::Channel, changes, out);
+                }
+            }
+            Purpose::LeftOff => {
+                let found = read::<UnreadCounts>(answer).ok();
+                let read = found.and_then(|found| Some(found.first()?.read));
+                if let (None, Some(read)) = (self.read, read) {
+                    self.read = Some(read);
+                    let changes = self.main.set_mark(Some(read), &self.me);
+                    self.rows(&Place::Channel, changes, out);
+                }
+            }
+            Purpose::Readers => self.readers = read::<Readers>(answer).ok(),
+            Purpose::Pins(anew) => match read::<Pins>(answer) {
+                Ok(page) => {
+                    if anew {
+                        self.pinned.messages.clear();
+                    }
+                    self.pinned.messages.extend(page.items);
+                    self.pinned.next = page.next;
+                    self.pinned.is_loaded = true;
+                }
+                Err(failure) => out.wants.push(Want::Tell(failure.message)),
+            },
+        }
+    }
+
+    fn gave_up(&mut self, place: &Place, failure: Failure, out: &mut Out) {
+        if let Some(line) = self.line_mut(place) {
+            line.gave_up();
+        }
+        out.wants.push(Want::Tell(failure.message));
+    }
+
+    fn rows(&self, place: &Place, changes: Vec<Change>, out: &mut Out) {
+        out.rows
+            .extend(changes.into_iter().map(|one| (place.clone(), one)));
+    }
+
+    fn replace(&mut self, place: &Place, window: Window, out: &mut Out) {
+        if *place == Place::Channel {
+            self.fill_quotes(&window, out);
+        }
+        let me = self.me.clone();
+        if let Some(line) = self.line_mut(place) {
+            let changes = line.show(window, &me);
+            self.rows(place, changes, out);
+        }
+    }
+
+    /// Messages that this device kept can quote others that it didn't.
+    fn fill_quotes(&mut self, window: &Window, out: &mut Out) {
+        for some in missing_quotes(&window.messages).chunks(MAX_MESSAGES) {
+            let messages = some.to_vec();
+            let question = Question::MessagesById(MessagesById { messages });
+            self.ask(Purpose::Quotes, question, out);
+        }
+    }
+
+    // Places in the lists.
+
+    /// The top of a list is near. Call it after each layout and scroll while that is so.
+    pub fn near_start(&mut self, place: &Place, now: Now) -> Out {
+        self.page(place, Page::Older, now)
+    }
+
+    /// The end is near, in the same way.
+    pub fn near_end(&mut self, place: &Place, now: Now) -> Out {
+        self.page(place, Page::Newer, now)
+    }
+
+    fn page(&mut self, place: &Place, page: Page, now: Now) -> Out {
+        let mut out = Out::default();
+        let ask = self.number();
+        let edge = self.line_mut(place).and_then(|line| line.begin(page, ask));
+        if let Some(edge) = edge {
+            let older = page == Page::Older;
+            // The page is at least as new as what is here now.
+            let as_of = self.cursor.filter(|_| older && *place == Place::Channel);
+            self.asks.insert(ask, Purpose::Page(place.clone(), as_of));
+            out.wants.push(if older && *place == Place::Channel {
+                let before = Edge {
+                    id: edge.id,
+                    seq: edge.seq,
+                };
+                Want::Older { ask, before }
+            } else {
+                let from = if older {
+                    Anchor::Before(edge.seq)
+                } else {
+                    Anchor::After(edge.seq)
+                };
+                let question = self.window(place, from);
+                Want::Ask { ask, question }
+            });
+        }
+        self.finish(out, now)
+    }
+
+    /// Goes to where a list ends now, and loads that if it isn't here.
+    pub fn newest(&mut self, place: &Place, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.line(place).is_some_and(Line::has_newer) {
+            self.jump(place, Anchor::Newest, &mut out);
+        } else {
+            out.wants.push(Want::End(place.clone()));
+        }
+        self.finish(out, now)
+    }
+
+    /// Goes to where the unread messages begin.
+    pub fn first_unread(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        match self.first_fresh(&Place::Channel) {
+            Some(message) if !self.main.unread_before() => {
+                let place = Place::Channel;
+                out.wants.push(Want::Show { place, message });
+            }
+            _ => {
+                let mark = self.main.mark.unwrap_or(0);
+                self.jump(&Place::Channel, Anchor::Around(mark), &mut out);
+            }
+        }
+        self.finish(out, now)
+    }
+
+    fn first_fresh(&self, place: &Place) -> Option<Id> {
+        let line = self.line(place)?;
+        let mut rows = (0..line.len()).filter_map(|at| line.row(at));
+        Some(rows.find(|row| row.fresh)?.message.id.clone())
+    }
+
+    fn jump(&mut self, place: &Place, anchor: Anchor, out: &mut Out) {
+        if self.closed {
+            return;
+        }
+        if let Some(line) = self.line_mut(place) {
+            line.expect();
+            let question = self.window(place, anchor);
+            self.ask(Purpose::Jump(place.clone(), anchor), question, out);
+        }
+    }
+
+    /// Shows a message with what surrounds it, or the thread that it is in: for a link, a
+    /// pin, or a result of the search.
+    pub fn go_to(&mut self, message: Id, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.main.position(&message).is_some() {
+            let place = Place::Channel;
+            out.wants.push(Want::Show { place, message });
+        } else if !self.closed {
+            self.main.expect();
+            let question = Question::Locate(Locate {
+                message: message.clone(),
+            });
+            self.ask(Purpose::Locate(message), question, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    // Threads.
+
+    pub fn open_thread(&mut self, root: Id, now: Now) -> Out {
+        let mut out = Out::default();
+        self.open_at(root, None, &mut out);
+        self.finish(out, now)
+    }
+
+    fn open_at(&mut self, root: Id, target: Option<Message>, out: &mut Out) {
+        if self.closed {
+            return;
+        }
+        if !self.threads.contains_key(&root) {
+            let known = self.main.position(&root).and_then(|at| self.main.row(at));
+            let thread = Thread {
+                line: Line::of_thread(root.clone()),
+                root: known.map(|row| row.message.clone()),
+                following: false,
+                problem: None,
+                heard: false,
+                seen: 0,
+            };
+            self.threads.insert(root.clone(), thread);
+            out.wants.push(Want::Draft(Slot::Thread(root.clone())));
+        } else if let (Some(message), Some(thread)) = (&target, self.threads.get(&root))
+            && thread.line.position(&message.id).is_some()
+        {
+            out.wants.push(Want::Show {
+                place: Place::Thread(root),
+                message: message.id.clone(),
+            });
+            return;
+        }
+        self.load_thread(root, target, out);
+    }
+
+    fn load_thread(&mut self, root: Id, target: Option<Message>, out: &mut Out) {
+        let Some(thread) = self.threads.get_mut(&root) else {
+            return;
+        };
+        thread.heard = false;
+        thread.line.expect();
+        let from = match (&target, thread.line.first()) {
+            (Some(reply), _) => Anchor::Around(reply.seq),
+            // Someone reads further up.
+            (None, Some(first)) if thread.line.has_newer() => Anchor::Around(first.seq),
+            _ => Anchor::Newest,
+        };
+        let question = self.window(&Place::Thread(root.clone()), from);
+        let target = target.map(|message| message.id);
+        self.ask(Purpose::Thread(root, target), question, out);
+    }
+
+    /// No view shows this thread any more. What someone wrote in it stays.
+    pub fn close_thread(&mut self, root: &Id) {
+        self.threads.remove(root);
+    }
+
+    /// Puts it into the reader's list of threads, or takes it out.
+    pub fn follow_thread(&mut self, root: Id, following: bool, now: Now) -> Out {
+        let thread = root;
+        self.change(Act::FollowThread(FollowThread { thread, following }), now)
+    }
+
+    // Reading.
+
+    /// What a view shows now: the place, and the last message whose end is in view, by its
+    /// [`Message::seq`]. Call it whenever either changes, and [`Conversation::hide`] when
+    /// nobody sees the view any more, also because the window is covered or the phone is
+    /// locked.
+    pub fn look(&mut self, view: u32, place: Place, last: Option<i64>, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.closed {
+            return out;
+        }
+        if place == Place::Channel && !self.is_seen(&place) && self.main.mark.is_some() {
+            // Coming back, the line stands over what arrived meanwhile.
+            let changes = self.main.set_mark(self.read, &self.me);
+            self.rows(&place, changes, &mut out);
+        }
+        let same = |view: &View| view.place == place && view.last == last;
+        if !self.views.get(&view).is_some_and(same) {
+            let new = View {
+                place,
+                last,
+                since: now.ticks,
+                counted: false,
+            };
+            self.views.insert(view, new);
+        }
+        self.finish(out, now)
+    }
+
+    pub fn hide(&mut self, view: u32, now: Now) -> Out {
+        self.views.remove(&view);
+        self.finish(Out::default(), now)
+    }
+
+    fn is_seen(&self, place: &Place) -> bool {
+        self.views.values().any(|view| view.place == *place)
+    }
+
+    /// Marking anything before it is known where someone left off would lose the place for
+    /// good.
+    fn counts(&self, view: &View) -> bool {
+        let known = view.place != Place::Channel || self.read.is_some();
+        known && !view.counted && view.last.is_some()
+    }
+
+    /// The time that [`Out::wake`] gave is over.
+    pub fn tick(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        let over = |view: &View| view.since + READING <= now.ticks;
+        let read: Vec<(u32, Place, i64)> = self
+            .views
+            .iter()
+            .filter(|(_, view)| self.counts(view) && over(view))
+            .filter_map(|(number, view)| Some((*number, view.place.clone(), view.last?)))
+            .collect();
+        for (number, place, seq) in read {
+            if let Some(view) = self.views.get_mut(&number) {
+                view.counted = true;
+            }
+            self.mark_read(&place, seq, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    fn mark_read(&mut self, place: &Place, seq: i64, out: &mut Out) {
+        let act = match place {
+            Place::Channel => {
+                if self.read.is_none_or(|read| seq <= read) {
+                    return;
+                }
+                self.read = Some(seq);
+                let channel = self.channel.clone();
+                Act::MarkRead(MarkRead { channel, seq })
+            }
+            // What was mentioned in it is seen once its end is on screen.
+            Place::Thread(root) => {
+                let Some(thread) = self.threads.get_mut(root).filter(|t| t.seen < seq) else {
+                    return;
+                };
+                thread.seen = seq;
+                let thread = root.clone();
+                Act::SeeThread(SeeThread { thread, seq })
+            }
+        };
+        // If it fails, the next message that is read repeats it.
+        self.act(act, out);
+    }
+
+    /// The whole channel, for a menu.
+    pub fn mark_all_read(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        let last = self.main.last().map(|last| last.seq);
+        if let Some(last) = last {
+            self.mark_read(&Place::Channel, last, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    /// The same account has read up to here on another device.
+    pub fn read_elsewhere(&mut self, seq: i64) {
+        self.read = self.read.map(|read| read.max(seq));
+    }
+
+    // Changes.
+
+    fn act(&mut self, act_on: Act, out: &mut Out) {
+        let act = self.number();
+        self.acts.insert(act, act_on.clone());
+        out.wants.push(Want::Change { act, act_on });
+    }
+
+    fn change(&mut self, act: Act, now: Now) -> Out {
+        let mut out = Out::default();
+        if !self.closed {
+            self.act(act, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    /// Adds or removes the reader's own reaction.
+    pub fn react(&mut self, message: Id, emoji: String, on: bool, now: Now) -> Out {
+        self.change(Act::React(React { message, emoji, on }), now)
+    }
+
+    pub fn pin(&mut self, message: Id, pinned: bool, now: Now) -> Out {
+        self.change(Act::Pin(Pin { message, pinned }), now)
+    }
+
+    /// Ask the person first. Nobody can bring it back.
+    pub fn delete(&mut self, message: Id, now: Now) -> Out {
+        self.change(Act::Delete(Delete { message }), now)
+    }
+
+    /// What came of [`Want::Change`]. The message itself comes in an event.
+    pub fn done(&mut self, act: u64, result: Result<(), Failure>, now: Now) -> Out {
+        let mut out = Out::default();
+        match (self.acts.remove(&act), result) {
+            (Some(Act::Edit(edit)), Ok(())) => {
+                // Unless they went on writing meanwhile.
+                let slot = Slot::Edit(edit.message);
+                if self.draft(&slot) == edit.body {
+                    self.drafts.remove(&slot);
+                }
+            }
+            (Some(Act::FollowThread(follow)), Ok(())) => {
+                if let Some(thread) = self.threads.get_mut(&follow.thread) {
+                    thread.following = follow.following;
+                }
+            }
+            (None | Some(Act::MarkRead(_) | Act::SeeThread(_)), _) | (_, Ok(())) => {}
+            (_, Err(failure)) => out.wants.push(Want::Tell(failure.message)),
+        }
+        self.finish(out, now)
+    }
+
+    /// Asks for the pinned messages, or for more of them.
+    pub fn pins(&mut self, more: bool, now: Now) -> Out {
+        let mut out = Out::default();
+        let before = self.pinned.next.clone().filter(|_| more);
+        if !self.closed && (!more || before.is_some()) {
+            // One click after the other must not add a page twice.
+            self.asks
+                .retain(|_, purpose| !matches!(purpose, Purpose::Pins(_)));
+            let channel = self.channel.clone();
+            let question = Question::Pins(Pins { channel, before });
+            self.ask(Purpose::Pins(!more), question, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    fn repin(&mut self, message: &Message) {
+        if !self.pinned.is_loaded {
+            return;
+        }
+        let list = &mut self.pinned.messages;
+        let at = list.iter().position(|one| one.id == message.id);
+        match (at, message.pinned_at) {
+            (Some(at), Some(_)) => list[at].clone_from(message),
+            (Some(at), None) => drop(list.remove(at)),
+            (None, Some(_)) => {
+                list.push(message.clone());
+                // An older one belongs on a page that isn't loaded yet.
+                list.sort_by_key(|one| std::cmp::Reverse(one.pinned_at));
+                let last = list.last().is_some_and(|last| last.id == message.id);
+                if last && self.pinned.next.is_some() {
+                    list.pop();
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Asks who can read this, once, for the names to choose from while someone writes.
+    pub fn ask_readers(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        let mut asks = self.asks.values();
+        let asked = asks.any(|purpose| matches!(purpose, Purpose::Readers));
+        if !self.closed && self.readers.is_none() && !asked {
+            let channel = self.channel.clone();
+            let question = Question::Readers(Readers { channel });
+            self.ask(Purpose::Readers, question, &mut out);
+        }
+        self.finish(out, now)
+    }
+
+    // Writing.
+
+    /// Call it with every change of a text field.
+    pub fn typed(&mut self, slot: Slot, text: String, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.closed || self.draft(&slot) == text {
+            return self.finish(out, now);
+        }
+        // An edit is over with its message, and isn't kept.
+        if !matches!(slot, Slot::Edit(_)) {
+            let announcer = self.announcers.entry(slot.clone()).or_default();
+            let typing = announcer.changed(text.is_empty(), now.server);
+            signal(&slot, typing, &mut out);
+            out.wants.push(Want::Keep(Keep::Draft {
+                slot: slot.clone(),
+                text: text.clone(),
+            }));
+        }
+        // Empty is different from never written: a draft that comes from the store late
+        // must not bring back what someone has just deleted.
+        self.drafts.insert(slot, text);
+        self.finish(out, now)
+    }
+
+    /// The field is gone, or its view is hidden.
+    pub fn stopped_typing(&mut self, slot: &Slot, now: Now) -> Out {
+        let mut out = Out::default();
+        let stopped = self.announcers.get_mut(slot).and_then(Announcer::stopped);
+        signal(slot, stopped, &mut out);
+        self.finish(out, now)
+    }
+
+    /// The next message from this slot replies to that one. Nothing takes it back.
+    pub fn quote(&mut self, slot: Slot, message: Option<&Id>) {
+        let place = match &slot {
+            Slot::Thread(root) => Place::Thread(root.clone()),
+            Slot::Channel | Slot::Edit(_) => Place::Channel,
+        };
+        let found = message.and_then(|id| {
+            let line = self.line(&place)?;
+            Some(line.row(line.position(id)?)?.message.clone())
+        });
+        match found.filter(|message| message.deleted_at.is_none()) {
+            Some(message) => self.quoting.insert(slot, message),
+            None => self.quoting.remove(&slot),
+        };
+    }
+
+    /// Sends what is written in a slot, and empties it. `id` is a new one, and `copy`
+    /// another if a reply goes to the channel too. `names` are those that can be named here.
+    ///
+    /// # Errors
+    ///
+    /// If it is empty or too long. Then everything stays as it is.
+    pub fn send(
+        &mut self,
+        slot: &Slot,
+        id: Id,
+        copy: Option<Id>,
+        names: &Names,
+        now: Now,
+    ) -> Result<Out, Unsendable> {
+        let thread = match slot {
+            Slot::Channel => None,
+            Slot::Thread(root) => Some(root.clone()),
+            Slot::Edit(_) => return Err(Unsendable::Empty),
+        };
+        let body = self.draft(slot).to_owned();
+        check(&body)?;
+        if self.closed {
+            return Err(Unsendable::Empty);
+        }
+        let mut out = self.stopped_typing(slot, now);
+        let message = SendMessage {
+            channel: self.channel.clone(),
+            mentions: names.resolve(&body),
+            body: body.clone(),
+            reply_to: self.quoting.remove(slot).map(|quoted| quoted.id),
+            attachments: vec![],
+            thread,
+        };
+        let copy = copy.filter(|_| message.thread.is_some()).map(|id| {
+            let message = SendMessage {
+                thread: None,
+                reply_to: None,
+                ..message.clone()
+            };
+            let slot = None;
+            Want::Send { id, message, slot }
+        });
+        let place = message.thread.clone().map_or(Place::Channel, Place::Thread);
+        self.saving.insert(id.clone(), (slot.clone(), body));
+        self.drafts.insert(slot.clone(), String::new());
+        out.wants.push(Want::Send {
+            id,
+            message,
+            slot: Some(slot.clone()),
+        });
+        out.wants.extend(copy);
+        let end = self.newest(&place, now);
+        out.wants.extend(end.wants);
+        Ok(self.finish(out, now))
+    }
+
+    /// The store has the message of [`Want::Send`], or says why it doesn't. Then the words
+    /// are back where they were written.
+    pub fn saved(&mut self, id: &Id, result: Result<(), String>, now: Now) -> Out {
+        let mut out = Out::default();
+        let words = self.saving.remove(id);
+        if let Err(why) = result {
+            if let Some((slot, text)) = words {
+                let since = self.draft(&slot).to_owned();
+                let text = if since.is_empty() {
+                    text
+                } else {
+                    format!("{text}\n{since}")
+                };
+                out = self.typed(slot, text, now);
+            }
+            if !self.closed {
+                out.wants.push(Want::Tell(why));
+            }
+        }
+        self.finish(out, now)
+    }
+
+    /// Everything of this account that waits to be sent, from [`Post::unsent`].
+    ///
+    /// [`Post::unsent`]: crate::Post::unsent
+    pub fn waits(&mut self, unsent: &[Unsent]) {
+        if self.closed {
+            return;
+        }
+        let own = unsent
+            .iter()
+            .filter(|unsent| unsent.message.channel == self.channel);
+        self.unsent = own.cloned().collect();
+    }
+
+    /// Begins to change a message. [`Conversation::draft`] has its text then.
+    pub fn start_edit(&mut self, message: &Id) {
+        let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
+        let found = lines.find_map(|line| Some(line.row(line.position(message)?)?.message));
+        let body = found
+            .filter(|message| message.deleted_at.is_none())
+            .and_then(|message| message.body.clone());
+        if let Some(body) = body {
+            let slot = Slot::Edit(message.clone());
+            self.drafts.entry(slot).or_insert(body);
+        }
+    }
+
+    pub fn cancel_edit(&mut self, message: &Id) {
+        self.drafts.remove(&Slot::Edit(message.clone()));
+    }
+
+    /// Sends the new text. It stays in its slot until the server has it.
+    ///
+    /// # Errors
+    ///
+    /// If it is empty or too long.
+    pub fn save_edit(&mut self, message: &Id, now: Now) -> Result<Out, Unsendable> {
+        let body = self.draft(&Slot::Edit(message.clone())).to_owned();
+        check(&body)?;
+        let message = message.clone();
+        Ok(self.change(Act::Edit(Edit { message, body }), now))
+    }
+
+    /// Adds when to call [`Conversation::tick`].
+    fn finish(&self, mut out: Out, now: Now) -> Out {
+        let reading = self
+            .views
+            .values()
+            .filter(|view| self.counts(view))
+            .map(|view| (view.since + READING).saturating_sub(now.ticks));
+        let typing = self.typists.next_change(now.server);
+        let typing = typing.map(|at| (at - now.server).unsigned_abs() + AFTER);
+        out.wake = reading.chain(typing).min();
+        out
+    }
+}
+
+fn signal(slot: &Slot, typing: Option<bool>, out: &mut Out) {
+    let Some(typing) = typing else { return };
+    let thread = match slot {
+        Slot::Thread(root) => Some(root.clone()),
+        Slot::Channel | Slot::Edit(_) => None,
+    };
+    out.wants.push(Want::Signal(Typing { typing, thread }));
+}
