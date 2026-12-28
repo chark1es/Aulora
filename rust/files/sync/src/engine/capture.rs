@@ -132,7 +132,11 @@ impl Attach for Captured<'_> {
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Nothing if another worker has this capture, or had it a moment ago.
-    pub(crate) async fn run_capture(&self, job: Job, link: &str) -> Result<Option<Outcome>, Error> {
+    pub(crate) async fn run_capture(
+        &self,
+        mut job: Job,
+        link: &str,
+    ) -> Result<Option<Outcome>, Error> {
         let now = self.now();
         let mut db = self.begin().await?;
         store::lock_ledger(&mut db, link).await?;
@@ -141,6 +145,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             db.rollback().await?;
             return Ok(None);
         };
+        store::give_back_wait(&mut db, &mut job, 0, now).await?;
         self.commit(db, "claim the capture").await?;
         let revision = job.revision.clone();
         let fetch = Fetch {

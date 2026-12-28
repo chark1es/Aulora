@@ -245,6 +245,51 @@ both!(an_edit_of_the_copy_stops_it_for_review, |shared| {
     copy.check().await;
 });
 
+// The original and its copy are two links of one Aulora file. Drive has an edit of each,
+// and somebody saves while one worker holds the file and another waits for it.
+both!(both_links_of_a_file_take_in_an_edit_at_once, |shared| {
+    let world = diverged(shared).await;
+    let copy = world.copy().await;
+    let edits = ["synthetic-B2", "synthetic-in-the-copy"];
+    world.fake.edit(&world.drive_file, &pdf(edits[0]));
+    world.fake.edit(&copy.drive_file, &pdf(edits[1]));
+    world.engine.poll().await.unwrap();
+    let (first, held) = world.held_in_the_log("before_commit").await;
+    let second = world.base.engine(&world, world.shape).await;
+    let one = async { while first.run_next("worker-a").await.unwrap().is_some() {} };
+    let other = async {
+        held.reached().await;
+        while second.run_next("worker-b").await.unwrap().is_some() {}
+    };
+    let save = async {
+        world.blocked().await;
+        held.release();
+        world.save(&pdf("synthetic-A2")).await;
+    };
+    tokio::join!(one, other, save);
+    world.run().await;
+
+    assert_eq!(world.head_bytes().await, pdf("synthetic-A2"));
+    let files = &world.base.files;
+    // Each edit is there once, at the end of a branch of its own.
+    let history = files.history(&world.mira, &world.file, 0).await.unwrap();
+    let mut all = vec![];
+    for revision in &history {
+        all.push(world.bytes(revision.id).await);
+    }
+    let open = files.conflicts(&world.mira, &world.file).await.unwrap();
+    assert_eq!(open.len(), 2, "{open:?}");
+    for edit in edits.map(pdf) {
+        assert_eq!(all.iter().filter(|bytes| **bytes == edit).count(), 1);
+        let at = all.iter().position(|bytes| *bytes == edit).unwrap();
+        assert!(open.iter().any(|it| it.tip == history[at].id), "{open:?}");
+    }
+    let status = copy.status().await;
+    assert!(status.reasons[0].contains("review it"), "{status:?}");
+    world.check().await;
+    copy.check().await;
+});
+
 both!(
     an_edit_of_the_copy_during_its_upload_is_captured,
     |shared| {

@@ -67,21 +67,26 @@ impl Quota {
     /// longer than `until`: the request is not made.
     pub(crate) async fn enter(&self, grant: &str, until: Instant) -> Option<Slot> {
         let slots = self.user(grant, |u| u.slots.clone());
-        let slot = async {
-            let user = slots.acquire_owned().await.ok()?;
-            let project = self.project.clone().acquire_owned().await.ok()?;
-            Some(Slot {
-                _project: project,
-                _user: user,
-            })
-        };
-        let slot = tokio::time::timeout_at(until, slot).await.ok()??;
-        let not_before = self.user(grant, |u| u.not_before);
-        if not_before >= until {
-            return None;
+        let user = tokio::time::timeout_at(until, slots.acquire_owned());
+        let user = user.await.ok()?.ok()?;
+        loop {
+            // The pause ends before a place of the project's is taken: whoever waits for their own
+            // limit takes none from others.
+            let not_before = self.user(grant, |u| u.not_before);
+            if not_before >= until {
+                return None;
+            }
+            tokio::time::sleep_until(not_before).await;
+            let project = self.project.clone().acquire_owned();
+            let project = tokio::time::timeout_at(until, project).await.ok()?.ok()?;
+            // Another limit can have come while this waited for a place.
+            if self.user(grant, |u| u.not_before) <= Instant::now() {
+                return Some(Slot {
+                    _project: project,
+                    _user: user,
+                });
+            }
         }
-        tokio::time::sleep_until(not_before).await;
-        Some(slot)
     }
 
     /// Drive answered that a limit was reached. `after` is its `Retry-After`.
@@ -135,5 +140,21 @@ mod tests {
         quota.limited("a", Some(Duration::from_secs(600)));
         let short = Instant::now() + Duration::from_secs(1);
         assert!(quota.enter("a", short).await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_waits_for_their_limit_takes_no_place_from_others() {
+        let quota = Quota::new(1, 1);
+        quota.limited("a", Some(Duration::from_secs(10)));
+        let start = Instant::now();
+        let other = async {
+            // After the first has begun to wait.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(quota.enter("b", soon()).await.is_some());
+            start.elapsed()
+        };
+        let (first, other) = tokio::join!(quota.enter("a", soon()), other);
+        assert_eq!(other, Duration::from_secs(1));
+        assert!(first.is_some() && start.elapsed() >= Duration::from_secs(10));
     }
 }

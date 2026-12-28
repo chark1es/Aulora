@@ -3,10 +3,10 @@
 use aulora_api::Failure;
 use aulora_client_connections::github::Named;
 use aulora_client_connections::{
-    day::Offset,
+    day::{Offset, local},
     words::{ago, as_of},
 };
-use aulora_connections::{Letter, List, Loaded, Standing};
+use aulora_connections::{Letter, List, Loaded, Standing, Wish};
 use aulora_feature::HostAccount as _;
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -14,10 +14,14 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, SharedString, Stateful, Window, div, prelude::*,
+    App, ClickEvent, ClipboardItem, Context, Div, Entity, SharedString, Stateful, Window, div,
+    prelude::*,
 };
 
-use crate::model::{Model, press};
+use crate::{
+    github::clock,
+    model::{Model, press},
+};
 
 const NOBODY: &str = "Nobody is signed in here.";
 
@@ -175,34 +179,58 @@ impl Look {
         model: &Entity<Model>,
         letters: impl Iterator<Item = &'a Letter>,
     ) -> Vec<Div> {
-        letters
-            .map(|letter| {
-                let op = &letter.op;
-                let words = format!("{}. {}", letter.wish.words(), letter.standing.words());
-                let refused = matches!(letter.standing, Standing::Refused(_));
-                let name = format!("letter.{op}");
-                let shown = kit::status(self.colors, self.id(&name), words, refused);
-                let (again, gone) = (op.clone(), op.clone());
-                line().child(shown.flex_1()).when(refused, |x| {
-                    x.child(self.button(
-                        &format!("{name}.again"),
-                        "Try again",
-                        Kind::Other,
-                        press(model, move |services, accounts, now| {
-                            services.try_again(accounts, &again, now)
-                        }),
-                    ))
-                    .child(self.button(
-                        &format!("{name}.discard"),
-                        "Discard",
-                        Kind::Quiet,
-                        press(model, move |services, accounts, now| {
-                            services.give_up(accounts, &gone, now)
-                        }),
-                    ))
-                })
-            })
-            .collect()
+        letters.map(|letter| self.letter(model, letter)).collect()
+    }
+
+    fn letter(&self, model: &Entity<Model>, letter: &Letter) -> Div {
+        let words = format!("{}. {}", letter.wish.words(), letter.standing.words());
+        let refused = matches!(letter.standing, Standing::Refused(_));
+        let name = format!("letter.{}", letter.op);
+        let shown = kit::status(self.colors, self.id(&name), words, refused);
+        let row = line().child(shown.flex_1());
+        if !refused {
+            return row;
+        }
+        let (again, gone) = (letter.op.clone(), letter.op.clone());
+        let copies = !matches!(letter.wish, Wish::Delete { .. });
+        let copy = copies.then(|| {
+            let (model, wish) = (model.clone(), letter.wish.clone());
+            self.button(
+                &format!("{name}.copy"),
+                "Copy",
+                Kind::Other,
+                move |_, _, cx| {
+                    let (offset, now) = clock(&model, cx);
+                    if let Some(text) = wish.text(local(now, &offset).0, &offset) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                },
+            )
+        });
+        let row = row
+            .child(self.button(
+                &format!("{name}.again"),
+                "Try again",
+                Kind::Other,
+                press(model, move |services, accounts, now| {
+                    services.try_again(accounts, &again, now)
+                }),
+            ))
+            .children(copy)
+            .child(self.button(
+                &format!("{name}.discard"),
+                "Discard",
+                Kind::Quiet,
+                press(model, move |services, accounts, now| {
+                    services.give_up(accounts, &gone, now)
+                }),
+            ));
+        // The title of an event is in the words already.
+        let body = match &letter.wish {
+            Wish::Comment { body, .. } => Some(self.note(&format!("{name}.text"), body.clone())),
+            _ => None,
+        };
+        stack().gap_1().child(row).children(body)
     }
 }
 
