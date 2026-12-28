@@ -86,6 +86,10 @@ pub struct Facts {
     pub powers: fn(&Id, Option<&Id>) -> Powers,
     /// Whether this person may start and stop transcripts.
     pub transcribes: fn() -> bool,
+    /// Whether this person may read them.
+    pub reads: fn() -> bool,
+    /// Draws what is being said, by the ID of the transcript.
+    pub text: fn(Id) -> AnyView,
 }
 
 struct Connection {
@@ -122,6 +126,12 @@ pub struct Desk {
     /// This person's voice on its way into a transcript.
     writer: StoredValue<Option<Rc<dyn Writer>>, LocalStorage>,
     pub scribing: RwSignal<Scribing>,
+    /// The transcript that runs in this call, to notice its end.
+    runs: StoredValue<Option<Id>>,
+    /// One that this person was there for, and that they can read now.
+    pub written: RwSignal<Option<Id>>,
+    /// The text stands beside the stage.
+    pub along: RwSignal<bool>,
     /// The microphone as the call sends it.
     own_voice: StoredValue<Option<MediaStream>, LocalStorage>,
     /// What the stage shows, and how large.
@@ -246,6 +256,9 @@ impl Desk {
             arrived: StoredValue::new(None),
             writer: StoredValue::new_local(None),
             scribing: RwSignal::new(Scribing::Off),
+            runs: StoredValue::new(None),
+            written: RwSignal::new(None),
+            along: RwSignal::new(false),
             own_voice: StoredValue::new_local(None),
             shown: StoredValue::new(BTreeMap::new()),
             sharer: StoredValue::new(String::new()),
@@ -320,6 +333,8 @@ impl Desk {
         self.tab.set_value(None);
         self.microphone.set_value(None);
         self.stop_writing();
+        self.runs.set_value(None);
+        self.written.set(None);
         self.removed.set(vec![]);
         self.quiet_down();
         self.trouble.set(None);
@@ -413,6 +428,7 @@ impl Desk {
         self.fit_microphone();
         self.fit_share();
         self.fit_writer();
+        self.notice_transcript();
         self.seen.update(|seen| *seen += 1);
     }
 

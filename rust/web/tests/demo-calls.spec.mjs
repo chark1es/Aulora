@@ -1056,6 +1056,31 @@ test("on a poor connection the camera gets smaller and goes off, and that can be
   expect((await lowered()).at(-1)).toEqual(["lower", false]);
 });
 
+test("what is said stands beside the stage, and can be read afterwards", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await onStage(page, calls);
+  const text = button(page, "Text of the call");
+  await expect(text).toHaveCount(0);
+  await calls.change(calls.call(seated(), { transcript: "t" }));
+  await expect(text).toHaveAttribute("aria-pressed", "false");
+  await text.click();
+  await expect(page.getByText("What is said in t")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Stage" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Read it" })).toHaveCount(0);
+  await calls.change(calls.call(seated()));
+  await expect(page.getByText("What is said in t")).toHaveCount(0);
+  const read = page.getByRole("link", { name: "Read it" });
+  await expect(read).toHaveAttribute("href", "/transcripts/t");
+  // The next one begins, so nobody reads about the last any more.
+  await calls.change(calls.call(seated(), { transcript: "u" }));
+  await expect(read).toHaveCount(0);
+  await expect(page.getByText("What is said in u")).toBeVisible();
+});
+
 test("signing out ends the call", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

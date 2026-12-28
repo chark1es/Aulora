@@ -15,7 +15,7 @@ use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField};
 use aulora_web_workspace::workspace;
 use js_sys::Array;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::{html, prelude::*, task::spawn_local};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, HtmlAnchorElement, Url};
 
@@ -39,9 +39,30 @@ pub struct Sheet {
     refused: RwSignal<Option<String>>,
     /// Older lines are on their way.
     loading: RwSignal<bool>,
+    /// Or only the newest lines, beside a call.
+    whole: bool,
 }
 
 impl Sheet {
+    /// It ends with the view that it is made for.
+    fn open(shell: Shell, id: Id, whole: bool) -> Self {
+        let from = stream(&id);
+        let sheet = Self {
+            shell,
+            id: StoredValue::new(id),
+            reading: RwSignal::new(Reading::default()),
+            detail: RwSignal::new(None),
+            refused: RwSignal::new(None),
+            loading: RwSignal::new(false),
+            whole,
+        };
+        let subscription = shell
+            .live()
+            .subscribe(&from, move |update| sheet.hear(update));
+        let _kept = StoredValue::new_local(subscription);
+        sheet
+    }
+
     fn hear(self, update: &StreamUpdate) {
         match update {
             StreamUpdate::Snapshot { data, .. } => {
@@ -49,8 +70,10 @@ impl Sheet {
                 self.reading.update(|reading| {
                     reading.begin(data);
                 });
-                self.ask();
-                self.catch_up();
+                if self.whole {
+                    self.ask();
+                    self.catch_up();
+                }
             }
             StreamUpdate::Event {
                 kind,
@@ -60,7 +83,7 @@ impl Sheet {
                 self.reading.update(|reading| {
                     reading.hear(kind, data);
                 });
-                if kind == "transcript" {
+                if self.whole && kind == "transcript" {
                     self.ask();
                 }
             }
@@ -139,19 +162,7 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         return ().into_any();
     };
     let visible = place.visible;
-    let sheet = Sheet {
-        shell,
-        id: StoredValue::new(id.clone()),
-        reading: RwSignal::new(Reading::default()),
-        detail: RwSignal::new(None),
-        refused: RwSignal::new(None),
-        loading: RwSignal::new(false),
-    };
-    let subscription = shell
-        .live()
-        .subscribe(&stream(&id), move |update| sheet.hear(update));
-    // It ends with the view.
-    let _kept = StoredValue::new_local(subscription);
+    let sheet = Sheet::open(shell, id, true);
     let transcript =
         Memo::new(move |_| sheet.reading.with(|reading| reading.transcript().cloned()));
     let name = Memo::new(move |_| {
@@ -201,6 +212,74 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
                 {text(sheet, transcript)}
             </Show>
         </div>
+    }
+    .into_any()
+}
+
+/// How far from its end the text may stand and still follow it, in pixels.
+const NEAR: i32 = 48;
+
+/// The newest of what is said, beside the call. It follows the end until somebody
+/// scrolls back.
+pub fn along(shell: Shell, id: Id) -> AnyView {
+    let address = Route::Transcript(id.clone()).to_string();
+    let sheet = Sheet::open(shell, id, false);
+    let list = NodeRef::<html::Div>::new();
+    let follows = StoredValue::new(true);
+    on_change(move || {
+        sheet.reading.track();
+        let Some(list) = list.get() else { return };
+        if follows.get_value() {
+            // The new lines are drawn by then.
+            request_animation_frame(move || list.set_scroll_top(list.scroll_height()));
+        }
+    });
+    let look = move |_| {
+        if let Some(list) = list.get_untracked() {
+            let below = list.scroll_height() - list.scroll_top() - list.client_height();
+            follows.set_value(below <= NEAR);
+        }
+    };
+    let state = move || {
+        sheet.refused.get().unwrap_or_else(|| {
+            let none = sheet.reading.with(|reading| reading.turns().is_empty());
+            let text = if none {
+                "Nothing has been written down yet."
+            } else {
+                ""
+            };
+            text.to_owned()
+        })
+    };
+    view! {
+        <section class="along" aria-label="Text of the call">
+            <p class="hint">
+                {WHO_IS_MISSING} " " <a href=address>"Open the whole transcript"</a>
+            </p>
+            <p role="status">{state}</p>
+            // By keyboard it can be scrolled as well.
+            <div class="along-text" node_ref=list tabindex="0" on:scroll=look>
+                <ol role="list" class="turns" aria-label="What was said">
+                    <For each=move || sheet.turns() key=Clone::clone let(said)>
+                        <li>
+                            <p class="head">
+                                <span class="by">{said.name.clone()}</span>
+                                {said.is_guest.then_some(" (guest) ")}
+                                <span class="hint">{at(said.start_ms)}</span>
+                            </p>
+                            <p>
+                                {said
+                                    .lines
+                                    .iter()
+                                    .map(|(_, text)| text.trim())
+                                    .collect::<Vec<_>>()
+                                    .join(" ")}
+                            </p>
+                        </li>
+                    </For>
+                </ol>
+            </div>
+        </section>
     }
     .into_any()
 }

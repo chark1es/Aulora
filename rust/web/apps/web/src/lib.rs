@@ -57,6 +57,8 @@ fn facts() -> Facts {
         invite: aulora_web_meetings::invite,
         powers,
         transcribes: aulora_web_meetings::transcribes,
+        reads: aulora_web_meetings::reads,
+        text: |id| aulora_web_meetings::along(id, parts::TEXT),
     }
 }
 

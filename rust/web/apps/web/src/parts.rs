@@ -80,6 +80,9 @@ part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
         |place| aulora_web_meetings::transcript(shell, place),
     )
 });
+part!(transcripts, draw_text, TEXT, |shell, _| {
+    aulora_web_meetings::text(shell)
+});
 part!(meetings, draw_doors, DOORS, |shell, _| {
     aulora_web_meetings::everywhere(shell)
 });

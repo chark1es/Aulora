@@ -217,6 +217,8 @@ pub fn begin(shell: Shell) {
         invite: |_, _| {},
         powers: |_, _| MODERATES.get(),
         transcribes: || true,
+        reads: || true,
+        text: |id| view! { <p>{format!("What is said in {id}")}</p> }.into_any(),
     };
     aulora_web_calls::begin(shell, facts, ENGINE);
 }

@@ -92,6 +92,19 @@ impl Desk {
         self.scribing.set(Scribing::Off);
     }
 
+    /// As in 1.x, also when this person leaves while it goes on.
+    pub(super) fn notice_transcript(self) {
+        let now = self.session.with_value(|session| {
+            let session = session.as_ref();
+            session.and_then(Session::transcript).cloned()
+        });
+        let before = self.runs.get_value();
+        if before != now {
+            self.runs.set_value(now);
+            self.written.set(before);
+        }
+    }
+
     /// The microphone as the call sends it now.
     pub(super) fn write_from(self, stream: Option<&MediaStream>) {
         self.own_voice.set_value(stream.cloned());

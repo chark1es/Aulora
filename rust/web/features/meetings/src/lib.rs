@@ -23,7 +23,7 @@ use aulora_api::{
     Id,
     access::{Addon, Permission, Section, SectionState},
 };
-use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, later, overhead};
+use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, later, overhead, piece};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -133,6 +133,21 @@ pub fn transcribes() -> bool {
     has(Addon::Transcription) && workspace().can(Permission::StartTranscription)
 }
 
+/// Whether this person may read transcripts. Tracks it.
+pub fn reads() -> bool {
+    has(Addon::Transcription) && workspace().can(Permission::ViewTranscripts)
+}
+
+/// Which text stands beside a call.
+#[derive(Clone)]
+struct Beside(Id);
+
+/// What is being said in a call, for beside it. `part` draws [`text`](text()).
+pub fn along(transcript: Id, part: Part) -> AnyView {
+    provide_context(Beside(transcript));
+    piece(root().0, part, "along")
+}
+
 /// Fewer people read transcripts, so they are a part of their own.
 #[derive(Clone, Copy)]
 pub struct Meetings {
@@ -196,6 +211,11 @@ pub fn library(shell: Shell) -> AnyView {
 /// One transcript. Reach it only from its part.
 pub fn transcript(shell: Shell, place: Place) -> AnyView {
     transcript::page(shell, place)
+}
+
+/// The text of the call that [`along`] names. Reach it only from its part.
+pub fn text(shell: Shell) -> AnyView {
+    use_context::<Beside>().map_or_else(|| ().into_any(), |Beside(id)| transcript::along(shell, id))
 }
 
 /// Above every view: who waits to be let in, and the dialogs that other features open.

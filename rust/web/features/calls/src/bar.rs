@@ -429,6 +429,25 @@ pub fn notice(desk: Desk) -> AnyView {
                     </button>
                 </p>
             </Show>
+            <Show when=move || desk.written.with(Option::is_some) && (desk.facts.reads)()>
+                <p class="notice">
+                    "There is a transcript of the call. "
+                    <a
+                        href=move || {
+                            desk.written
+                                .get()
+                                .map_or(String::new(), |id| Route::Transcript(id).to_string())
+                        }
+                        on:click=move |_| desk.written.set(None)
+                    >
+                        "Read it"
+                    </a>
+                    " "
+                    <button class="button" type="button" on:click=move |_| desk.written.set(None)>
+                        "Dismiss"
+                    </button>
+                </p>
+            </Show>
             <Show when=move || desk.missing.get()>
                 <p class="notice">
                     "The part of Aulora for calls couldn't be loaded. Check your connection and try again."
