@@ -278,6 +278,10 @@ impl Shell {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         self.held = e.is_held;
+        // Before anything else that Escape closes.
+        if key == "escape" && transfer::cancel(w, cx) {
+            return cx.stop_propagation();
+        }
         let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)
             || [self.editor(active), &self.query, &self.search]

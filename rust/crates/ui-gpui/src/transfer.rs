@@ -148,6 +148,16 @@ fn finish(cx: &mut App) {
     refresh(cx);
 }
 
+/// Lets go of a tab or a card where it came from. False if nothing is dragged.
+pub(super) fn cancel(w: &mut Window, cx: &mut App) -> bool {
+    let dragged = cx.stop_active_drag(w);
+    if dragged {
+        // The shell is being updated, and every window shows the drag.
+        cx.defer(finish);
+    }
+    dragged
+}
+
 /// Call when GPUI starts dragging `tab`.
 pub(super) fn begin(tab: &DragTab, cx: &mut App) {
     let shared = |shell: Entity<Shell>| shell.read(cx).shared_chat.is_some();
@@ -975,6 +985,28 @@ mod tests {
             s.workspace.current().active()
         });
         (first, second, tab)
+    }
+
+    #[test]
+    fn escape_leaves_a_dragged_tab_where_it_was() {
+        let (mut first, mut second) = pair();
+        let asked = first.requests();
+        let before = (first.routes(CHAT), second.routes(DRIVE));
+        for to in [at(SECOND + 930., 70.), at(WIDTH + 30., 70.)] {
+            first.hold(at(110., 70.));
+            let plain = Modifiers::default();
+            first.view.simulate_mouse_move(to, MouseButton::Left, plain);
+            first.view.update(|_, cx| assert!(cx.has_active_drag()));
+            crate::tests::press(&mut first.view, "escape");
+            first.view.update(|_, cx| {
+                assert!(!cx.has_active_drag());
+                assert!(cx.global::<Dragging>().0.is_none());
+            });
+            // The button is still down, and comes up somewhere else.
+            first.let_go(to);
+            assert_eq!((first.routes(CHAT), second.routes(DRIVE)), before);
+            assert!(asked.take().is_empty());
+        }
     }
 
     #[test]
