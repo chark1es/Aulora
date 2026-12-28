@@ -4,11 +4,16 @@ mod support;
 use aulora_api::{Call, Client, Code, Command, EPOCH_MS, Id, Query, Server};
 use aulora_backend::{
     Answer, Ctx, Error, Event, Handle, Job, Lane, Module, Result, Run, SETTLE, Stream, View, check,
-    execute, limit, query, run_next, spawn_workers,
+    execute, limit, query, run_next, spawn_workers, start,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use sqlx::postgres::PgPoolOptions;
+use std::{
+    future::poll_fn,
+    task::Poll,
+    time::{Duration, Instant},
+};
 use support::{Fixture, Socket, call, server};
 
 const TABLES: &str = "
@@ -1055,5 +1060,97 @@ async fn a_check_of_everything_finds_what_was_missed_and_what_is_over() {
     };
     assert_eq!(stream, "list:c");
     assert!(theo.quiet(Duration::from_millis(500)).await);
+    server.close().await;
+}
+
+/// Gives up on this at the moment when it waits for the `times`th time, as when a connection
+/// closes or a timeout passes. Nothing if it was done before that.
+async fn broken_off<F: Future>(future: F, times: usize) -> Option<F::Output> {
+    let mut future = Box::pin(future);
+    let mut waited = 0;
+    poll_fn(move |cx| match future.as_mut().poll(cx) {
+        Poll::Ready(output) => Poll::Ready(Some(output)),
+        Poll::Pending => {
+            waited += 1;
+            if waited < times {
+                Poll::Pending
+            } else {
+                Poll::Ready(None)
+            }
+        }
+    })
+    .await
+}
+
+/// A person can close a page at any moment. The next one gets the same connection, and what
+/// they write would be in a transaction that nobody commits.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_breaks_off_leaves_no_transaction_to_the_next_one() {
+    const NAME: &str = "broken off";
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    allow(&server, "a", "mira").await;
+    let (mira, _) = server.sign_in("mira").await;
+    // The same server with few connections. One of them listens, so two are for requests.
+    let options = sqlx::postgres::PgConnectOptions::clone(&server.state.pool().connect_options());
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with(options.application_name(NAME))
+        .await
+        .unwrap();
+    let settings = server.state.settings().clone();
+    let (_, state) = start(pool, settings, vec![feature()]).await.unwrap();
+    let pool = state.pool();
+
+    let mut saved = 0;
+    for what in ["begin", "query", "command"] {
+        for times in 1.. {
+            assert!(times < 1_000, "{what} never ends");
+            let done = match what {
+                "begin" => broken_off(pool.begin(), times).await.is_some(),
+                "query" => {
+                    let count = query(&state, &mira, CountItems::NAME, json!({}));
+                    broken_off(count, times).await.is_some()
+                }
+                _ => {
+                    let op = format!("op-{times}");
+                    let command = call(&op, server.now(), &add(&["a"], "hello"));
+                    let run = execute(&state, &mira, &command);
+                    broken_off(run, times).await.is_some()
+                }
+            };
+            // Both of them, whichever had the request.
+            let mut both = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+            for db in &mut both {
+                sqlx::query("INSERT INTO runs VALUES ($1, 1)")
+                    .bind(format!("kept-{saved}"))
+                    .execute(&mut **db)
+                    .await
+                    .unwrap();
+                saved += 1;
+            }
+            // Seen from a connection of the other server.
+            let (open, there): (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pg_stat_activity WHERE application_name = $1
+                        AND datname = current_database() AND state LIKE 'idle in transaction%'),
+                    (SELECT count(*) FROM runs)",
+            )
+            .bind(NAME)
+            .fetch_one(server.state.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                (open, there),
+                (0, saved),
+                "transactions that are open, and what is saved, after {what} was broken off when \
+                 it waited for the {times}th time"
+            );
+            if done {
+                break;
+            }
+        }
+    }
+    pool.close().await;
     server.close().await;
 }
