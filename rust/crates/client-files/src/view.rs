@@ -87,6 +87,11 @@ impl Reading {
         self.content.as_ref()
     }
 
+    /// The same for whoever needs no more of it.
+    pub fn finish(self) -> Option<Content> {
+        self.content
+    }
+
     /// Parts that are there, and all of them once that is known.
     pub fn progress(&self) -> (usize, Option<usize>) {
         (self.got, self.parts)

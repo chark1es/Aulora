@@ -1,63 +1,98 @@
 //! Uploading what someone has picked. The rules are in `aulora-client-files`.
 use crate::{
-    Arrived, Care, Fresh, Held, Tray,
+    Arrived, Care, Fresh, Held, Picking, Tray,
     care::{Asked, Batch, refusal, unsure},
     clean::{Look, look},
-    picture, size_text,
+    folder::{Begun, DROPPED, Stock, Whole},
+    known, picture, size_text,
+    sums::{self, Sums},
 };
 use aulora_api::{
-    Id,
+    Code, Id,
     attachments::{Discard, Start, Variant},
 };
 use aulora_client_clean::REMOVE;
 use aulora_client_files::{
     Trouble,
-    upload::{Next, Record, State, Upload},
+    upload::{Next, Piece, Record, State, Upload},
 };
 use aulora_web_client::Link;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, pause, piece};
 use aulora_web_ui::{For, Show};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::RefCell, rc::Rc, time::Duration};
-use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, File};
+use web_sys::{Blob, File, HtmlInputElement};
+
+pub const CHANGED: &str = "This file changed or went away while it was being sent, so nothing of it was \
+                           kept. Choose it again.";
+
+pub const FULL: &str =
+    "The server takes only so many files at a time. This waits, and goes on by itself.";
+
+/// When the server doesn't say how long to wait.
+const LATER: u64 = 5_000;
 
 #[derive(Clone, Debug, PartialEq)]
-enum Stand {
+pub enum Stand {
     Beginning,
     /// Bytes that the server has, and all of them.
     Going(u64, u64),
     /// It goes on by itself.
     Interrupted,
+    /// So does this, once the server takes more: see [`FULL`].
+    Full,
+    /// All of it has arrived, and it is read once more: see [`Sums`].
+    Checking,
     /// Only the person can decide about it.
     Asking,
     /// The same, together with others.
     Waiting,
     Here,
     Failed(String),
+    /// See [`CHANGED`]. Another try would send what the browser knows of the old one, such as
+    /// its size, so it has to be chosen again.
+    Changed,
     /// Another try would end in the same way.
     Refused(&'static str),
 }
 
 #[derive(Clone)]
-struct Row {
-    number: u32,
-    name: String,
-    size: u64,
-    about: String,
-    care: Care,
+pub struct Row {
+    pub number: u32,
+    pub name: String,
+    pub size: u64,
+    pub about: String,
+    pub care: Care,
     /// Counted: it is made in an effect, which would drop any other.
-    stand: ArcRwSignal<Stand>,
+    pub stand: ArcRwSignal<Stand>,
+}
+
+/// Gets the ID once it has arrived, or why it can't.
+type Told = oneshot::Sender<Result<Id, String>>;
+
+/// For a file that is one of a folder.
+pub struct Behalf {
+    /// The folder's own.
+    pub number: u32,
+    pub told: Told,
+    /// Hears that the server takes nothing for so many milliseconds, and whether that is
+    /// because of its limit.
+    pub waits: Box<dyn Fn(bool, u64)>,
 }
 
 struct Job {
     shell: Shell,
     tray: Tray,
     row: Row,
+    /// What the tray holds for it: its own row, or that of its folder.
+    whose: u32,
+    /// Its folder, which hears how it ended in place of the tray.
+    told: RefCell<Option<Told>>,
     /// What is sent, which needn't be the file as it was picked.
     body: Blob,
     small: Option<Blob>,
+    sums: Sums,
     upload: RefCell<Upload>,
 }
 
@@ -72,7 +107,7 @@ struct Picked {
 
 /// Something for each row, by its number. There are few rows, and a `BTreeMap` for each of
 /// these is several times as large in the file that people load.
-struct ByRow<T>(Vec<(u32, T)>);
+pub struct ByRow<T>(Vec<(u32, T)>);
 
 impl<T> Default for ByRow<T> {
     fn default() -> Self {
@@ -82,12 +117,12 @@ impl<T> Default for ByRow<T> {
 
 impl<T> ByRow<T> {
     /// In place of what was there.
-    fn put(&mut self, row: u32, value: T) {
+    pub fn put(&mut self, row: u32, value: T) {
         self.take(row);
         self.0.push((row, value));
     }
 
-    fn take(&mut self, row: u32) -> Option<T> {
+    pub fn take(&mut self, row: u32) -> Option<T> {
         let at = self.0.iter().position(|(own, _)| *own == row)?;
         Some(self.0.swap_remove(at).1)
     }
@@ -105,8 +140,15 @@ impl<T> ByRow<T> {
 /// What belongs to one tray. Everything is by the number of its row.
 #[derive(Clone, Copy)]
 pub struct Desk {
-    shell: Shell,
-    tray: Tray,
+    pub shell: Shell,
+    pub tray: Tray,
+    /// Numbers the rows and what was picked together.
+    last: StoredValue<u32>,
+    /// Whole folders by their numbers, what was picked with each, and their files that aren't
+    /// there yet. Another part has the rest of it.
+    folders: RwSignal<Vec<u32>>,
+    pub wholes: StoredValue<ByRow<Whole>, LocalStorage>,
+    pub stocks: StoredValue<ByRow<Stock>, LocalStorage>,
     files: StoredValue<ByRow<Picked>, LocalStorage>,
     /// Each waits for an answer, whether to take it as it is. Without a sender
     /// there is none to come.
@@ -114,8 +156,6 @@ pub struct Desk {
     asked: RwSignal<Vec<Asked>>,
     rows: RwSignal<Vec<Row>>,
     jobs: StoredValue<ByRow<Rc<Job>>, LocalStorage>,
-    /// Numbers the rows and what was picked together.
-    last: StoredValue<u32>,
 }
 
 /// Draws the tray that is in the context. What comes into it is uploaded from the first
@@ -138,33 +178,60 @@ fn work(shell: Shell, tray: Tray) -> Desk {
     let desk = Desk {
         shell,
         tray,
+        last: StoredValue::new(0),
+        folders: RwSignal::new(vec![]),
+        wholes: StoredValue::new_local(ByRow::default()),
+        stocks: StoredValue::new_local(ByRow::default()),
         files: StoredValue::new_local(ByRow::default()),
         questions: StoredValue::new_local(ByRow::default()),
         asked: RwSignal::new(vec![]),
         rows,
         jobs: StoredValue::new_local(ByRow::default()),
-        last: StoredValue::new(0),
     };
     let Desk {
         files,
         questions,
         asked,
         jobs,
-        last,
+        folders,
+        wholes,
+        stocks,
         ..
     } = desk;
     Effect::new(move |_| {
         tray.news.track();
         let picked = tray.picked.try_update_value(std::mem::take);
         tray.problem.set(None);
-        let picked = picked.unwrap_or_default();
+        let mut whole = vec![];
+        let mut dropped = false;
+        let single = |one| match one {
+            Picking::File(file) => Some(file),
+            Picking::Folder(folder) => {
+                whole.push(folder);
+                None
+            }
+            Picking::Dropped => {
+                dropped = true;
+                None
+            }
+        };
+        let picked = picked.unwrap_or_default().into_iter().filter_map(single);
+        let picked: Vec<Fresh> = picked.collect();
+        for folder in whole {
+            let number = desk.number();
+            tray.hold(number);
+            wholes.update_value(|all| all.put(number, folder));
+            folders.update(|folders| folders.push(number));
+        }
+        if dropped {
+            tray.problem.set(Some(DROPPED.into()));
+        }
         // Where only one fits, the next one takes the place of one that failed.
         if tray.most == 1 && !picked.is_empty() {
             tray.held.update(|held| held.retain(|one| !one.failed));
         }
         let room = tray.most.saturating_sub(tray.held.with_untracked(Vec::len));
-        last.update_value(|last| *last += 1);
-        let batch = Batch::new(last.get_value(), picked.len().min(room));
+        let batch = Batch::new(desk.number(), picked.len().min(room));
         for Fresh { file, about, care } in picked {
             if tray.held.with_untracked(Vec::len) >= tray.most {
                 let most = tray.most;
@@ -175,23 +242,15 @@ fn work(shell: Shell, tray: Tray) -> Desk {
                 }));
                 break;
             }
-            last.update_value(|last| *last += 1);
             let row = Row {
-                number: last.get_value(),
+                number: desk.number(),
                 name: file.name(),
                 size: file.size() as u64,
                 about,
                 care,
                 stand: ArcRwSignal::new(Stand::Beginning),
             };
-            tray.held.update(|held| {
-                held.push(Held {
-                    number: row.number,
-                    done: None,
-                    failed: false,
-                    asks: false,
-                });
-            });
+            tray.hold(row.number);
             files.update_value(|files| {
                 let as_it_is = None;
                 files.put(row.number, Picked { file, as_it_is });
@@ -205,7 +264,13 @@ fn work(shell: Shell, tray: Tray) -> Desk {
         let held: Vec<u32> = tray
             .held
             .with(|held| held.iter().map(|one| one.number).collect());
-        jobs.update_value(|jobs| jobs.keep(&held));
+        jobs.update_value(|jobs| jobs.0.retain(|(_, job)| held.contains(&job.whose)));
+        wholes.update_value(|wholes| wholes.keep(&held));
+        stocks.update_value(|stocks| stocks.keep(&held));
+        let gone = |number: &u32| !held.contains(number);
+        if folders.with_untracked(|folders| folders.iter().any(gone)) {
+            folders.update(|folders| folders.retain(|one| !gone(one)));
+        }
         files.update_value(|files| files.keep(&held));
         questions.update_value(|all| all.keep(&held));
         // Nothing is left to answer if all of them were removed.
@@ -243,37 +308,40 @@ fn work(shell: Shell, tray: Tray) -> Desk {
 
 fn show(desk: Desk) -> AnyView {
     let Desk {
+        shell,
         tray,
         asked,
         rows,
-        jobs,
-        last,
+        folders,
         ..
     } = desk;
-    let remove = move |number: u32| {
-        let job = jobs.try_update_value(|jobs| jobs.take(number));
-        if let Some(job) = job.flatten() {
-            job.give_up();
-        }
-        tray.held
-            .update(|held| held.retain(|one| one.number != number));
-    };
+    let remove = move |number: u32| desk.remove(number);
     let again = move |row: Row| {
         tray.mark(row.number, None, false);
         row.stand.set(Stand::Beginning);
-        last.update_value(|last| *last += 1);
-        let batch = Batch::new(last.get_value(), 1);
+        let batch = Batch::new(desk.number(), 1);
         spawn_local(begin(desk, row, batch));
+    };
+    // It goes where the first one was meant to go.
+    let replace = move |row: Row, file: File| {
+        desk.remove(row.number);
+        tray.put(Picking::File(Fresh {
+            file,
+            about: row.about,
+            care: row.care,
+        }));
     };
     let line = move |row: Row| {
         let (stand, number) = (RwSignal::from(row.stand.clone()), row.number);
         let (name, size) = (row.name.clone(), row.size);
         let label = format!("Remove {name}");
+        let choice = StoredValue::new(format!("Choose {name} again"));
         let question = StoredValue::new(name.clone());
         let (warning, allow) = unsure(row.care);
         let row = StoredValue::new(row);
         let failed = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Failed(_))));
         let refused = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Refused(_))));
+        let changed = Memo::new(move |_| stand.with(|s| *s == Stand::Changed));
         let asks = Memo::new(move |_| stand.with(|s| *s == Stand::Asking));
         let text = move || match stand.get() {
             Stand::Beginning => "Starting…".to_owned(),
@@ -281,6 +349,9 @@ fn show(desk: Desk) -> AnyView {
                 format!("{} of {}", size_text(done), size_text(all))
             }
             Stand::Interrupted => "Interrupted. It goes on by itself.".into(),
+            Stand::Full => FULL.into(),
+            Stand::Checking => "Looking whether the file is still the same…".into(),
+            Stand::Changed => CHANGED.into(),
             Stand::Asking | Stand::Waiting => "Waits for your answer".into(),
             Stand::Here => "Ready".into(),
             Stand::Failed(why) => why,
@@ -288,7 +359,7 @@ fn show(desk: Desk) -> AnyView {
         };
         let part = move || match stand.get() {
             Stand::Going(done, all) => done as f64 / all.max(1) as f64,
-            Stand::Here => 1.,
+            Stand::Here | Stand::Checking => 1.,
             _ => 0.,
         };
         view! {
@@ -296,13 +367,29 @@ fn show(desk: Desk) -> AnyView {
                 <span class="file-name">{name.clone()}</span>
                 <span class="hint">{size_text(size)}</span>
                 <progress aria-label=name max="1" prop:value=part></progress>
-                <span class="hint" class:problem=move || failed.get() || refused.get()>
+                <span class="hint" class:problem=move || failed.get() || refused.get() || changed.get()>
                     {text}
                 </span>
                 <Show when=move || failed.get()>
                     <button class="link" type="button" on:click=move |_| again(row.get_value())>
                         "Try again"
                     </button>
+                </Show>
+                <Show when=move || changed.get()>
+                    <label class="button pick">
+                        <span>"Choose it again"</span>
+                        <input
+                            type="file"
+                            aria-label=choice.get_value()
+                            on:change=move |event| {
+                                let field: HtmlInputElement = event_target(&event);
+                                let file = field.files().and_then(|files| files.get(0));
+                                if let Some(file) = file {
+                                    replace(row.get_value(), file);
+                                }
+                            }
+                        />
+                    </label>
                 </Show>
                 <Show when=move || !asks.get()>
                     <button
@@ -361,8 +448,17 @@ fn show(desk: Desk) -> AnyView {
             </div>
         }
     };
+    let folder = move |number: u32| {
+        provide_context(Begun { desk, number });
+        piece(shell, known().parts.folder, "file")
+    };
     view! {
         <For each=move || asked.get() key=|one| one.number children=together />
+        <Show when=move || folders.with(|folders| !folders.is_empty())>
+            <div class="tray">
+                <For each=move || folders.get() key=|number| *number children=folder />
+            </div>
+        </Show>
         <Show when=move || rows.with(|rows| !rows.is_empty())>
             <ul role="list" class="tray" id=tray.list.get_value() aria-label="Files to send">
                 <For each=move || rows.get() key=|row| row.number children=line />
@@ -378,9 +474,7 @@ fn show(desk: Desk) -> AnyView {
 /// Cleans the file and opens the upload. From then on [`Job`] goes on with it.
 /// `batch` hears about it once, whatever comes of it.
 async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
-    let Desk {
-        shell, tray, jobs, ..
-    } = desk;
+    let Desk { shell, tray, .. } = desk;
     let fail = |why: String| {
         row.stand.set(Stand::Failed(why));
         tray.mark(row.number, None, true);
@@ -441,9 +535,28 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
         (Look::Nothing, _) | (_, Some(true)) => file.clone().into(),
         (Look::Unsure, Some(false)) => return,
     };
+    if let Err(why) = upload(desk, &row, &file, body, None).await {
+        fail(why);
+    }
+}
+
+/// Opens the upload of what is left of a file. From then on [`Job`] goes on with it. One of a
+/// folder comes with it and with what hears how it ended. While the server takes no more, it
+/// waits by itself, as long as somebody still wants it.
+pub async fn upload(
+    desk: Desk,
+    row: &Row,
+    file: &File,
+    body: Blob,
+    folder: Option<Behalf>,
+) -> Result<(), String> {
+    let Desk {
+        shell, tray, jobs, ..
+    } = desk;
+    let whose = folder.as_ref().map_or(row.number, |folder| folder.number);
     let picture = picture::read(&body, &file.type_()).await;
     let Some(place) = tray.place.try_get_value() else {
-        return;
+        return Ok(());
     };
     let kind = file.type_();
     let small = picture.as_ref().and_then(|picture| picture.small.clone());
@@ -460,11 +573,26 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
         blurhash: None,
         thumbnail_size: small.as_ref().map(|small| small.size() as u64),
     };
-    let started = match shell.live().run(&start).await {
-        Ok(started) => started,
-        Err(failure) => {
-            fail(failure.message);
-            return;
+    let started = loop {
+        let failure = match shell.live().run(&start).await {
+            Ok(started) => break started,
+            Err(failure) => failure,
+        };
+        let is_full = failure.code == Code::RateLimited;
+        // Nobody presses a button for each file of a folder, so that one waits for more.
+        let wait = match Trouble::of(Some(&failure)) {
+            Trouble::Later(wait) if is_full || folder.is_some() => wait.unwrap_or(LATER),
+            Trouble::Epoch | Trouble::SignIn if folder.is_some() => LATER,
+            _ => return Err(failure.message),
+        };
+        let wait = wait.max(1_000);
+        match &folder {
+            Some(folder) => (folder.waits)(is_full, wait),
+            None => row.stand.set(Stand::Full),
+        }
+        pause(Duration::from_millis(wait)).await;
+        if !desk.holds(whose) {
+            return Ok(());
         }
     };
     let record = Record::new(&start, &started, Some(file.last_modified() as i64));
@@ -472,30 +600,65 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
         shell,
         tray,
         row: row.clone(),
+        whose,
+        told: RefCell::new(folder.map(|folder| folder.told)),
         body,
         small,
+        sums: Sums::default(),
         upload: RefCell::new(Upload::new(record)),
     });
     // It can have been removed, or its view can be gone.
-    let wanted = tray
-        .held
-        .try_with_untracked(|held| held.iter().any(|one| one.number == row.number));
-    if wanted != Some(true) {
+    if !desk.holds(whose) {
         job.give_up();
-        return;
+        return Ok(());
     }
     jobs.try_update_value(|jobs| jobs.put(row.number, job.clone()));
     job.pump();
+    Ok(())
 }
 
-async fn readable(file: &File) -> bool {
+/// Whether the browser still has it. It hasn't once the file has changed on the disk.
+pub async fn readable(file: &Blob) -> bool {
     let Ok(first) = file.slice_with_f64_and_f64(0., 1.) else {
         return false;
     };
-    JsFuture::from(first.array_buffer()).await.is_ok()
+    sums::read(&first).await.is_some()
 }
 
 impl Desk {
+    /// One that nothing else here has.
+    pub fn number(self) -> u32 {
+        let next = self.last.try_update_value(|last| {
+            *last += 1;
+            *last
+        });
+        next.unwrap_or_default()
+    }
+
+    /// What is left of a folder, while it is in the tray.
+    pub fn stock<T>(self, folder: u32, take: impl FnOnce(&mut Stock) -> T) -> Option<T> {
+        let own = |all: &mut ByRow<Stock>| all.get_mut(folder).map(take);
+        self.stocks.try_update_value(own).flatten()
+    }
+
+    /// Its upload is over.
+    pub fn forget(self, row: u32) {
+        self.jobs.try_update_value(|jobs| jobs.take(row));
+    }
+
+    /// Takes a file or a whole folder out of the tray, and gives up what is on its way.
+    pub fn remove(self, number: u32) {
+        let own = self.jobs.with_value(|jobs| {
+            let own = jobs.0.iter().filter(|(_, job)| job.whose == number);
+            own.map(|(_, job)| job.clone()).collect::<Vec<Rc<Job>>>()
+        });
+        for job in own {
+            job.give_up();
+        }
+        let held = self.tray.held;
+        held.update(|held| held.retain(|one| one.number != number));
+    }
+
     pub fn holds(self, row: u32) -> bool {
         let held = |held: &Vec<Held>| held.iter().any(|one| one.number == row);
         self.tray.held.try_with_untracked(held) == Some(true)
@@ -529,15 +692,21 @@ impl Desk {
         });
     }
 
+    /// For the answer to a question. It is over if what was asked about is removed.
+    pub fn listen(self, number: u32) -> oneshot::Receiver<bool> {
+        let (sender, answer) = oneshot::channel();
+        self.questions.try_update_value(|all| {
+            all.put(number, sender);
+        });
+        answer
+    }
+
     /// Whether to take this file as it is, as soon as somebody has said so.
     /// `None` if it was removed, or if its view is gone. It is waited for from
     /// the call on, and not only once something awaits it.
     fn wait(self, row: &Row, stand: Stand) -> impl Future<Output = Option<bool>> + use<> {
-        let (sender, answer) = oneshot::channel();
         let (number, own) = (row.number, row.stand.clone());
-        self.questions.try_update_value(|all| {
-            all.put(number, sender);
-        });
+        let answer = self.listen(number);
         if stand == Stand::Asking {
             self.tray.asks(number, true);
             own.set(stand);
@@ -557,7 +726,19 @@ impl Desk {
 }
 
 impl Tray {
-    fn asks(&self, number: u32, asks: bool) {
+    /// There is one more, and it hasn't arrived.
+    fn hold(&self, number: u32) {
+        self.held.update(|held| {
+            held.push(Held {
+                number,
+                done: None,
+                failed: false,
+                asks: false,
+            });
+        });
+    }
+
+    pub fn asks(&self, number: u32, asks: bool) {
         self.held.try_update(|held| {
             if let Some(own) = held.iter_mut().find(|own| own.number == number) {
                 own.asks = asks;
@@ -565,7 +746,7 @@ impl Tray {
         });
     }
 
-    fn mark(&self, number: u32, done: Option<Id>, failed: bool) {
+    pub fn mark(&self, number: u32, done: Option<Id>, failed: bool) {
         self.held.try_update(|held| {
             if let Some(own) = held.iter_mut().find(|own| own.number == number) {
                 own.done = done;
@@ -593,6 +774,7 @@ impl Tray {
                 name: row.name.clone(),
                 about: row.about.clone(),
                 care: row.care,
+                made: None,
             });
         }
     }
@@ -637,22 +819,59 @@ impl Job {
                     Variant::Original => Some(&self.body),
                     Variant::Thumbnail => self.small.as_ref(),
                 };
-                let (from, to) = (part.bytes.start as f64, part.bytes.end as f64);
-                let bytes = whole.and_then(|all| all.slice_with_f64_and_f64(from, to).ok());
-                let Some(bytes) = bytes else {
-                    let why = "This file can't be read any more.".into();
-                    failed(Some(part.piece), Trouble::Refused(why));
+                let _room = sums::room().await;
+                // Somebody can have removed it while it waited for its turn.
+                if matches!(
+                    self.upload.borrow().state(),
+                    State::Gone | State::Refused(_)
+                ) {
                     return;
+                }
+                let read = match whole {
+                    Some(whole) => sums::part(whole, &part.bytes).await,
+                    None => None,
+                };
+                // The small picture is no file.
+                let is_file = part.piece.variant == Variant::Original;
+                let bytes = read.and_then(|(bytes, sum)| {
+                    let same = !is_file || self.sums.note(&part.bytes, sum);
+                    same.then(|| sums::from_memory(&bytes)).flatten()
+                });
+                let Some(bytes) = bytes else {
+                    return self.changed(Some(part.piece));
                 };
                 match self.shell.http().put(&part.path, &bytes).await {
                     Ok(()) => self.upload.borrow_mut().arrived(part.piece),
                     Err(failure) => failed(Some(part.piece), Trouble::of(failure.as_ref())),
                 }
             }
-            Next::Finish(finish) => match live.run(&finish).await {
-                Ok(_) => self.upload.borrow_mut().finished(),
-                Err(failure) => failed(None, Trouble::of(Some(&failure))),
-            },
+            Next::Finish(finish) => {
+                self.row.stand.set(Stand::Checking);
+                if !self.sums.hold(&self.body).await {
+                    return self.changed(None);
+                }
+                // Somebody can have removed it meanwhile.
+                if *self.upload.borrow().state() != State::Running {
+                    return;
+                }
+                match live.run(&finish).await {
+                    Ok(_) => self.upload.borrow_mut().finished(),
+                    Err(failure) => failed(None, Trouble::of(Some(&failure))),
+                }
+            }
+        }
+    }
+
+    /// The file isn't the one any more that was picked. Nothing of it stays on the server.
+    fn changed(&self, piece: Option<Piece>) {
+        let now = self.shell.live().clock();
+        let trouble = Trouble::Refused(CHANGED.into());
+        let mut upload = self.upload.borrow_mut();
+        let first = !matches!(upload.state(), State::Gone | State::Refused(_));
+        upload.failed(piece, trouble, now);
+        drop(upload);
+        if first {
+            self.discard();
         }
     }
 
@@ -665,6 +884,7 @@ impl Job {
             State::Waiting(_) | State::Paused | State::SignIn => Stand::Interrupted,
             State::Done => Stand::Here,
             State::Gone => Stand::Failed("This upload has ended. Try again.".into()),
+            State::Refused(why) if why == CHANGED => Stand::Changed,
             State::Refused(why) => Stand::Failed(why.clone()),
         };
         let id = upload.record().id.clone();
@@ -674,16 +894,32 @@ impl Job {
         }
         self.row.stand.set(stand.clone());
         match stand {
-            Stand::Here => self.tray.arrived(&self.row, id),
-            Stand::Failed(_) => self.tray.mark(self.row.number, None, true),
+            Stand::Here => self.end(Ok(id)),
+            Stand::Failed(why) => self.end(Err(why)),
+            Stand::Changed => self.end(Err(CHANGED.into())),
             _ => {}
+        }
+    }
+
+    fn end(&self, how: Result<Id, String>) {
+        if let Some(told) = self.told.take() {
+            let _ = told.send(how);
+            return;
+        }
+        match how {
+            Ok(id) => self.tray.arrived(&self.row, id),
+            Err(_) => self.tray.mark(self.row.number, None, true),
         }
     }
 
     /// Nobody wants it any more, whether it has arrived or not.
     fn give_up(&self) {
-        let id = self.upload.borrow().record().id.clone();
         self.upload.borrow_mut().cancel();
+        self.discard();
+    }
+
+    fn discard(&self) {
+        let id = self.upload.borrow().record().id.clone();
         let live = self.shell.live();
         spawn_local(async move {
             let _ = live.run(&Discard { id }).await;

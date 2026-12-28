@@ -235,17 +235,51 @@ the message that quotes it.
   none, so it is read again when one's own files change, after a break, and once a minute while it is on screen.
 - **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
-  an answer, and the browser asks before the page is left meanwhile.
+  an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
+  version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
+  or goes away on the disk while it is sent, the upload ends and says so, and nothing of it stays on the server. Chromium
+  refuses to read such a file by itself. Firefox doesn't, the WebKit of the tests on Linux never ended the request, and no
+  page can ask which kind of browser it has. So [each part is read](features/attachments/src/sums.rs) into memory, at most
+  six at once, gets a sum and is sent from there. The whole file is read once more before the end.
+  What this can't see is a file that grows between being picked and being sent: the browser still knows the old size. The
+  test records what each one does then.
+- **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has
+  [one line](features/attachments/src/folder.rs) that says how far it is, one question about the places of its photos,
+  and one button for a new try. Two files are on their way at once, at most 2,000 belong to it, and nothing of it is kept
+  over a reload. By default the server takes 300 uploads at once from one person and then 10 a second
+  (`UPLOAD_RATE_LIMIT`). After that a folder waits, says so, and goes on by itself. So does a single file. A folder that somebody drops onto the page isn't taken, because no test here can
+  drop a real one. The page leads to the button instead.
+- **The place of a photo that is here.** Before somebody new can open a picture, by a move or by sharing it, the server
+  [looks at it](features/files/src/passing.rs) and at its older versions. The person can give the others a clean copy.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
 - **Pasting.** The tests paste a picture with the keys only in Chromium. In Firefox the test looks at what the
   browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
   only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
   the client does with a pasted file is tested in all three.
-- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Everything else can be
-  saved to disk. Two versions that wait for a decision are shown with author and time. The desktop app decides.
+- **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
+  for a decision are shown with author and time. The desktop app decides.
+- **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
+  draws them, with [another](features/files/src/sheet.rs) for tables. The answer is
+  [read by hand](../crates/client-edit/src/read.rs), because the decoders of all types of a document weighed more than
+  what draws them. Numbers of lists, colors and fonts are left out, and the page says that it can look different elsewhere.
+  Whoever reads a table keeps their sheet and their cell when someone saves the file.
+- **The pages of a PDF.** The server draws them too. [The viewer](features/attachments/src/pages.rs) loads what is near,
+  and has the text of each page for screen readers and for copying. It takes a file or an attachment.
+- **Search.** [By name](features/files/src/search.rs), on the server. It looks at some thousand names at a time, so the
+  page says if older files haven't been looked at yet.
 
-Not there yet: search, tables, Office files, the pages of a PDF, and Google Drive.
+[`Grid`](crates/ui/src/grid.rs) from `aulora-web-ui` is a table of any size for all features. It has only the cells near its
+viewport in the page, one stop for Tab, and the arrow keys inside.
+
+- **Google Drive.** [One part](features/files/src/google.rs) has what somebody picked, their documents at Google to read,
+  how the link of a file stands, and notices. It comes only for people who have connected Google, which they do with their
+  other accounts. Whatever needs a decision, the desktop app has.
+
+### Google Drive with a real account
+
+The tests play what Google would answer, so they prove nothing about Google. Somebody with an account has to try it once
+before a release, and [one list](../../docs/rust-redesign/google-account-checks.md) has all of it, for every client.
 
 ## Administration
 
@@ -325,9 +359,18 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: what the parts of meetings share | 52 kB (now 50 kB) |
 | Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
 | Later: showing attachments | 30 kB (now 25 kB) |
-| Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
-| Later: lists of files | 30 kB (now 24 kB) |
-| Later: one file | 35 kB (now 29 kB) |
+| Later: uploading | 20 kB (now 18 kB) |
+| Later: a whole folder | 22.5 kB (now 21 kB) |
+| Later: what these two share, with what takes places out of photos | 70 kB (now 68 kB) |
+| Later: lists of files | 30 kB (now 28 kB) |
+| Later: the pages of a PDF | 26 kB (now 25 kB) |
+| Later: documents and slides | 22 kB (now 20 kB) |
+| Later: tables | 26 kB (now 24 kB) |
+| Later: the versions of a file | 15.5 kB (now 14 kB) |
+| Later: name, place and people of a file | 22.5 kB (now 21 kB) |
+| Later: what a search for files finds | 9 kB (now 8 kB) |
+| Later: Google Drive | 36 kB (now 34 kB) |
+| Later: one file | 28 kB (now 26 kB) |
 | Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
@@ -346,7 +389,7 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 | Something over the page of meetings, with that page | 750 kB (now at most 712 kB) |
 | Connected accounts, a group on the page of the settings | 750 kB (now 716 kB) |
 | An event in the calendar, over the days | 750 kB (now 742 kB) |
-| Any other page | 700 kB (now at most 666 kB, for the settings of a board) |
+| Any other page | 700 kB (now at most 687 kB, for a table) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

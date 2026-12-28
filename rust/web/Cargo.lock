@@ -301,6 +301,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-edit"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-emoji"
 version = "0.1.0"
 
@@ -614,6 +622,7 @@ name = "aulora-web-files"
 version = "2.0.0"
 dependencies = [
  "aulora-api",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-web-attachments",
  "aulora-web-client",

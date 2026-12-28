@@ -16,6 +16,7 @@ aulora-api-client = { path = "../crates/api-client" }
 aulora-client-board = { path = "../crates/client-board" }
 aulora-client-calls = { path = "../crates/client-calls" }
 aulora-client-clean = { path = "../crates/client-clean" }
+aulora-client-edit = { path = "../crates/client-edit" }
 aulora-client-files = { path = "../crates/client-files" }
 aulora-client-log = { path = "../crates/client-log" }
 aulora-client-connections = { path = "../crates/client-connections" }
