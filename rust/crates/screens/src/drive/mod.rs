@@ -40,7 +40,7 @@ pub use self::{
 };
 use self::{
     desks::{UNKEPT, VIEW, Wanted},
-    reading::{COLUMNS, Piece, Reading, alone, clip},
+    reading::{COLUMNS, Piece, Reading, alone, clip, columns, is_cut},
 };
 use crate::{
     Client, Numbers,
@@ -667,7 +667,7 @@ fn held(number: u64, id: &Id, reading: &Reading, is_current: bool, list: &mut Li
         list.tap("columns", "Columns", shown, columns, "Choose others");
     }
     let table = reading.tables.get(reading.sheet);
-    if table.is_some_and(|table| reading.is_book && table.cut) {
+    if table.is_some_and(|table| reading.is_book && is_cut(table)) {
         list.row("cut", "", CUT);
     }
     if let Some(head) = reading.head().filter(|_| !reading.pieces.is_empty()) {
@@ -716,8 +716,11 @@ fn whole_row(
     let own = reading.and_then(|reading| Some((reading, reading.tables.get(table)?)));
     let title = reading.map_or_else(|| "Row".to_owned(), |reading| reading.row_name(row));
     if let Some((reading, own)) = own {
-        let cells = own.rows.get(row).into_iter().flatten().enumerate();
-        for (column, cell) in cells.filter(|(_, cell)| !cell.shown.is_empty()) {
+        for column in 0..columns(own) {
+            let cell = own.get(row, column);
+            let Some(cell) = cell.filter(|cell| !cell.shown.is_empty()) else {
+                continue;
+            };
             let mut under = reading.column_name(table, column);
             if let Some(note) = &cell.note {
                 under = format!("{under}. {}", clip(note));

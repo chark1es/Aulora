@@ -5,7 +5,7 @@ use aulora_api::{
     documents::{self, Block, Content, TextKind, Word},
     notes::MAX_BODY,
 };
-use aulora_client_edit::look::{self, Look, MOST_COLUMNS, Table, TableCell, letters};
+use aulora_client_edit::look::{self, Look, Table, TableCell, letters};
 use aulora_client_files::viewer::Viewer;
 use aulora_drive::Sheet;
 
@@ -19,6 +19,8 @@ use crate::{
 const ROWS: usize = 400;
 /// So many columns of a table are beside each other. With more, large text has no room.
 pub(super) const COLUMNS: usize = 3;
+/// So many columns of a table can be shown at all. A sheet can have 16,384.
+const MOST_COLUMNS: usize = 200;
 /// A line that has more bytes becomes several pieces.
 const LONG: usize = 2_000;
 /// Of a cell in a table, in characters. A row of its own has more of it.
@@ -146,11 +148,10 @@ impl Reading {
         if table.is_none_or(|table| self.column >= table.columns) {
             self.column = 0;
         }
-        let rows = table.into_iter().flat_map(|table| &table.rows).enumerate();
         // The number beside each row tells where some are left out.
-        let filled = rows.filter(|(_, cells)| cells.iter().any(|cell| !cell.shown.is_empty()));
-        let pieces = filled.map(|(row, _)| Piece::Row(self.sheet, row));
-        self.pieces = pieces.take(self.most + 1).collect();
+        let filled = table.map(|table| table.filled(self.most + 1));
+        let filled = filled.into_iter().flatten();
+        self.pieces = filled.map(|row| Piece::Row(self.sheet, row)).collect();
     }
 
     pub fn show_columns(&mut self, from: usize) {
@@ -186,12 +187,7 @@ impl Reading {
     }
 
     fn read_table(&mut self, table: &documents::Table) {
-        let mut own = Table {
-            name: String::new(),
-            columns: 0,
-            rows: vec![],
-            cut: false,
-        };
+        let mut own = Table::new(String::new());
         for (row, cells) in table.rows.iter().enumerate() {
             if self.is_full() {
                 break;
@@ -200,7 +196,6 @@ impl Reading {
             for cell in &cells.cells {
                 // The file says how wide a cell is, so it can be anything.
                 if column >= MOST_COLUMNS {
-                    own.cut = true;
                     break;
                 }
                 let blocks = if cell.continues {
@@ -250,6 +245,7 @@ impl Reading {
         let own = self.tables.get(table)?;
         let all = shown_columns(own, self.first()).map(|column| {
             let cell = own.get(row, column);
+            let cell = cell.as_deref();
             let words = cell.map_or("", |cell| cell.shown.as_str());
             Cell {
                 label: self.column_name(table, column),
@@ -291,7 +287,7 @@ impl Reading {
     /// The columns that can be shown together, from the first one.
     pub fn groups(&self) -> Vec<(usize, String)> {
         let table = self.tables.get(self.sheet).filter(|_| self.is_book);
-        let columns = table.map_or(0, |table| table.columns);
+        let columns = table.map_or(0, columns);
         let from = (0..columns).step_by(COLUMNS);
         let name = |from: usize| {
             let to = (from + COLUMNS).min(columns) - 1;
@@ -305,8 +301,18 @@ impl Reading {
     }
 }
 
+/// How many of its columns can be shown.
+pub(super) fn columns(table: &Table) -> usize {
+    table.columns.min(MOST_COLUMNS)
+}
+
+/// Whether a table has more of them.
+pub(super) fn is_cut(table: &Table) -> bool {
+    table.columns > MOST_COLUMNS
+}
+
 fn shown_columns(table: &Table, from: usize) -> std::ops::Range<usize> {
-    from..(from + COLUMNS).min(table.columns).max(from)
+    from..(from + COLUMNS).min(columns(table)).max(from)
 }
 
 fn shown(text: &str) -> String {
@@ -541,6 +547,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_with_one_cell_far_away_is_one_row_and_few_columns() {
+        let mut table = Table::new("Plan".to_owned());
+        let far = TableCell {
+            shown: "far".to_owned(),
+            ..TableCell::default()
+        };
+        table.put(1_048_575, 16_383, far);
+        assert_eq!(table.filled(ROWS), [1_048_575]);
+        assert!(is_cut(&table) && columns(&table) == MOST_COLUMNS);
+    }
+
+    #[test]
     fn a_long_file_is_read_a_few_times_and_not_with_every_part() {
         let (mut had, mut times) = (None, 0);
         for parts in 1..=64 {
@@ -722,7 +740,7 @@ mod tests {
             .collect();
         let wanted = ["Before (not shown here)", "Hut, Beds", "Hut: Mera", "After"];
         assert_eq!(words, wanted);
-        assert!(reading.tables[0].cut);
+        assert!(reading.tables[0].columns <= MOST_COLUMNS);
     }
 
     #[test]

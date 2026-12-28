@@ -3,7 +3,7 @@
 Preparation for the security review of 2.0, on 28 December 2026. One person read what the iPhone and the Android app do with
 files of a workspace: [the screens](../../rust/crates/screens/src/drive/mod.rs), [the copies on the
 disk](../../rust/crates/screens/src/copies.rs), and the parts of both apps that draw, save and hand out files. What the
-server does with Google Drive has a document of its own, `drive-attacks.md`, which comes with #377.
+server does with Google Drive has [a document of its own](drive-attacks.md).
 
 **Nothing was tried on a phone.** "Holds" means: the code says so. "By reading" means that no test shows it. ◦ marks a test
 that is written and hasn't run yet. Numbers for memory are estimates from the sizes of the types, not measured.
@@ -27,6 +27,8 @@ matters more here than on a computer.
 | **All styles of a Word file were copied again for each of its tables** | A file with thousands of both | Once for the document. By reading |
 | **Markdown of any length went through the reader for notes** | A stranger's file | Longer than a note may be, it is shown as it is written. By reading |
 | **Android had no limit for the pixels of a picture.** The iPhone had one | A small file that says it is huge. Pictures in messages too | More than 256 million aren't drawn. The largest cameras of phones have 200 million. By reading |
+| **A small table could need much memory.** Each row was filled up to its last cell, so 20,000 cells far to the right needed more than 400 MB for each sheet | A stranger's file. The desktop too | Only cells that are filled are kept, and a phone looks for rows only among those. It offers the first 200 columns, and says so. `look`, `only_rows_that_show_something_are_filled`, and `reading`, `a_sheet_with_one_cell_far_away_is_one_row_and_few_columns` ◦ |
+| **A file that was kept for reading offline stayed for a while after access had ended.** Such files were checked one after another, at most every ten minutes | Whoever had access before, with a connection for a moment | At each new connection, one question names all of them, and those that the server leaves out go. If nobody answers, the next connection asks again. By reading, `Keeps::online`. **A phone without any connection goes on reading.** Nobody can take that back |
 | **A photo of Drive told another app where it was taken, and nobody had said so.** Drive keeps files as they are, and asked only before others in Aulora could read them | Whoever gets the photo from the other app | The phone looks at a loaded picture before it saves it or opens the sheet. If it has a place, somebody chooses: without the place, as it is, or not at all. The file in Drive stays as it is. `chores`, `a_picture_leaves_with_its_place_only_after_someone_said_so` ◦. Pictures inside of documents aren't looked at |
 | **A picked file could stay on the phone after signing out**, if it was still being copied then. It went at the next start | Whoever has the phone later. Files for messages too | The copy goes as soon as it is done. `chores`, `a_copy_that_is_done_after_signing_out_goes_too` ◦ |
 
@@ -34,8 +36,6 @@ matters more here than on a computer.
 
 | What | Who could use it | What to do |
 | --- | --- | --- |
-| **A small table can still need much memory.** Until #377, a table fills each row up to its last cell. 20,000 cells far to the right need more than 400 MB for each sheet | A stranger's file. The desktop too | #377 keeps only cells that are filled. The phones' part has to be adapted to it, see below |
-| **A file that is kept for reading offline** is checked at a new connection, at most every ten minutes. Whoever loses access, has a connection for a moment and goes offline can go on reading it | Whoever had access before | Nothing, or check each time. Without any connection nobody can take it back |
 | **The picture in the app switcher** shows the file that was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | **To be decided** for the whole app: cover the screen when it goes to the background, always or as a setting |
 | **A file that ends the app** by a way that nobody has found yet does it at every start | A stranger's file | Remember that a file is being opened, and go to the list if that never came to an end |
 | **Another app sees the name of the account's folder** in the path of a file that somebody shares on an iPhone. It is the same each time | An app that gets two files can tell that they are from one account, and confirm a guess of the server and the person's ID | Use a folder with a name by chance. Small |
