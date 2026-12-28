@@ -32,6 +32,12 @@ DOCKER_DIR="$ROOT/infra/docker"
 ENV_FILE="${AULORA_ENV_FILE:-$DOCKER_DIR/.env}"
 ENV_EXAMPLE="$DOCKER_DIR/.env.example"
 
+# shellcheck source=infra/docker/helpers.sh
+. "$DOCKER_DIR/helpers.sh"
+
+# Without this, Bash would go on after Ctrl+C whenever Compose ends by itself.
+trap 'exit 130' INT
+
 log() { printf '[install] %s\n' "$*"; }
 die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -77,30 +83,6 @@ lower_slug() {
   printf '%s' "$1" \
     | tr '[:upper:]' '[:lower:]' \
     | sed 's/[^a-z0-9]\+/-/g; s/^-//; s/-$//'
-}
-
-env_set() {
-  local key="$1" value="$2" file="$3"
-  KEY="$key" VALUE="$value" awk '
-    BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VALUE"] }
-    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "=" { print k "=" v; next }
-    { print }
-  ' "$file" > "${file}.tmp"
-  mv "${file}.tmp" "$file"
-}
-
-env_get() {
-  local value
-  value="$(awk -v key="$1" '
-    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "=" {
-      sub(/^[^=]*=/, ""); value = $0
-    }
-    END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); print value }
-  ' "$2")"
-  case "$value" in
-    \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
-  esac
-  printf '%s' "$value"
 }
 
 # --- release checkout -------------------------------------------------------
@@ -181,8 +163,18 @@ docker compose wait --help >/dev/null 2>&1 || die "update Docker Compose: the in
 
 [ -f "$ENV_EXAMPLE" ] || die "missing $ENV_EXAMPLE"
 
+# .env has one line for each value.
+check_line() {
+  case "$2" in
+    *[[:cntrl:]]*) die "the $1 must not contain a line break or another control character" ;;
+  esac
+}
+
 if [ -f "$ENV_FILE" ]; then
   log "using the existing $ENV_FILE (idempotent re-run)"
+  if [ -n "$OWNER_EMAIL$OWNER_PASSWORD" ]; then
+    log "keeping the owner of this installation; an email or password given now is not used"
+  fi
   SITE_URL="$(env_get SITE_URL "$ENV_FILE")"
   WEB_PORT="$(env_get WEB_PORT "$ENV_FILE")"
   WEB_PORT="${WEB_PORT:-8080}"
@@ -198,7 +190,8 @@ else
   fi
   [ -n "$OWNER_EMAIL" ] || die "set --email (or AULORA_OWNER_EMAIL) for the owner account"
   if [ -z "$OWNER_PASSWORD" ] && [ -t 0 ]; then
-    read -r -s -p "Owner password (16+ chars): " OWNER_PASSWORD
+    # Without IFS, spaces at both ends stay part of the password.
+    IFS= read -r -s -p "Owner password (16+ chars): " OWNER_PASSWORD
     printf '\n'
   fi
   [ -n "$OWNER_PASSWORD" ] || die "set --password (or AULORA_OWNER_PASSWORD)"
@@ -211,6 +204,13 @@ fi
 if [ -z "$OWNER_NAME" ]; then
   OWNER_NAME="$WORKSPACE_NAME"
 fi
+check_line "workspace name" "$WORKSPACE_NAME"
+check_line "instance name" "$INSTANCE_NAME"
+check_line "owner email" "$OWNER_EMAIL"
+check_line "owner name" "$OWNER_NAME"
+check_line "owner password" "$OWNER_PASSWORD"
+check_line "site URL" "$SITE_URL"
+check_line "web port" "$WEB_PORT"
 
 # --- plan -------------------------------------------------------------------
 
@@ -220,7 +220,8 @@ random_token() {
 }
 
 write_env() {
-  cp "$ENV_EXAMPLE" "$ENV_FILE"
+  # Private from the start: it is about to hold the owner's password.
+  ( umask 077 && cp "$ENV_EXAMPLE" "$ENV_FILE" )
   # Generate the bot runner token now so Compose has it when it first creates the
   # runner; `setup` keeps an existing value instead of generating its own.
   env_set BOT_RUNNER_TOKEN "$(random_token)" "$ENV_FILE"
@@ -237,6 +238,15 @@ write_env() {
 
 compose() { ( cd "$DOCKER_DIR" && docker compose --env-file "$ENV_FILE" "$@" ); }
 
+# `web` waits for `setup`, so Compose itself fails when one of the first steps
+# does, and it only names the step. Its log has the reason.
+start_failed() {
+  printf '[install] The end of the log of the first steps, without secrets:\n' >&2
+  compose logs --no-color --tail=60 postgres-init minio-init setup 2>&1 |
+    mask_secrets "$ENV_FILE" "$OWNER_PASSWORD" >&2 || true
+  die "$1 Correct the reason above and run the installer again; it keeps your settings and data."
+}
+
 if [ "$DRY_RUN" = "1" ]; then
   if [ -f "$ENV_FILE" ]; then
     log "DRY RUN: would reuse $ENV_FILE"
@@ -251,7 +261,7 @@ if [ "$DRY_RUN" = "1" ]; then
   fi
   log "DRY RUN: docker compose wait setup"
   if [ "$WITH_BACKUPS" = "1" ]; then
-    log "DRY RUN: docker compose --profile backups up -d"
+    log "DRY RUN: docker compose --profile backups up -d --no-deps backup"
   fi
   if [ "$AUTO_UPDATE" = "1" ]; then
     log "DRY RUN: would set AULORA_AUTO_UPDATE=true"
@@ -266,11 +276,7 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 
 if [ "$AUTO_UPDATE" = "1" ]; then
-  if grep -qE '^[[:space:]]*(export[[:space:]]+)?AULORA_AUTO_UPDATE=' "$ENV_FILE"; then
-    env_set AULORA_AUTO_UPDATE true "$ENV_FILE"
-  else
-    printf 'AULORA_AUTO_UPDATE=true\n' >> "$ENV_FILE"
-  fi
+  env_set AULORA_AUTO_UPDATE true "$ENV_FILE"
   log "auto-update enabled in $ENV_FILE"
 fi
 
@@ -284,8 +290,10 @@ fi
 BUILD_FLAG=(--no-build)
 if at_release_tag; then
   log "pulling the release images (this can take a few minutes)…"
-  if ! compose pull web setup smtp-gateway bot-runner transcriber; then
-    log "WARNING: could not pull the published images; building locally instead"
+  if ! try_download compose pull web setup smtp-gateway bot-runner transcriber; then
+    log "WARNING: could not pull the published images in three attempts; see Docker's message above."
+    log "WARNING: building them from source now instead. This takes much longer and needs more memory."
+    log "         To wait for the download instead, press Ctrl+C and run the installer again later."
     export AULORA_IMAGE_TAG=local
     BUILD_FLAG=(--build)
   fi
@@ -294,13 +302,27 @@ else
   BUILD_FLAG=(--build)
 fi
 log "starting the stack…"
-compose up -d "${BUILD_FLAG[@]}"
-
-log "waiting for first-run setup (idempotent)…"
-if ! compose wait setup; then
-  compose logs --tail=100 setup
-  die "setup failed; inspect the setup logs above"
+if ! compose up -d "${BUILD_FLAG[@]}"; then
+  start_failed "the stack did not start."
 fi
+
+# `up` has usually waited for setup already. Compose before 5.6 only looks for a
+# running container and calls that an error, so ask Docker how it ended.
+setup_succeeded() {
+  local container
+  if compose wait setup 2>/dev/null; then return 0; fi
+  container="$(compose ps -a -q setup)"
+  [ -n "$container" ] && [ "$(docker wait "$container")" = 0 ]
+}
+log "waiting for first-run setup (idempotent)…"
+if ! setup_succeeded; then
+  start_failed "setup failed."
+fi
+
+# The mail gateway's token is INSTANCE_SECRET, which `setup` has only now written
+# to the env file. With the empty one of its first start it refuses every mail.
+log "starting the mail gateway…"
+compose up -d --no-deps --force-recreate smtp-gateway
 
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
 # may not, and `setup` writes one then, but Compose resolved the token when the
@@ -316,12 +338,20 @@ compose up -d --no-deps --force-recreate transcriber
 if [ "$WITH_BACKUPS" = "1" ]; then
   log "starting the nightly backup runner…"
   if [ "${BUILD_FLAG[0]}" = "--no-build" ]; then
-    compose --profile backups pull backup
+    try_download compose --profile backups pull backup
   fi
-  compose --profile backups up -d "${BUILD_FLAG[@]}"
+  # Only the runner: all it depends on is up. Without --no-deps Compose would see
+  # the secrets that setup wrote, and start the engine and setup once more.
+  compose --profile backups up -d --no-deps "${BUILD_FLAG[@]}" backup
 fi
 
 log "enable update controls in settings with: infra/docker/update.sh --watch"
 
-log "ready. Open ${SITE_URL} and sign in as ${OWNER_EMAIL}."
+if [ -n "$OWNER_EMAIL" ]; then
+  log "ready. Open ${SITE_URL} and sign in as ${OWNER_EMAIL}."
+else
+  # Installers up to 1.9.1 did not pass the owner on, so theirs was made in the app.
+  log "ready. Open ${SITE_URL} and sign in."
+  log "No owner yet? Create one there with the setup token from: (cd infra/docker && docker compose logs setup)"
+fi
 log "Logs: (cd infra/docker && docker compose logs -f setup)"

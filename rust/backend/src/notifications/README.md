@@ -18,6 +18,7 @@ notifications::notify(ctx, &Notice {
         people: mentioned,             // named by hand or through a role
         channels, categories,          // `#channel` and category mentions
         everyone, here,
+        thread,                        // whoever unfollowed it hears only of their own name
     },
 }).await?;
 ```
@@ -35,14 +36,17 @@ it does nothing. **Name generously:** each person is checked again just before t
 | Calls | `RingStopped(people)` | `withdraw(ctx, &[call], Some(people))` |
 | Calls | `Ended { missed, .. }` | First `withdraw(ctx, &[call], None)`, then `MissedCall` for `missed` |
 | Meetings | It is planned, changed or cancelled, it opens, or someone knocks | `Meeting`, with `people` and without a channel. Done, in [`meetings.rs`](meetings.rs) |
-| Board | Someone is assigned or named | `Card`, with `people` and without a channel |
+| Board | Someone is assigned or named | `Card`, with `people` and without a channel. Connected |
+| Board | A comment on a card | `Card`, with `followers` that `told_since` doesn't name. Connected |
+| Connected accounts | GitHub waits for someone's review | `Review`, with `people`. The subject is the entry of the queue. Connected |
+| Connected accounts | An account has to be connected again | `Connection`, with `people`. The subject is the connection. Connected |
 | Bots | They post messages | Nothing of their own: chat sends the notice |
 
-`Posted` belongs to chat and `CallMoment` to calls. Neither was merged when this was written, so the two
-adapters are still missing. Each is one `impl` of `MessageHook` or `CallWatch` in this module.
+Chat and calls are connected in [`hooks.rs`](hooks.rs), so they need no call of their own. Meetings and
+the board call `notify` themselves.
 
-**Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` needs
-`ViewKanban`, and the others need to see the channel, or without one to be a member. A meeting with a
+**Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` asks
+`board::may_see_card`, `Review` and `Connection` ask whether it is still true, and the others need to see the channel, or without one to be a member. A meeting with a
 narrower circle must name only the people in it.
 
 ## Who is woken
@@ -52,8 +56,12 @@ narrower circle must name only the people in it.
    only for those who are connected, not hiding it, and away from the device.
 3. The level, mute and broadcast setting of the channel, then of the workspace. Someone who is only in a
    mentioned channel hears of it by the settings of that channel.
-4. Do Not Disturb silences broadcasts, and more if the person wants that.
-5. Whoever may see it at that moment.
+4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
+   wants that.
+5. Someone who unfollowed a thread hears only of replies that name them, directly or through a role. Being
+   named makes them follow it again, which chat decides.
+6. Someone who switched off reviews or lost connections hears nothing of those.
+7. Whoever may see it at that moment.
 
 ## Delivery
 
@@ -83,15 +91,18 @@ gets its usual fields, with a random ID for this wake as `messageId` and `-` as 
 - `None` means that there is nothing to show any more. Then open the app where it was.
 
 Push addresses come from people. They must be public https addresses, and a name that leads into the
-server's network is never connected. They are sealed.
+server's network is never connected. They are sealed. Only for UnifiedPush can an operator list hosts that
+may use HTTP and a private address. The relay makes that request, looks the name up, and has the same list.
 
 | Variable | For |
 | --- | --- |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x. The subject is the server's own address by default |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. The same value as for the relay. Without a port, only 80 and 443 |
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
 
-`push::environment` is the only place that reads them. It gives way to `administration::environment`, which
-adds the values that an owner changed in the app.
+An owner can change the relay and `AULORA_SERVER_ID` in the app, and turn the relay off there. Every batch of
+wakes reads [`administration::environment`](../administration/README.md) again, so a change counts for the
+next one, also for wakes that are waiting for another try. The other variables belong to the deployment.
 
 ## For clients
 
@@ -103,8 +114,10 @@ adds the values that an owner changed in the app.
 
 ## Importing from 1.x
 
+[`import.rs`](import.rs) does this.
+
 | 1.x | 2.0 |
 | --- | --- |
-| `notificationPrefs` | `notification_preferences`. A `muteUntil` decades away is forever. `hidden` and `pinned` belong to access |
-| `devices` | `devices` without a session. It is woken once the device has signed in and registered again |
+| `notificationPrefs` | `notification_preferences`. A `muteUntil` decades away is forever, and its level `nothing` is dropped. `hidden` and `pinned` belong to access |
+| `devices` | `devices` without a session. It is woken once the device has signed in and registered again. An address that two had goes to the one used last |
 | `notificationDeliveryClaims` | Isn't imported, so nobody is notified twice |

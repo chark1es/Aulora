@@ -8,10 +8,17 @@ mod send;
 mod settings;
 
 pub(crate) use letter::{Letter, address};
-pub(crate) use settings::configured;
+pub(crate) use send::Seen;
+pub(crate) use settings::{configured, fingerprint};
 
-use crate::{Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, limit};
-use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
+use crate::{
+    Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, http::Body, limit,
+};
+use aulora_api::{
+    Id,
+    access::InviteMail,
+    identity::{ChangeMail, GetMailSettings, TestMail, path},
+};
 use aulora_crypto::Context;
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
@@ -24,6 +31,15 @@ fn context(id: &str) -> Context {
 /// Sends a letter soon after this transaction commits, and tries again if the
 /// relay is down. Refuses if no relay is configured.
 pub(crate) async fn enqueue(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
+    queue(ctx, letter, None).await
+}
+
+/// Like [`enqueue`]. What becomes of it is noted at the invite.
+pub(crate) async fn enqueue_invite(ctx: &mut Ctx, letter: &Letter, invite: &Id) -> Result<()> {
+    queue(ctx, letter, Some(invite.clone())).await
+}
+
+async fn queue(ctx: &mut Ctx, letter: &Letter, invite: Option<Id>) -> Result<()> {
     let state = ctx.state.clone();
     configured(&state, ctx.db()).await?;
     let id = ctx.new_id().to_string();
@@ -32,7 +48,8 @@ pub(crate) async fn enqueue(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
         .seal_string(&context(&id), &serde_json::to_string(letter)?)
         .map_err(anyhow::Error::from)?;
     let now = ctx.now;
-    ctx.enqueue(&Outgoing { id, sealed }, None, now).await
+    let job = Outgoing { id, sealed, invite };
+    ctx.enqueue(&job, None, now).await
 }
 
 /// Like [`enqueue`], for news that isn't worth failing over.
@@ -49,13 +66,41 @@ pub(crate) async fn notify(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
 struct Outgoing {
     id: String,
     sealed: String,
+    /// The one that this letter brings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invite: Option<Id>,
 }
 
 impl Job for Outgoing {
     const KIND: &'static str = "mail.send";
 
     async fn run(self, run: &Run) -> Result<()> {
-        let state = &run.state;
+        let sent = self.send(&run.state).await;
+        let Some(invite) = &self.invite else {
+            return sent;
+        };
+        let failure = sent.err().map(Error::into_failure);
+        let mail = match &failure {
+            None => InviteMail::Sent,
+            Some(failure) => {
+                let reason = failure.message.clone();
+                if run.attempt >= Self::ATTEMPTS {
+                    InviteMail::Failed { reason }
+                } else {
+                    let reason = Some(reason);
+                    InviteMail::Waiting { reason }
+                }
+            }
+        };
+        let mut ctx = run.begin().await?;
+        access::invite_mailed(&mut ctx, invite, &mail).await?;
+        ctx.commit().await?;
+        failure.map_or(Ok(()), |failure| Err(Error::Failure(failure)))
+    }
+}
+
+impl Outgoing {
+    async fn send(&self, state: &State) -> Result<()> {
         let text = state
             .keys()
             .open_string(&context(&self.id), &self.sealed)
@@ -77,26 +122,34 @@ async fn test(
     Shared(state): Shared<State>,
     caller: Caller,
     from: Address,
-    Json(wire): Json<TestMail>,
+    Body(wire): Body<TestMail>,
 ) -> Result<Json<()>> {
+    let now = state.now();
+    let mut db = state.pool().acquire().await?;
+    access::require_owner(&mut db, &caller.user, now).await?;
+    limit::take(&mut db, now, &format!("mail.test:{}", from.as_str()), 10, 2).await?;
+    drop(db);
+    send_test(&state, Some(caller), &wire.to).await.map(Json)
+}
+
+/// Sends the test mail. Once a relay has accepted it, setup is complete.
+pub(crate) async fn send_test(state: &State, caller: Option<Caller>, to: &str) -> Result<()> {
     let now = state.now();
     let config = {
         let mut db = state.pool().acquire().await?;
-        access::require_owner(&mut db, &caller.user, now).await?;
-        limit::take(&mut db, now, &format!("mail.test:{}", from.as_str()), 10, 2).await?;
-        configured(&state, &mut db).await?
+        configured(state, &mut db).await?
     };
     let letter = Letter::new(
-        &address(&wire.to)?,
+        &address(to)?,
         "Aulora can send mail",
         "This is a test from your Aulora server. If you can read it, mail works.",
     );
     let id = crate::new_id(now);
-    send::deliver(&state, &config, &letter, id.as_str())
+    send::deliver(state, &config, &letter, id.as_str())
         .await
         .map_err(|e| Error::conflict(e.message()))?;
     // It proves nothing about settings that changed in the meantime.
-    let mut ctx = Ctx::begin(&state, Some(caller)).await?;
+    let mut ctx = Ctx::begin(state, caller).await?;
     if settings::tested(ctx.db(), &config, now).await? {
         sqlx::query("UPDATE setup SET mail_accepted_at = $1 WHERE mail_accepted_at IS NULL")
             .bind(now)
@@ -104,14 +157,25 @@ async fn test(
             .await?;
         access::audit(&mut ctx, "email.sendTest", None, json!({})).await?;
     }
-    ctx.commit().await?;
-    Ok(Json(()))
+    ctx.commit().await
+}
+
+/// Whether the relay answers and, if asked, takes the sign-in. Otherwise what
+/// is wrong, in words for people.
+pub(crate) async fn reach(state: &State, sign_in: bool) -> std::result::Result<Seen, String> {
+    let config = async {
+        let mut db = state.pool().acquire().await?;
+        configured(state, &mut db).await
+    };
+    let config = config.await.map_err(|e| e.into_failure().message)?;
+    let reached = send::reach(&config, send::own_name(state), sign_in).await;
+    reached.map_err(|e| e.message().into())
 }
 
 async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeMail>,
+    Body(wire): Body<ChangeMail>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;

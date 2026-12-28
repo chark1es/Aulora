@@ -5,7 +5,7 @@ use super::{
     service_changed, settings,
     settings::STALE_MS,
 };
-use crate::{Ctx, Error, Handle, Job, Result, Run, State, access, meetings::one_line};
+use crate::{Ctx, Error, Handle, Job, Outbound, Result, Run, State, access, meetings::one_line};
 use aulora_api::{
     access::Addon,
     transcripts::{InstallModel, MODELS, ModelStatus},
@@ -378,10 +378,18 @@ pub enum TranscriberHealth {
 /// Asks the transcriber how it is. This makes a request, so don't hold a
 /// transaction meanwhile. It works with the addon switched off too.
 pub async fn transcriber_health(state: &State) -> Result<TranscriberHealth> {
+    ask_transcriber(state, state.outbound()).await
+}
+
+/// The same over another network, because a held copy's own reaches nobody.
+pub(crate) async fn ask_transcriber(
+    state: &State,
+    outbound: &Outbound,
+) -> Result<TranscriberHealth> {
     let Some(runtime) = Runtime::of(state.env()) else {
         return Ok(TranscriberHealth::NotSetUp);
     };
-    let Some(health) = runtime.health(state.outbound()).await else {
+    let Some(health) = runtime.health(outbound).await else {
         return Ok(TranscriberHealth::Unreachable);
     };
     let seen_at = {

@@ -11,7 +11,7 @@ use crate::{
     rules::{PUSH_DEADLINE_MS, capture::again_after, sharing::Access},
     store::{self, Audit, Item, JobKind, Link, NewJob, Undelivered},
 };
-use aulora_files::ObjectStore;
+use aulora_files::{Host, ObjectStore};
 use sqlx::PgConnection;
 use std::{collections::BTreeMap, pin::Pin};
 
@@ -43,6 +43,13 @@ pub trait Inbox: Send + Sync + 'static {
 
 /// Whom a notice is meant for, in which role.
 type Intended = Vec<(&'static str, String)>;
+
+/// The link that a notice is about, and who says who may read its file.
+#[derive(Clone, Copy)]
+struct Of<'a> {
+    host: &'a dyn Host,
+    link: &'a str,
+}
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Turn what has happened since into notices, and queue their delivery.
@@ -164,7 +171,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         notice: i64,
         intended: Intended,
     ) -> Result<(), Error> {
-        route(db, link, notice, intended, self.now()).await
+        let of = Of {
+            host: self.files.host(),
+            link,
+        };
+        route(db, of, notice, intended, self.now()).await
     }
 
     /// Put each entry into its inbox. Whoever cannot be reached after three tries
@@ -176,7 +187,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         drop(db);
         for entry in entries {
             let mut db = self.pool.acquire().await?;
-            let allowed = store::may_read(&mut db, link, &entry.member).await?;
+            let allowed = store::may_read(self.files.host(), &mut db, link, &entry.member).await?;
             drop(db);
             let reached = allowed && self.put(&entry).await;
             self.probe("put into an inbox").await;
@@ -196,9 +207,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     self.audit_all(&mut db, &entry, "failed", Some(why)).await?;
                     let roles = store::roles(&mut db, entry.notice, &entry.member).await?;
                     let given_up = std::slice::from_ref(&entry.member);
+                    let host = self.files.host();
+                    let of = Of { host, link };
                     for (role, intended) in roles {
                         let to = (role.as_str(), intended.as_str());
-                        reroute(&mut db, link, entry.notice, to, why, given_up, at).await?;
+                        reroute(&mut db, of, entry.notice, to, why, given_up, at).await?;
                     }
                 }
             }
@@ -242,6 +255,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 /// The first word of a conflict, to the last editor and to whoever Drive says
 /// changed it. Inside the transaction that opens it.
 pub(crate) async fn tell_of_conflict(
+    host: &dyn Host,
     db: &mut PgConnection,
     link: &Link,
     revision: &str,
@@ -265,14 +279,15 @@ pub(crate) async fn tell_of_conflict(
     let editor = store::head_author(db, &link.file).await?;
     let author = store::last_user(db, &link.id, revision).await?;
     let intended = vec![("editor", editor), ("author", author.unwrap_or_default())];
-    route(db, &link.id, notice, intended, at).await
+    let link = &link.id;
+    route(db, Of { host, link }, notice, intended, at).await
 }
 
 /// Queue an inbox entry for each person a notice is meant for, or for whoever
 /// stands in for them. One member gets one entry, whatever their roles.
 async fn route(
     db: &mut PgConnection,
-    link: &str,
+    of: Of<'_>,
     notice: i64,
     intended: Intended,
     at: i64,
@@ -288,12 +303,14 @@ async fn route(
             _ => (Some(name.clone()), ""),
         };
         let (member, why) = match member {
-            Some(member) if store::may_read(db, link, &member).await? => (Some(member), ""),
+            Some(member) if store::may_read(of.host, db, of.link, &member).await? => {
+                (Some(member), "")
+            }
             Some(_) => (None, "no longer has access"),
             None => (None, why),
         };
         let Some(member) = member else {
-            reroute(db, link, notice, (role, &name), why, &[], at).await?;
+            reroute(db, of, notice, (role, &name), why, &[], at).await?;
             continue;
         };
         store::address(db, notice, &member).await?;
@@ -314,7 +331,7 @@ async fn route(
 /// given up. With neither, that nobody was told stays on record.
 async fn reroute(
     db: &mut PgConnection,
-    link: &str,
+    of: Of<'_>,
     notice: i64,
     (role, intended): (&str, &str),
     why: &str,
@@ -329,9 +346,12 @@ async fn reroute(
         reason: Some(why),
         outcome: "unreachable",
     };
-    for (_, member) in store::fallbacks(db, link).await? {
+    for (_, member) in store::fallbacks(db, of.link).await? {
         let failed = store::has_failed(db, notice, &member).await?;
-        if failed || given_up.contains(&member) || !store::may_read(db, link, &member).await? {
+        if failed
+            || given_up.contains(&member)
+            || !store::may_read(of.host, db, of.link, &member).await?
+        {
             continue;
         }
         store::address(db, notice, &member).await?;

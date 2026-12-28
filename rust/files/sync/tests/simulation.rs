@@ -8,7 +8,7 @@ mod common;
 
 mod history;
 
-use aulora_sync::Planted;
+use aulora_drive_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.

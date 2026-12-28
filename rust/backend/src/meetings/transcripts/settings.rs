@@ -4,6 +4,7 @@ use super::{endpoint, runtime::Runtime, service_changed};
 use crate::{
     Answer, Caller, Ctx, Error, Result, State, View,
     access::{self, Permission, Scope},
+    http::Body,
     limit,
 };
 use aulora_api::{
@@ -145,6 +146,28 @@ impl Config {
     }
 }
 
+/// Why no summary will be written, for whoever runs the server. It asks nobody, and
+/// an addon that is off or has no key is no problem.
+pub(crate) async fn summary_problem(state: &State) -> Result<Option<String>> {
+    let config = {
+        let mut db = state.pool().acquire().await?;
+        if !is_on(&mut db).await? {
+            return Ok(None);
+        }
+        load(&mut db).await?
+    };
+    let unreadable = endpoint::unreadable(state.env());
+    if !unreadable.is_empty() {
+        return Ok(Some(format!(
+            "{} has entries that aren't host or host:port: {}",
+            endpoint::ALLOWED,
+            unreadable.join(", ")
+        )));
+    }
+    let address = endpoint::check(state.env(), &config.base_url);
+    Ok(address.err().filter(|_| config.has_key()))
+}
+
 pub(super) fn routes() -> Router<State> {
     Router::new()
         .route(path::SETTINGS, post(change))
@@ -216,7 +239,7 @@ fn check_key(before: &Config, base_url: &str, new_key: Option<&str>) -> Result<(
 async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangeTranscription>,
+    Body(wire): Body<ChangeTranscription>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
@@ -290,7 +313,7 @@ async fn save(ctx: &mut Ctx, wire: ChangeTranscription) -> Result<()> {
 async fn test(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<TestSummaries>,
+    Body(wire): Body<TestSummaries>,
 ) -> Result<Json<()>> {
     let now = state.now();
     let writer = {

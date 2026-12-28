@@ -1,7 +1,7 @@
 //! Requests that the server makes. Every feature sends them through
 //! [`State::outbound`](crate::State::outbound), so a test can answer them.
 use crate::address::{is_local, is_public};
-use axum::http::Method;
+use axum::http::{HeaderMap, Method};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     collections::HashSet,
@@ -14,6 +14,8 @@ use std::{
 
 pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply, Unreachable>> + Send + 'a>>;
 pub type Delivering<'a> = Pin<Box<dyn Future<Output = Result<Reply, Undelivered>> + Send + 'a>>;
+pub type Exchanging<'a> =
+    Pin<Box<dyn Future<Output = Result<(Reply, HeaderMap), Unreachable>> + Send + 'a>>;
 
 /// Can hold secrets in every field, so it has no `Debug`.
 pub struct Request {
@@ -115,6 +117,13 @@ pub trait HttpClient: Send + Sync {
     fn deliver(&self, request: Request) -> Delivering<'_> {
         Box::pin(async move { self.send(request).await.map_err(|_| Undelivered::Unknown) })
     }
+
+    /// [`HttpClient::send`] with the reply's headers, for services that put
+    /// limits, pages and versions there.
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        let sending = self.send(request);
+        Box::pin(async move { Ok((sending.await?, HeaderMap::new())) })
+    }
 }
 
 /// An HTTPS address outside of the server's own network, as far as its text
@@ -148,16 +157,43 @@ pub(crate) fn https_url(text: &str) -> Option<url::Url> {
 }
 
 #[derive(Clone)]
-pub struct Outbound(Arc<dyn HttpClient>);
+pub struct Outbound {
+    client: Arc<dyn HttpClient>,
+    /// Only for a server that is held: the client that it would have. Nothing but
+    /// [`Outbound::files`] uses it.
+    real: Option<Arc<dyn HttpClient>>,
+}
 
 impl Outbound {
     pub fn new(client: Arc<dyn HttpClient>) -> Self {
-        Self(client)
+        Self { client, real: None }
     }
 
     /// The real network, with the system's certificate authorities.
     pub fn system() -> Self {
-        Self(Arc::new(System::default()))
+        Self::new(Arc::new(System::default()))
+    }
+
+    /// Reaches nothing any more. A restored copy gets this one.
+    pub(crate) fn held(self) -> Self {
+        Self {
+            client: Arc::new(Held),
+            real: Some(self.real.unwrap_or(self.client)),
+        }
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.real.is_some()
+    }
+
+    /// For the server's own file storage, and nothing else. A copy reads there, so
+    /// that somebody can check its files. It never writes or deletes, because the
+    /// bucket can be the real server's.
+    pub(crate) fn files(&self) -> Self {
+        match &self.real {
+            Some(real) => Self::new(Arc::new(ReadOnly(real.clone()))),
+            None => self.clone(),
+        }
     }
 
     pub async fn send(&self, request: Request) -> Result<Reply, Unreachable> {
@@ -165,7 +201,7 @@ impl Outbound {
             return Err(Unreachable);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
-        match tokio::time::timeout(timeout, self.0.send(request)).await {
+        match tokio::time::timeout(timeout, self.client.send(request)).await {
             Ok(Ok(reply)) if reply.body.len() <= max => Ok(reply),
             _ => Err(Unreachable),
         }
@@ -178,10 +214,22 @@ impl Outbound {
             return Err(Undelivered::NotSent);
         }
         let (timeout, max) = (request.timeout, request.max_reply);
-        match tokio::time::timeout(timeout, self.0.deliver(request)).await {
+        match tokio::time::timeout(timeout, self.client.deliver(request)).await {
             Ok(Ok(reply)) if reply.body.len() <= max => Ok(reply),
             Ok(Err(e)) => Err(e),
             _ => Err(Undelivered::Unknown),
+        }
+    }
+
+    /// [`Outbound::send`] with the reply's headers.
+    pub async fn exchange(&self, request: Request) -> Result<(Reply, HeaderMap), Unreachable> {
+        if request.leads_astray() {
+            return Err(Unreachable);
+        }
+        let (timeout, max) = (request.timeout, request.max_reply);
+        match tokio::time::timeout(timeout, self.client.exchange(request)).await {
+            Ok(Ok(answer)) if answer.0.body.len() <= max => Ok(answer),
+            _ => Err(Unreachable),
         }
     }
 }
@@ -298,6 +346,26 @@ impl Resolve for Within {
     }
 }
 
+struct Held;
+
+impl HttpClient for Held {
+    fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
+    }
+}
+
+/// Passes on what only looks.
+struct ReadOnly(Arc<dyn HttpClient>);
+
+impl HttpClient for ReadOnly {
+    fn send(&self, request: Request) -> Sending<'_> {
+        if request.method == Method::GET {
+            return self.0.send(request);
+        }
+        Box::pin(async { Err(Unreachable) })
+    }
+}
+
 /// Built on first use, because it reads the certificate store.
 #[derive(Default)]
 struct System {
@@ -334,7 +402,9 @@ impl System {
             .ok_or(Undelivered::NotSent)
     }
 
-    async fn exchange(&self, request: Request) -> Result<Reply, Undelivered> {
+    /// The one place where a request leaves. The other methods drop what their
+    /// callers don't ask for.
+    async fn round_trip(&self, request: Request) -> Result<(Reply, HeaderMap), Undelivered> {
         let client = self.client(match (request.public, request.listed) {
             (true, _) => Reach::Public,
             (false, true) => Reach::Listed,
@@ -359,6 +429,7 @@ impl System {
             .get("location")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let headers = reply.headers().clone();
         let mut body = Vec::new();
         while let Some(chunk) = reply.chunk().await.map_err(|_| Undelivered::Unknown)? {
             if body.len() + chunk.len() > request.max_reply {
@@ -366,21 +437,26 @@ impl System {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(Reply {
+        let reply = Reply {
             status: reply.status().as_u16(),
             location,
             body,
-        })
+        };
+        Ok((reply, headers))
     }
 }
 
 impl HttpClient for System {
     fn send(&self, request: Request) -> Sending<'_> {
-        Box::pin(async move { self.exchange(request).await.map_err(|_| Unreachable) })
+        Box::pin(async move { Ok(self.exchange(request).await?.0) })
     }
 
     fn deliver(&self, request: Request) -> Delivering<'_> {
-        Box::pin(self.exchange(request))
+        Box::pin(async move { Ok(self.round_trip(request).await?.0) })
+    }
+
+    fn exchange(&self, request: Request) -> Exchanging<'_> {
+        Box::pin(async move { self.round_trip(request).await.map_err(|_| Unreachable) })
     }
 }
 
@@ -430,6 +506,117 @@ mod tests {
         let inside = Request::get("https://127.0.0.1/").public();
         let result = system.deliver(inside).await;
         assert_eq!(result.err(), Some(Undelivered::NotSent));
+        let inside = Request::get("https://127.0.0.1/").public();
+        assert_eq!(system.send(inside).await.err(), Some(Unreachable));
+        let inside = Request::get("https://127.0.0.1/").public();
+        assert_eq!(system.exchange(inside).await.err(), Some(Unreachable));
+    }
+
+    /// Everything else goes through [`Outbound`], which a restored copy replaces. So a
+    /// file belongs here only if it asks `State::held` first, or if only an operator
+    /// or an owner starts it. Say which.
+    #[test]
+    fn only_these_files_connect_by_themselves() {
+        const KNOWN: [(&str, &str); 9] = [
+            ("files/drive.rs", "asks held()"),
+            (
+                "files/engines/guard.rs",
+                "tries whether a worker is closed in",
+            ),
+            ("lib.rs", "the client that a copy replaces"),
+            ("mail/send.rs", "asks held() before a letter"),
+            ("operations/cli.rs", "the health check of this machine"),
+            ("operations/doctor.rs", "somebody asked, or it isn't a copy"),
+            ("operations/relay.rs", "for doctor"),
+            ("operations/store.rs", "for doctor, backups and restores"),
+            ("outbound.rs", "this file"),
+        ];
+        const SIGNS: [&str; 10] = [
+            "reqwest::Client",
+            "reqwest::get",
+            "TcpStream::connect",
+            "TcpSocket",
+            "UdpSocket::bind",
+            "UnixStream::connect",
+            "connect_async(",
+            "AsyncSmtp",
+            "GoogleDrive::new(",
+            "Outbound::system()",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut folders, mut found) = (vec![root.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.ends_with("tests") || path.ends_with("tests.rs") {
+                    continue;
+                }
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                if SIGNS.iter().any(|sign| text.contains(sign)) {
+                    let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+                    found.push(name.replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(found, KNOWN.map(|(file, _)| file));
+    }
+
+    /// Notes what arrives, and agrees to everything.
+    #[derive(Default)]
+    struct Noting(std::sync::Mutex<Vec<String>>);
+
+    impl HttpClient for Noting {
+        fn send(&self, request: Request) -> Sending<'_> {
+            self.0.lock().unwrap().push(request.method.to_string());
+            Box::pin(async {
+                Ok(Reply {
+                    status: 200,
+                    location: None,
+                    body: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_client_only_looks_at_files() {
+        let net = Arc::new(Noting::default());
+        let url = "http://bucket.example/a";
+        // Held twice is held once.
+        let held = Outbound::new(net.clone()).held().held();
+        assert!(held.is_held());
+        for method in [Method::GET, Method::PUT, Method::DELETE] {
+            let request = || Request::new(method.clone(), url);
+            assert!(held.send(request()).await.is_err(), "{method}");
+            assert!(held.deliver(request()).await.is_err(), "{method}");
+            assert!(held.exchange(request()).await.is_err(), "{method}");
+        }
+        assert!(net.0.lock().unwrap().is_empty());
+        let files = held.files();
+        assert!(files.send(Request::get(url)).await.is_ok());
+        for method in ["PUT", "DELETE", "POST", "PATCH", "HEAD", "COPY"] {
+            let request = || Request::new(method.parse().unwrap(), url);
+            assert!(files.send(request()).await.is_err(), "{method}");
+            assert!(files.deliver(request()).await.is_err(), "{method}");
+            assert!(files.exchange(request()).await.is_err(), "{method}");
+        }
+        assert_eq!(*net.0.lock().unwrap(), ["GET"]);
+        // Every other server does with its files what it wants.
+        let real = Outbound::new(net.clone());
+        assert!(!real.is_held());
+        let put = Request::new(Method::PUT, url);
+        assert!(real.files().send(put).await.is_ok());
     }
 
     #[tokio::test]
@@ -447,6 +634,8 @@ mod tests {
         ] {
             let result = system.deliver(Request::get(bad).listed()).await;
             assert_eq!(result.err(), Some(Undelivered::NotSent), "{bad}");
+            let result = system.exchange(Request::get(bad).listed()).await;
+            assert_eq!(result.err(), Some(Unreachable), "{bad}");
         }
     }
 

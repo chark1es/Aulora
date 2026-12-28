@@ -1,5 +1,5 @@
-//! One small workspace with something of everything that identity and access
-//! import, and some rows that other features will.
+//! One small workspace with something of everything that identity, access and
+//! people import, and some rows that other features will.
 use crate::export::{ACCOUNT, Export, FROZEN, Root, TWO_FACTOR, USER};
 use crate::support::KEY;
 use serde_json::{Value, json};
@@ -284,8 +284,9 @@ fn settings(export: &mut Export, root: &Root) {
         "instanceSettings",
         "is1",
         json!({
-            "storageQuotaBytes": 0.0, "maxUploadBytes": 1.0, "pushRelayEnabled": false,
-            "backupsEnabled": false, "authProviders": {"google": false, "github": true},
+            "storageQuotaBytes": 5_368_709_120_f64, "maxUploadBytes": 52_428_800.0,
+            "pushRelayEnabled": true, "pushRelayUrl": "https://push.example.test",
+            "serverId": "ridgeline", "backupsEnabled": false, "authProviders": {"google": false, "github": true},
         }),
     );
     for (key, value) in [
@@ -293,8 +294,13 @@ fn settings(export: &mut Export, root: &Root) {
         ("OIDC_DISCOVERY_URL", "https://sso.example.test/.well-known"),
         ("OIDC_CLIENT_ID", "aulora"),
         ("OIDC_CLIENT_SECRET", "synthetic"),
-        // Another feature's.
+        // The other settings of the server.
+        ("TURN_URLS", "turn:relay.example.test:3478"),
+        ("AUTH_RATE_LIMIT_MAX", "60"),
+        // 2.0 has none of it, and 1.x ignored the last two.
+        ("AULORA_ICE_SERVERS", "[]"),
         ("LIVEKIT_URL", "wss://media.example.test"),
+        ("PUSH_RELAY_URL", "https://ignored.example.test"),
     ] {
         let row = json!({
             "key": key, "valueCiphertext": root.seal("2", "env-override", key, value),
@@ -328,6 +334,397 @@ fn settings(export: &mut Export, root: &Root) {
     }
 }
 
+/// A message whose text is its ID.
+pub fn message(
+    export: &mut Export,
+    root: &Root,
+    (id, channel, author): (&str, &str, &str),
+    at: f64,
+    extra: Value,
+) {
+    let mut row = json!({
+        "_creationTime": at, "channelId": channel, "authorId": author, "attachmentIds": [],
+        "mentionUserIds": [], "ciphertext": root.seal("2", "message", channel, id),
+    });
+    let fields = extra.as_object().unwrap().clone();
+    row.as_object_mut().unwrap().extend(fields);
+    export.row("messages", id, row);
+}
+
+/// After `msg1` and `msg2`, and in the order of the numbers.
+fn talk(export: &mut Export, root: &Root) {
+    export.change("messages", "msg1", |row| {
+        row["pinnedAt"] = 77.0.into();
+        // 1.x counted the deleted reply too.
+        row["replyCount"] = 3.0.into();
+        row["replyParticipantIds"] = json!(["theo", "owner", "sam"]);
+    });
+    let gone = json!({
+        "attachmentIds": ["f1"], "mentionUserIds": ["theo"], "threadRootId": "msg1",
+        "replyToId": "msg4", "editedAt": 78.0, "deletedAt": 79.0,
+    });
+    for (number, id, channel, author, extra) in [
+        (
+            3,
+            "msg3",
+            "c1",
+            "deleted",
+            json!({"replyToId": "msg1", "mentionUserIds": ["mira", "deleted", "sam", "mira"],
+                "mentionChannelIds": ["c2"], "mentionCategoryIds": ["k1"],
+                "attachmentIds": ["f1"], "editedAt": 80.0}),
+        ),
+        (
+            4,
+            "msg4",
+            "c1",
+            "sam",
+            json!({"threadRootId": "msg1", "mentionUserIds": ["mira", "owner"]}),
+        ),
+        (5, "msg5", "c1", "owner", gone),
+        (
+            6,
+            "msg6",
+            "c1",
+            "owner",
+            json!({"systemKind": "pin", "systemActorId": "owner", "systemTargetId": "msg1"}),
+        ),
+        // Everyone was written into the list for older clients.
+        (
+            7,
+            "msg7",
+            "c1",
+            "sam",
+            json!({"mentionEveryone": true, "mentionUserIds": ["mira", "owner", "theo", "sam"],
+                "broadcastDirectUserIds": ["mira"]}),
+        ),
+        (8, "msg8", "c1", "sam", json!({"replyToId": "long-gone"})),
+        (9, "msg9", "c1", "sam", json!({"threadRootId": "long-gone"})),
+        (
+            10,
+            "msg10",
+            "c1",
+            "mira",
+            json!({"deletedAt": 81.0, "pinnedAt": 80.0, "mentionHere": true}),
+        ),
+        (11, "msg11", "deleted-channel", "mira", json!({})),
+        (12, "msg12", "c4", "sam", json!({})),
+        (13, "msg13", "c1", "webhook_w1", json!({})),
+        (14, "msg14", "c1", "theo", json!({"threadRootId": "msg1"})),
+    ] {
+        let at = (FROZEN - 200_000 + number * 1000) as f64 + 0.25;
+        message(export, root, (id, channel, author), at, extra);
+    }
+    for (id, message, user, version, emoji) in [
+        ("x1", "msg2", "mira", "1", "👍"),
+        ("x2", "msg2", "owner", "2", "🎉"),
+        ("x3", "msg2", "sam", "2", "👍"),
+        ("x4", "msg2", "sam", "1", "👍"),
+        ("x5", "msg10", "sam", "2", "👍"),
+        ("x6", "msg2", "deleted", "2", "👍"),
+    ] {
+        let sealed = root.seal(version, "reaction", message, emoji);
+        let row = json!({"messageId": message, "userId": user, "emojiCiphertext": sealed});
+        export.row("reactions", id, row);
+    }
+    for (id, user, channel, message) in [
+        ("rs1", "mira", "c1", Some("msg2")),
+        ("rs2", "sam", "c1", None),
+        ("rs3", "sam", "c4", Some("long-gone")),
+        ("rs4", "deleted", "c1", Some("msg2")),
+        // A reply, and one that was deleted.
+        ("rs5", "owner", "c1", Some("msg5")),
+        ("rs6", "mira", "c2", Some("msg2")),
+    ] {
+        let mut row = json!({"userId": user, "channelId": channel, "mentionCount": 9.0});
+        if let Some(message) = message {
+            row["lastReadMessageId"] = message.into();
+        }
+        export.row("readStates", id, row);
+    }
+    // `theo` replied before 1.x kept this list.
+    for (id, user, message, mentioned, participated) in [
+        ("tp1", "sam", "msg1", false, Some(true)),
+        ("tp2", "mira", "msg1", true, Some(false)),
+        ("tp3", "owner", "msg1", false, None),
+        ("tp4", "deleted", "msg1", true, None),
+        ("tp5", "sam", "long-gone", true, None),
+        ("tp6", "sam", "msg4", true, None),
+    ] {
+        let mut row = json!({
+            "userId": user, "threadRootId": message, "channelId": "c1", "lastReplyAt": 1.0,
+            "mentioned": mentioned,
+        });
+        if let Some(participated) = participated {
+            row["participated"] = participated.into();
+        }
+        export.row("threadParticipants", id, row);
+    }
+    export.row(
+        "broadcastMentionJobs",
+        "bj1",
+        json!({"messageId": "msg7", "cursor": "synthetic", "userIds": ["mira"]}),
+    );
+}
+
+/// What a client makes, and shows once. 1.x stored its digest.
+pub fn secret(prefix: &str) -> String {
+    format!("{prefix}{}", "k".repeat(43))
+}
+
+/// The bot `b1` with its code, tokens and webhooks.
+fn programs(export: &mut Export, root: &Root) {
+    let digest = |prefix: &str| crate::export::sha256(secret(prefix).as_bytes());
+    let env = root.seal("1", "bot.env", "b1", r#"{"KEY":"synthetic-value"}"#);
+    export.change("bots", "b1", |row| {
+        row["revision"] = 7.0.into();
+        row["tokenHash"] = digest("abt_").into();
+        row["tokenLast4"] = "kkkk".into();
+        row["hostedTokenHash"] = crate::export::sha256(b"another").into();
+        row["envCiphertext"] = env.as_str().into();
+    });
+    // It runs somewhere else, or nowhere.
+    export.row(
+        "bots",
+        "b2",
+        json!({
+            "userId": "bot_b2", "name": "Elsewhere", "description": "Counts", "enabled": true,
+            "language": "typescript", "grants": 0, "createdBy": "former-owner", "createdAt": 9.0,
+            "revision": 1.0, "restartNonce": 0.0, "status": "stopped", "statusAt": 9.0,
+        }),
+    );
+    for (id, bot, path, version, text) in [
+        ("bf1", "b1", "main.py", "1", "print('é')\n"),
+        ("bf2", "b1", "lib/util.py", "2", ""),
+        ("bf3", "gone", "main.py", "2", "x"),
+    ] {
+        let sealed = root.seal(version, "bot.file", bot, text);
+        let row = json!({"botId": bot, "path": path, "contentCiphertext": sealed});
+        export.row("botFiles", id, row);
+    }
+    for (id, stream, at, text) in [
+        ("bl1", "stderr", 30.0, "third"),
+        ("bl2", "stdout", 10.0, "first"),
+        ("bl3", "system", 20.0, "second"),
+    ] {
+        let sealed = root.seal("2", "bot.log", "b1", text);
+        let row = json!({"botId": "b1", "stream": stream, "textCiphertext": sealed, "at": at});
+        export.row("botLogs", id, row);
+    }
+    let later = (FROZEN + 9_000_000) as f64;
+    for (id, creator, scope, bots, ends) in [
+        ("mt1", "owner", "write", None, later),
+        ("mt2", "owner", "read", Some(json!(["b1", "gone"])), later),
+        ("mt3", "owner", "read", Some(json!(["gone"])), later),
+        ("mt4", "owner", "read", None, 5.0),
+        ("mt5", "deleted", "read", None, later),
+    ] {
+        let hash = if id == "mt1" {
+            digest("amt_")
+        } else {
+            crate::export::sha256(id.as_bytes())
+        };
+        let mut row = json!({
+            "name": "Editor", "tokenHash": hash, "tokenLast4": "kkkk", "scope": scope,
+            "createdBy": creator, "createdAt": 3.0, "expiresAt": ends,
+        });
+        if let Some(bots) = bots {
+            row["botIds"] = bots;
+        }
+        export.row("botMcpTokens", id, row);
+    }
+    for (id, channel, extra) in [
+        (
+            "w1",
+            "c1",
+            json!({"tokenHash": digest("awh_"), "tokenLast4": "kkkk", "lastUsedAt": 6.0}),
+        ),
+        ("w2", "c1", json!({"deletedAt": 7.0})),
+        (
+            "w3",
+            "deleted-channel",
+            json!({"tokenHash": crate::export::sha256(b"w3"), "tokenLast4": "kkkk"}),
+        ),
+    ] {
+        let mut row = json!({
+            "userId": format!("webhook_{id}"), "channelId": channel, "name": format!("Hook {id}"),
+            "createdBy": "former-owner", "createdAt": 5.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("webhooks", id, row);
+    }
+}
+
+/// Synthetic: no licensing server ever made these.
+pub fn license_key(letter: char) -> String {
+    format!("AULORA2_{}", letter.to_string().repeat(43))
+}
+
+/// A license that replaced an older one. The older one has a month whose last
+/// report was accepted, and one that waits for it.
+fn license(export: &mut Export, root: &Root) {
+    let digest = |key: &str| crate::export::sha256(key.as_bytes());
+    let (old, new) = (license_key('o'), license_key('n'));
+    export.change("server", "server1", |row| {
+        row["licenseKey"] = new.clone().into();
+        row["licenseValidation"] = json!({
+            "keyHash": digest(&new), "licenseId": "license-2",
+            "billingModel": "monthly-active-users", "state": "active", "tier": "commercial",
+            "licensee": "Ridgeline Inc", "issuedAt": (FROZEN - 9_000_000) as f64,
+            "expiresAt": (FROZEN + 2_000_000_000) as f64, "checkedAt": (FROZEN - 600_000) as f64,
+            "validUntil": (FROZEN + 3_000_000) as f64, "note": "Verified", "tags": ["nonprofit"],
+            "seats": 3.0,
+        });
+    });
+    for (id, license, version, key) in [
+        ("lk1", "license-1", "1", &old),
+        ("lk2", "license-2", "2", &new),
+    ] {
+        let row = json!({
+            "licenseId": license, "keyHash": digest(key), "instanceId": "server1",
+            "ciphertext": root.seal(version, "license-report-key", license, key),
+        });
+        export.row("licenseReportKeys", id, row);
+    }
+    let mut month = |id: &str, license: &str, month: &str, users: f64, extra: Value| {
+        let mut row = json!({"licenseId": license, "month": month, "activeUsers": users});
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("licenseUsageMonths", id, row);
+    };
+    let reported = json!({"reportedAt": 5.0, "reportedUsers": 7.0, "finalReported": true});
+    month("lm1", "license-1", "2026-10", 7.0, reported);
+    let provisional = json!({"reportedAt": 6.0, "reportedUsers": 1.0, "finalReported": false});
+    month("lm2", "license-1", "2026-11", 2.0, provisional);
+    month("lm3", "license-2", "2026-12", 1.0, json!({}));
+    for (id, license, month, user) in [
+        ("la1", "license-1", "2026-10", "mira"),
+        ("la2", "license-1", "2026-11", "mira"),
+        // Someone who has left still counts.
+        ("la3", "license-1", "2026-11", "deleted"),
+        ("la4", "license-1", "2026-11", "mira"),
+        ("la5", "license-2", "2026-12", "owner"),
+    ] {
+        let row = json!({"licenseId": license, "month": month, "userId": user});
+        export.row("licenseActivity", id, row);
+    }
+    export.row(
+        "backups",
+        "backup1",
+        json!({"trigger": "cron", "status": "succeeded", "startedAt": 5.0, "sizeBytes": 9.0}),
+    );
+}
+
+/// What people say about themselves and others, and what wakes them.
+fn personal(export: &mut Export, root: &Root) {
+    let bio = root.seal("1", "member.bio", "", "Climbs mountains");
+    export.change("members", "m2", |row| {
+        row["bioCiphertext"] = bio.clone().into();
+        row["avatarStorageId"] = "object1".into();
+    });
+    export.change("members", "m4", |row| {
+        row["bioCiphertext"] = bio.clone().into();
+    });
+    for (id, author, about) in [
+        ("un1", "mira", "theo"),
+        ("un2", "theo", "bot_b1"),
+        ("un3", "deleted", "mira"),
+        ("un4", "mira", "deleted"),
+    ] {
+        let record = format!("{}:{author}:{about}", author.len());
+        let row = json!({
+            "authorId": author, "targetUserId": about, "updatedAt": 11.0,
+            "bodyCiphertext": root.seal("2", "userNote", &record, &format!("About {about}")),
+        });
+        export.row("userNotes", id, row);
+    }
+    let text = |text: &str| root.seal("2", "presence.status", "", text);
+    for (id, user, status, manual, custom) in [
+        ("ps1", "mira", "dnd", Some(true), Some(text("In a cave"))),
+        ("ps2", "sam", "offline", Some(true), None),
+        ("ps3", "owner", "online", Some(false), Some(text("Hiring"))),
+        ("ps4", "theo", "idle", None, None),
+        ("ps5", "deleted", "dnd", Some(true), None),
+    ] {
+        let mut row = json!({
+            "userId": user, "status": status, "lastHeartbeat": 12.0, "lastOnlineAt": 12.0,
+        });
+        if let Some(manual) = manual {
+            row["manual"] = manual.into();
+        }
+        if let Some(custom) = custom {
+            row["customStatusCiphertext"] = custom.into();
+        }
+        export.row("presence", id, row);
+    }
+    let browser = json!({
+        "endpoint": "https://push.example.test/shared",
+        "keys": {"p256dh": "synthetic", "auth": "synthetic"},
+    })
+    .to_string();
+    for (id, user, platform, token, seen) in [
+        // Mira signed in on Sam's browser later.
+        ("dv1", "sam", "web", Some(browser.as_str()), 20.0),
+        ("dv2", "mira", "web", Some(browser.as_str()), 30.0),
+        ("dv3", "mira", "ios", Some("apns-token"), 25.0),
+        (
+            "dv4",
+            "theo",
+            "unifiedpush",
+            Some("http://ntfy.home:8080/up"),
+            26.0,
+        ),
+        ("dv5", "theo", "desktop", None, 27.0),
+        // 1.x never woke one that only called itself mobile.
+        ("dv6", "theo", "mobile", Some("fcm-token"), 28.0),
+        ("dv7", "deleted", "ios", Some("apns-gone"), 29.0),
+    ] {
+        let mut row = json!({"userId": user, "platform": platform, "lastSeen": seen});
+        if let Some(token) = token {
+            row["pushToken"] = token.into();
+        }
+        export.row("devices", id, row);
+    }
+    let far = (FROZEN + 100 * 365 * 86_400_000) as f64;
+    for (id, user, channel, fields) in [
+        (
+            "np1",
+            "mira",
+            None,
+            json!({"level": "mentions", "suppressMassMentions": true}),
+        ),
+        // The button that mutes a channel.
+        (
+            "np2",
+            "mira",
+            Some("c2"),
+            json!({"level": "nothing", "muteUntil": far}),
+        ),
+        (
+            "np3",
+            "sam",
+            Some("c1"),
+            json!({"level": "nothing", "muteUntil": (FROZEN + 90_000_000) as f64}),
+        ),
+        (
+            "np4",
+            "sam",
+            Some("deleted-channel"),
+            json!({"level": "all"}),
+        ),
+        ("np5", "deleted", None, json!({"level": "all"})),
+    ] {
+        let mut row = json!({"userId": user, "scope": "server"});
+        if let Some(channel) = channel {
+            row["scope"] = "channel".into();
+            row["channelId"] = channel.into();
+        }
+        let fields = fields.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("notificationPrefs", id, row);
+    }
+}
+
 /// Content of other features, under both key versions.
 fn conversation(export: &mut Export, root: &Root) {
     for (id, version) in [("msg1", "1"), ("msg2", "2")] {
@@ -336,6 +733,17 @@ fn conversation(export: &mut Export, root: &Root) {
             "ciphertext": root.seal(version, "message", "c1", "Ship it on Friday"),
         });
         export.row("messages", id, row);
+    }
+    talk(export, root);
+    // Pasted GitHub tokens, one of them twice and one of someone who is gone.
+    for (id, version, user) in [
+        ("kg1", "1", "mira"),
+        ("kg2", "2", "mira"),
+        ("kg3", "2", "long-gone"),
+    ] {
+        let sealed = root.seal(version, "kanban.github", user, "synthetic-pasted-value");
+        let row = json!({"userId": user, "tokenCiphertext": sealed});
+        export.row("kanbanGithub", id, row);
     }
     let bytes = root.seal_file("1", "upload1", b"plan");
     export.objects.insert("object1".into(), bytes);
@@ -440,6 +848,176 @@ pub fn guest_code() -> String {
     format!("agu_{}", "0123456789abcdef".repeat(4))
 }
 
+/// Boards with everything that 1.x kept about them. `sam` may do anything there,
+/// and `mira` may not even look any more.
+fn boards(export: &mut Export, root: &Root) {
+    let mut board = |id: &str, version: &str, members: &[&str], extra: Value| {
+        let content = json!({
+            "name": format!("Board {id}"), "description": "",
+            "columns": [{"id": "todo", "name": "To do", "wipLimit": 3}, {"id": "done", "name": "Done"}],
+            "labels": [{"id": "bug", "name": "Bug", "color": "#ff0000"}],
+        });
+        let mut row = json!({
+            "contentCiphertext": root.seal(version, "kanban.board", id, &content.to_string()),
+            "private": false, "memberIds": members, "creatorId": "owner", "archived": false,
+            "updatedAt": 11.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("kanbanBoards", id, row);
+    };
+    board("kb1", "1", &["owner"], json!({}));
+    // Made by someone who is gone, and with them on its list.
+    board(
+        "kb2",
+        "2",
+        &["mira", "deleted"],
+        json!({"private": true, "creatorId": "former-boss"}),
+    );
+    // Deleted just before the freeze.
+    board(
+        "kb3",
+        "2",
+        &["owner"],
+        json!({"deleted": true, "archived": true}),
+    );
+
+    let mut card = |id: &str, board: &str, version: &str, extra: Value| {
+        let content = json!({
+            "title": format!("Card {id}"), "notes": "Private plans",
+            "checklist": [{"id": "x", "text": "Check", "done": true}],
+            "githubLinks": ["https://github.com/acme/app/issues/1"],
+        });
+        let mut row = json!({
+            "boardId": board, "columnId": "todo", "position": 0.0, "labelIds": [],
+            "contentCiphertext": root.seal(version, "kanban.card", id, &content.to_string()),
+            "assigneeIds": [], "priority": "none", "fileIds": [], "creatorId": "mira",
+            "archived": false, "trackedMs": 0.0, "updatedAt": 12.0, "revision": 0.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("kanbanCards", id, row);
+    };
+    card(
+        "kc1",
+        "kb1",
+        "1",
+        json!({
+            "labelIds": ["bug"], "assigneeIds": ["sam", "former-boss"], "priority": "high",
+            "startAt": 100.0, "dueAt": 200.0, "estimateMinutes": 90.5, "revision": 4.0,
+            "fileIds": ["f2", "gone-file", "f3"], "trackedMs": 100.0, "timerUserId": "sam",
+            "timerStartedAt": (FROZEN - 5_000) as f64,
+        }),
+    );
+    // Left running by someone who may not use boards any more.
+    card(
+        "kc2",
+        "kb2",
+        "2",
+        json!({
+            "trackedMs": 1.0, "timerUserId": "mira", "timerStartedAt": (FROZEN - 7_000) as f64,
+        }),
+    );
+    card(
+        "kc3",
+        "kb1",
+        "2",
+        json!({"archived": true, "position": 1.0, "columnId": "done"}),
+    );
+    card("kc4", "kb3", "2", json!({}));
+    for (id, card, author) in [
+        ("kco1", "kc1", "mira"),
+        ("kco2", "kc1", "former-boss"),
+        ("kco3", "kc4", "mira"),
+        ("kco4", "gone-card", "mira"),
+    ] {
+        let sealed = root.seal("1", "kanban.comment", id, "Looks good");
+        let row = json!({
+            "cardId": card, "authorId": author, "bodyCiphertext": sealed, "updatedAt": 5e12,
+        });
+        export.row("kanbanComments", id, row);
+    }
+    let line = root.seal("2", "kanban.activity", "ka1", "Created card");
+    let row = json!({"cardId": "kc1", "actorId": "mira", "bodyCiphertext": line, "at": 13.0});
+    export.row("kanbanActivity", "ka1", row);
+    for id in ["f2", "f3"] {
+        let row = json!({
+            "storageId": "object1", "sealedStorageId": "upload1", "uploaderId": "mira",
+            "sizeBytes": 4.0, "keyVersion": "1", "kanbanBoardId": "kb1",
+        });
+        export.row("files", id, row);
+    }
+}
+
+fn notes(export: &mut Export, root: &Root) {
+    // The inner folder comes first.
+    for (id, parent) in [
+        ("nf2", Some("nf1")),
+        ("nf1", None),
+        ("nf3", Some("gone-folder")),
+    ] {
+        let mut row = json!({
+            "nameCiphertext": root.seal("1", "workspaceNote.folder", id, "Plans"),
+            "position": 0.0, "creatorId": "mira", "createdAt": 1.0, "updatedAt": 2.0,
+        });
+        if let Some(parent) = parent {
+            row["parentId"] = parent.into();
+        }
+        export.row("noteFolders", id, row);
+    }
+    export.row(
+        "noteTags",
+        "nt1",
+        json!({
+            "nameCiphertext": root.seal("2", "workspaceNote.tag", "nt1", "Draft"),
+            "color": "#aabbcc", "creatorId": "mira", "createdAt": 3.0,
+        }),
+    );
+    let mut page = |id: &str, extra: Value| {
+        let seal = |text: &str| root.seal("2", "workspaceNote.page", id, text);
+        let mut row = json!({
+            "titleCiphertext": seal("Launch"), "bodyCiphertext": seal("# First line\nSecond"),
+            "tagIds": [], "creatorId": "mira", "lastEditorId": "mira", "archived": false,
+            "createdAt": 4.0, "updatedAt": 5.0, "revision": 0.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("notePages", id, row);
+    };
+    page(
+        "np1",
+        json!({
+            "folderId": "nf2", "tagIds": ["nt1", "gone-tag"], "revision": 2.0,
+            "lastEditorId": "former-boss",
+        }),
+    );
+    page("np2", json!({"folderId": "gone-folder", "archived": true}));
+    let snapshot = |id: &str, body: &str| {
+        let text = json!({"title": "Launch", "body": body, "folderId": null, "tagIds": []});
+        root.seal("1", "workspaceNote.revision", id, &text.to_string())
+    };
+    // Not in the order in which they were made.
+    for (id, note, action, at, made) in [
+        ("nr3", "np1", "updated", 30.0, 3.0),
+        ("nr1", "np1", "created", 10.0, 1.0),
+        ("nr2", "np1", "renamed", 20.0, 2.0),
+        ("nr4", "np2", "created", 10.0, 1.0),
+        ("nr5", "gone-note", "created", 10.0, 1.0),
+    ] {
+        let mut row = json!({
+            "noteId": note, "actorId": "former-boss", "action": action, "at": at,
+            "afterCiphertext": snapshot(id, "after"),
+        });
+        if action != "created" {
+            row["beforeCiphertext"] = snapshot(id, "before").into();
+        }
+        export.row("noteRevisions", id, row);
+        export.change("noteRevisions", id, |row| {
+            row["_creationTime"] = (FROZEN as f64 - 1e6 + made).into();
+        });
+    }
+}
+
 pub fn keys(export: &mut Export) {
     for (version, status) in export.versions.clone() {
         let mut row = json!({
@@ -466,8 +1044,13 @@ pub fn workspace() -> Export {
     access(&mut export, &root);
     invitations(&mut export);
     settings(&mut export, &root);
+    license(&mut export, &root);
+    personal(&mut export, &root);
     conversation(&mut export, &root);
     meetings(&mut export, &root);
+    programs(&mut export, &root);
+    boards(&mut export, &root);
+    notes(&mut export, &root);
     keys(&mut export);
     export
 }

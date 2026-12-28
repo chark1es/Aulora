@@ -4,7 +4,7 @@ use super::{
     Fake,
     state::{Entry, File, Grant, Rev, Write, Writer},
 };
-use aulora_sync::{Account, Grantee, Role};
+use aulora_drive_sync::{Account, Grantee, Role};
 
 /// `grant-mira`, and `grant-mira-2` after she connects again, are Mira's.
 pub(super) fn account_of(grant: &str) -> Account {

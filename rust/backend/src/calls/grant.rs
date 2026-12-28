@@ -5,7 +5,7 @@ use super::{
     livekit::{LiveKit, TOKEN_MS},
     store::{self, Seat, Who},
 };
-use crate::{Answer, Env, Result, State, View, access};
+use crate::{Answer, Env, Result, State, View, access, administration};
 use aulora_api::calls::{GetGrant, GetRelay, Grant, Granted, Relay};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::hmac;
@@ -65,17 +65,25 @@ pub(super) async fn grant(
 }
 
 /// A sign-in for the relay under this name. `None` without a relay.
-pub(super) fn relay_for(env: &Env, name: &str, now: i64) -> Option<Relay> {
-    let (urls, secret, ttl_seconds) = relay(env)?;
+pub(super) async fn relay_for(
+    state: &State,
+    db: &mut PgConnection,
+    name: &str,
+    now: i64,
+) -> Result<Option<Relay>> {
+    let env = administration::environment(state, db).await?;
+    let Some((urls, secret, ttl_seconds)) = relay(&env) else {
+        return Ok(None);
+    };
     let expires_at = now / 1000 + ttl_seconds;
     let (username, credential) = sign_in(secret, name, expires_at);
-    Some(Relay {
+    Ok(Some(Relay {
         urls,
         username,
         credential,
         ttl_seconds,
         expires_at,
-    })
+    }))
 }
 
 /// The relay's settings, as in 1.x: addresses, the shared secret and how long a
@@ -116,8 +124,9 @@ fn sign_in(secret: &str, user: &str, expires_at: i64) -> (String, String) {
 impl Answer for GetRelay {
     async fn run(self, view: &mut View) -> Result<Option<Relay>> {
         access::browse(view).await?;
-        let name = view.caller.user.as_str();
-        Ok(relay_for(view.state.env(), name, view.now))
+        let (state, now) = (view.state.clone(), view.now);
+        let name = view.caller.user.to_string();
+        relay_for(&state, view.db(), &name, now).await
     }
 }
 

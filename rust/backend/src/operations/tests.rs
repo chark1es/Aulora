@@ -1,0 +1,624 @@
+//! Against a real Postgres. Backups and restores need its tools, so
+//! `deploy/test` runs them in the real containers.
+use super::{
+    backup, database, host, jobs, may_delete_objects, replaced_since, restore::sealed_versions,
+    why_it_matters,
+};
+use crate::support::{Fixture, KEY, call, server_with};
+use crate::{
+    Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
+    access,
+    attachments::NoBackup,
+    execute, installation,
+    keys::{self, Away},
+    modules, start, start_serving,
+    view::query,
+};
+use aulora_api::{
+    Code, Command, Id, Query,
+    operations::{
+        BackupState, Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase,
+        UpdateProvider,
+    },
+};
+use serde_json::json;
+use sqlx::PgPool;
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+async fn claimed() -> Option<Fixture> {
+    let server = server_with(modules(), |_| {}).await?;
+    let owner = Id::new("owner").unwrap();
+    server.sign_in("owner").await;
+    let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
+    access::account_created(&mut ctx, &owner, "owner@example.com", true, &[])
+        .await
+        .unwrap();
+    access::claim_owner(&mut ctx, &owner, "Team").await.unwrap();
+    ctx.commit().await.unwrap();
+    Some(server)
+}
+
+async fn run<C: Command>(server: &Fixture, user: &str, command: &C) -> Result<C::Output> {
+    let (caller, _) = server.sign_in(user).await;
+    let op = format!("op-{}", rand::random::<u64>());
+    let output = execute(&server.state, &caller, &call(&op, server.now(), command)).await?;
+    Ok(serde_json::from_value(output)?)
+}
+
+async fn ask<Q: Query>(server: &Fixture, user: &str, question: &Q) -> Result<Q::Output> {
+    let (caller, _) = server.sign_in(user).await;
+    let args = serde_json::to_value(question)?;
+    let answer = query(&server.state, &caller, Q::NAME, args).await?;
+    Ok(serde_json::from_value(answer)?)
+}
+
+/// Three roles and a database that nothing else uses.
+struct Installation {
+    env: Env,
+    admin: PgPool,
+    suffix: String,
+    server: PgPool,
+}
+
+async fn installation() -> Option<Installation> {
+    let url = std::env::var("AULORA_TEST_DATABASE_URL").ok()?;
+    let suffix = format!("{:016x}", rand::random::<u64>());
+    let address = |role: &str, database: &str| {
+        let mut address: url::Url = url.parse().unwrap();
+        if role != "admin" {
+            address.set_username(&format!("{role}_{suffix}")).unwrap();
+            address.set_password(Some("it's a secret@/")).unwrap();
+            address.set_path(&format!("/{database}_{suffix}"));
+        }
+        address.to_string()
+    };
+    let env = Env::new([
+        ("AULORA_ADMIN_DATABASE_URL", address("admin", "")),
+        ("AULORA_MIGRATION_DATABASE_URL", address("owner", "db")),
+        ("DATABASE_URL", address("server", "db")),
+        ("AULORA_BACKUP_DATABASE_URL", address("backup", "db")),
+        ("AULORA_ENCRYPTION_KEY", KEY.to_owned()),
+    ]);
+    database::setup(&env).await.unwrap();
+    // It runs before every start, so a second time must change nothing.
+    database::setup(&env).await.unwrap();
+    let server = database::Connection::from_env(&env, "DATABASE_URL").unwrap();
+    Some(Installation {
+        admin: PgPool::connect(&url).await.unwrap(),
+        server: server.pool().await.unwrap(),
+        env,
+        suffix,
+    })
+}
+
+impl Installation {
+    async fn remove(self) {
+        self.server.close().await;
+        let suffix = &self.suffix;
+        for sql in [
+            format!("DROP DATABASE db_{suffix} WITH (FORCE)"),
+            format!("DROP ROLE owner_{suffix}, server_{suffix}, backup_{suffix}"),
+        ] {
+            sqlx::raw_sql(&sql).execute(&self.admin).await.unwrap();
+        }
+    }
+
+    /// One server, as a process of its own would be: it has its own pool, and
+    /// its listener keeps a connection until that pool is closed.
+    async fn begin(&self, origin: &str) -> anyhow::Result<State> {
+        let server = database::Connection::from_env(&self.env, "DATABASE_URL")?;
+        let pool = server.pool().await?;
+        match start(pool.clone(), self.settings(origin), modules()).await {
+            Ok((_, state)) => Ok(state),
+            Err(e) => {
+                pool.close().await;
+                Err(e)
+            }
+        }
+    }
+
+    fn settings(&self, origin: &str) -> Settings {
+        Settings {
+            env: self.env.clone(),
+            clock: Clock::System,
+            separate_roles: true,
+            ..Settings::new(origin)
+        }
+    }
+}
+
+/// A Vault that answers with one status until it is open.
+struct Vault {
+    open: AtomicBool,
+    status: u16,
+}
+
+impl Vault {
+    fn closed(status: u16) -> Arc<Self> {
+        let open = AtomicBool::new(false);
+        Arc::new(Self { open, status })
+    }
+}
+
+impl Installation {
+    fn with_vault(&self, vault: &Arc<Vault>) -> Settings {
+        let settings = self.settings("https://team.example");
+        Settings {
+            env: settings
+                .env
+                .with("AULORA_EKM_PROVIDER", "vault")
+                .with("AULORA_EKM_KEY_ID", "aulora-kek")
+                .with("AULORA_KEK_WRAPPED", "vault:v1:synthetic")
+                .with("VAULT_ADDR", "https://vault.example")
+                .with("VAULT_TOKEN", "synthetic"),
+            outbound: Outbound::new(vault.clone()),
+            ..settings
+        }
+    }
+
+    async fn connect(&self) -> PgPool {
+        let server = database::Connection::from_env(&self.env, "DATABASE_URL").unwrap();
+        server.pool().await.unwrap()
+    }
+}
+
+impl HttpClient for Vault {
+    fn send(&self, _: Request) -> Sending<'_> {
+        let open = self.open.load(Ordering::SeqCst);
+        let body = json!({"data": {"plaintext": KEY}}).to_string();
+        Box::pin(async move {
+            Ok(Reply {
+                status: if open { 200 } else { self.status },
+                location: None,
+                body: if open { body.into_bytes() } else { vec![] },
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+
+    let refusing = place.with_vault(&Vault::closed(403));
+    let pool = place.connect().await;
+    let ended = start_serving(&pool, &refusing, modules, &address).await;
+    let error = format!("{:#}", ended.err().unwrap());
+    assert!(error.contains("status 403"), "{error}");
+
+    let sealed = Vault::closed(503);
+    let settings = place.with_vault(&sealed);
+    let get = async |path: &str| {
+        let reply = reqwest::get(format!("http://{address}{path}")).await.ok()?;
+        Some((reply.status().as_u16(), reply.text().await.ok()?))
+    };
+    let meanwhile = async {
+        let (status, why) = loop {
+            if let Some(answer) = get("/health/ready").await {
+                break answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(status, 503);
+        assert!(why.contains("Vault is sealed"), "{why}");
+        assert_eq!(get("/health/live").await.unwrap().0, 200);
+        let (status, body) = get("/v2/config").await.unwrap();
+        assert!(status == 503 && body.contains(r#""code":"unavailable""#));
+        // A command works without the key.
+        let command = Settings {
+            without_keys: true,
+            ..settings.clone()
+        };
+        let own = place.connect().await;
+        let (_, state) = start(own.clone(), command, modules()).await.unwrap();
+        assert_eq!(state.keys().active_version(), None);
+        own.close().await;
+        sealed.open.store(true, Ordering::SeqCst);
+    };
+    let serving = start_serving(&pool, &settings, modules, &address);
+    let (started, ()) = tokio::join!(serving, meanwhile);
+    let (router, state, listener) = started.unwrap().unwrap();
+    assert_eq!(state.keys().active_version().as_deref(), Some("1"));
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    assert_eq!(get("/health/ready").await.unwrap().0, 200);
+
+    // The same with a key that is in use already.
+    sealed.open.store(false, Ordering::SeqCst);
+    let again = place.connect().await;
+    let error = start(again.clone(), settings.clone(), modules()).await;
+    assert!(error.err().unwrap().is::<Away>());
+    again.close().await;
+    pool.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_database_keeps_every_object() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let state = place.begin("https://team.example").await.unwrap();
+    assert!(may_delete_objects(&state).await.unwrap());
+    assert_eq!(replaced_since(state.pool()).await.unwrap(), None);
+    let old = format!("db_{}_before_20261228t030000z", place.suffix);
+    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    admin(format!("CREATE DATABASE {old}")).await;
+    assert!(!may_delete_objects(&state).await.unwrap());
+    // Every cleanup asks here, so none of them has to know.
+    assert!(NoBackup::hold(&state).await.unwrap().is_none());
+    let since = replaced_since(state.pool()).await.unwrap();
+    assert_eq!(since, Some(1_798_426_800_000));
+    admin(format!("DROP DATABASE {old}")).await;
+    assert!(may_delete_objects(&state).await.unwrap());
+    let lock = NoBackup::hold(&state).await.unwrap().unwrap();
+    lock.release().await;
+    // What another installation in the same Postgres keeps is no concern of this one.
+    let other = format!("other_{}_before_20261228t030000z", place.suffix);
+    admin(format!("CREATE DATABASE {other}")).await;
+    assert!(may_delete_objects(&state).await.unwrap());
+    admin(format!("DROP DATABASE {other}")).await;
+    let day = 24 * 60 * 60 * 1000;
+    let text = why_it_matters(0, 15 * day);
+    assert!(
+        text.contains("15 days ago") && text.contains("--forget"),
+        "{text}"
+    );
+    state.pool().close().await;
+
+    // A copy at another address may share the real server's storage.
+    let copy = place.begin("https://copy.example").await.unwrap();
+    assert!(copy.held().is_some());
+    assert!(!may_delete_objects(&copy).await.unwrap());
+    copy.pool().close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_on_trial_does_nothing_until_it_is_accepted() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let pool = place.connect().await;
+    installation::set_trial(&pool, Some(1)).await.unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let status = async |path: &str| {
+        let reply = reqwest::get(format!("http://{address}{path}")).await.ok()?;
+        Some(reply.status().as_u16())
+    };
+    let waiting = async || {
+        let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs");
+        count.fetch_one(&place.server).await.unwrap()
+    };
+    let meanwhile = async {
+        while status("/health/ready").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(status("/health/ready").await, Some(202));
+        assert_eq!(status("/health/live").await, Some(200));
+        for path in ["/v2/config", "/v2/setup", "/.well-known/aulora.json"] {
+            assert_eq!(status(path).await, Some(503), "{path}");
+        }
+        assert_eq!(waiting().await, 0, "not even the regular jobs");
+        installation::set_trial(&place.server, None).await.unwrap();
+    };
+    let settings = place.settings("https://team.example");
+    let serving = start_serving(&pool, &settings, modules, &address);
+    let (started, ()) = tokio::join!(serving, meanwhile);
+    let (router, _, listener) = started.unwrap().unwrap();
+    assert!(waiting().await > 0);
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    assert_eq!(status("/health/ready").await, Some(200));
+    assert_eq!(status("/v2/config").await, Some(200));
+    pool.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_key_in_a_sealed_vault_comes_back_without_a_restart() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let vault = Vault::closed(503);
+    vault.open.store(true, Ordering::SeqCst);
+    let context = || aulora_crypto::Context::new("test").record("1");
+    let first = place.connect().await;
+    let settings = place.with_vault(&vault);
+    let (_, state) = start(first.clone(), settings, modules()).await.unwrap();
+    let old = state.keys().seal_string(&context(), "old data").unwrap();
+    first.close().await;
+    let pool = place.connect().await;
+    // Version 2 is local, and version 1 stays in Vault.
+    let mut settings = place.with_vault(&vault);
+    settings.env = settings
+        .env
+        .with("AULORA_EKM_PROVIDER", "local")
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2")
+        .with(
+            "AULORA_RETIRED_KEYS",
+            r#"{"1": {"AULORA_EKM_PROVIDER": "vault"}}"#,
+        );
+    keys::rotate_now(&pool, &settings).await.unwrap();
+
+    vault.open.store(false, Ordering::SeqCst);
+    let (_, state) = start(pool.clone(), settings, modules()).await.unwrap();
+    let ring = state.keys();
+    assert_eq!(ring.active_version().as_deref(), Some("2"));
+    let new = ring.seal_string(&context(), "new data").unwrap();
+    assert!(ring.open_string(&context(), &old).is_err());
+
+    vault.open.store(true, Ordering::SeqCst);
+    let opened = async {
+        while ring.open_string(&context(), &old).is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let opened = tokio::time::timeout(Duration::from_secs(20), opened).await;
+    opened.expect("version 1 never came back");
+    assert_eq!(ring.open_string(&context(), &old).unwrap(), "old data");
+    assert_eq!(ring.open_string(&context(), &new).unwrap(), "new data");
+    assert_eq!(ring.active_version().as_deref(), Some("2"));
+    pool.close().await;
+    place.remove().await;
+}
+
+async fn refused(pool: &PgPool, sql: &str) {
+    let error = sqlx::raw_sql(sql).execute(pool).await.expect_err(sql);
+    let sqlx::Error::Database(error) = error else {
+        panic!("{sql}: {error}");
+    };
+    assert_eq!(error.code().as_deref(), Some("42501"), "{sql}: {error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_serving_role_cannot_touch_the_guard_or_the_schema() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let owner = format!("owner_{}", place.suffix);
+    for sql in [
+        "ALTER TABLE factors DISABLE TRIGGER ALL",
+        "DROP TRIGGER guard_factor ON factors",
+        "DROP FUNCTION guard_factor() CASCADE",
+        "CREATE OR REPLACE FUNCTION guard_factor() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RETURN OLD; END $$",
+        "TRUNCATE factors",
+        "UPDATE factor_removals SET used_at = NULL",
+        "DELETE FROM factor_removals",
+        "UPDATE factor_verifications SET kind = 'code'",
+        "DELETE FROM encryption_keys",
+        "DELETE FROM reseal_cursors",
+        "DELETE FROM installation",
+        "DELETE FROM _sqlx_migrations",
+        "UPDATE _sqlx_migrations SET success = true",
+        "CREATE TABLE mine (id int)",
+        "SET session_replication_role = 'replica'",
+        &format!("SET ROLE {owner}"),
+    ] {
+        refused(&place.server, sql).await;
+    }
+    for sql in [
+        "SELECT * FROM factors",
+        "SELECT * FROM _sqlx_migrations",
+        "UPDATE encryption_keys SET kek_id = kek_id",
+        "DELETE FROM jobs WHERE false",
+    ] {
+        sqlx::raw_sql(sql).execute(&place.server).await.expect(sql);
+    }
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_backup_role_reads_everything_and_writes_only_its_history() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let backup = database::Connection::from_env(&place.env, "AULORA_BACKUP_DATABASE_URL");
+    let backup = backup.unwrap().pool().await.unwrap();
+    for sql in ["SELECT * FROM factors", "SELECT * FROM _sqlx_migrations"] {
+        sqlx::raw_sql(sql).execute(&backup).await.expect(sql);
+    }
+    for sql in [
+        "UPDATE installation SET held_since = NULL",
+        "DELETE FROM backup_runs",
+        "INSERT INTO users VALUES ('x', 0)",
+        "DELETE FROM factors",
+    ] {
+        refused(&backup, sql).await;
+    }
+    backup.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_the_owner_serves_only_its_own_version() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let origin = "https://team.example";
+    let refusal = async || match place.begin(origin).await {
+        Ok(state) => {
+            state.pool().close().await;
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    assert_eq!(refusal().await, None, "the setup prepared everything");
+    let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
+    let owner = owner.unwrap().pool().await.unwrap();
+    let change = async |sql: &str| {
+        sqlx::raw_sql(sql).execute(&owner).await.unwrap();
+        refusal().await
+    };
+    let newer = "INSERT INTO _sqlx_migrations VALUES (99999, 'later', now(), true, '\\x00', 0)";
+    assert!(change(newer).await.unwrap().contains("newer server"));
+    let gone = "DELETE FROM _sqlx_migrations WHERE version = 99999";
+    assert_eq!(change(gone).await, None);
+    let behind = "DELETE FROM _sqlx_migrations WHERE version = 1601";
+    assert!(change(behind).await.unwrap().contains("behind"));
+    owner.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_at_another_address_sends_nothing_until_it_goes_live() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    // Why a server at this address is held. It stops again at once.
+    let held = async |origin: &str| {
+        let state = place.begin(origin).await.unwrap();
+        let reason = state.held().map(str::to_owned);
+        let request = Request::get("https://hooks.example/");
+        if reason.is_some() {
+            assert!(state.outbound().send(request).await.is_err());
+        }
+        state.pool().close().await;
+        reason
+    };
+    assert_eq!(held("https://team.example").await, None);
+    let reason = held("https://copy.example").await;
+    let reason = reason.expect("another address");
+    assert!(reason.contains("https://team.example"), "{reason}");
+    // It stays held, also back at the old address.
+    assert!(held("https://team.example").await.is_some());
+    let live = installation::go_live(&place.server, "https://copy.example").await;
+    assert!(live.unwrap());
+    assert_eq!(held("https://copy.example").await, None);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_ask_for_backups_once() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let denied = run(&server, "mira", &RequestBackup {}).await.unwrap_err();
+    assert!(matches!(denied.code(), Code::Denied | Code::NotFound));
+    assert!(ask(&server, "mira", &Backups {}).await.is_err());
+    let first = run(&server, "owner", &RequestBackup {}).await.unwrap();
+    let second = run(&server, "owner", &RequestBackup {}).await.unwrap();
+    assert_eq!(first, second);
+    let list = ask(&server, "owner", &Backups {}).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, BackupState::Requested);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool().clone();
+    let request = |action| RequestUpdate { action };
+    let code = async |user: &str, action| {
+        let result = run(&server, user, &request(action)).await;
+        result.err().map(|e| e.code())
+    };
+    // Nobody listens on the machine.
+    assert_eq!(
+        code("owner", UpdateAction::Check).await,
+        Some(Code::Conflict)
+    );
+    assert_eq!(host::poll(&pool, server.now()).await.unwrap(), None);
+    assert!(code("mira", UpdateAction::Check).await.is_some());
+    assert_eq!(
+        code("owner", UpdateAction::Install).await,
+        Some(Code::Conflict)
+    );
+    assert_eq!(code("owner", UpdateAction::Check).await, None);
+    assert_eq!(
+        code("owner", UpdateAction::Check).await,
+        Some(Code::Conflict)
+    );
+    let polled = host::poll(&pool, server.now()).await.unwrap();
+    assert_eq!(polled.as_deref(), Some("check"));
+    assert_eq!(host::poll(&pool, server.now()).await.unwrap(), None);
+    let report = r#"{"phase":"ready","step":null,"latestVersion":"2.1.0","notes":"New",
+        "error":null,"automatic":true,"checkedAt":5}"#;
+    host::report(&pool, report, server.now()).await.unwrap();
+    let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+    assert_eq!(updates.provider, UpdateProvider::Host);
+    assert_eq!(updates.phase, UpdatePhase::Ready);
+    assert_eq!(updates.latest_version.as_deref(), Some("2.1.0"));
+    assert!(updates.connected && updates.automatic);
+    assert_eq!(code("owner", UpdateAction::Install).await, None);
+    server.advance(31_000);
+    let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+    assert!(!updates.connected);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dead_jobs_can_be_seen_and_tried_again() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    sqlx::raw_sql(
+        "INSERT INTO jobs (id, kind, payload, state, run_at, attempts, error, created_at)
+         VALUES ('a', 'x.send', '{\"secret\": 1}', 'dead', 0, 8, 'refused', 0),
+            ('b', 'x.send', '{}', 'dead', 0, 8, 'refused', 1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let dead = jobs::dead(pool).await.unwrap().join("\n");
+    assert!(dead.contains("x.send  after 8 tries: refused") && !dead.contains("secret"));
+    assert_eq!(jobs::discard(pool, "a").await.unwrap(), 1);
+    assert_eq!(jobs::retry(pool, "x.send", server.now()).await.unwrap(), 1);
+    assert!(jobs::retry(pool, "x.send", server.now()).await.is_err());
+    let summary = jobs::summary(pool, server.now()).await.unwrap().join("\n");
+    assert!(summary.contains("x.send"));
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_finds_every_file_and_key_by_itself() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    sqlx::raw_sql(
+        "CREATE TABLE things (body text, extra jsonb, key text, sha256 bytea, bytes bigint);
+         CREATE VIEW stored_objects_things AS SELECT key, sha256, bytes FROM things;
+         CREATE VIEW stored_other AS SELECT key FROM things;
+         INSERT INTO things VALUES
+            ('aulora-sse-v1.7.aa.bb', '{\"a\": \"aulora-sse-v1.8.aa.bb\", \"b\": [\"aulora-sse-v1.9.a.b\"]}',
+             'files/1', '\\xab', 3),
+            ('no aulora-sse-v1.6.aa.bb here', NULL, 'files/2', NULL, NULL)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let versions = sealed_versions(pool).await.unwrap();
+    for version in ["7", "8", "9"] {
+        assert!(versions.contains(version), "{version}: {versions:?}");
+    }
+    assert!(!versions.contains("6"));
+    let mut db = pool.acquire().await.unwrap();
+    let found = backup::references(&mut db).await.unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found["files/1"].matches("ab", 3));
+    assert!(!found["files/1"].matches("ac", 3) && !found["files/1"].matches("ab", 4));
+    // Nothing was recorded about this one, so any content will do.
+    assert!(found["files/2"].matches("ac", 4));
+    drop(db);
+    server.close().await;
+}

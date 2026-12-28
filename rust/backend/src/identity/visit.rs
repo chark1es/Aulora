@@ -18,7 +18,10 @@ use super::{
     providers::{self, Trip},
     secret, sessions, settings, sign_in,
 };
-use crate::{Address, Caller, Ctx, Error, Result, State, http::cookie};
+use crate::{
+    Address, Caller, Ctx, Error, Result, State,
+    http::{Body, cookie},
+};
 use aulora_api::identity::{Connect, Exchange, Return, SignIn, VISIT_MS};
 use axum::{
     Json,
@@ -36,7 +39,7 @@ pub(super) const CALLBACK: &str = "/api/auth/callback/{provider}";
 pub(super) const CALLBACK_OIDC: &str = "/api/auth/oauth2/callback/oidc";
 const HANDOFF_MS: i64 = 2 * MINUTE_MS;
 
-type Params = HashMap<String, String>;
+pub(crate) type Params = HashMap<String, String>;
 
 pub(super) fn callback_url(state: &State, provider: &str) -> String {
     let path = match provider {
@@ -72,7 +75,12 @@ fn return_named(name: Option<&str>) -> Option<Return> {
 }
 
 /// Tells the client how it went: a `code`, or an `error` from a fixed list.
-fn send_back(state: &State, back: Return, tx: Option<&str>, result: (&str, &str)) -> Response {
+pub(crate) fn send_back(
+    state: &State,
+    back: Return,
+    tx: Option<&str>,
+    result: (&str, &str),
+) -> Response {
     let (url, mark) = target(state, back);
     let mut query = form_urlencoded::Serializer::new(String::new());
     query.append_pair(result.0, result.1);
@@ -84,7 +92,7 @@ fn send_back(state: &State, back: Return, tx: Option<&str>, result: (&str, &str)
 }
 
 /// `303`, so that a browser never repeats a POST at the new address.
-fn redirect(url: &str, cookie: Option<HeaderValue>) -> Response {
+pub(crate) fn redirect(url: &str, cookie: Option<HeaderValue>) -> Response {
     let Ok(location) = HeaderValue::from_str(url) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -97,11 +105,11 @@ fn redirect(url: &str, cookie: Option<HeaderValue>) -> Response {
 }
 
 /// One cookie for each visit, so that two at once don't disturb each other.
-fn cookie_name(visit: &str) -> String {
+pub(crate) fn cookie_name(visit: &str) -> String {
     format!("__Host-aulora-visit-{}", &hex(&digest(visit))[..16])
 }
 
-fn visit_cookie(visit: &str, value: &str, seconds: i64) -> HeaderValue {
+pub(crate) fn visit_cookie(visit: &str, value: &str, seconds: i64) -> HeaderValue {
     let name = cookie_name(visit);
     let cookie =
         format!("{name}={value}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Lax");
@@ -109,11 +117,11 @@ fn visit_cookie(visit: &str, value: &str, seconds: i64) -> HeaderValue {
 }
 
 /// A secret of this visit that only the browser's cookie leads to.
-fn derived(purpose: &str, browser: &str, visit: &str) -> String {
+pub(crate) fn derived(purpose: &str, browser: &str, visit: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest(&format!("{purpose}:{browser}:{visit}")))
 }
 
-fn parse_challenge(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn parse_challenge(text: &str) -> Option<Vec<u8>> {
     let lower = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
     if text.len() != 64 || !text.as_bytes().iter().all(lower) {
         return None;
@@ -123,7 +131,7 @@ fn parse_challenge(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn valid_tx(tx: &str) -> bool {
+pub(crate) fn valid_tx(tx: &str) -> bool {
     (22..=64).contains(&tx.len())
         && tx
             .bytes()
@@ -254,7 +262,7 @@ pub(super) async fn callback_oidc(
 }
 
 /// An error that a client may show. Anything else could be someone's text.
-fn provider_error(error: &str) -> &'static str {
+pub(crate) fn provider_error(error: &str) -> &'static str {
     match error {
         "access_denied" | "user_cancelled_authorize" | "user_cancelled_login" => "auth_cancelled",
         "temporarily_unavailable" | "server_error" => "provider_unavailable",
@@ -385,7 +393,7 @@ async fn collect(ctx: &mut Ctx, code: &str, verifier: &str) -> Result<Identity> 
 pub(super) async fn exchange(
     client: Client,
     Shared(state): Shared<State>,
-    Json(wire): Json<Exchange>,
+    Body(wire): Body<Exchange>,
 ) -> Result<Response> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;
@@ -404,17 +412,18 @@ pub(super) async fn exchange(
         }
     };
     ctx.commit().await?;
-    if ended {
-        tokio::time::sleep(crate::SETTLE).await;
-    }
-    Ok(sessions::respond(client, sign_in))
+    Ok(if ended {
+        sessions::respond_settled(client, sign_in)
+    } else {
+        sessions::respond(client, sign_in)
+    })
 }
 
 /// Connects the provider to the account of whoever is signed in.
 pub(super) async fn connect(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Connect>,
+    Body(wire): Body<Connect>,
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, Some(caller)).await?;
     let identity = collect(&mut ctx, &wire.code, &wire.verifier).await?;

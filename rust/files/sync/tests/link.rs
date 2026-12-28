@@ -2,8 +2,8 @@
 
 mod common;
 
+use aulora_drive_sync::{LinkState, Pick};
 use aulora_files::Member;
-use aulora_sync::{LinkState, Pick};
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -44,7 +44,7 @@ both!(
             .unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(world.head_bytes().await, pdf("synthetic-P"));
-        let held = "SELECT count(*) FROM holds WHERE holder=$1 AND reason='common_base'";
+        let held = "SELECT count(*) FROM file_holds WHERE holder=$1 AND reason='common_base'";
         assert_eq!(world.count(held).await, 1);
         // Its history is in the ledger before the pair's head read (R12).
         world.check().await;
@@ -390,4 +390,49 @@ both!(a_file_over_the_logs_limit_is_never_downloaded, |shared| {
     world.sync().await;
     stopped(&world, "too large").await;
     assert_eq!(world.fake.calls(Kind::Download), before);
+});
+
+both!(a_picked_file_can_be_copied_without_a_link, |shared| {
+    let world = World::new(shared).await;
+    let file = world.drive_file.clone();
+    let seen = world.engine.look(GRANT, &file).await.unwrap();
+    assert_eq!(seen.name, format!("{file}.pdf"));
+    assert_eq!(seen.drive_id.is_some(), shared);
+    let (meta, bytes) = world.engine.fetch(GRANT, &file).await.unwrap();
+    assert_eq!((meta.name, bytes), (seen.name, pdf("synthetic-P")));
+    // Somebody else's grant doesn't reach it.
+    world.fake.share("grant-theo", "syn-nothing-yet");
+    assert!(world.engine.look("grant-theo", &file).await.is_err());
+    assert!(world.engine.fetch("grant-theo", &file).await.is_err());
+    // It changes while it is read, and is read again.
+    world.edit_when(Kind::Download, Side::After, "synthetic-Q");
+    let (_, bytes) = world.engine.fetch(GRANT, &file).await.unwrap();
+    assert_eq!(bytes, pdf("synthetic-Q"));
+    let changing = file.clone();
+    let n = std::sync::atomic::AtomicU32::new(0);
+    world.fake.set_hook(move |fake, kind, side| {
+        if (kind, side) == (Kind::Download, Side::After) {
+            let n = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fake.edit(&changing, &pdf(&format!("synthetic-{n}")));
+        }
+    });
+    let restless = world.engine.fetch(GRANT, &file).await;
+    assert!(matches!(
+        restless,
+        Err(aulora_drive_sync::Error::Invalid(
+            "the Drive file kept changing"
+        ))
+    ));
+    world.fake.set_hook(|_, _, _| {});
+    // Docs, Sheets and Slides have no bytes, and what is in the trash stays there.
+    for google in [true, false] {
+        {
+            let mut state = world.fake.state();
+            let found = state.files.get_mut(&file).unwrap();
+            (found.google, found.trashed) = (google, !google);
+        }
+        assert!(world.engine.fetch(GRANT, &file).await.is_err());
+    }
+    // Only reads: nothing was written to Drive, and nothing pinned.
+    assert_eq!(world.fake.calls(Kind::StartUpload), 0);
 });

@@ -181,7 +181,7 @@ async fn an_already_live_stage_is_refused() {
         .await
         .unwrap();
     // Without its receipt, only the object's state stands in the way.
-    sqlx::query("DELETE FROM save_receipts WHERE save_id='next'")
+    sqlx::query("DELETE FROM file_receipts WHERE save_id='next'")
         .execute(&pending.env.pool)
         .await
         .unwrap();
@@ -206,7 +206,7 @@ async fn a_grant_lost_during_the_upload_stops_verification() {
         .unwrap();
     pause.release();
     assert_is!(within(uploading).await.unwrap(), Err(Error::Denied));
-    let verified = "SELECT count(*) FROM objects WHERE save_id='next' AND state='verified'";
+    let verified = "SELECT count(*) FROM file_objects WHERE save_id='next' AND state='verified'";
     assert_eq!(pending.env.count(verified).await, 0);
     pending.env.drop_database().await;
 }

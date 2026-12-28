@@ -1,7 +1,9 @@
 //! Sessions: how they start, how they end, and how fresh their proof is.
 use super::{Client, MINUTE_MS, Private, factor, limited, password, secret};
 use crate::{
-    Answer, COOKIE, Caller, Ctx, Error, Handle, Result, Run, State, View,
+    Answer, COOKIE, Caller, Ctx, Error, Handle, Result, Run, SETTLE, State, View,
+    http::Body as Wire,
+    licensing,
     session::{SESSION_MS, token_hash},
     stored_id,
 };
@@ -11,14 +13,18 @@ use aulora_api::{
 };
 use axum::{
     Json,
+    body::{Body, to_bytes},
     extract::State as Shared,
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
 };
+use futures_util::stream;
 
 /// How long a proof lasts for sensitive changes.
 const FRESH_MS: i64 = 10 * MINUTE_MS;
 const MAX_DEVICE: usize = 80;
+/// 400 days, the most that browsers accept.
+const COOKIE_SECONDS: i64 = 400 * 24 * 60 * 60;
 
 /// What a session last proved itself with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +77,7 @@ pub(super) async fn start(
     .bind(proof.name())
     .execute(ctx.db())
     .await?;
+    licensing::record(ctx.db(), user, now).await?;
     Ok(SignIn::Session {
         user: user.clone(),
         session,
@@ -87,7 +94,7 @@ pub(super) fn respond(client: Client, mut sign_in: SignIn) -> Response {
         && let SignIn::Session { token, .. } = &mut sign_in
         && let Some(token) = token.take()
     {
-        cookie = Some(set_cookie(&token, SESSION_MS / 1000));
+        cookie = Some(set_cookie(&token));
     }
     let mut response = Private(Json(sign_in)).into_response();
     if let Some(cookie) = cookie {
@@ -96,11 +103,37 @@ pub(super) fn respond(client: Client, mut sign_in: SignIn) -> Response {
     response
 }
 
+/// [`respond`] for a sign-in that also ended older sessions. The headers go out
+/// at once and the body only after [`SETTLE`], when nothing more reaches those
+/// sessions. A cookie that waited as long could replace the one of somebody who
+/// has signed in in the same browser meanwhile.
+pub(super) fn respond_settled(client: Client, sign_in: SignIn) -> Response {
+    let (mut parts, body) = respond(client, sign_in).into_parts();
+    // nginx would keep the headers until the body comes.
+    parts
+        .headers
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    let body = stream::once(async move {
+        tokio::time::sleep(SETTLE).await;
+        to_bytes(body, usize::MAX).await
+    });
+    Response::from_parts(parts, Body::from_stream(body))
+}
+
 /// `Lax` still sends it when someone follows a link to Aulora. What changes
 /// anything also checks the page's origin.
-fn set_cookie(token: &str, seconds: i64) -> HeaderValue {
-    let cookie =
-        format!("{COOKIE}={token}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Lax");
+///
+/// It says nothing about how long the session lasts. Only the server decides that, with
+/// each use. So it lives longer than any session, and a session in daily use doesn't
+/// end because the browser has dropped the cookie.
+///
+/// Nothing ever deletes it, because an answer can't know whose cookie it meets
+/// when it arrives. What is left of an ended session opens nothing, and the next
+/// sign-in replaces it.
+fn set_cookie(token: &str) -> HeaderValue {
+    let cookie = format!(
+        "{COOKIE}={token}; Path=/; Max-Age={COOKIE_SECONDS}; Secure; HttpOnly; SameSite=Lax"
+    );
     HeaderValue::from_str(&cookie).expect("a token is URL-safe")
 }
 
@@ -136,6 +169,31 @@ pub(super) async fn end(ctx: &mut Ctx, user: &Id, which: Which<'_>) -> Result<us
     ctx.sessions_ended(user, &ended).await?;
     ctx.access_changed(Some(user));
     Ok(ended.len())
+}
+
+/// A session for a bot that has shown its token. The caller has locked the bot's
+/// row in `users` and checked that it may act. No person proved anything, so it
+/// isn't extended and never counts as confirmed.
+pub(crate) async fn start_for_bot(ctx: &mut Ctx, bot: &Id, life: i64) -> Result<(String, i64)> {
+    let (now, session, token) = (ctx.now, ctx.new_id(), secret());
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(session.as_str())
+    .bind(bot.as_str())
+    .bind(token_hash(&token))
+    .bind(now)
+    .bind(now + life)
+    .execute(ctx.db())
+    .await?;
+    Ok((token, now + life))
+}
+
+/// Ends every session of a bot. The command has to set `REVOKES`.
+pub(crate) async fn end_for_bot(ctx: &mut Ctx, bot: &Id) -> Result<()> {
+    end(ctx, bot, Which::All).await?;
+    Ok(())
 }
 
 /// Sessions that nobody used for a month end like any other.
@@ -199,7 +257,7 @@ pub(super) async fn prove(ctx: &mut Ctx, session: &Id, proof: Proof) -> Result<(
 pub(super) async fn confirm(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Confirm>,
+    Wire(wire): Wire<Confirm>,
 ) -> Result<Private<Json<()>>> {
     let user = &caller.user;
     limited(&state, &format!("confirm:{user}"), 10, 2).await?;
@@ -250,15 +308,18 @@ pub(super) async fn confirm(
 }
 
 /// Ends this session. A second try finds it gone, which is what it wanted.
-pub(super) async fn sign_out(Shared(state): Shared<State>, caller: Caller) -> Result<Response> {
+///
+/// It answers right after the commit, unlike what ends someone else's access:
+/// only the device that asks relies on this answer. It leaves the cookie alone,
+/// see [`set_cookie`].
+pub(super) async fn sign_out(
+    Shared(state): Shared<State>,
+    caller: Caller,
+) -> Result<Private<Json<()>>> {
     let mut ctx = Ctx::begin(&state, None).await?;
     end(&mut ctx, &caller.user, Which::One(&caller.session)).await?;
     ctx.commit().await?;
-    tokio::time::sleep(crate::SETTLE).await;
-    let mut response = Private(Json(())).into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::SET_COOKIE, set_cookie("", 0));
-    Ok(response)
+    Ok(Private(Json(())))
 }
 
 impl Handle for RevokeSession {

@@ -13,6 +13,7 @@ mod inspect;
 mod link;
 mod notice;
 mod observe;
+mod picked;
 mod pin;
 mod planted;
 mod pull;
@@ -20,12 +21,13 @@ mod push;
 mod review;
 mod sharing;
 mod status;
+mod tagged;
 mod watch;
 mod worker;
 
 #[cfg(feature = "synthetic")]
 pub use cleanup::SyntheticDrive;
-pub use connect::{Affected, Repicked};
+pub use connect::{Affected, Repicked, end_grants, grants_stop};
 pub use link::Pick;
 pub use notice::{Delivery, Inbox, Notice, Unreached};
 pub use planted::Planted;
@@ -71,7 +73,7 @@ pub struct Setup<D, S> {
 pub struct Engine<D, S> {
     pool: PgPool,
     files: Files<S>,
-    drive: Arc<D>,
+    drive: tagged::Tagged<D>,
     time: Arc<dyn Time>,
     ids: Arc<dyn Ids>,
     keys: Arc<dyn KeyProvider>,
@@ -97,8 +99,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         Ok(Self {
             pool: setup.pool,
+            drive: tagged::Tagged::new(setup.drive, setup.files.digests().clone()),
             files: setup.files,
-            drive: setup.drive,
             time: setup.time,
             ids: setup.ids,
             keys: setup.keys,

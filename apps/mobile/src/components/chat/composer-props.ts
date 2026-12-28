@@ -1,4 +1,5 @@
 import type { RoleMentionTarget } from "@aulora/core";
+import type { ComposerDraft } from "../../lib/drafts";
 import type { Fn } from "../../lib/function-type";
 import type { ComposerSendHandler } from "./use-composer-send";
 
@@ -17,6 +18,8 @@ export interface ComposerProps {
   readonly massMentionHint?: string | undefined;
   readonly canMentionEveryone?: boolean;
   readonly viewerName?: string;
+  /** Keeps the unsent text on this device; omitted keeps it in memory only. */
+  readonly draft?: ComposerDraft | undefined;
   /** A one-shot draft to place in the field and focus when `token` changes. */
   readonly seed?: { readonly token: number; readonly text: string } | undefined;
   /** Announces that the viewer is typing; throttled to one ping per few seconds. */

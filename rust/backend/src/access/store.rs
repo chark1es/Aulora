@@ -26,7 +26,7 @@ use std::{
 const POLICY: i64 = 0x6163_6365_7373;
 
 /// Policy can't change until this transaction ends.
-async fn hold(db: &mut PgConnection) -> Result<()> {
+pub(crate) async fn hold(db: &mut PgConnection) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(POLICY)
         .execute(db)
@@ -320,6 +320,10 @@ impl Member {
     pub(crate) fn has(&self, permission: Permission) -> bool {
         self.permissions.has(permission)
     }
+    /// Whether [`require`] would allow it now, in the same scope.
+    pub(crate) fn may(&self, permission: Permission, now: i64) -> bool {
+        self.has(permission) && (policy::reads(permission) || !self.person.timed_out(now))
+    }
     /// Whether this member may moderate the other one.
     pub(crate) fn outranks(&self, other: &Self) -> bool {
         self.person.outranks(&other.person)
@@ -413,6 +417,13 @@ pub(crate) async fn enter(
     look(db, user, scope, now).await
 }
 
+/// [`member`] inside a command that takes part, so a timeout refuses it. The
+/// answer stays true until the commit.
+pub(crate) async fn participant(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
+    hold(db).await?;
+    member(db, user, true, now).await
+}
+
 /// [`require`] for a [`View`](crate::View), which sees one moment and needs no lock.
 pub(crate) async fn allowed(
     db: &mut PgConnection,
@@ -463,6 +474,22 @@ pub(crate) async fn require(
 ) -> Result<Member> {
     hold(db).await?;
     allowed(db, user, permission, scope, now).await
+}
+
+/// For what every member may do, whatever their roles say, such as someone's own
+/// accounts elsewhere. It refuses outsiders, and with `active` also a timeout. It
+/// takes no lock.
+pub(crate) async fn member(
+    db: &mut PgConnection,
+    user: &Id,
+    active: bool,
+    now: i64,
+) -> Result<Member> {
+    let member = look(db, user, &Scope::Workspace, now).await?;
+    if active {
+        participates(&member, now)?;
+    }
+    Ok(member)
 }
 
 /// For what only owners may do.
@@ -626,19 +653,11 @@ pub(crate) async fn readers_of(db: &mut PgConnection, channel: &Id, now: i64) ->
         .collect())
 }
 
-/// Everyone who sees a channel, and whether they can read it. A missing channel
-/// has nobody. The number of queries doesn't grow with the members.
-async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<(Id, bool)>> {
-    let nobody = Id::new("nobody").expect("a valid ID");
-    let Some(place) = place(db, channel, &nobody).await? else {
-        return Ok(Vec::new());
-    };
-    let layers = layers(db, &Scope::Channel(channel.clone()), Some(&place)).await?;
-    let layers = borrow(&layers);
+async fn all_roles(db: &mut PgConnection) -> Result<HashMap<String, Held>> {
     let mut roles = HashMap::new();
     for (id, position, permissions) in
         sqlx::query_as::<_, (String, i32, i64)>("SELECT id, position, permissions FROM roles")
-            .fetch_all(&mut *db)
+            .fetch_all(db)
             .await?
     {
         let held = Held {
@@ -648,6 +667,73 @@ async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<(
         };
         roles.insert(id, held);
     }
+    Ok(roles)
+}
+
+/// Several people at once, with their rights in the workspace, by ID. Whoever
+/// isn't a member now is left out. Two queries, however many people there are.
+pub(crate) async fn members_among(
+    db: &mut PgConnection,
+    users: &[String],
+    now: i64,
+) -> Result<Vec<Member>> {
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roles = all_roles(db).await?;
+    let rows = sqlx::query_as::<_, (String, bool, Option<i64>, Option<i64>, Vec<String>)>(
+        "SELECT m.user_id, m.owner, m.bot_grants, m.timeout_until,
+            ARRAY(SELECT role_id FROM member_roles r WHERE r.user_id = m.user_id)
+         FROM members m JOIN users u ON u.id = m.user_id
+         WHERE m.user_id = ANY($1) AND u.disabled_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = m.user_id
+            AND (b.expires_at IS NULL OR b.expires_at > $2))
+         ORDER BY m.user_id",
+    )
+    .bind(users)
+    .bind(now)
+    .fetch_all(db)
+    .await?;
+    let mut members = Vec::with_capacity(rows.len());
+    for (user, owner, grants, timeout_until, held) in rows {
+        let held = held.iter().map(String::as_str).chain([EVERYONE]);
+        let person = Person {
+            user: stored_id(user)?,
+            member: true,
+            owner,
+            banned: false,
+            timeout_until,
+            roles: match grants {
+                Some(_) => Vec::new(),
+                None => held.filter_map(|id| roles.get(id).cloned()).collect(),
+            },
+            // The channels of a bot don't matter outside of channels.
+            bot: grants.map(|grants| Bot {
+                grants: mask(grants),
+                channels: None,
+            }),
+        };
+        let permissions = policy::resolve(&person, &[], None);
+        members.push(Member {
+            person,
+            place: None,
+            permissions,
+            workspace: permissions,
+        });
+    }
+    Ok(members)
+}
+
+/// Everyone who sees a channel, and whether they can read it. A missing channel
+/// has nobody. The number of queries doesn't grow with the members.
+async fn audience(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<(Id, bool)>> {
+    let nobody = Id::new("nobody").expect("a valid ID");
+    let Some(place) = place(db, channel, &nobody).await? else {
+        return Ok(Vec::new());
+    };
+    let layers = layers(db, &Scope::Channel(channel.clone()), Some(&place)).await?;
+    let layers = borrow(&layers);
+    let roles = all_roles(db).await?;
     let rows = sqlx::query_as::<_, (String, bool, Option<i64>, bool, bool, Vec<String>)>(
         "SELECT m.user_id, m.owner, m.bot_grants,
             m.bot_scoped AND NOT EXISTS (SELECT 1 FROM bot_channels b

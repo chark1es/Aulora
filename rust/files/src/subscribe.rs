@@ -58,7 +58,7 @@ impl<S: ObjectStore> Files<S> {
         cursor: i64,
     ) -> Result<Subscription<S>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.access(&mut db, file, false).await?;
+        self.reader(&mut db, actor, file, false).await?;
         Ok(Subscription {
             files: self.clone(),
             actor: actor.clone(),
@@ -75,7 +75,10 @@ impl<S: ObjectStore> Subscription<S> {
     /// gone.
     pub async fn drain(&mut self) -> Result<Vec<Event>, Error> {
         let mut db = tx::snapshot(&self.files.pool).await?;
-        let access = self.actor.access(&mut db, &self.file, false).await?;
+        let (access, _) = self
+            .files
+            .reader(&mut db, &self.actor, &self.file, false)
+            .await?;
         let rows = sqlx::query_as(
             "SELECT seq,kind,revision_id,conflict_id FROM file_events
              WHERE workspace=$1 AND stream_id=$2 AND seq>$3 ORDER BY seq LIMIT 100",

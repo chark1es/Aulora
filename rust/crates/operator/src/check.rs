@@ -1,0 +1,609 @@
+//! What must be right on the machine itself. What the server sees from inside
+//! its network is `aulora doctor`'s part.
+use crate::{
+    env_file::{EnvFile, check_private},
+    host::{Folder, Machine},
+    import, settings, vault,
+};
+use anyhow::{Context, bail, ensure};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path};
+use url::Url;
+
+/// Docker is there, runs, and its Compose plugin is new enough.
+pub fn docker(machine: &dyn Machine) -> anyhow::Result<()> {
+    machine
+        .docker(&["info", "--format", "{{.ServerVersion}}"], None)
+        .context("Docker isn't usable. Start it, and make sure that you may use it")?;
+    let version = machine
+        .docker(&["compose", "version", "--short"], None)
+        .context("Docker's Compose plugin is missing")?;
+    ensure!(
+        new_enough(&version),
+        "Docker Compose 2.24 or newer is needed, and this is {version}"
+    );
+    Ok(())
+}
+
+fn new_enough(version: &str) -> bool {
+    let mut parts = version
+        .trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2, 24)
+}
+
+/// The public address, as the server insists on it.
+pub fn site_url(text: &str) -> anyhow::Result<String> {
+    let wrong = "the address must look like https://team.example.com, without a path";
+    let url = Url::parse(text.trim()).context(wrong)?;
+    let host = url.host_str().context(wrong)?;
+    let local = ["localhost", "127.0.0.1"].contains(&host);
+    ensure!(
+        matches!(url.path(), "" | "/")
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "{wrong}"
+    );
+    ensure!(
+        url.scheme() == "https" || (local && url.scheme() == "http"),
+        "the address must start with https://. Apps refuse to send passwords without it"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+
+pub fn email(text: &str) -> anyhow::Result<String> {
+    let text = text.trim();
+    let sound = text.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && domain.contains('.') && !domain.starts_with('.')
+    });
+    ensure!(
+        sound && !text.contains(char::is_whitespace),
+        "that isn't an email address"
+    );
+    Ok(text.to_owned())
+}
+
+/// What the server asks of the first owner's password. It would refuse another
+/// one too, but only at its start, which then fails.
+pub fn owner_password(text: &str) -> anyhow::Result<String> {
+    let length = text.chars().count();
+    let has = |kind: fn(&char) -> bool| usize::from(text.chars().any(|c| kind(&c)));
+    let kinds = has(char::is_ascii_lowercase)
+        + has(char::is_ascii_uppercase)
+        + has(char::is_ascii_digit)
+        + has(|c| !c.is_ascii_alphanumeric());
+    ensure!(
+        (8..=128).contains(&length) && (length >= 16 || kinds >= 3),
+        "a password needs 8 characters with three of lower case, upper case, numbers and symbols, \
+         or 16 characters of any kind, and at most 128"
+    );
+    Ok(text.to_owned())
+}
+
+/// The setting with the root key of `local`. A server from 1.x can have the
+/// older one, and gets no other, because its data is sealed with it.
+pub fn root_key(env: &EnvFile) -> Option<&'static str> {
+    ["AULORA_ENCRYPTION_KEY", "INSTANCE_SECRET"]
+        .into_iter()
+        .find(|name| env.get(name).is_some())
+}
+
+/// The host name in an address.
+fn host(address: &str) -> Option<String> {
+    Some(Url::parse(address).ok()?.host_str()?.to_owned())
+}
+
+/// Whether the proxy takes both for the same name.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let plain = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
+    plain(one) == plain(other)
+}
+
+/// Every problem of the settings at once, in plain words.
+pub fn problems(env: &EnvFile) -> Vec<String> {
+    let mut problems = Vec::new();
+    let get = |name: &str| env.get(name);
+    match get("AULORA_SITE_URL").map(site_url) {
+        None => problems.push("AULORA_SITE_URL is missing. It is the public address".into()),
+        Some(Err(e)) => problems.push(format!("AULORA_SITE_URL: {e:#}")),
+        Some(Ok(_)) => {}
+    }
+    if let Some(Err(e)) = get("OWNER_EMAIL").map(email) {
+        problems.push(format!("OWNER_EMAIL: {e:#}"));
+    }
+    if let Some(password) = env.exact("OWNER_PASSWORD") {
+        if let Err(e) = owner_password(password) {
+            problems.push(format!("OWNER_PASSWORD: {e:#}"));
+        }
+        if get("OWNER_EMAIL").is_none() {
+            problems.push("OWNER_PASSWORD needs OWNER_EMAIL, the address of its account".into());
+        }
+    }
+    // These become a part of an address, or of another program's file. The
+    // installer makes up fitting ones, and people can bring others.
+    for (name, also) in [
+        ("POSTGRES_PASSWORD", "-_.~"),
+        ("AULORA_DB_OWNER_PASSWORD", "-_.~"),
+        ("AULORA_DB_SERVER_PASSWORD", "-_.~"),
+        ("AULORA_DB_BACKUP_PASSWORD", "-_.~"),
+        ("LIVEKIT_API_KEY", "-_.~+/="),
+        ("LIVEKIT_API_SECRET", "-_.~+/="),
+        ("TURN_SECRET", "-_.~+/="),
+    ] {
+        let fits = |c: char| c.is_ascii_alphanumeric() || also.contains(c);
+        if !env.exact(name).unwrap_or_default().chars().all(fits) {
+            problems.push(format!(
+                "{name} may only have letters without accents, digits and {also}"
+            ));
+        }
+    }
+    if get("AULORA_EMAIL_FROM").is_none() {
+        problems.push("AULORA_EMAIL_FROM is missing. It is the sender of the server's mail".into());
+    }
+    if get("SMTP_HOST").is_none() && get("RESEND_API_KEY").is_none() {
+        problems.push(
+            "SMTP_HOST is missing. Without a mail relay nobody can verify an address or reset a \
+             password, so the server doesn't open without one"
+                .into(),
+        );
+    }
+    if get("SMTP_TLS") == Some("none") && get("SMTP_USER").is_some() {
+        problems.push(
+            "SMTP_TLS is none, which would send the relay's password unencrypted. Use starttls \
+             or implicit"
+                .into(),
+        );
+    }
+    let local = get("AULORA_EKM_PROVIDER").is_none_or(|provider| provider == "local");
+    if local && root_key(env).is_none() {
+        problems
+            .push("AULORA_ENCRYPTION_KEY is missing. If data exists, put the old key back".into());
+    }
+    match get("AULORA_TLS") {
+        None | Some("off") => {}
+        Some("on") if get("AULORA_TLS_DIR").is_some() => {}
+        Some("on") => problems.push("AULORA_TLS is on, and AULORA_TLS_DIR is missing".into()),
+        Some(_) => problems.push("AULORA_TLS must be on or off".into()),
+    }
+    let old_hosts = get("AULORA_LEGACY_HOSTS").unwrap_or_default();
+    let is_old = |name: &str| old_hosts.split(' ').any(|old| same_host(old, name));
+    let own = get("AULORA_SITE_URL").and_then(host);
+    if own.as_deref().is_some_and(is_old) {
+        problems.push(
+            "AULORA_LEGACY_HOSTS has the host name of AULORA_SITE_URL. Take it out. Old apps are \
+             answered there anyway, and an old name serves nothing else"
+                .into(),
+        );
+    }
+    if let Some(origin) = get("AULORA_LEGACY_ORIGIN") {
+        match host(origin) {
+            None => problems.push(
+                "AULORA_LEGACY_ORIGIN must be the old Convex address, such as \
+                 https://convex.example.com"
+                    .into(),
+            ),
+            Some(old) => {
+                let served = is_old(&old) || own.is_some_and(|own| same_host(&own, &old));
+                if !served {
+                    problems.push(
+                        "AULORA_LEGACY_ORIGIN has a host name that isn't in AULORA_LEGACY_HOSTS, \
+                         so old apps wouldn't learn that they must update"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    problems.extend(crate::push::problems(env));
+    let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
+    let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
+    if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
+        problems.push("calls are on, and LIVEKIT_API_SECRET or LIVEKIT_API_URL is missing".into());
+    }
+    if on("turn") && (get("TURN_SECRET").is_none() || get("TURN_URLS").is_none()) {
+        problems.push("the call relay is on, and TURN_SECRET or TURN_URLS is missing".into());
+    }
+    if on("transcriber") && get("TRANSCRIBER_TOKEN").is_none() {
+        problems.push(
+            "the transcriber is on, and TRANSCRIBER_TOKEN is missing. Run auloractl transcriber on"
+                .into(),
+        );
+    }
+    let secure = get("TURN_URLS").is_some_and(|urls| urls.contains("turns:"));
+    if on("turn") && secure && get("AULORA_TLS") != Some("on") {
+        problems.push(
+            "TURN_URLS offers a relay over TLS (turns:), and the bundled relay has a certificate \
+             only if AULORA_TLS is on"
+                .into(),
+        );
+    }
+    let node = get("NODE_IP").map(|text| text.parse::<std::net::Ipv4Addr>());
+    if let Some(Err(_)) = node {
+        problems.push("NODE_IP must be one IPv4 address, such as 192.168.1.20".into());
+    }
+    if get("BACKUP_S3_ENDPOINT_URL").is_some()
+        && (get("BACKUP_S3_ACCESS_KEY").is_none() || get("BACKUP_S3_SECRET_KEY").is_none())
+    {
+        problems.push(
+            "the second copy of backups needs BACKUP_S3_ACCESS_KEY and BACKUP_S3_SECRET_KEY".into(),
+        );
+    }
+    problems
+}
+
+/// Settings that nothing reads, which are often typing mistakes.
+pub fn unknown(env: &EnvFile) -> Vec<String> {
+    env.names()
+        .filter(|name| settings::find(name).is_none())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether backups and Docker's data share a disk. `None` if this machine
+/// can't tell, as on macOS and Windows, where Docker has a disk of its own.
+fn same_disk(backups: &Path, docker: &Path) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let of = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
+        Some(of(backups)? == of(docker)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (backups, docker);
+        None
+    }
+}
+
+fn backups(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<()> {
+    if env.get("BACKUP_S3_ENDPOINT_URL").is_some() {
+        return Ok(());
+    }
+    let Some(path) = env.get("BACKUP_PATH") else {
+        bail!(
+            "every backup is on the disk that also holds the data. Set BACKUP_S3_ENDPOINT_URL, or \
+             BACKUP_PATH to a folder on another disk"
+        );
+    };
+    let root = machine.docker(&["info", "--format", "{{.DockerRootDir}}"], None)?;
+    match same_disk(Path::new(path), Path::new(&root)) {
+        Some(true) => bail!("BACKUP_PATH is on the disk that also holds the data"),
+        Some(false) if env.get("BACKUP_SEPARATE_DISK") != Some("true") => {
+            bail!("BACKUP_PATH is on another disk. Set BACKUP_SEPARATE_DISK=true to say so")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The services that still run with other settings than the files have now. A
+/// service reads them only when it is made, so `docker compose restart` after a
+/// change does nothing.
+fn stale(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
+    let running = machine.docker(&["compose", "ps", "--quiet"], None)?;
+    let running: Vec<&str> = running.split_whitespace().collect();
+    if running.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Compose keeps a digest of what it made a container from, and tells it again.
+    let format = "{{index .Config.Labels \"com.docker.compose.service\"}} \
+                  {{index .Config.Labels \"com.docker.compose.config-hash\"}}";
+    let inspect = [&["inspect", "--format", format][..], &running].concat();
+    let made = machine.docker(&inspect, None)?;
+    let wanted = machine.docker(&["compose", "config", "--hash", "*"], None)?;
+    let pairs = |text: &str| -> BTreeMap<String, String> {
+        let pairs = text.lines().filter_map(|line| line.trim().split_once(' '));
+        pairs.map(|(a, b)| (a.to_owned(), b.to_owned())).collect()
+    };
+    let wanted = pairs(&wanted);
+    let differs = |(name, digest): &(String, String)| wanted.get(name).is_some_and(|w| w != digest);
+    let made = pairs(&made).into_iter().filter(differs);
+    Ok(made.map(|(name, _)| name).collect())
+}
+
+/// The address from outside: name, certificate, proxy and the right server.
+/// `Some` if it leads to this server, which isn't ready, and says why.
+fn reached(machine: &dyn Machine, env: &EnvFile) -> anyhow::Result<Option<String>> {
+    let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+    let reply = machine
+        .ask(&format!("{site}/v2/config"))
+        .map_err(|e| anyhow::anyhow!("{site} can't be reached from here: {e:#}"))?;
+    let body: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+    match reply.status {
+        200 if body["apiVersion"] == 2 => Ok(None),
+        // Our proxy and our server both say it like this.
+        503 if body["code"] == "unavailable" => {
+            let ready = machine.ask(&format!("{site}/health/ready"));
+            let ready = ready
+                .ok()
+                .and_then(|r| serde_json::from_slice(&r.body).ok());
+            let ready: Value = ready.unwrap_or_default();
+            let why = [&ready, &body]
+                .into_iter()
+                .find_map(|v| v["message"].as_str());
+            Ok(Some(why.unwrap_or("it gives no reason").to_owned()))
+        }
+        300..=399 => {
+            let to = reply.location.as_deref().unwrap_or("another address");
+            bail!(
+                "{site} sends visitors on to {to}. Apps don't follow that, because they would send \
+                 passwords there. Set AULORA_SITE_URL to the address that answers itself"
+            )
+        }
+        status @ (502..=504 | 520..=527) => bail!(
+            "a proxy in front of Aulora answers with {status}, because it doesn't reach the \
+             server behind it. It must send visitors to the bundled proxy, at {}",
+            bound(env)
+        ),
+        status @ (401 | 403 | 407) => bail!(
+            "something in front of Aulora refuses with {status}, such as a firewall for websites or \
+             a sign-in page. Apps can't pass that, so let them through to everything"
+        ),
+        status => bail!(
+            "something else answers at {site}, with {status}. Either another website has this \
+             address, or a proxy in front passes only a part of it. It must pass everything, also \
+             /v2/ and WebSockets"
+        ),
+    }
+}
+
+/// Where the bundled proxy listens, for whoever stands in front of it.
+fn bound(env: &EnvFile) -> &str {
+    let tls = env.get("AULORA_TLS") == Some("on");
+    let (name, default) = if tls {
+        ("AULORA_HTTPS_BIND", "127.0.0.1:8443")
+    } else {
+        ("AULORA_HTTP_BIND", "127.0.0.1:8080")
+    };
+    env.get(name).unwrap_or(default)
+}
+
+/// Runs every check, says each result, and returns whether nothing is broken.
+pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
+    let mut good = true;
+    let mut tell = |what: &str, result: anyhow::Result<()>, broken: bool| match result {
+        Ok(()) => machine.say(&format!("ok       {what}")),
+        Err(e) => {
+            good &= !broken;
+            let mark = if broken { "BROKEN " } else { "warning" };
+            machine.say(&format!("{mark}  {what}: {e:#}"));
+        }
+    };
+    tell("docker", docker(machine), true);
+    let env = folder.load()?;
+    tell("secrets", check_private(&folder.env()), true);
+    let list = |list: Vec<String>, what: &str| {
+        if list.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "{what}{}",
+                list.join("\n                   ")
+            ))
+        }
+    };
+    tell("settings", list(problems(&env), ""), true);
+    tell("names", list(unknown(&env), "nothing reads these: "), false);
+    match stale(machine) {
+        Ok(services) if services.is_empty() => {}
+        Ok(services) => tell(
+            "changed settings",
+            Err(anyhow::anyhow!(
+                "these run without the last changes: {}. Run auloractl install",
+                services.join(", ")
+            )),
+            false,
+        ),
+        Err(e) => tell("changed settings", Err(e), false),
+    }
+    if vault::is_closed(machine, &env) {
+        let why = "it is closed. The server goes on until its next start and then waits. Run \
+                   auloractl vault unseal";
+        tell("vault", Err(anyhow::anyhow!(why)), false);
+    }
+    tell("backup disk", backups(machine, &env), false);
+    let address = reached(machine, &env);
+    if let Ok(Some(why)) = &address {
+        machine.say(&format!(
+            "warning  public address: it leads here, and the server isn't ready: {why}"
+        ));
+    } else {
+        tell("public address", address.map(drop), true);
+    }
+    let mut inside = machine.show(&["compose", "exec", "-T", "server", "/aulora", "doctor"]);
+    if inside.is_err()
+        && let Some(why) = import::refusal(machine)
+    {
+        inside = Err(anyhow::anyhow!(why));
+    }
+    tell("server", inside, true);
+    Ok(good)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_answer_of_the_public_address_has_its_own_words() {
+        use crate::host::{Reply, fake::Fake};
+        const SITE: &str = "https://team.example.com";
+        let mut env = EnvFile::default();
+        env.set("AULORA_SITE_URL", SITE);
+        let fake = Fake::new(|_| Ok(String::new()));
+        let answer = |path: &str, status, body: &str, location: Option<&str>| {
+            let reply = Reply {
+                status,
+                location: location.map(str::to_owned),
+                body: body.into(),
+            };
+            fake.replies
+                .borrow_mut()
+                .insert(format!("{SITE}{path}"), reply);
+        };
+        let silent = reached(&fake, &env).unwrap_err().to_string();
+        assert!(silent.contains("can't be reached") && silent.contains("in time"));
+        answer("/v2/config", 200, r#"{"apiVersion": 2}"#, None);
+        assert_eq!(reached(&fake, &env).unwrap(), None);
+
+        let waiting = r#"{"code": "unavailable", "message": "The server is starting."}"#;
+        answer("/v2/config", 503, waiting, None);
+        let why = reached(&fake, &env).unwrap().unwrap();
+        assert!(why.contains("is starting"));
+        let sealed = r#"{"code": "unavailable", "message": "Vault is sealed"}"#;
+        answer("/health/ready", 503, sealed, None);
+        assert_eq!(reached(&fake, &env).unwrap().unwrap(), "Vault is sealed");
+
+        for (status, body, location, words) in [
+            (503, "<h1>Service Unavailable</h1>", None, "doesn't reach"),
+            (502, "", None, "127.0.0.1:8080"),
+            (504, "", None, "doesn't reach"),
+            (522, "", None, "doesn't reach"),
+            (403, "", None, "firewall for websites"),
+            (404, "<h1>Not Found</h1>", None, "another website"),
+            (200, "<h1>Welcome</h1>", None, "another website"),
+            (200, r#"{"apiVersion": 1}"#, None, "another website"),
+            (
+                301,
+                "",
+                Some("https://www.example.com/"),
+                "https://www.example.com/",
+            ),
+        ] {
+            answer("/v2/config", status, body, location);
+            let error = reached(&fake, &env).unwrap_err().to_string();
+            assert!(error.contains(words), "{status}: {error}");
+            assert!(!error.contains("can't be reached"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_service_with_old_settings_is_named() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|call| {
+            Ok(if call == "compose ps --quiet" {
+                "id1\nid2\nid3".into()
+            } else if call.starts_with("inspect") {
+                assert!(call.ends_with("id1 id2 id3"));
+                "server aaa\nproxy bbb\nleftover ccc".into()
+            } else if call == "compose config --hash *" {
+                "backup zzz\nproxy bbb\nserver other".into()
+            } else {
+                String::new()
+            })
+        });
+        assert_eq!(stale(&fake).unwrap(), ["server"]);
+        let nothing = Fake::new(|_| Ok(String::new()));
+        assert_eq!(stale(&nothing).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn compose_versions() {
+        for good in ["2.24.0", "v2.24.1", "2.40.3-desktop.1", "5.0.0"] {
+            assert!(new_enough(good), "{good}");
+        }
+        for bad in ["2.23.9", "1.29.2", "", "dev"] {
+            assert!(!new_enough(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn addresses() {
+        assert_eq!(
+            site_url(" https://Team.example.com/ ").unwrap(),
+            "https://team.example.com"
+        );
+        assert_eq!(
+            site_url("http://localhost:8080").unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            site_url("https://a.example:8443").unwrap(),
+            "https://a.example:8443"
+        );
+        for bad in [
+            "team.example.com",
+            "http://team.example.com",
+            "https://team.example.com/chat",
+            "https://me@team.example.com",
+            "ftp://localhost",
+            "",
+        ] {
+            assert!(site_url(bad).is_err(), "{bad}");
+        }
+        assert!(email("mira@example.com").is_ok());
+        for bad in [
+            "mira",
+            "@example.com",
+            "mira@",
+            "mira@example",
+            "a b@example.com",
+        ] {
+            assert!(email(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_problem_is_named_and_no_value_is_repeated() {
+        let mut env = EnvFile::default();
+        assert_eq!(problems(&env).len(), 4);
+        for (name, value) in [
+            ("AULORA_SITE_URL", "https://team.example.com"),
+            ("AULORA_EMAIL_FROM", "Aulora <a@example.com>"),
+            ("SMTP_HOST", "smtp.example.com"),
+            ("AULORA_ENCRYPTION_KEY", "x"),
+        ] {
+            env.set(name, value);
+        }
+        assert_eq!(problems(&env), Vec::<String>::new());
+        env.set("SMTP_USER", "me");
+        env.set("SMTP_PASSWORD", "hunter2");
+        env.set("SMTP_TLS", "none");
+        env.set("COMPOSE_PROFILES", "calls,turn");
+        env.set("AULORA_TLS", "on");
+        let found = problems(&env);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(!found.join(" ").contains("hunter2"));
+        let (public, private) = crate::push::new_keys().unwrap();
+        env.set("VAPID_PUBLIC_KEY", &public);
+        env.set("VAPID_PRIVATE_KEY", &private);
+        env.set("AULORA_LEGACY_ORIGIN", "https://convex.example.com");
+        assert_eq!(problems(&env).len(), 5);
+        env.set("AULORA_LEGACY_HOSTS", "old.example.com convex.example.com");
+        assert_eq!(problems(&env).len(), 4);
+        // Its own name there would leave it with nothing but the old addresses.
+        for own in ["team.example.com", "Team.Example.com."] {
+            env.set("AULORA_LEGACY_HOSTS", &format!("{own} convex.example.com"));
+            let found = problems(&env);
+            assert_eq!(found.len(), 5, "{own}: {found:?}");
+            assert!(found.iter().any(|text| text.contains("Take it out")));
+        }
+        // One name with two ports needs no old name.
+        env.set("AULORA_LEGACY_HOSTS", "");
+        env.set("AULORA_LEGACY_ORIGIN", "https://team.example.com:3210");
+        assert_eq!(problems(&env).len(), 4);
+        for (address, count) in [("192.168.1.20", 4), ("192.168.1.0/24", 5), ("a.example", 5)] {
+            env.set("NODE_IP", address);
+            assert_eq!(problems(&env).len(), count, "{address}");
+        }
+        env.set("NODE_IP", "192.168.1.20");
+        for (name, value, count) in [
+            ("OWNER_PASSWORD", "hunter2", 6),
+            ("OWNER_EMAIL", "mira", 6),
+            ("OWNER_EMAIL", "mira@example.com", 5),
+            ("OWNER_PASSWORD", " Hunter 2 $# ", 4),
+            ("AULORA_DB_SERVER_PASSWORD", "p@ss", 5),
+            ("AULORA_DB_SERVER_PASSWORD", "pass", 4),
+            ("TURN_SECRET", "a b", 5),
+        ] {
+            env.set(name, value);
+            let found = problems(&env);
+            assert_eq!(found.len(), count, "{name}: {found:?}");
+            assert!(!found.join(" ").contains("unter"));
+        }
+        env.set("SMPT_HOST", "typo");
+        assert_eq!(unknown(&env), ["SMPT_HOST"]);
+    }
+}

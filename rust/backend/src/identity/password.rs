@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     Caller, Ctx, Error, Result, State,
+    http::Body,
     mail::{self, Letter},
 };
 use aulora_api::{Id, identity::ChangePassword};
@@ -167,7 +168,7 @@ pub(super) fn acceptable_for_owner(password: &str, minimum: usize) -> Result<()>
 pub(super) async fn change(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<ChangePassword>,
+    Body(wire): Body<ChangePassword>,
 ) -> Result<Private<Json<()>>> {
     let user = &caller.user;
     limited(&state, &format!("confirm:{user}"), 10, 2).await?;

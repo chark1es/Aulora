@@ -549,3 +549,55 @@ before the suggestion display limit. Broadcast suggestions and channel-copy mark
 remain permission-gated and hidden in DMs. Deleted message views redact broadcast and
 direct-mention metadata along with text; edits never create new mention markers or
 delivery jobs.
+
+## Backup requests
+
+The backup runner and the server can be updated separately, and all of this is additive.
+
+| Runner | Server | Result |
+| --- | --- | --- |
+| older | newer | Nightly backups and their results work as before. The runner never checks in, so `backups.request` is refused with the reason. Before, it stored a request that nobody answered. |
+| newer | older | `backups:poll` is unknown. The runner logs that once and makes the nightly backups. It sends `requestId` only for a request it got from the server. |
+
+`backups:poll` also answers whether nightly backups are on, and the runner asks before each one.
+Only a clear "off" stops it: with an older or unreachable server it makes the backup. Up to
+release 1.9.1 the runner ignored **Disable nightly backups**, so owners who used it may rely on
+backups they believe are off. `instanceSettings.backupsChangedAt` is absent on those servers, and
+the panel warns until an owner confirms or changes the setting. Name this in the release notes.
+
+`backups.status` gains `runner`, `request` and `frozen`. A client on an older server finds
+none of them and leaves the button as it was. An expired request is stored as `failed` with a
+message, because older clients and schemas don't know another status.
+
+Polling is one HTTP request every 30 seconds for each runner. The query reads at most three documents
+and no clock, so Convex serves it from its cache until a request, the freeze or the instance
+settings change. A check-in writes one small row every 5 minutes. That row has its own table, so it only
+refreshes `backups.status`, which the open Backups panel uses. A `settle` job runs every
+15 minutes only while a request is open.
+
+## Push endpoints
+
+Clients register the URLs that pushes go to, so servers treat them as untrusted.
+
+- **Push relay, UnifiedPush.** Up to release 1.9.1 it sent a request to any URL. It now needs
+  `https` and public addresses, connects only to the addresses it checked, and follows no
+  redirect. **A UnifiedPush server on a home network stops getting wakes until it is listed in
+  `UNIFIEDPUSH_ALLOWED_HOSTS`.** Name this in the release notes. A refusal is answered with 410:
+  every released server repeats a broadcast wake after any other error but 404.
+- **Web Push from the server.** It needs `https` and a public host name, and follows no redirect.
+  Endpoints that browsers hand out meet this. Convex can't look names up, so a public name that
+  points to a private address isn't noticed. The request then still fails, unless that service has
+  a valid certificate for the name.
+
+## Bundled call relay
+
+With the coturn service of release 1.9.0 or 1.9.1, a direct call fails if **both** members need the
+relay. They reach each other at the relay's external address. coturn turns that into its own address
+in the Docker network, which the ranges added in 1.9.0 refuse. The Compose files now allow that one
+address. Calls where only one member needs the relay were not affected. Streams through LiveKit
+never use this relay.
+
+`deploy.sh` and the staged updater now also update a running push relay and call relay. Up to
+release 1.9.1 no update reached them. A server that takes this release with the updater of 1.9.1
+needs `docker compose --profile turn up -d --no-deps coturn` and
+`docker compose --profile push-relay up -d --no-deps push-relay` once, where these run.

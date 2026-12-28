@@ -1,8 +1,10 @@
 //! Invitations, the allowlist and joining.
 use super::{
-    Permission, Scope,
+    Permission, Scope, WORKSPACE,
     account::{admit, normal_email},
-    audit, change, manage, maybe, settings,
+    audit, change,
+    codes::{CodeKey, digest},
+    manage, maybe, settings,
     store::{self, look},
     views,
 };
@@ -15,12 +17,12 @@ use aulora_api::{
     Code, Id,
     access::{
         AllowAddress, AllowedAddress, Allowlist, CreateInvite, DeleteInvite, DisallowAddress,
-        Expiry, GetJoining, InspectInvite, Invite, InviteKind, InvitePreview, InviteStatus,
-        Invites, Join, Joining, Page, RedeemInvite, Redemption, RevokeInvite, normalize_code,
+        Expiry, GetJoining, InspectInvite, Invite, InviteKind, InviteMail, InvitePreview,
+        InviteStatus, Invites, Join, Joining, Page, RedeemInvite, Redemption, RevokeInvite,
+        normalize_code,
     },
 };
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
@@ -30,10 +32,6 @@ const MAX_NOTE: usize = 80;
 /// Invites of one person that still work.
 const MAX_PENDING: i64 = 50;
 const MAX_ALLOWLIST: i64 = 1000;
-
-fn hash(code: &str) -> Vec<u8> {
-    Sha256::digest(normalize_code(code).as_bytes()).to_vec()
-}
 
 fn is_email(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else {
@@ -132,12 +130,17 @@ impl Stored {
 
 /// The invite that a typed code stands for. A code may have had older invites,
 /// so one that works wins, and otherwise the newest gives the reason.
-async fn find(db: &mut PgConnection, code: &str, now: i64) -> Result<Option<Stored>> {
+async fn find(
+    key: &CodeKey,
+    db: &mut PgConnection,
+    code: &str,
+    now: i64,
+) -> Result<Option<Stored>> {
     let rows: Vec<Stored> = sqlx::query_as::<_, StoredRow>(
         "SELECT id, max_uses, uses, expires_at, revoked_at, email FROM invites
-         WHERE code_hash = $1 ORDER BY created_at DESC, id DESC",
+         WHERE code_mac = $1 ORDER BY created_at DESC, id DESC",
     )
-    .bind(hash(code))
+    .bind(key.mac(&digest(code)))
     .fetch_all(db)
     .await?
     .into_iter()
@@ -158,6 +161,20 @@ async fn find(db: &mut PgConnection, code: &str, now: i64) -> Result<Option<Stor
     Ok(active.or(rows.first()).cloned())
 }
 
+/// [`find`] for someone who isn't making an invite. Without a secret there has
+/// never been one.
+async fn look_up(
+    state: &State,
+    db: &mut PgConnection,
+    code: &str,
+    now: i64,
+) -> Result<Option<Stored>> {
+    match CodeKey::load(state.keys(), &mut *db).await? {
+        Some(key) => find(&key, db, code, now).await,
+        None => Ok(None),
+    }
+}
+
 /// Counts a guess, also when it is refused. On a connection of its own, because
 /// a refused command takes its writes back.
 async fn guess(state: &State, what: &str, user: &Id, now: i64) -> Result<()> {
@@ -167,7 +184,7 @@ async fn guess(state: &State, what: &str, user: &Id, now: i64) -> Result<()> {
 
 /// Mails the invite. Refuses if the server can't send mail. The queued copy is
 /// sealed, because it holds the code.
-async fn send(ctx: &mut Ctx, to: &str, code: &str) -> Result<()> {
+async fn send(ctx: &mut Ctx, invite: &Id, to: &str, code: &str) -> Result<()> {
     let workspace = workspace_name(ctx.db()).await?;
     let origin = ctx.state.settings().origin.clone();
     let letter = Letter::new(
@@ -178,7 +195,35 @@ async fn send(ctx: &mut Ctx, to: &str, code: &str) -> Result<()> {
              The invite works once, for an account with this address."
         ),
     );
-    mail::enqueue(ctx, &letter).await
+    mail::enqueue_invite(ctx, &letter, invite).await?;
+    mailed(ctx, invite, &InviteMail::Waiting { reason: None }).await
+}
+
+/// Notes what became of the mail, and tells everyone who has the list open.
+pub(crate) async fn mailed(ctx: &mut Ctx, invite: &Id, mail: &InviteMail) -> Result<()> {
+    let (state, reason) = match mail {
+        InviteMail::Waiting { reason } => ("waiting", reason.as_deref()),
+        InviteMail::Sent => ("sent", None),
+        InviteMail::Failed { reason } => ("failed", Some(reason.as_str())),
+    };
+    let changed = sqlx::query(
+        "UPDATE invites SET mail_state = $2, mail_error = $3
+         WHERE id = $1 AND (mail_state, mail_error) IS DISTINCT FROM ($2, $3)",
+    )
+    .bind(invite.as_str())
+    .bind(state)
+    .bind(reason)
+    .execute(ctx.db())
+    .await?;
+    if changed.rows_affected() > 0 {
+        told(ctx, invite);
+    }
+    Ok(())
+}
+
+/// Whoever may see invites gets this one again.
+fn told(ctx: &mut Ctx, invite: &Id) {
+    ctx.emit(WORKSPACE, "invite", json!({"id": invite}));
 }
 
 impl Handle for CreateInvite {
@@ -232,7 +277,9 @@ impl Handle for CreateInvite {
                 "You have too many open invites. Revoke some first.",
             ));
         }
-        let same = find(ctx.db(), code, now).await?;
+        let state = ctx.state.clone();
+        let key = CodeKey::load_or_make(state.keys(), ctx.db()).await?;
+        let same = find(&key, ctx.db(), code, now).await?;
         if same.is_some_and(|invite| invite.status(now) == InviteStatus::Active) {
             return Err(Error::conflict("That code is already in use."));
         }
@@ -245,12 +292,12 @@ impl Handle for CreateInvite {
         let hint = &shown[shown.len() - if shown.len() < 12 { 2 } else { 4 }..];
         let id = ctx.new_id();
         sqlx::query(
-            "INSERT INTO invites (id, kind, code_hash, hint, created_by, created_at, max_uses,
+            "INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at, max_uses,
                 expires_at, email, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(id.as_str())
         .bind(kind)
-        .bind(hash(code))
+        .bind(key.mac(&digest(code)))
         .bind(hint)
         .bind(user.as_str())
         .bind(now)
@@ -261,7 +308,9 @@ impl Handle for CreateInvite {
         .execute(ctx.db())
         .await?;
         if let (InviteKind::Email, Some(to)) = (self.kind, &email) {
-            send(ctx, to, &shown).await?;
+            send(ctx, &id, to, &shown).await?;
+        } else {
+            told(ctx, &id);
         }
         let metadata = json!({
             "kind": kind, "maxUses": max_uses, "expiresAt": expires_at,
@@ -290,6 +339,7 @@ impl Handle for RevokeInvite {
             .bind(now)
             .execute(ctx.db())
             .await?;
+        told(ctx, &self.invite);
         audit(ctx, "invite.revoke", Some(&self.invite), json!({})).await
     }
 }
@@ -304,6 +354,7 @@ impl Handle for DeleteInvite {
         .fetch_optional(ctx.db())
         .await?
         .ok_or_else(Error::not_found)?;
+        told(ctx, &self.invite);
         let metadata = json!({"kind": kind, "createdBy": created_by});
         audit(ctx, "invite.delete", Some(&self.invite), metadata).await
     }
@@ -329,7 +380,8 @@ impl Handle for RedeemInvite {
         // Alone from here on, so the last use can't be taken twice and a ban
         // can't slip in between.
         change(ctx.db()).await?;
-        let invite = find(ctx.db(), &self.code, now)
+        let state = ctx.state.clone();
+        let invite = look_up(&state, ctx.db(), &self.code, now)
             .await?
             .ok_or_else(|| Error::new(Code::NotFound, "There's no invite with that code."))?;
         let status = invite.status(now);
@@ -371,6 +423,7 @@ impl Handle for RedeemInvite {
             .execute(ctx.db())
             .await?;
         let id = stored_id(invite.id)?;
+        told(ctx, &id);
         audit(ctx, "invite.redeem", Some(&id), json!({})).await?;
         Ok(true)
     }
@@ -481,10 +534,14 @@ impl Handle for DisallowAddress {
 }
 
 /// Whoever makes invites or removes them may see them.
+pub(super) async fn sees(db: &mut PgConnection, user: &Id, now: i64) -> Result<bool> {
+    let member = look(db, user, &Scope::Workspace, now).await?;
+    Ok(member.has(Permission::CreateInvites) || member.has(Permission::DeleteInvites))
+}
+
 async fn see_invites(view: &mut View) -> Result<()> {
     let (user, now) = (view.caller.user.clone(), view.now);
-    let member = look(view.db(), &user, &Scope::Workspace, now).await?;
-    if member.has(Permission::CreateInvites) || member.has(Permission::DeleteInvites) {
+    if sees(view.db(), &user, now).await? {
         Ok(())
     } else {
         Err(Error::denied())
@@ -503,7 +560,72 @@ type InviteRow = (
     Option<i64>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
+
+/// These invites, for a list that is open. A deleted one is missing.
+pub(super) async fn some(db: &mut PgConnection, ids: &[Id], now: i64) -> Result<Vec<Invite>> {
+    let rows = sqlx::query_as::<_, InviteRow>(
+        "SELECT id, kind, hint, created_by, created_at, max_uses, uses, expires_at, revoked_at,
+            email, note, mail_state, mail_error FROM invites WHERE id = ANY($1)",
+    )
+    .bind(views::ids(ids))
+    .fetch_all(&mut *db)
+    .await?;
+    shown(db, rows, now).await
+}
+
+async fn shown(db: &mut PgConnection, rows: Vec<InviteRow>, now: i64) -> Result<Vec<Invite>> {
+    let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+    let mut joined: HashMap<String, Vec<Redemption>> = HashMap::new();
+    for (invite, user, at) in sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT i.id, r.user_id, r.at FROM unnest($1::text[]) AS i(id)
+         CROSS JOIN LATERAL (SELECT user_id, at FROM invite_redemptions
+            WHERE invite_id = i.id ORDER BY at DESC, user_id LIMIT 10) r",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?
+    {
+        let user = stored_id(user)?;
+        joined
+            .entry(invite)
+            .or_default()
+            .push(Redemption { user, at });
+    }
+    rows.into_iter()
+        .map(|row| {
+            let (id, kind, hint, created_by, created_at) = (row.0, row.1, row.2, row.3, row.4);
+            let (max_uses, uses, expires_at, revoked_at) = (row.5, row.6, row.7, row.8);
+            Ok(Invite {
+                kind: match kind.as_str() {
+                    "email" => InviteKind::Email,
+                    "code" => InviteKind::Code,
+                    _ => InviteKind::Link,
+                },
+                status: status(revoked_at, expires_at, max_uses, uses, now),
+                created_by: stored_id(created_by)?,
+                created_at,
+                note: row.10,
+                hint,
+                email: row.9,
+                mail: row.11.map(|state| match state.as_str() {
+                    "sent" => InviteMail::Sent,
+                    "failed" => InviteMail::Failed {
+                        reason: row.12.unwrap_or_default(),
+                    },
+                    _ => InviteMail::Waiting { reason: row.12 },
+                }),
+                max_uses,
+                uses,
+                expires_at,
+                redemptions: joined.remove(&id).unwrap_or_default(),
+                id: stored_id(id)?,
+            })
+        })
+        .collect()
+}
 
 impl Answer for Invites {
     async fn run(self, view: &mut View) -> Result<Page<Invite>> {
@@ -512,7 +634,7 @@ impl Answer for Invites {
         let (at, id) = views::position(self.before);
         let rows = sqlx::query_as::<_, InviteRow>(
             "SELECT id, kind, hint, created_by, created_at, max_uses, uses, expires_at,
-                revoked_at, email, note FROM invites
+                revoked_at, email, note, mail_state, mail_error FROM invites
              WHERE $1::bigint IS NULL OR (created_at, id) < ($1, $2)
              ORDER BY created_at DESC, id DESC LIMIT $3",
         )
@@ -521,48 +643,7 @@ impl Answer for Invites {
         .bind(views::PAGE + 1)
         .fetch_all(view.db())
         .await?;
-        let shown: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
-        let mut joined: HashMap<String, Vec<Redemption>> = HashMap::new();
-        for (invite, user, at) in sqlx::query_as::<_, (String, String, i64)>(
-            "SELECT i.id, r.user_id, r.at FROM unnest($1::text[]) AS i(id)
-             CROSS JOIN LATERAL (SELECT user_id, at FROM invite_redemptions
-                WHERE invite_id = i.id ORDER BY at DESC, user_id LIMIT 10) r",
-        )
-        .bind(shown)
-        .fetch_all(view.db())
-        .await?
-        {
-            let user = stored_id(user)?;
-            joined
-                .entry(invite)
-                .or_default()
-                .push(Redemption { user, at });
-        }
-        let invites = rows
-            .into_iter()
-            .map(|row| {
-                let (id, kind, hint, created_by, created_at) = (row.0, row.1, row.2, row.3, row.4);
-                let (max_uses, uses, expires_at, revoked_at) = (row.5, row.6, row.7, row.8);
-                Ok(Invite {
-                    kind: match kind.as_str() {
-                        "email" => InviteKind::Email,
-                        "code" => InviteKind::Code,
-                        _ => InviteKind::Link,
-                    },
-                    status: status(revoked_at, expires_at, max_uses, uses, now),
-                    created_by: stored_id(created_by)?,
-                    created_at,
-                    note: row.10,
-                    hint,
-                    email: row.9,
-                    max_uses,
-                    uses,
-                    expires_at,
-                    redemptions: joined.remove(&id).unwrap_or_default(),
-                    id: stored_id(id)?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let invites = shown(view.db(), rows, now).await?;
         Ok(views::page(invites, |invite| {
             (invite.created_at, invite.id.to_string())
         }))
@@ -603,7 +684,8 @@ impl Answer for InspectInvite {
     async fn run(self, view: &mut View) -> Result<InvitePreview> {
         let (user, now) = (view.caller.user.clone(), view.now);
         guess(&view.state, "inspect", &user, now).await?;
-        let invite = find(view.db(), &self.code, now).await?;
+        let state = view.state.clone();
+        let invite = look_up(&state, view.db(), &self.code, now).await?;
         Ok(InvitePreview {
             workspace: workspace_name(view.db()).await?,
             status: invite.as_ref().map(|invite| invite.status(now)),

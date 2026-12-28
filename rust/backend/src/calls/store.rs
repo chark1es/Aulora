@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Ctx, Error, Result, State,
     access::{self, Member, Permission, Scope},
-    stored_id,
+    administration, stored_id,
 };
 use aulora_api::{
     Code, Id,
@@ -606,20 +606,22 @@ pub(super) async fn end(ctx: &mut Ctx, call: &mut Row, because: EndedBecause) ->
     watch::tell(ctx, call, CallMoment::Ended { because, missed }).await
 }
 
-fn alone_ms(state: &State) -> i64 {
+async fn alone_ms(state: &State, db: &mut PgConnection) -> Result<i64> {
+    let env = administration::environment(state, db).await?;
     // A mistyped value must not keep a lone caller connected forever.
-    let seconds = state
-        .env()
+    let seconds = env
         .get("AULORA_CALL_ALONE_TIMEOUT_SECONDS")
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|seconds| (60..=86_400).contains(seconds))
         .unwrap_or(ALONE_SECONDS);
-    seconds * 1000
+    Ok(seconds * 1000)
 }
 
 /// Starts the countdown of someone who is alone.
-pub(super) fn count_down(ctx: &Ctx, call: &mut Row) {
-    call.alone = Some((ctx.now, ctx.now + alone_ms(&ctx.state)));
+pub(super) async fn count_down(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
+    let (state, now) = (ctx.state.clone(), ctx.now);
+    call.alone = Some((now, now + alone_ms(&state, ctx.db()).await?));
+    Ok(())
 }
 
 /// What follows from who is in the call and who is being rung. Call it after any
@@ -647,7 +649,7 @@ pub(super) async fn settle(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
         return Ok(());
     }
     match call.alone {
-        None => count_down(ctx, call),
+        None => count_down(ctx, call).await?,
         Some((_, deadline)) if deadline <= now => {
             return end(ctx, call, EndedBecause::Alone).await;
         }

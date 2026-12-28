@@ -26,11 +26,15 @@ fn hosts(env: &Env) -> Hosts {
     Hosts::parse(env.get(ALLOWED).unwrap_or_default()).0
 }
 
+pub(super) fn unreadable(env: &Env) -> Vec<&str> {
+    Hosts::parse(env.get(ALLOWED).unwrap_or_default()).1
+}
+
 /// Says once which entries can't be read.
 pub(super) fn complain(env: &Env) {
     static SAID: Once = Once::new();
     SAID.call_once(|| {
-        for entry in Hosts::parse(env.get(ALLOWED).unwrap_or_default()).1 {
+        for entry in unreadable(env) {
             eprintln!("{ALLOWED}: ignoring {entry}, which isn't host or host:port");
         }
     });

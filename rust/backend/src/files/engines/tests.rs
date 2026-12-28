@@ -1,0 +1,703 @@
+//! The wire's words against the engines', and the worker process when it goes wrong.
+use super::*;
+use aulora_api::documents::{
+    Align, Block, CellContent, CellFormat, CellResult, Content, Geometry, GridEdit, Horizontal,
+    Line, ListItem, ListKind, Mark, Paint, Point, Quad, SheetEdit, SlideEdit, TextEdit, TextFormat,
+    WordEdit,
+};
+
+/// What a view holds, joined from its parts.
+fn seen(format: Format, kind: TextKind, bytes: &[u8]) -> Content {
+    let parts = view::view(format, kind, bytes).unwrap();
+    let mut parts = parts
+        .iter()
+        .map(|part| serde_json::from_slice::<Content>(part).unwrap());
+    let mut all = parts.next().unwrap();
+    for part in parts {
+        assert!(all.join(part));
+    }
+    all
+}
+
+fn made(
+    format: Format,
+    base: &[u8],
+    head: Option<&[u8]>,
+    edits: Edits,
+) -> Result<Vec<u8>, Refusal> {
+    change::change(format, base, head, edits, "Mira", 0).map(|done| done.bytes)
+}
+
+fn typing(paragraph: usize, seen: &str, start: usize, new: &str) -> WordEdit {
+    WordEdit::Type {
+        paragraph,
+        seen: seen.into(),
+        start,
+        end: seen.chars().count(),
+        new: new.into(),
+    }
+}
+
+/// Goes to the engine's type and back without losing anything.
+fn same<Wire, Engine>(edits: Vec<Wire>)
+where
+    Wire: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+    Engine: Serialize + DeserializeOwned,
+{
+    for edit in edits {
+        let engine: Engine = from_wire(&edit).unwrap_or_else(|_| panic!("{edit:?}"));
+        assert_eq!(to_wire::<Wire>(&engine).unwrap(), edit);
+    }
+}
+
+fn look() -> TextFormat {
+    TextFormat {
+        bold: Some(true),
+        italic: Some(false),
+        underline: Some(true),
+        strike: Some(true),
+        size: Some(40),
+        color: Some("C00000".into()),
+        font: Some("Serif".into()),
+    }
+}
+
+#[test]
+fn every_change_of_a_document_reaches_the_engine_whole() {
+    let seen = String::from("text");
+    let (paragraph, table) = (1, 2);
+    same::<WordEdit, aulora_documents::WordEdit>(vec![
+        WordEdit::FormatText {
+            paragraph,
+            seen: seen.clone(),
+            start: 1,
+            end: 2,
+            format: look(),
+            clear: true,
+        },
+        WordEdit::FormatParagraph {
+            paragraph,
+            seen: seen.clone(),
+            style: Some("Title".into()),
+            align: Some(Align::Justify),
+            list: Some(ListItem {
+                kind: ListKind::Bullet,
+                level: 3,
+            }),
+            no_list: true,
+        },
+        WordEdit::SplitParagraph {
+            paragraph,
+            seen: seen.clone(),
+            at: 2,
+        },
+        WordEdit::JoinParagraphs {
+            paragraph,
+            seen: seen.clone(),
+        },
+        WordEdit::RemoveParagraph {
+            paragraph,
+            seen: seen.clone(),
+        },
+        WordEdit::InsertTable {
+            paragraph,
+            seen,
+            rows: 2,
+            columns: 3,
+        },
+        WordEdit::InsertRow {
+            table,
+            seen: 4,
+            row: 1,
+        },
+        WordEdit::RemoveRow {
+            table,
+            seen: 4,
+            row: 1,
+        },
+        WordEdit::InsertColumn {
+            table,
+            seen: 4,
+            column: 1,
+        },
+        WordEdit::RemoveColumn {
+            table,
+            seen: 4,
+            column: 1,
+        },
+    ]);
+}
+
+#[test]
+fn every_change_of_a_workbook_reaches_the_engine_whole() {
+    let sheet = || String::from("Data");
+    let format = CellFormat {
+        number: Some("0.00".into()),
+        bold: Some(true),
+        italic: Some(true),
+        underline: Some(false),
+        strike: Some(true),
+        size: Some(12.5),
+        color: Some("C00000".into()),
+        font: Some("Serif".into()),
+        fill: Some(String::new()),
+        align: Some(Horizontal::General),
+        wrap: Some(true),
+    };
+    same::<SheetEdit, aulora_documents::SheetEdit>(vec![
+        SheetEdit::FormatCells {
+            sheet: sheet(),
+            range: "A1:B2".into(),
+            format,
+        },
+        SheetEdit::SetColumnWidth {
+            sheet: sheet(),
+            columns: "A:B".into(),
+            width: Some(9.5),
+        },
+        SheetEdit::SetRowHeight {
+            sheet: sheet(),
+            rows: "1:2".into(),
+            height: None,
+        },
+        SheetEdit::InsertRows {
+            sheet: sheet(),
+            rows: "1".into(),
+        },
+        SheetEdit::RemoveRows {
+            sheet: sheet(),
+            rows: "1".into(),
+        },
+        SheetEdit::InsertColumns {
+            sheet: sheet(),
+            columns: "A".into(),
+        },
+        SheetEdit::RemoveColumns {
+            sheet: sheet(),
+            columns: "A".into(),
+        },
+        SheetEdit::MergeCells {
+            sheet: sheet(),
+            range: "A1:B2".into(),
+        },
+        SheetEdit::UnmergeCells {
+            sheet: sheet(),
+            range: "A1:B2".into(),
+        },
+        SheetEdit::AddSheet {
+            name: "New".into(),
+            at: 1,
+        },
+        SheetEdit::RenameSheet {
+            sheet: sheet(),
+            name: "New".into(),
+        },
+        SheetEdit::MoveSheet {
+            sheet: sheet(),
+            to: 1,
+        },
+        SheetEdit::RemoveSheet { sheet: sheet() },
+    ]);
+    same::<CellContent, aulora_documents::CellContent>(vec![
+        CellContent::Empty,
+        CellContent::Number(0.1 + 0.2),
+        CellContent::Text("a".into()),
+        CellContent::Bool(true),
+        CellContent::Formula("A1".into()),
+        CellContent::Unreadable,
+        CellContent::Error("#N/A".into()),
+    ]);
+}
+
+#[test]
+fn every_change_of_a_presentation_reaches_the_engine_whole() {
+    let seen = String::from("text");
+    let (slide, text, paragraph) = (1, 2, 3);
+    let place = Geometry {
+        x: 1,
+        y: -2,
+        width: 3,
+        height: 4,
+        rotation: 5,
+        flip_horizontal: true,
+        flip_vertical: false,
+    };
+    same::<SlideEdit, aulora_documents::SlideEdit>(vec![
+        SlideEdit::MoveSlide {
+            seen: 3,
+            from: 1,
+            to: 2,
+        },
+        SlideEdit::AddSlide {
+            seen: 3,
+            at: 1,
+            layout: 2,
+        },
+        SlideEdit::DuplicateSlide { seen: 3, slide },
+        SlideEdit::RemoveSlide { seen: 3, slide },
+        SlideEdit::PlaceShape {
+            slide,
+            shape: 9,
+            seen: None,
+            geometry: place,
+        },
+        SlideEdit::StyleShape {
+            slide,
+            shape: 9,
+            fill: Some(Paint::None),
+            line: Some(Line {
+                paint: Some(Paint::Solid {
+                    color: "C00000".into(),
+                }),
+                width: Some(5),
+            }),
+        },
+        SlideEdit::FormatText {
+            slide,
+            text,
+            paragraph,
+            seen: seen.clone(),
+            start: 1,
+            end: 2,
+            format: look(),
+            clear: true,
+        },
+        SlideEdit::FormatParagraph {
+            slide,
+            text,
+            paragraph,
+            seen: seen.clone(),
+            align: Some(Align::Center),
+            level: Some(2),
+            list: Some(ListKind::Number),
+            no_list: true,
+        },
+        SlideEdit::SplitParagraph {
+            slide,
+            text,
+            paragraph,
+            seen: seen.clone(),
+            at: 1,
+        },
+        SlideEdit::JoinParagraphs {
+            slide,
+            text,
+            paragraph,
+            seen,
+        },
+    ]);
+}
+
+/// A document of these paragraphs.
+fn document(texts: &[&str]) -> Vec<u8> {
+    let mut steps = Vec::new();
+    for (at, text) in texts.iter().enumerate() {
+        if !text.is_empty() {
+            steps.push(typing(at, "", 0, text));
+        }
+        if at + 1 < texts.len() {
+            steps.push(WordEdit::SplitParagraph {
+                paragraph: at,
+                seen: (*text).into(),
+                at: text.chars().count(),
+            });
+        }
+    }
+    let blank = blank(Format::Docx).unwrap();
+    made(Format::Docx, &blank, None, Edits::Word(steps)).unwrap()
+}
+
+fn paragraphs(bytes: &[u8]) -> Vec<String> {
+    let Content::Word(word) = seen(Format::Docx, TextKind::Text, bytes) else {
+        panic!("not Word");
+    };
+    let each = word.blocks.into_iter().filter_map(|block| match block {
+        Block::Paragraph(paragraph) => Some(paragraph.text),
+        _ => None,
+    });
+    each.collect()
+}
+
+#[test]
+fn an_old_edit_follows_its_paragraph_or_is_moved() {
+    let base = document(&["one", "", "two", "", "three"]);
+    assert_eq!(paragraphs(&base), ["one", "", "two", "", "three"]);
+    // Somebody puts a line in front, and changes the last one.
+    let theirs = vec![
+        WordEdit::SplitParagraph {
+            paragraph: 0,
+            seen: "one".into(),
+            at: 0,
+        },
+        typing(0, "", 0, "zero"),
+        typing(5, "three", 0, "drei"),
+    ];
+    let head = made(Format::Docx, &base, None, Edits::Word(theirs)).unwrap();
+    assert_eq!(paragraphs(&head), ["zero", "one", "", "two", "", "drei"]);
+    let edit = |steps| made(Format::Docx, &base, Some(&head), Edits::Word(steps));
+    // Each step counts places as the one before it left them.
+    let steps = vec![
+        typing(2, "two", 3, " and more"),
+        WordEdit::RemoveParagraph {
+            paragraph: 1,
+            seen: String::new(),
+        },
+        WordEdit::FormatText {
+            paragraph: 1,
+            seen: "two and more".into(),
+            start: 0,
+            end: 3,
+            format: look(),
+            clear: false,
+        },
+    ];
+    let done = edit(steps).unwrap();
+    assert_eq!(
+        paragraphs(&done),
+        ["zero", "one", "two and more", "", "drei"]
+    );
+    let gone = edit(vec![typing(4, "three", 0, "trois")]).unwrap_err();
+    assert!(matches!(gone, Refusal::Moved(_)));
+    // What was wrong from the start isn't blamed on somebody else.
+    let wrong = edit(vec![typing(4, "four", 0, "x")]).unwrap_err();
+    assert!(matches!(wrong, Refusal::No(_)));
+}
+
+/// The engine's view turns into the wire's without losing anything of a table, a list or
+/// a look.
+#[test]
+fn a_view_shows_what_was_changed() {
+    let base = document(&["one", "two"]);
+    let steps = vec![
+        WordEdit::FormatText {
+            paragraph: 0,
+            seen: "one".into(),
+            start: 1,
+            end: 2,
+            format: look(),
+            clear: false,
+        },
+        WordEdit::FormatParagraph {
+            paragraph: 0,
+            seen: "one".into(),
+            style: Some("Heading1".into()),
+            align: Some(Align::Center),
+            list: Some(ListItem {
+                kind: ListKind::Number,
+                level: 1,
+            }),
+            no_list: false,
+        },
+        WordEdit::InsertTable {
+            paragraph: 0,
+            seen: "one".into(),
+            rows: 2,
+            columns: 3,
+        },
+    ];
+    let made = made(Format::Docx, &base, None, Edits::Word(steps)).unwrap();
+    let Content::Word(word) = seen(Format::Docx, TextKind::Text, &made) else {
+        panic!("not Word");
+    };
+    let [Block::Paragraph(first), Block::Table(table), ..] = &word.blocks[..] else {
+        panic!("{:?}", word.blocks);
+    };
+    assert_eq!(first.style.as_deref(), Some("Heading1"));
+    assert_eq!(first.align, Some(Align::Center));
+    assert_eq!(first.list.map(|item| item.level), Some(1));
+    let run = first.runs.iter().find(|run| run.start == 1).unwrap();
+    assert_eq!((run.end, &run.format), (2, &look()));
+    let row = &table.rows[1];
+    assert_eq!((table.index, table.rows.len(), row.cells.len()), (0, 2, 3));
+    let heading = word.styles.iter().find(|style| style.id == "Heading1");
+    let heading = heading.unwrap();
+    assert_eq!(heading.heading, Some(1));
+    assert_eq!(heading.based_on.as_deref(), Some("Normal"));
+}
+
+fn set(cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
+    SheetEdit::Set {
+        sheet: "Sheet1".into(),
+        cell: cell.into(),
+        seen,
+        content,
+    }
+}
+
+fn number(n: f64) -> CellContent {
+    CellContent::Number(n)
+}
+
+fn formula(text: &str) -> CellContent {
+    CellContent::Formula(text.into())
+}
+
+fn cells(bytes: &[u8]) -> Vec<(String, CellContent, Option<CellResult>)> {
+    let Content::Workbook(book) = seen(Format::Xlsx, TextKind::Text, bytes) else {
+        panic!("not a workbook");
+    };
+    let all = book.cells.into_iter().flat_map(|part| part.cells);
+    all.map(|cell| (cell.at, cell.holds, cell.result)).collect()
+}
+
+#[test]
+fn a_view_says_what_a_formula_gives_and_what_cannot_be_told() {
+    let blank = blank(Format::Xlsx).unwrap();
+    let steps = vec![
+        set("A1", CellContent::Empty, number(0.1)),
+        set("A2", CellContent::Empty, number(0.2)),
+        set("B1", CellContent::Empty, formula("A1+A2")),
+        set("B2", CellContent::Empty, formula("TRUE&\"a\"")),
+        set("B3", CellContent::Empty, formula("IF(\"1\",1,2)")),
+    ];
+    let book = made(Format::Xlsx, &blank, None, Edits::Workbook(steps)).unwrap();
+    let found = cells(&book);
+    let result = |at: &str| found.iter().find(|cell| cell.0 == at).unwrap().2.clone();
+    assert_eq!(result("A1"), None);
+    let known = |value| CellResult::Known {
+        value,
+        differs: Vec::new(),
+    };
+    assert_eq!(result("B1"), Some(known(number(0.1 + 0.2))));
+    let Some(CellResult::Known { value, differs }) = result("B2") else {
+        panic!("not known");
+    };
+    assert_eq!(value, CellContent::Text("TRUEa".into()));
+    assert_eq!(differs.len(), 1);
+    assert!(matches!(result("B3"), Some(CellResult::Unknown { why }) if !why.is_empty()));
+}
+
+#[test]
+fn an_old_edit_of_a_cell_stays_out_of_a_sheet_that_shifted() {
+    let blank = blank(Format::Xlsx).unwrap();
+    let start = vec![
+        set("A1", CellContent::Empty, number(1.0)),
+        set("A2", CellContent::Empty, number(2.0)),
+        set("A3", CellContent::Empty, number(3.0)),
+    ];
+    let base = made(Format::Xlsx, &blank, None, Edits::Workbook(start)).unwrap();
+    let after = |edits| made(Format::Xlsx, &base, None, Edits::Workbook(edits)).unwrap();
+    let mine = |head: &[u8], edits| {
+        let edits = Edits::Workbook(edits);
+        made(Format::Xlsx, &base, Some(head), edits).map(|bytes| cells(&bytes))
+    };
+    let head = after(vec![set("A2", number(2.0), number(20.0))]);
+    let done = mine(&head, vec![set("B5", CellContent::Empty, number(5.0))]).unwrap();
+    let held: Vec<_> = done.iter().map(|cell| cell.1.clone()).collect();
+    assert_eq!(held, [number(1.0), number(20.0), number(3.0), number(5.0)]);
+    let moved = |answer: Result<Vec<_>, Refusal>| matches!(answer, Err(Refusal::Moved(_)));
+    // The same cell, and a row that holds what somebody has just written.
+    assert!(moved(mine(
+        &head,
+        vec![set("A2", number(2.0), number(0.0))]
+    )));
+    let remove = |rows: &str| SheetEdit::RemoveRows {
+        sheet: "Sheet1".into(),
+        rows: rows.into(),
+    };
+    assert!(moved(mine(&head, vec![remove("2")])));
+    assert!(mine(&head, vec![remove("3")]).is_ok());
+    // An empty cell looks the same everywhere, so only the rows around it can tell.
+    let shifted = after(vec![SheetEdit::InsertRows {
+        sheet: "Sheet1".into(),
+        rows: "1".into(),
+    }]);
+    let blank_cell = || vec![set("B2", CellContent::Empty, number(5.0))];
+    assert!(moved(mine(&shifted, blank_cell())));
+    let renamed = after(vec![SheetEdit::RenameSheet {
+        sheet: "Sheet1".into(),
+        name: "Other".into(),
+    }]);
+    assert!(moved(mine(&renamed, blank_cell())));
+}
+
+#[test]
+fn an_old_edit_follows_its_slide() {
+    let blank = blank(Format::Pptx).unwrap();
+    let write = |slide, new: &str| SlideEdit::Type {
+        slide,
+        text: 0,
+        paragraph: 0,
+        seen: String::new(),
+        start: 0,
+        end: 0,
+        new: new.into(),
+    };
+    let add = |seen, at| SlideEdit::AddSlide {
+        seen,
+        at,
+        layout: 1,
+    };
+    let start = vec![write(0, "First"), add(1, 1), write(1, "Second")];
+    let base = made(Format::Pptx, &blank, None, Edits::Deck(start)).unwrap();
+    let head = vec![add(2, 0), write(0, "New")];
+    let head = made(Format::Pptx, &base, None, Edits::Deck(head)).unwrap();
+    let edit = |steps| made(Format::Pptx, &base, Some(&head), Edits::Deck(steps));
+    let titles = |bytes: &[u8]| -> Vec<String> {
+        let Content::Deck(deck) = seen(Format::Pptx, TextKind::Text, bytes) else {
+            panic!("not a deck");
+        };
+        let slides = deck.slides.iter();
+        slides
+            .map(|s| s.shapes[0].paragraphs[0].text.clone())
+            .collect()
+    };
+    let more = SlideEdit::Type {
+        slide: 1,
+        text: 0,
+        paragraph: 0,
+        seen: "Second".into(),
+        start: 6,
+        end: 6,
+        new: " one".into(),
+    };
+    let done = edit(vec![more, add(2, 2)]).unwrap();
+    assert_eq!(titles(&done), ["New", "First", "Second one", ""]);
+    let removed = edit(vec![SlideEdit::RemoveSlide { seen: 2, slide: 0 }]).unwrap();
+    assert_eq!(titles(&removed), ["New", "Second"]);
+}
+
+#[test]
+fn text_and_tables_keep_what_others_wrote() {
+    let (base, head) = (b"one\r\ntwo\r\nthree\r\n", b"zero\r\none\r\ntwo\r\n3\r\n");
+    let edit = |start: usize, seen: &str, new: &str| {
+        let edits = Edits::Text(vec![TextEdit {
+            start,
+            end: start + seen.len(),
+            seen: seen.into(),
+            new: new.into(),
+        }]);
+        made(Format::Text, base, Some(head), edits)
+    };
+    let done = edit(5, "two", "zwei\nund").unwrap();
+    assert_eq!(done, b"zero\r\none\r\nzwei\r\nund\r\n3\r\n");
+    assert!(matches!(edit(10, "three", "drei"), Err(Refusal::Moved(_))));
+    assert!(matches!(edit(5, "three", "drei"), Err(Refusal::No(_))));
+    // Two in a row, the second after what the first has moved.
+    let edits = vec![
+        TextEdit {
+            start: 0,
+            end: 3,
+            seen: "one".into(),
+            new: "eleven".into(),
+        },
+        TextEdit {
+            start: 8,
+            end: 11,
+            seen: "two".into(),
+            new: "2".into(),
+        },
+    ];
+    let done = made(Format::Text, base, Some(head), Edits::Text(edits)).unwrap();
+    assert_eq!(done, b"zero\r\neleven\r\n2\r\n3\r\n");
+
+    let (base, head) = (b"a,b\n1,2\n3,4\n", b"a,b\n0,0\n1,2\n3,4\n");
+    let edits = Edits::Grid(vec![
+        GridEdit::RemoveRow { row: 1 },
+        GridEdit::Set {
+            row: 1,
+            column: 1,
+            seen: "4".into(),
+            value: "4,5".into(),
+        },
+    ]);
+    let done = made(Format::Text, base, Some(head), edits).unwrap();
+    assert_eq!(done, b"a,b\n0,0\n3,\"4,5\"\n");
+    let Content::Grid(grid) = seen(Format::Text, TextKind::Csv, &done) else {
+        panic!("not a table");
+    };
+    assert_eq!(grid.rows[2], ["3", "4,5"]);
+    // Quotes that don't match leave it a text.
+    let odd = seen(Format::Text, TextKind::Csv, b"a,\"b\n");
+    assert!(matches!(odd, Content::Text(text) if text.text.concat() == "a,\"b\n"));
+}
+
+#[test]
+fn a_mark_says_who_and_when_and_joins_others() {
+    let base = blank(Format::Pdf).unwrap();
+    let comment = |name: &str| Mark::Comment {
+        page: 0,
+        at: Point { x: 100.0, y: 100.0 },
+        text: "Look".into(),
+        color: [1.0, 0.8, 0.0],
+        name: name.into(),
+    };
+    let corner = |x: f64, y: f64| Point { x, y };
+    let highlight = Mark::Highlight {
+        page: 0,
+        quads: vec![Quad {
+            top_left: corner(10.0, 30.0),
+            top_right: corner(90.0, 30.0),
+            bottom_left: corner(10.0, 10.0),
+            bottom_right: corner(90.0, 10.0),
+        }],
+        color: [1.0, 1.0, 0.0],
+        opacity: 0.5,
+        note: None,
+        name: "h".into(),
+    };
+    let head = made(Format::Pdf, &base, None, Edits::Pdf(vec![comment("a")])).unwrap();
+    let done = made(Format::Pdf, &base, Some(&head), Edits::Pdf(vec![highlight])).unwrap();
+    let Content::Pdf(pdf) = seen(Format::Pdf, TextKind::Text, &done) else {
+        panic!("not a PDF");
+    };
+    let marks = &pdf.pages[0].annotations;
+    let kinds: Vec<&str> = marks.iter().map(|mark| mark.kind.as_str()).collect();
+    assert_eq!(kinds, ["Text", "Highlight"]);
+    assert!(
+        marks
+            .iter()
+            .all(|mark| mark.author.as_deref() == Some("Mira"))
+    );
+}
+
+#[test]
+fn a_large_document_comes_in_parts_that_join() {
+    let long = "x".repeat(400_000);
+    let bytes = document(&[&long, "two", &long, &long, "five"]);
+    let parts = view::view(Format::Docx, TextKind::Text, &bytes).unwrap();
+    assert!(parts.len() > 1, "{}", parts.len());
+    let first: Content = serde_json::from_slice(&parts[0]).unwrap();
+    assert!(matches!(first, Content::Word(word) if !word.styles.is_empty()));
+    let all = paragraphs(&bytes);
+    assert_eq!(
+        (all.len(), all[1].as_str(), all[4].as_str()),
+        (5, "two", "five")
+    );
+}
+
+/// Programs that are no worker: one that isn't there, one that fails at once and one
+/// that says something else.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_goes_wrong_is_an_error_and_not_a_wait() {
+    let limits = process::Limits {
+        memory: 64,
+        time: Duration::from_secs(20),
+    };
+    let file = vec![b'x'; 1 << 20];
+    for program in ["/nonexistent/aulora", "/bin/false", "/bin/echo"] {
+        let started = std::time::Instant::now();
+        let answer = process::run(program.as_ref(), limits, &[b"{}", &file]);
+        assert!(answer.is_err(), "{program}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{program}");
+    }
+}
+
+#[test]
+fn sections_arrive_as_they_were_sent() {
+    let mut sent = Vec::new();
+    process::send(&mut sent, &[b"one", b"", b"three"]).unwrap();
+    let mut from = sent.as_slice();
+    for section in [&b"one"[..], b"", b"three"] {
+        assert_eq!(
+            process::receive(&mut from).unwrap().as_deref(),
+            Some(section)
+        );
+    }
+    assert!(process::receive(&mut from).unwrap().is_none());
+    // Cut short, whatever the length claims.
+    let mut cut = &[255_u8, 255, 255, 255, 255, 255, 255, 127, 1][..];
+    assert!(process::receive(&mut cut).is_err());
+    assert!(process::receive(&mut &sent[..5]).is_err());
+}

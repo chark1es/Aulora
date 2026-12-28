@@ -2,9 +2,9 @@
 
 use crate::{
     Capture, Command, Error, Files, ObjectStore, Receipt, Save,
-    auth::Access,
+    auth::Allowed,
     commit::Publication,
-    log::{Append, event, lock_head, set_head},
+    log::{Append, lock_head, set_head},
 };
 use sqlx::PgConnection;
 
@@ -13,7 +13,7 @@ impl<S: ObjectStore> Files<S> {
         &self,
         db: &mut PgConnection,
         publication: &Publication<'_>,
-        access: &Access,
+        access: &Allowed,
     ) -> Result<Receipt, Error> {
         match publication.command {
             Command::Create(_) => self.apply_create(db, publication, access).await,
@@ -36,7 +36,7 @@ impl<S: ObjectStore> Files<S> {
         &self,
         db: &mut PgConnection,
         publication: &Publication<'_>,
-        access: &Access,
+        access: &Allowed,
     ) -> Result<Receipt, Error> {
         let file = publication.command.file();
         let staged = publication.staged.ok_or(Error::StageLost)?;
@@ -44,7 +44,8 @@ impl<S: ObjectStore> Files<S> {
         let new = Append::staged(file, staged, &[]);
         let revision = self.append(db, publication, &new).await?;
         set_head(db, file, revision).await?;
-        event(db, &access.workspace, file, "created", revision, None).await?;
+        self.event(db, &access.workspace, file, "created", revision, None)
+            .await?;
         Ok(Receipt {
             revision,
             head: revision,
@@ -58,7 +59,7 @@ impl<S: ObjectStore> Files<S> {
         db: &mut PgConnection,
         publication: &Publication<'_>,
         save: &Save,
-        access: &Access,
+        access: &Allowed,
     ) -> Result<Receipt, Error> {
         let staged = publication.staged.ok_or(Error::StageLost)?;
         let head = lock_head(db, &save.file).await?;
@@ -80,7 +81,8 @@ impl<S: ObjectStore> Files<S> {
         } else {
             "head"
         };
-        event(db, &access.workspace, &save.file, kind, revision, conflict).await?;
+        self.event(db, &access.workspace, &save.file, kind, revision, conflict)
+            .await?;
         Ok(Receipt {
             revision,
             head,
@@ -96,7 +98,7 @@ impl<S: ObjectStore> Files<S> {
         db: &mut PgConnection,
         publication: &Publication<'_>,
         capture: &Capture,
-        access: &Access,
+        access: &Allowed,
     ) -> Result<Receipt, Error> {
         let staged = publication.staged.ok_or(Error::StageLost)?;
         let file = &capture.file;
@@ -112,7 +114,7 @@ impl<S: ObjectStore> Files<S> {
         let revision = self.append(db, publication, &new).await?;
         // A tip that was resolved, or that an editor has built on, stays as it is.
         let extended = sqlx::query_scalar::<_, i64>(
-            "UPDATE conflicts SET tip=$1 WHERE file_id=$2 AND tip=$3 AND branch=$4 AND base=$5
+            "UPDATE file_conflicts SET tip=$1 WHERE file_id=$2 AND tip=$3 AND branch=$4 AND base=$5
              AND resolved_by IS NULL RETURNING id",
         )
         .bind(revision)
@@ -127,7 +129,8 @@ impl<S: ObjectStore> Files<S> {
             None => open_branch(db, file, capture.base, revision, Some(&capture.branch)).await?,
         };
         let conflict = Some(conflict);
-        event(db, &access.workspace, file, "conflict", revision, conflict).await?;
+        self.event(db, &access.workspace, file, "conflict", revision, conflict)
+            .await?;
         Ok(Receipt {
             revision,
             head,
@@ -146,7 +149,7 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<i64, Error> {
         let file = publication.command.file();
         let extended = sqlx::query_scalar::<_, i64>(
-            "UPDATE conflicts SET tip=$1 WHERE file_id=$2 AND tip=$3 AND resolved_by IS NULL
+            "UPDATE file_conflicts SET tip=$1 WHERE file_id=$2 AND tip=$3 AND resolved_by IS NULL
              RETURNING id",
         )
         .bind(tip)
@@ -181,7 +184,7 @@ async fn open_branch(
     branch: Option<&str>,
 ) -> Result<i64, Error> {
     Ok(sqlx::query_scalar(
-        "INSERT INTO conflicts(file_id,base,tip,branch) VALUES ($1,$2,$3,$4) RETURNING id",
+        "INSERT INTO file_conflicts(file_id,base,tip,branch) VALUES ($1,$2,$3,$4) RETURNING id",
     )
     .bind(file)
     .bind(base)
@@ -192,7 +195,7 @@ async fn open_branch(
 }
 
 async fn known(db: &mut PgConnection, file: &str, base: i64) -> Result<(), Error> {
-    sqlx::query("SELECT 1 FROM revisions WHERE id=$1 AND file_id=$2")
+    sqlx::query("SELECT 1 FROM file_revisions WHERE id=$1 AND file_id=$2")
         .bind(base)
         .bind(file)
         .fetch_optional(db)
@@ -207,11 +210,11 @@ async fn known(db: &mut PgConnection, file: &str, base: i64) -> Result<(), Error
 async fn follows(db: &mut PgConnection, capture: &Capture, after: i64) -> Result<(), Error> {
     let holds: bool = sqlx::query_scalar(
         "WITH RECURSIVE up(id) AS (SELECT $1::bigint UNION SELECT p.parent_id FROM up
-           JOIN revision_parents p ON p.revision_id=up.id JOIN revisions v ON v.id=up.id
+           JOIN file_parents p ON p.revision_id=up.id JOIN file_revisions v ON v.id=up.id
            WHERE v.save_id LIKE 'capture:%')
-         SELECT EXISTS (SELECT FROM up WHERE id=$2) AND EXISTS (SELECT FROM revisions
+         SELECT EXISTS (SELECT FROM up WHERE id=$2) AND EXISTS (SELECT FROM file_revisions
              WHERE id=$1 AND file_id=$3 AND save_id LIKE 'capture:%')
-           AND EXISTS (SELECT FROM file_events e JOIN conflicts c ON c.id=e.conflict_id
+           AND EXISTS (SELECT FROM file_events e JOIN file_conflicts c ON c.id=e.conflict_id
              WHERE e.stream_id=$3 AND e.revision_id=$1 AND c.branch=$4 AND c.base=$2)",
     )
     .bind(after)

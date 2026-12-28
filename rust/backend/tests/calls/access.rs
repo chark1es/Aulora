@@ -15,6 +15,7 @@ use aulora_api::{
     identity::RevokeSession,
 };
 use aulora_backend::{Silencer, Unheard, without_speak};
+use aulora_crypto::{Context, scope};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -453,5 +454,26 @@ async fn the_relay_takes_a_sign_in_for_a_while() {
     assert_eq!(relay.urls, ["turn:relay.example:3478"]);
     let stranger = world.person("stranger").await;
     assert_eq!(code(world.ask(&stranger, &GetRelay {}).await), Code::Denied);
+
+    // What an owner saved in the app wins, from the next request on.
+    for (key, value) in [
+        ("TURN_URLS", "turns:other.example"),
+        ("TURN_TTL_SECONDS", "900"),
+    ] {
+        let context = Context::new(scope::ENV_OVERRIDE).record(key);
+        let sealed = world.server.state.keys().seal_string(&context, value);
+        sqlx::query(
+            "INSERT INTO instance_overrides (key, sealed, updated_at, updated_by)
+             VALUES ($1, $2, 1, 'mira')",
+        )
+        .bind(key)
+        .bind(sealed.unwrap())
+        .execute(world.server.state.pool())
+        .await
+        .unwrap();
+    }
+    let relay = world.ask(&mira, &GetRelay {}).await.unwrap().unwrap();
+    assert_eq!(relay.urls, ["turns:other.example"]);
+    assert_eq!(relay.ttl_seconds, 900);
     world.close().await;
 }

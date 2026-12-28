@@ -1,0 +1,407 @@
+//! Giving files out: what a member sees of one, and its bytes.
+use super::{
+    content,
+    link::{self, Ticket},
+    store::{self, BLURHASH, DIMENSIONS, MIME, NAME, Part, Row, open},
+    upload::load,
+};
+use crate::{Answer, Caller, Error, Result, State, View};
+use aulora_api::{
+    Id,
+    attachments::{Attachment, CONTENT, Get, MAX_IDS, Place, Variant},
+};
+use axum::{
+    body::{Body, Bytes},
+    extract::{Path, State as Shared},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+};
+use futures_util::stream;
+use sqlx::PgConnection;
+use std::{collections::HashMap, ops::Range};
+
+/// Attachments as `reader` sees them, in the order asked for. Those they may not read
+/// are left out. A stream's `hydrate` calls this for the files of its messages.
+pub(crate) async fn describe(
+    state: &State,
+    db: &mut PgConnection,
+    reader: &Caller,
+    ids: &[Id],
+    now: i64,
+) -> Result<Vec<Attachment>> {
+    // Most files of one request are in the same channel.
+    let mut known: HashMap<(String, Id), bool> = HashMap::new();
+    let mut found = Vec::new();
+    for row in store::find(db, ids).await? {
+        let key = (format!("{:?}", row.place), row.uploader.clone());
+        let allowed = match known.get(&key) {
+            Some(allowed) => *allowed,
+            None => {
+                let allowed = match store::may_read(db, &row, &reader.user, now).await {
+                    Ok(()) => true,
+                    Err(Error::Failure(_)) => false,
+                    Err(e) => return Err(e),
+                };
+                known.insert(key, allowed);
+                allowed
+            }
+        };
+        if allowed && row.ready {
+            found.push(view(state, reader, row, now)?);
+        }
+    }
+    Ok(found)
+}
+
+fn view(state: &State, reader: &Caller, row: Row, now: i64) -> Result<Attachment> {
+    let url = |variant: Variant| -> Result<String> {
+        let what = format!("{}:{}", row.id, variant.as_str());
+        let token = link::issue(state, reader, what, now)?;
+        Ok(format!("{CONTENT}/{token}"))
+    };
+    let thumbnail_url = row.thumbnail_size.map(|_| url(Variant::Thumbnail));
+    Ok(Attachment {
+        url: url(Variant::Original)?,
+        thumbnail_url: thumbnail_url.transpose()?,
+        name: open(state, NAME, row.name.as_deref()),
+        mime: open(state, MIME, row.mime.as_deref()),
+        dimensions: open(state, DIMENSIONS, row.dimensions.as_deref()),
+        blurhash: open(state, BLURHASH, row.blurhash.as_deref()),
+        size: row.size,
+        created_at: row.created_at,
+        id: row.id,
+        uploader: row.uploader,
+    })
+}
+
+impl Answer for Get {
+    async fn run(self, view: &mut View) -> Result<Vec<Attachment>> {
+        if self.ids.len() > MAX_IDS {
+            return Err(Error::invalid("Ask for fewer files at once."));
+        }
+        let (state, caller, now) = (view.state.clone(), view.caller.clone(), view.now);
+        describe(&state, view.db(), &caller, &self.ids, now).await
+    }
+}
+
+/// The bytes that a request asks for: `None` for all of them.
+///
+/// One range, as players and resumed downloads send it. Anything else, such as
+/// several at once, is answered with everything, which HTTP allows.
+pub(crate) fn range(headers: &HeaderMap, size: u64) -> Result<Option<Range<u64>>, ()> {
+    let Some(asked) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return Ok(None);
+    };
+    let Some((from, to)) = asked
+        .strip_prefix("bytes=")
+        .filter(|spec| !spec.contains(','))
+        .and_then(|spec| spec.split_once('-'))
+    else {
+        return Ok(None);
+    };
+    let number = |text: &str| text.trim().parse::<u64>();
+    let range = match (number(from), number(to)) {
+        // The last so many bytes.
+        (Err(_), Ok(last)) if from.trim().is_empty() => size.saturating_sub(last)..size,
+        (Ok(from), Err(_)) if to.trim().is_empty() => from..size,
+        (Ok(from), Ok(to)) if from <= to => from..size.min(to.saturating_add(1)),
+        _ => return Ok(None),
+    };
+    if range.start >= range.end {
+        return Err(());
+    }
+    Ok(Some(range))
+}
+
+/// How a file is sent, whoever keeps it.
+pub(crate) struct Sending<'a> {
+    pub name: Option<&'a str>,
+    pub mime: &'a str,
+    pub size: u64,
+    /// The part that was asked for.
+    pub range: Option<Range<u64>>,
+    /// Shown inside a page if its type allows it, rather than saved.
+    pub inline: bool,
+}
+
+impl Sending<'_> {
+    /// Headers under which no content can do anything in the name of this origin.
+    pub(crate) fn response(&self, body: Body) -> Result<Response> {
+        let shown = self.inline && content::inline(self.mime);
+        let mime = if shown {
+            self.mime
+        } else {
+            "application/octet-stream"
+        };
+        let kind = if shown { "inline" } else { "attachment" };
+        let whole = 0..self.size;
+        let range = self.range.as_ref();
+        let sent = range.unwrap_or(&whole);
+        let mut response = Response::builder()
+            .status(match range {
+                Some(_) => StatusCode::PARTIAL_CONTENT,
+                None => StatusCode::OK,
+            })
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CONTENT_LENGTH, sent.end - sent.start)
+            .header(header::CONTENT_DISPOSITION, disposition(kind, self.name))
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, "private, no-store")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::REFERRER_POLICY, "no-referrer")
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox; frame-ancestors 'none'",
+            )
+            .header("cross-origin-resource-policy", "same-site");
+        if range.is_some() {
+            let range = format!("bytes {}-{}/{}", sent.start, sent.end - 1, self.size);
+            response = response.header(header::CONTENT_RANGE, range);
+        }
+        Ok(response.body(body).map_err(anyhow::Error::from)?)
+    }
+}
+
+/// The name in both forms: letters that every client reads, and all of it.
+fn disposition(kind: &str, name: Option<&str>) -> HeaderValue {
+    let name = name.unwrap_or("file");
+    let plain: String = name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' | ' ' => c,
+            _ => '_',
+        })
+        .collect();
+    let full: String = name
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let value = format!("{kind}; filename=\"{plain}\"; filename*=UTF-8''{full}");
+    HeaderValue::from_str(&value).unwrap_or(HeaderValue::from_static("attachment"))
+}
+
+/// `416`, which tells a player how long the file is.
+pub(crate) fn unsatisfiable(size: u64) -> Result<Response> {
+    let response = Response::builder()
+        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+        .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+        .body(Body::empty());
+    Ok(response.map_err(anyhow::Error::from)?)
+}
+
+/// Who a download is for. Asked before every part.
+#[derive(Clone)]
+enum Reader {
+    Ticket(Ticket),
+    /// The logo, for anybody.
+    Public,
+}
+
+struct Rest {
+    state: State,
+    id: Id,
+    reader: Reader,
+    parts: Vec<Part>,
+    /// The next part, and where it starts in the file.
+    next: usize,
+    offset: u64,
+    range: Range<u64>,
+}
+
+async fn check(state: &State, id: &Id, reader: &Reader) -> Result<Row> {
+    let now = state.now();
+    let mut db = state.pool().acquire().await?;
+    let row = store::find(&mut db, std::slice::from_ref(id)).await?.pop();
+    let row = row.filter(|row| row.ready).ok_or_else(Error::not_found)?;
+    match reader {
+        Reader::Ticket(ticket) => {
+            ticket.stands(&mut db, now).await?;
+            store::may_read(&mut db, &row, &ticket.user, now).await?;
+        }
+        Reader::Public => {
+            let logo: Option<String> = sqlx::query_scalar("SELECT logo FROM workspace")
+                .fetch_one(&mut *db)
+                .await?;
+            if logo.as_deref() != Some(id.as_str()) || row.place != Place::Workspace {
+                return Err(Error::not_found());
+            }
+        }
+    }
+    Ok(row)
+}
+
+impl Rest {
+    /// The next bytes, or nothing at the end. An error ends the connection, so that
+    /// nobody takes a part of a file for all of it.
+    async fn step(mut self) -> Result<Option<(Bytes, Self)>, std::io::Error> {
+        while let Some(part) = self.parts.get(self.next).cloned() {
+            let start = self.offset;
+            let end = start + part.size.max(0) as u64;
+            (self.next, self.offset) = (self.next + 1, end);
+            if end <= self.range.start {
+                continue;
+            }
+            if start >= self.range.end {
+                break;
+            }
+            let failed = |e: Error| std::io::Error::other(e.into_failure().message);
+            // Before each part: whoever lost access gets no more of it.
+            check(&self.state, &self.id, &self.reader)
+                .await
+                .map_err(failed)?;
+            let bytes = Bytes::from(load(&self.state, &part).await.map_err(failed)?);
+            let from = (self.range.start.max(start) - start) as usize;
+            let to = (self.range.end.min(end) - start) as usize;
+            return Ok(Some((bytes.slice(from..to), self)));
+        }
+        Ok(None)
+    }
+}
+
+async fn send(
+    state: State,
+    id: Id,
+    variant: Variant,
+    reader: Reader,
+    headers: &HeaderMap,
+) -> Result<Response> {
+    let row = check(&state, &id, &reader).await?;
+    let mut db = state.pool().acquire().await?;
+    let parts = store::parts(&mut db, &id, variant).await?;
+    drop(db);
+    let size: u64 = parts.iter().map(|part| part.size.max(0) as u64).sum();
+    let wanted = match variant {
+        Variant::Original => Some(row.size),
+        Variant::Thumbnail => row.thumbnail_size,
+    };
+    if wanted != Some(size) {
+        return Err(Error::not_found());
+    }
+    let Ok(range) = range(headers, size) else {
+        return unsatisfiable(size);
+    };
+    let mime = match variant {
+        Variant::Original => open(&state, MIME, row.mime.as_deref()),
+        // Checked when it came in: it is a picture. Which kind, its bytes say.
+        Variant::Thumbnail => match parts.first() {
+            Some(part) => content::detect(&load(&state, part).await?).map(str::to_owned),
+            None => None,
+        },
+    };
+    let name = open(&state, NAME, row.name.as_deref());
+    let sending = Sending {
+        name: name.as_deref(),
+        mime: mime.as_deref().unwrap_or("application/octet-stream"),
+        size,
+        range: range.clone(),
+        inline: true,
+    };
+    let rest = Rest {
+        state,
+        id,
+        reader,
+        parts,
+        next: 0,
+        offset: 0,
+        range: range.unwrap_or(0..size),
+    };
+    let body = Body::from_stream(stream::try_unfold(rest, Rest::step));
+    sending.response(body)
+}
+
+pub(super) async fn download(
+    Shared(state): Shared<State>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ticket = link::redeem(&state, &token)?;
+    let (id, variant) = ticket.what.split_once(':').ok_or_else(Error::not_found)?;
+    let id = Id::new(id).ok_or_else(Error::not_found)?;
+    let variant = Variant::parse(variant).ok_or_else(Error::not_found)?;
+    send(state, id, variant, Reader::Ticket(ticket), &headers).await
+}
+
+/// The logo is on the sign-in page, so it needs no session, as in 1.x.
+pub(super) async fn logo(Shared(state): Shared<State>, headers: HeaderMap) -> Result<Response> {
+    let logo: Option<String> = sqlx::query_scalar("SELECT logo FROM workspace")
+        .fetch_one(state.pool())
+        .await?;
+    let id = logo.and_then(Id::new).ok_or_else(Error::not_found)?;
+    let mut response = send(state, id, Variant::Original, Reader::Public, &headers).await?;
+    let public = HeaderValue::from_static("public, max-age=300");
+    response.headers_mut().insert(header::CACHE_CONTROL, public);
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(value: &str, size: u64) -> Result<Option<Range<u64>>, ()> {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, value.parse().unwrap());
+        range(&headers, size)
+    }
+
+    #[test]
+    fn ranges_are_read_as_http_defines_them() {
+        assert_eq!(range(&HeaderMap::new(), 10), Ok(None));
+        assert_eq!(asked("bytes=0-3", 10), Ok(Some(0..4)));
+        assert_eq!(asked("bytes=4-", 10), Ok(Some(4..10)));
+        assert_eq!(asked("bytes=-3", 10), Ok(Some(7..10)));
+        assert_eq!(asked("bytes=-30", 10), Ok(Some(0..10)));
+        assert_eq!(asked("bytes=8-99", 10), Ok(Some(8..10)));
+        assert_eq!(asked("bytes=10-", 10), Err(()));
+        assert_eq!(asked("bytes=-0", 10), Err(()));
+        for ignored in [
+            "bytes=0-1,3-4",
+            "items=0-1",
+            "bytes=5-2",
+            "bytes=x-",
+            "bytes=-",
+        ] {
+            assert_eq!(asked(ignored, 10), Ok(None), "{ignored}");
+        }
+    }
+
+    #[test]
+    fn a_name_can_not_break_out_of_its_header() {
+        let value = disposition("attachment", Some("a\"; x=\"b\r\nSet-Cookie: é.png"));
+        let text = value.to_str().unwrap();
+        assert_eq!(text.matches('"').count(), 2);
+        assert!(
+            text.contains("filename*=UTF-8''a%22%3B%20x%3D%22b%0D%0ASet-Cookie%3A%20%C3%A9.png")
+        );
+    }
+
+    #[test]
+    fn only_media_is_shown_and_nothing_may_act() {
+        let sent = |mime| {
+            let sending = Sending {
+                name: Some("a.svg"),
+                mime,
+                size: 4,
+                range: Some(1..3),
+                inline: true,
+            };
+            sending.response(Body::empty()).unwrap()
+        };
+        let svg = sent("image/svg+xml");
+        assert_eq!(svg.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(svg.headers()["content-type"], "application/octet-stream");
+        assert!(
+            svg.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .starts_with("attachment")
+        );
+        assert_eq!(svg.headers()["content-range"], "bytes 1-2/4");
+        assert_eq!(svg.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(sent("image/png").headers()["content-type"], "image/png");
+    }
+}

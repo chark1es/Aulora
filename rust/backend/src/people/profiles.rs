@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 const PAGE: usize = 100;
 const MAX_SEARCH: usize = 100;
 
-fn bio_context() -> Context {
+pub(super) fn bio_context() -> Context {
     Context::new(scope::MEMBER_BIO)
 }
 
@@ -91,7 +91,6 @@ pub(crate) async fn set_avatar(ctx: &mut Ctx, file: Option<&Id>) -> Result<()> {
 }
 
 /// Whether a file is somebody's picture. Every member may then download it.
-#[allow(dead_code)] // For files.
 pub(crate) async fn is_avatar(db: &mut PgConnection, file: &Id) -> Result<bool> {
     Ok(
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profiles WHERE avatar = $1)")
@@ -102,17 +101,22 @@ pub(crate) async fn is_avatar(db: &mut PgConnection, file: &Id) -> Result<bool> 
 }
 
 /// The name that people see for a bot. The bots package has checked it.
-#[allow(dead_code)] // For bots.
 pub(crate) async fn set_bot_name(ctx: &mut Ctx, bot: &Id, name: &str) -> Result<()> {
+    store_bot_name(ctx.db(), bot.as_str(), name).await?;
+    profile_changed(ctx, bot);
+    Ok(())
+}
+
+/// The same for the import, which tells nobody.
+pub(crate) async fn store_bot_name(db: &mut PgConnection, bot: &str, name: &str) -> Result<()> {
     sqlx::query(
         "INSERT INTO profiles (user_id, bot_name) VALUES ($1, $2)
          ON CONFLICT (user_id) DO UPDATE SET bot_name = $2",
     )
-    .bind(bot.as_str())
+    .bind(bot)
     .bind(name)
-    .execute(ctx.db())
+    .execute(db)
     .await?;
-    profile_changed(ctx, bot);
     Ok(())
 }
 

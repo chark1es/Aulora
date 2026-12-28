@@ -20,6 +20,10 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     // The sealed bytes. Read them with `Source::copy_object`.
     ("_storage", Parts(&["files"])),
     (
+        "_components/betterAuth/_storage",
+        Behind("Better Auth stored no files"),
+    ),
+    (
         "_components/betterAuth/_tables",
         Behind("Convex's own list of tables"),
     ),
@@ -54,14 +58,18 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ),
     // The server and its settings.
     ("server", Parts(&["identity", "access", "files", "admin"])),
-    (
-        "instanceSettings",
-        Parts(&["identity", "files", "people", "admin"]),
-    ),
+    ("instanceSettings", Parts(&["identity", "admin"])),
     ("envOverrides", Parts(&["identity", "admin"])),
     ("emailSettings", Parts(&["identity"])),
     ("encryptionKeys", Parts(&["import"])),
-    ("backups", Parts(&["admin"])),
+    (
+        "backups",
+        Behind("the list of the old stack's backups, which only the old stack can restore"),
+    ),
+    (
+        "backupRunner",
+        Behind("when the old stack's backup runner last checked in"),
+    ),
     ("licenseReportKeys", Parts(&["admin"])),
     ("licenseActivity", Parts(&["admin"])),
     ("licenseUsageMonths", Parts(&["admin"])),
@@ -82,7 +90,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("joinCodes", Behind("codes that have expired")),
     ("rateLimits", Behind("counters")),
     // Members, roles and channels.
-    ("members", Parts(&["access", "people"])),
+    ("members", Parts(&["access", "people", "files"])),
     ("memberRoles", Behind("a copy of what members already say")),
     ("roles", Parts(&["access"])),
     ("categories", Parts(&["access"])),
@@ -94,12 +102,16 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ("inviteAllowlist", Parts(&["access"])),
     ("auditLog", Parts(&["access"])),
     // Conversations.
-    ("messages", Parts(&["chat"])),
+    ("messages", Parts(&["chat", "files"])),
     ("threadParticipants", Parts(&["chat"])),
     ("reactions", Parts(&["chat"])),
     ("readStates", Parts(&["chat"])),
-    ("broadcastMentionJobs", Parts(&["chat"])),
-    ("files", Parts(&["files"])),
+    (
+        "broadcastMentionJobs",
+        Behind("each message says by itself that it calls everyone"),
+    ),
+    // The board notes which files are its own.
+    ("files", Parts(&["files", "board"])),
     ("typing", Behind("it lasts for seconds")),
     // People.
     ("userNotes", Parts(&["people"])),
@@ -109,7 +121,8 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
         "notificationDeliveryClaims",
         Behind("nobody is notified twice"),
     ),
-    ("presence", Behind("it starts again when people connect")),
+    // Only what people chose. The rest starts again when they connect.
+    ("presence", Parts(&["people"])),
     // Calls and meetings.
     ("calls", Behind("every call has ended")),
     ("callParticipants", Behind("every call has ended")),
@@ -148,6 +161,11 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
 
 /// What a reference to a person waits for.
 const PEOPLE: [(&str, &str); 2] = [("identity", USER), ("identity", "bots")];
+
+/// Whether [`TABLES`] says what becomes of it.
+pub(super) fn known(table: &str) -> bool {
+    TABLES.iter().any(|(known, _)| *known == table)
+}
 
 type Part = (&'static str, &'static str);
 
@@ -250,6 +268,18 @@ mod tests {
         assert_eq!(names.len(), TABLES.len());
     }
 
+    /// The names in the export of a real 1.9.1 server. Convex adds some that no schema
+    /// has.
+    #[test]
+    fn every_table_of_a_real_export_is_known() {
+        let real: Vec<&str> = include_str!("../../tests/import/tables-1.9.1.txt")
+            .lines()
+            .collect();
+        assert_eq!(real.len(), 85);
+        let unknown: Vec<_> = real.into_iter().filter(|table| !known(table)).collect();
+        assert!(unknown.is_empty(), "{unknown:?}");
+    }
+
     /// The names from the 1.x schema. If a bridge release adds a table, the
     /// import refuses it until someone decides here.
     #[test]
@@ -285,13 +315,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(plan.steps.len() + plan.missing.len(), planned().count());
-        // Identity, access and the import itself have nothing left to do.
-        for (feature, table) in &plan.missing {
-            assert!(
-                !["identity", "access", "import"].contains(feature),
-                "{table}"
-            );
-        }
+        assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+        assert_eq!(plan.steps.len(), planned().count());
     }
 }

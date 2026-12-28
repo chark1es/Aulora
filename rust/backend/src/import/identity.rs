@@ -27,7 +27,7 @@ pub(super) fn importers(module: Module) -> Module {
 }
 
 /// 1.x only ever read the oldest row of a table that has one.
-pub(super) fn oldest<T>(to: &mut Target, mut rows: Vec<Old<T>>) -> Option<Old<T>> {
+pub(crate) fn oldest<T>(to: &mut Target, mut rows: Vec<Old<T>>) -> Option<Old<T>> {
     rows.sort_by_key(|row| row.created_at);
     let mut rows = rows.into_iter();
     let first = rows.next();
@@ -469,7 +469,6 @@ struct Setup;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SetupRow {
-    name: String,
     owner_id: String,
 }
 
@@ -483,10 +482,9 @@ impl Import for Setup {
 
     async fn store(to: &mut Target, rows: Vec<Old<SetupRow>>) -> Result<()> {
         if let Some(server) = oldest(to, rows) {
-            sqlx::query("UPDATE setup SET owner_id = $1, claimed_at = $2, workspace = $3")
+            sqlx::query("UPDATE setup SET owner_id = $1, claimed_at = $2")
                 .bind(&server.row.owner_id)
                 .bind(server.created_at)
-                .bind(&server.row.name)
                 .execute(to.db())
                 .await?;
         }

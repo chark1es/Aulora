@@ -9,7 +9,7 @@ use super::{
     stream,
     watch::CallInfo,
 };
-use crate::{Ctx, Env, Error, Result, State, access};
+use crate::{Ctx, Error, Result, State, access};
 use aulora_api::{
     Id,
     calls::{Call, CallKind, EndedBecause, Entry, Granted, Relay, SeatState, SetMedia},
@@ -297,8 +297,13 @@ pub(crate) async fn guest_grant(
 }
 
 /// As in 1.x, a guest signs in to the relay under a name that isn't an account.
-pub(crate) fn guest_relay(env: &Env, guest: &Id, now: i64) -> Option<Relay> {
-    grant::relay_for(env, &format!("guest:{guest}"), now)
+pub(crate) async fn guest_relay(
+    state: &State,
+    db: &mut PgConnection,
+    guest: &Id,
+    now: i64,
+) -> Result<Option<Relay>> {
+    grant::relay_for(state, db, &format!("guest:{guest}"), now).await
 }
 
 /// Only the microphone, the speakers and the camera: a guest shares no screen.

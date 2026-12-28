@@ -1,8 +1,10 @@
 //! Copies and verifies, one bounded transaction at a time.
 use super::{
-    Options, Progress, check, plain, progress,
+    Options, Progress, check,
+    meter::{EVERY, Meter, watched},
+    plain, progress,
     report::Report,
-    source::{Batch, Source},
+    source::{BATCH_ROWS, Batch, STORAGE, Source},
     tables::Plan,
     target::{Entry, Import, Missing, Note, Old, Outcome, Raw, Reference, Target, refused},
 };
@@ -21,15 +23,33 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
 /// What a migration writes by itself, and how to see that nobody used it.
-const SEEDED: [(&str, &str); 3] = [
+const SEEDED: [(&str, &str); 13] = [
     ("workspace", "id IS NOT NULL"),
+    // The first server that starts writes its address here.
+    (
+        "installation",
+        "origin IS NOT NULL OR held_since IS NOT NULL",
+    ),
+    ("host_updates", "seen_at IS NOT NULL OR request IS NOT NULL"),
     ("setup", "claimed_at IS NOT NULL OR token_hash IS NOT NULL"),
+    ("attachment_import_name", "false"),
+    ("bot_event_places", "last > 0 OR pruned > 0"),
+    ("bot_runner", "seen_at IS NOT NULL"),
+    // One row each, which a server fills in and an import may.
+    ("checkup", "first_at IS NOT NULL OR at IS NOT NULL"),
+    ("storage_limits", "quota_bytes IS NOT NULL"),
+    (
+        "license",
+        "key_hash IS NOT NULL OR attempted_at IS NOT NULL",
+    ),
+    ("file_gate", "restored OR NOT writes_open"),
+    ("file_policy", "generation > 0"),
     // Anything but the defaults: from an import, an owner or the transcriber.
     (
         "transcription",
@@ -322,6 +342,46 @@ impl Import for KeyVersions {
     }
 }
 
+/// Shows how far the stored files are. Every other table is quick. `position` files were
+/// done before.
+async fn stored_files(
+    source: &Source,
+    table: &str,
+    what: &str,
+    position: i64,
+) -> anyhow::Result<Option<Meter>> {
+    if table != STORAGE {
+        return Ok(None);
+    }
+    let mut before = 0;
+    if position > 0 {
+        let mut batches = source.batches(table, 0, BATCH_ROWS);
+        while let Some(batch) = batches.recv().await {
+            let lines = batch?.lines;
+            let done = lines.iter().filter(|(line, _)| (*line as i64) < position);
+            before += done.map(|(_, text)| listed_bytes(text)).sum::<u64>();
+        }
+    }
+    let total = source.manifest.storage.bytes;
+    Ok(Some(Meter::new(
+        format!("{what} the stored files"),
+        before,
+        total,
+    )))
+}
+
+/// The size of a stored file, from its line in the export.
+fn listed_bytes(text: &str) -> u64 {
+    let row: Option<Value> = serde_json::from_str(text).ok();
+    let size = row.and_then(|row| row["size"].as_f64());
+    size.unwrap_or_default() as u64
+}
+
+fn file_bytes(meter: &Option<Meter>, batch: &Batch) -> u64 {
+    let lines = batch.lines.iter().filter(|_| meter.is_some());
+    lines.map(|(_, text)| listed_bytes(text)).sum()
+}
+
 /// Reads one table for one feature, from its checkpoint to the end.
 async fn copy(
     pool: &PgPool,
@@ -352,25 +412,53 @@ async fn copy(
         let tx = pool.begin().await?;
         Ok(Target::new(tx, source.clone(), settings.clock.now()))
     };
-    let mut batches = source.batches(table, position.unsigned_abs());
+    let mut meter = stored_files(source, table, "copying", position).await?;
+    let mut reached = position;
+    let mut batches = source.batches(table, position.unsigned_abs(), entry.batch);
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
         let Some((last, _)) = batch.lines.last() else {
             continue;
         };
         let next = *last as i64 + 1;
+        let bytes = file_bytes(&meter, &batch);
         let mut to = target().await?;
         store(&mut to, entry, batch)
             .await
             .map_err(plain)
             .with_context(|| format!("{feature} couldn't import {table}"))?;
         commit(to, entry, Some(next), fuse).await?;
+        reached = next;
+        if let Some(meter) = &mut meter {
+            meter.add(bytes);
+        }
+    }
+    // Work on the stored rows. What an earlier run has done isn't named any more.
+    let failed = || format!("{feature} couldn't finish {table}");
+    let mut to = target().await?;
+    let what = format!("{feature}: {table}, looking what is left to connect");
+    let parts = watched(&what, (entry.parts)(&mut to)).await;
+    let parts = parts.map_err(plain).with_context(failed)?;
+    drop(to);
+    let total: u64 = parts.iter().map(|part| part.rows).sum();
+    let (mut done, mut said) = (0, Instant::now());
+    for part in parts {
+        let rows = part.rows;
+        let what = format!("{feature}: {table}, connecting {rows} rows");
+        let mut to = target().await?;
+        let result = watched(&what, (entry.part)(&mut to, part)).await;
+        result.map_err(plain).with_context(failed)?;
+        commit(to, entry, Some(reached), fuse).await?;
+        done += rows;
+        if said.elapsed() >= EVERY || done == total {
+            said = Instant::now();
+            eprintln!("{feature}: {table}, {done} of {total} rows are connected");
+        }
     }
     let mut to = target().await?;
-    (entry.finish)(&mut to)
-        .await
-        .map_err(plain)
-        .with_context(|| format!("{feature} couldn't finish {table}"))?;
+    let what = format!("{feature}: {table}, the last step");
+    let result = watched(&what, (entry.finish)(&mut to)).await;
+    result.map_err(plain).with_context(failed)?;
     commit(to, entry, None, fuse).await?;
     let rows = source.manifest.rows(table);
     if rows > 0 {
@@ -733,11 +821,13 @@ async fn compare(
 ) -> anyhow::Result<()> {
     let (feature, table) = (entry.feature, entry.table);
     let mut to = Target::new(pool.begin().await?, source.clone(), settings.clock.now());
-    let mut batches = source.batches(table, 0);
+    let mut meter = stored_files(source, table, "comparing", 0).await?;
+    let mut batches = source.batches(table, 0, entry.batch);
     let mut seen = 0;
     while let Some(batch) = batches.recv().await {
         let batch = batch?;
         seen += batch.lines.len() as i64;
+        let bytes = file_bytes(&meter, &batch);
         // Any line that can't be read was rejected.
         let rows: Vec<(String, Raw)> = batch
             .lines
@@ -781,6 +871,9 @@ async fn compare(
             .await
             .map_err(plain)
             .with_context(|| format!("{feature} couldn't compare {table}"))?;
+        if let Some(meter) = &mut meter {
+            meter.add(bytes);
+        }
     }
     let recorded: i64 =
         sqlx::query_scalar("SELECT count(*) FROM import_rows WHERE feature = $1 AND source = $2")
