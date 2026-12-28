@@ -4,12 +4,12 @@ use std::{sync::Arc, time::Duration};
 
 use aulora_media::{
     audio::Unprocessed,
-    camera::NoEffects,
+    camera::{CameraHost, NoEffects},
     control::{CallControl, JoinTarget, SeatIdentity},
     engine::{CallView, Command, Engine, Hosts, Phase, TileKey},
     livekit::LiveKitTransport,
     settings::{Settings, Suppression},
-    synthetic::{ColourCamera, ColourScreen, ToneAudio},
+    synthetic::{ColourScreen, ToneAudio},
     transport::{Source, TrackKey},
 };
 use tokio::time::timeout;
@@ -39,7 +39,7 @@ impl Party {
         control: Arc<dyn CallControl>,
         client: &str,
         hz: f32,
-        rgb: [u8; 3],
+        camera: Arc<dyn CameraHost>,
         relay: bool,
     ) -> Self {
         let ears = Arc::new(ToneAudio::new(hz));
@@ -50,7 +50,7 @@ impl Party {
                 ..LiveKitTransport::default()
             }),
             audio: ears.clone(),
-            camera: Arc::new(ColourCamera::new(rgb)),
+            camera,
             share: Arc::new(ColourScreen {
                 bgr: [0, 200, 200],
                 hz: 1_320.0,

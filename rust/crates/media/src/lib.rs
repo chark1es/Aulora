@@ -9,6 +9,7 @@ pub mod audio;
 pub mod camera;
 pub mod control;
 pub mod engine;
+pub mod logging;
 pub mod pip;
 pub mod quality;
 pub mod session;

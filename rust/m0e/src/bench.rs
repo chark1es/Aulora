@@ -12,7 +12,10 @@ use aulora_media::{
     control::JoinTarget,
     desktop,
     engine::{Command, Engine, Phase},
-    settings::Settings,
+    quality::Stage,
+    settings::{CameraResolution, Settings},
+    synthetic::PersonCamera,
+    video::{Layer, camera_encoding},
 };
 use serde::{Deserialize, Serialize};
 use tokio::process;
@@ -20,11 +23,20 @@ use tokio::process;
 use crate::{
     control::{LiveKit, Server, now_ms},
     party::Party,
-    usage::{ProcessMeter, Row, Summary, interface_bytes, summarise},
+    usage::{EncoderMeter, ProcessMeter, Row, Summary, interface_bytes, summarise},
 };
 
 const MIB: f64 = 1_048_576.0;
 const GIB: f64 = MIB * 1_024.0;
+/// What a camera must send of the encoder's target before the run counts. An
+/// encoder fills its target with any real camera's picture. See the README.
+const REAL_SHARE: f64 = 0.7;
+/// Above this the participants wait for each other's processor time.
+const BUSY_SHARE: f32 = 0.85;
+/// The plan's length for a run that counts.
+const FULL_RUN: u64 = 1_800;
+/// The others may be started by hand, on other machines.
+const GATHERING: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Case {
@@ -43,6 +55,28 @@ impl Case {
             if self.video { "720p30" } else { "audio" },
             if self.relay { "turn" } else { "direct" }
         )
+    }
+
+    /// How large each other participant is drawn. Two people fill the window.
+    /// More share it.
+    fn view(&self) -> (u32, u32) {
+        if self.participants > 2 {
+            (640, 360)
+        } else {
+            (1280, 720)
+        }
+    }
+
+    /// The size that the others watch, with the encoder's target for it. The
+    /// server asks for no larger one, so the camera stops sending those.
+    fn watched(&self) -> Layer {
+        let camera = camera_encoding(CameraResolution::P720, Stage::Full);
+        let (_, height) = self.view();
+        camera
+            .lower
+            .into_iter()
+            .find(|layer| layer.height == height)
+            .unwrap_or(camera.capture)
     }
 }
 
@@ -69,11 +103,16 @@ pub async fn join(seat: Seat) -> Result<(), String> {
         let name = seat.name.as_str();
         Engine::start(hosts, name.into(), name.into(), Settings::default(), |_| {})
     } else {
-        // Everyone hums at another pitch and shows another colour.
-        let hue = (seat.index * 53 % 200) as u8;
+        // Everyone hums at another pitch and shows another picture, which is
+        // drawn before the call so that it doesn't count.
         let hz = 300.0 + seat.index as f32 * 70.0;
-        let colour = [40 + hue, 90, 220 - hue];
-        Party::synthetic(&seat.name, control, &seat.name, hz, colour, seat.case.relay).engine
+        let size = camera_encoding(CameraResolution::P720, Stage::Full).capture;
+        let (width, height) = match seat.case.video {
+            true => (size.width, size.height),
+            false => (32, 18),
+        };
+        let camera = Arc::new(PersonCamera::new(seat.index.into(), width, height));
+        Party::synthetic(&seat.name, control, &seat.name, hz, camera, seat.case.relay).engine
     };
     engine.send(Command::Join(JoinTarget::Call(seat.call.as_str().into())));
     engine.send(Command::Camera(seat.case.video));
@@ -89,16 +128,28 @@ pub async fn join(seat: Seat) -> Result<(), String> {
     if seat.case.video {
         engine.send(Command::Camera(true));
     }
+    // Everyone measures the same call, wherever they run.
+    let everyone = seat.case.participants as usize;
+    let gathered = view.wait_for(|view| view.participants.len() >= everyone);
+    tokio::time::timeout(GATHERING, gathered)
+        .await
+        .map_err(|_| {
+            let here = engine.view().borrow().participants.len();
+            format!("{}: only {here} of {everyone} participants came", seat.name)
+        })?
+        .map_err(|error| error.to_string())?;
 
     fs::create_dir_all(&seat.out).map_err(|error| error.to_string())?;
     let path = seat.out.join(format!("{}.csv", seat.name));
     let mut file = fs::File::create(&path).map_err(|error| error.to_string())?;
     writeln!(
         file,
-        "second,memory,cpu,bytes_in,bytes_out,live,pictures,dropped"
+        "second,memory,cpu,encoder_cpu,counted_at,bytes_in,bytes_out,layer_bytes,live,pictures,dropped"
     )
     .map_err(|error| error.to_string())?;
     let mut meter = ProcessMeter::new(std::process::id());
+    let mut encoder = EncoderMeter::new();
+    let watched = seat.case.watched();
     let mut second = tokio::time::interval(Duration::from_secs(1));
     let mut rows = vec![];
     for at in 0..=seat.case.seconds {
@@ -111,14 +162,8 @@ pub async fn join(seat: Seat) -> Result<(), String> {
                 .filter(|participant| !participant.is_self)
                 .map(|p| p.tile(aulora_media::transport::Source::Camera))
                 .collect();
-            // Two people fill the window. More share it.
-            let size = if tiles.len() > 1 {
-                (640, 360)
-            } else {
-                (1280, 720)
-            };
             for tile in tiles {
-                engine.send(Command::Show(tile, Some(size)));
+                engine.send(Command::Show(tile, Some(seat.case.view())));
             }
         }
         let link = engine.link();
@@ -128,8 +173,16 @@ pub async fn join(seat: Seat) -> Result<(), String> {
             second: at,
             memory,
             cpu,
+            encoder_cpu: encoder.read(),
+            counted_at: link.at_ms,
             bytes_in: link.bytes_received,
             bytes_out: link.bytes_sent,
+            layer_bytes: link
+                .video
+                .iter()
+                .filter(|layer| layer.height == watched.height)
+                .map(|layer| layer.bytes)
+                .sum(),
             live: view.borrow().phase == Phase::Live,
             pictures: pictures.converted,
             dropped: pictures.dropped,
@@ -137,6 +190,8 @@ pub async fn join(seat: Seat) -> Result<(), String> {
         write_row(&mut file, &row).map_err(|error| error.to_string())?;
         rows.push(row);
     }
+    // The others may be a moment behind and still measure us.
+    tokio::time::sleep(Duration::from_secs(3)).await;
     engine.send(Command::Leave);
     tokio::time::sleep(Duration::from_millis(500)).await;
     save(
@@ -148,12 +203,16 @@ pub async fn join(seat: Seat) -> Result<(), String> {
 fn write_row(file: &mut fs::File, row: &Row) -> std::io::Result<()> {
     writeln!(
         file,
-        "{},{},{:.1},{},{},{},{},{}",
+        "{},{},{:.1},{},{},{},{},{},{},{},{}",
         row.second,
         row.memory,
         row.cpu,
+        row.encoder_cpu
+            .map_or(String::new(), |cpu| format!("{cpu:.1}")),
+        row.counted_at,
         row.bytes_in,
         row.bytes_out,
+        row.layer_bytes,
         row.live,
         row.pictures,
         row.dropped
@@ -168,11 +227,14 @@ fn save(path: &Path, value: &impl Serialize) -> Result<(), String> {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
     pub case: Case,
+    pub call: String,
     /// `None` when the server's process wasn't given.
     pub sfu: Option<Summary>,
     /// Cores that the server may use.
     pub sfu_cores: f32,
+    /// The participants that ran on this machine, and its cores.
     pub clients: Vec<Summary>,
+    pub cores: u32,
 }
 
 pub struct Bench {
@@ -181,17 +243,22 @@ pub struct Bench {
     pub sfu_cores: f32,
     pub interface: String,
     pub out: PathBuf,
+    /// The same on every machine that takes part. `None` for a call of its own.
+    pub call: Option<String>,
+    /// The first participant that runs here, and how many do.
+    pub first: u32,
+    pub here: u32,
 }
 
-/// Runs a whole case on one machine: a process for each participant, and the
-/// server watched from outside.
+/// Runs a case, or this machine's part of it: a process for each participant,
+/// and the server watched from outside.
 pub async fn run(bench: Bench) -> Result<(), String> {
     let out = bench.out.join(bench.case.name());
     fs::create_dir_all(&out).map_err(|error| error.to_string())?;
-    let call = format!("bench-{}", now_ms());
+    let call = bench.call.unwrap_or_else(|| format!("bench-{}", now_ms()));
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut clients = vec![];
-    for index in 0..bench.case.participants {
+    for index in bench.first..bench.first + bench.here {
         let mut command = process::Command::new(&program);
         command
             .args(["join", "--call", &call])
@@ -221,6 +288,7 @@ pub async fn run(bench: Bench) -> Result<(), String> {
                 second: at,
                 memory,
                 cpu,
+                counted_at: now_ms(),
                 bytes_in,
                 bytes_out,
                 live: true,
@@ -230,7 +298,7 @@ pub async fn run(bench: Bench) -> Result<(), String> {
         at += 1;
     }
     let mut summaries = vec![];
-    for (index, mut client) in clients.into_iter().enumerate() {
+    for (index, mut client) in (bench.first..).zip(clients) {
         let status = client.wait().await.map_err(|error| error.to_string())?;
         if !status.success() {
             return Err(format!("participant {index} failed: {status}"));
@@ -241,17 +309,61 @@ pub async fn run(bench: Bench) -> Result<(), String> {
     }
     let report = Report {
         case: bench.case,
+        call,
         sfu: (!rows.is_empty()).then(|| summarise(&rows)),
         sfu_cores: bench.sfu_cores,
         clients: summaries,
+        cores: std::thread::available_parallelism().map_or(1, |cores| cores.get() as u32),
     };
-    save(&out.join("report.json"), &report)?;
+    save(&out.join(format!("report-p{}.json", bench.first)), &report)?;
     println!("{}", describe(&report));
     // A short run proves that the harness works, not that the limits hold.
-    match failures(&report) {
-        failures if failures.is_empty() => Ok(()),
-        failures => Err(failures.join("\n")),
+    let mut problems = failures(&report);
+    problems.extend(
+        doubts(&report)
+            .into_iter()
+            .map(|doubt| format!("not evidence: {doubt}")),
+    );
+    match problems {
+        problems if problems.is_empty() => Ok(()),
+        problems => Err(problems.join("\n")),
     }
+}
+
+/// Why a run's numbers say nothing about real calls, whatever they are.
+fn doubts(report: &Report) -> Vec<String> {
+    let mut doubts = vec![];
+    if report.case.video {
+        let watched = report.case.watched();
+        let target = watched.bitrate as f64 / 1e6;
+        for client in &report.clients {
+            match client.layer_mbps {
+                None => doubts.push("too short to tell what the cameras send".into()),
+                Some(rate) if rate < target * REAL_SHARE => doubts.push(format!(
+                    "a camera sent {rate:.2} Mbps at {}p, where a real one sends about {target:.2}",
+                    watched.height
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    let used = cores_used(report);
+    if used > report.cores as f32 * BUSY_SHARE {
+        doubts.push(format!(
+            "{used:.1} of the machine's {} cores were busy: run fewer participants on it",
+            report.cores
+        ));
+    }
+    doubts.sort();
+    doubts.dedup();
+    doubts
+}
+
+/// What the participants here and the server, if it was watched, took together.
+fn cores_used(report: &Report) -> f32 {
+    let clients: f32 = report.clients.iter().map(|client| client.mean_cpu).sum();
+    let server = report.sfu.map_or(0.0, |sfu| sfu.mean_cpu);
+    (clients + server) / 100.0
 }
 
 /// What the plan blocks a release for. Limits that need a long run are judged
@@ -311,17 +423,34 @@ fn describe(report: &Report) -> String {
     )];
     for (index, client) in report.clients.iter().enumerate() {
         lines.push(format!(
-            "  p{index}: {:.0} MiB peak, {:.0}% CPU, {:.2} Mbps in, {:.2} Mbps out, \
-             {} pictures ({} dropped), {} disconnects",
+            "  {index}: {:.0} MiB peak, {:.0}% CPU{}, {:.2} Mbps in, {:.2} Mbps out{}, \
+             {} pictures, {} disconnects",
             client.peak_memory as f64 / MIB,
             client.mean_cpu,
-            client.bytes_in as f64 * 8.0 / 1e6 / client.seconds.max(1) as f64,
-            client.bytes_out as f64 * 8.0 / 1e6 / client.seconds.max(1) as f64,
+            client
+                .mean_encoder_cpu
+                .map_or(String::new(), |cpu| format!(" with {cpu:.0}% to encode")),
+            client.mbps_in(),
+            client.mbps_out(),
+            client.layer_mbps.map_or(String::new(), |rate| format!(
+                " with {rate:.2} at {}p",
+                report.case.watched().height
+            )),
             client.pictures,
-            client.dropped,
             client.interruptions,
         ));
     }
+    lines.push(format!(
+        "  {:.1} of {} cores for {} participants{}",
+        cores_used(report),
+        report.cores,
+        report.clients.len(),
+        if report.sfu.is_some() {
+            " and the server"
+        } else {
+            ""
+        },
+    ));
     if let Some(sfu) = &report.sfu {
         lines.push(format!(
             "  server: {:.0} MiB peak, {:.0}% of one core in its busiest minute",
@@ -343,67 +472,95 @@ pub struct Rates {
 pub fn worksheet(directory: &Path, rates: &Rates) -> Result<String, String> {
     let mut reports: Vec<Report> = vec![];
     for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
-        let path = entry
-            .map_err(|error| error.to_string())?
-            .path()
-            .join("report.json");
-        if let Ok(text) = fs::read_to_string(&path) {
-            reports.push(
-                serde_json::from_str(&text)
-                    .map_err(|error| format!("{}: {error}", path.display()))?,
-            );
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let Ok(files) = fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            if !name.to_string_lossy().starts_with("report-") {
+                continue;
+            }
+            let path = file.path();
+            let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            let report = serde_json::from_str(&text)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            reports.push(report);
         }
     }
     if reports.is_empty() {
         return Err(format!("no reports in {}", directory.display()));
     }
-    reports.sort_by_key(|report| report.case.name());
-    Ok(table(&reports, rates))
+    // The parts of a call that ran on several machines belong together.
+    reports.sort_by_key(|report| (report.case.name(), report.call.clone()));
+    let calls: Vec<_> = reports
+        .chunk_by(|a, b| a.case.name() == b.case.name() && a.call == b.call)
+        .collect();
+    Ok(table(&calls, rates))
 }
 
 /// The server's traffic is what the participants measured on the wire: what they
 /// received left it, and what they sent entered it. TURN runs inside the
 /// server and its second hop never leaves the machine, so a relayed case counts
 /// once here too.
-fn table(reports: &[Report], rates: &Rates) -> String {
+fn table(calls: &[&[Report]], rates: &Rates) -> String {
     let currency = &rates.currency;
     let mut out = format!(
         "Rates: {:.4} {currency} per server hour, {:.4} {currency} per GiB out, \
          {:.4} {currency} per GiB in.\n\n\
          | Case | Seconds | In (Mbps) | Out (Mbps) | Peak out (Mbps) | GiB per participant-hour | \
-         Server CPU | Server memory | Traffic cost per participant-hour | Disconnects |\n\
-         | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+         Server CPU | Server memory | Cores per participant | Traffic cost per participant-hour | \
+         Disconnects | Not evidence, because |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
         rates.server_per_hour, rates.egress_per_gib, rates.ingress_per_gib
     );
-    for report in reports {
-        let seconds = report.case.seconds.max(1) as f64;
-        let input: u64 = report.clients.iter().map(|client| client.bytes_out).sum();
-        let output: u64 = report.clients.iter().map(|client| client.bytes_in).sum();
-        let peak: f64 = report
-            .clients
+    for parts in calls {
+        let Some(Report { case, .. }) = parts.first() else {
+            continue;
+        };
+        let clients: Vec<_> = parts.iter().flat_map(|part| &part.clients).collect();
+        let input: f64 = clients.iter().map(|client| client.mbps_out()).sum();
+        let output: f64 = clients.iter().map(|client| client.mbps_in()).sum();
+        let peak: f64 = clients.iter().map(|client| client.peak_mbps_in).sum();
+        let processor: f32 = clients.iter().map(|client| client.mean_cpu).sum();
+        let disconnects: u32 = clients.iter().map(|client| client.interruptions).sum();
+        let count = clients.len().max(1) as f64;
+        let hourly = |mbps: f64| mbps * 1e6 / 8.0 * 3_600.0 / GIB / count;
+        let cost = hourly(input) * rates.ingress_per_gib + hourly(output) * rates.egress_per_gib;
+        let (cpu, memory) = parts
             .iter()
-            .map(|client| client.peak_mbps_in)
-            .sum();
-        let disconnects: u32 = report.clients.iter().map(|c| c.interruptions).sum();
-        let hours = seconds / 3_600.0 * f64::from(report.case.participants.max(1));
-        let (in_gib, out_gib) = (input as f64 / GIB / hours, output as f64 / GIB / hours);
-        let cost = in_gib * rates.ingress_per_gib + out_gib * rates.egress_per_gib;
-        let (cpu, memory) =
-            report
-                .sfu
-                .map_or(("not measured".into(), "not measured".into()), |sfu| {
+            .find_map(|part| Some((part.sfu?, part.sfu_cores)))
+            .map_or(
+                ("not measured".into(), "not measured".into()),
+                |(sfu, cores)| {
                     (
-                        format!("{:.0}%", sfu.busiest_minute_cpu / report.sfu_cores),
+                        format!("{:.0}%", sfu.busiest_minute_cpu / cores),
                         format!("{:.0} MiB", sfu.peak_memory as f64 / MIB),
                     )
-                });
+                },
+            );
+        let mut reasons: Vec<_> = parts.iter().flat_map(doubts).collect();
+        if clients.len() != case.participants as usize {
+            reasons.push(format!(
+                "only {} of {} participants are here",
+                clients.len(),
+                case.participants
+            ));
+        }
+        if case.seconds < FULL_RUN {
+            reasons.push(format!("shorter than {} minutes", FULL_RUN / 60));
+        }
+        if reasons.is_empty() {
+            reasons.push("—".into());
+        }
         out += &format!(
-            "| {} | {seconds} | {:.2} | {:.2} | {peak:.2} | {:.3} | {cpu} | {memory} | \
-             {cost:.4} {currency} | {disconnects} |\n",
-            report.case.name(),
-            input as f64 * 8.0 / 1e6 / seconds,
-            output as f64 * 8.0 / 1e6 / seconds,
-            in_gib + out_gib,
+            "| {} | {} | {input:.2} | {output:.2} | {peak:.2} | {:.3} | {cpu} | {memory} | {:.2} | \
+             {cost:.4} {currency} | {disconnects} | {} |\n",
+            case.name(),
+            case.seconds,
+            hourly(input) + hourly(output),
+            f64::from(processor) / 100.0 / count,
+            reasons.join("; "),
         );
     }
     out
@@ -419,6 +576,9 @@ mod tests {
             peak_memory: 200 * 1_048_576,
             bytes_in: 1_073_741_824,
             bytes_out: 536_870_912,
+            counted_seconds: seconds as f64,
+            mean_cpu: 50.0,
+            layer_mbps: Some(1.4),
             pictures: 10,
             ..Summary::default()
         };
@@ -434,8 +594,10 @@ mod tests {
                 busiest_minute_cpu: 100.0,
                 ..Summary::default()
             }),
+            call: "a".into(),
             sfu_cores: 2.0,
             clients: vec![client; 2],
+            cores: 8,
         }
     }
 
@@ -447,11 +609,41 @@ mod tests {
             egress_per_gib: 0.10,
             ingress_per_gib: 0.0,
         };
-        let text = table(&[report(1_800)], &rates);
+        let text = table(&[&[report(1_800)]], &rates);
         // Each took 1 GiB in half an hour: 2 GiB an hour out, 1 GiB in.
         assert!(text.contains("| 3.000 |"), "{text}");
         assert!(text.contains("| 0.2000 EUR |"), "{text}");
         assert!(text.contains("| 50% |"), "{text}");
+        assert!(text.contains("| 0 | — |"), "{text}");
+
+        // The same call from two machines, of which one watched the server.
+        let [mut here, mut there] = [report(1_800), report(1_800)];
+        here.clients.truncate(1);
+        there.clients.truncate(1);
+        there.sfu = None;
+        assert_eq!(table(&[&[here, there]], &rates), text);
+        let mut half = report(1_800);
+        half.clients.truncate(1);
+        let text = table(&[&[half]], &rates);
+        assert!(text.contains("only 1 of 2 participants are here"), "{text}");
+    }
+
+    #[test]
+    fn a_picture_that_is_too_easy_or_a_busy_machine_is_not_evidence() {
+        assert_eq!(doubts(&report(1_800)), [""; 0]);
+        let mut easy = report(1_800);
+        easy.clients[1].layer_mbps = Some(0.07);
+        assert!(doubts(&easy)[0].contains("0.07 Mbps at 720p"));
+        easy.clients[1].layer_mbps = None;
+        assert_eq!(doubts(&easy).len(), 1);
+        easy.case.video = false;
+        assert_eq!(doubts(&easy), [""; 0], "there is no picture to judge");
+        let mut busy = report(1_800);
+        busy.cores = 1;
+        assert!(doubts(&busy)[0].contains("cores were busy"));
+        // Eight share the window, so a smaller size is watched.
+        busy.case.participants = 8;
+        assert_eq!(busy.case.watched().height, 360);
     }
 
     #[test]

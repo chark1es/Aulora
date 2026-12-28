@@ -16,6 +16,7 @@ const USAGE: &str = "\
 aulora-m0e smoke [--path direct|relay] [--container NAME]
 aulora-m0e bench --participants N --media audio|video --path direct|relay --seconds N
                  [--sfu-pid PID] [--sfu-cores N] [--interface NAME] --out DIR
+                 [--call NAME --first N --here N]
 aulora-m0e join --call NAME --name NAME --media audio|video --seconds N --out DIR
                 [--devices real|synthetic] [--path direct|relay] [--index N] [--participants N]
 aulora-m0e worksheet --out DIR --server-per-hour N --egress-per-gib N
@@ -89,8 +90,13 @@ async fn run() -> Result<(), String> {
             smoke::run(relay, options.0.get("container").cloned()).await
         }
         "bench" => {
+            let case = options.case()?;
+            let first = options.get("first", Some(0))?;
             bench::run(Bench {
-                case: options.case()?,
+                call: options.0.get("call").cloned(),
+                first,
+                here: options.get("here", Some(case.participants.saturating_sub(first)))?,
+                case,
                 sfu_pid: options
                     .0
                     .contains_key("sfu-pid")

@@ -9,7 +9,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{FutureExt, StreamExt, future::BoxFuture};
@@ -39,7 +39,7 @@ use tokio::{sync::mpsc::UnboundedSender, task::AbortHandle};
 use crate::{
     audio::{AudioSink, Processing, RATE, VoiceProcessor},
     control::{Grant, SeatIdentity},
-    quality::{LinkSample, StreamStats},
+    quality::{EncodedLayer, LinkSample, StreamStats},
     session::LinkEvent,
     settings::ShareCodec,
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
@@ -609,7 +609,11 @@ impl Connection for Joined {
 }
 
 fn summarise<'a>(stats: impl Iterator<Item = &'a RtcStats>) -> LinkSample {
-    let mut sample = LinkSample::default();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let mut sample = LinkSample {
+        at_ms: now.map_or(0, |since| since.as_millis() as u64),
+        ..LinkSample::default()
+    };
     for entry in stats {
         match entry {
             RtcStats::InboundRtp(stream) => {
@@ -626,6 +630,14 @@ fn summarise<'a>(stats: impl Iterator<Item = &'a RtcStats>) -> LinkSample {
                 if trip > 0.0 {
                     sample.round_trip_ms = Some(sample.round_trip_ms.unwrap_or(0.0).max(trip));
                 }
+            }
+            RtcStats::OutboundRtp(stream) if stream.stream.kind == "video" => {
+                let repeated = stream.outbound.retransmitted_bytes_sent;
+                sample.video.push(EncodedLayer {
+                    width: stream.outbound.frame_width,
+                    height: stream.outbound.frame_height,
+                    bytes: stream.sent.bytes_sent.saturating_sub(repeated),
+                });
             }
             // Everything on the wire, with headers, repairs and signalling.
             RtcStats::Transport(transport) => {

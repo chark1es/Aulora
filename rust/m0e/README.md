@@ -22,7 +22,8 @@ colour, after which:
 - LiveKit refuses the token of the old seat, of the removed member and one that
   expired, and still accepts a valid one
 
-Then `bench` runs 15-second cases to exercise the measurements.
+Then `bench` runs 30-second cases to exercise the measurements, one of them in two
+halves as if from two machines. It fails if the picture is too easy to encode.
 
 ### The short run's numbers
 
@@ -41,11 +42,35 @@ From [this run](https://github.com/chark1es/Aulora/actions/runs/52205901890) of
 | Out of the server, everyone together | 0.12 Mbps | 0.26 Mbps | 0.28 Mbps |
 | Disconnects | 0 | 0 | 0 |
 
-- **The traffic says nothing about real cameras.** The synthetic one shows a plain
-  colour with a moving bar, which compresses to almost nothing. That is also true
-  of a long `bench` run, so its worksheet understates what video costs.
-- `bench` reports nearly every picture as dropped, because no window draws them.
-  The count of pictures is the one to read: 25 to 28 a second here.
+- **The video traffic says nothing about real cameras.** `bench` still showed a
+  plain colour with a moving bar, which compresses to almost nothing. It now sends
+  [a realistic picture](#the-picture), whose numbers will replace these.
+- The clients received 25 to 28 pictures a second.
+
+## The picture
+
+The cost of video is mostly traffic, so what the cameras show decides it. `bench`
+draws a room with some detail, a figure that sways, talks and waves, and sensor
+noise. It comes from a seed in [synthetic.rs](../crates/media/src/synthetic.rs), and
+nobody was recorded. It is drawn before the call and then only copied, so drawing it
+isn't in the client's CPU. The pictures take about 66 MB of each client's memory.
+
+**The rate taken as realistic is the encoder's own target**, 1.5 Mbps at 720p30 plus
+0.55 Mbps for the two smaller sizes. A live encoder lowers its compression until it
+fills the target, and the noise and motion of a real camera leave it enough to do.
+Two published numbers are close to that total of 2.05 Mbps:
+
+- LiveKit's [benchmark](https://docs.livekit.io/transport/self-hosting/benchmark/)
+  measured 233 kB/s, or 1.86 Mbps, from one publisher of looping 720p clips with
+  simulcast.
+- LiveKit's SDK gives 720p30 a target of 1.7 Mbps before the smaller sizes.
+
+After ten seconds each camera must send at least 70% of the target for the size that
+the others watch. That is 720p for two people. More share the window, so they watch
+360p, whose target is 0.4 Mbps, and the server asks the cameras to stop sending
+720p. Below 70% the run fails as `not evidence`, and the worksheet says why. It says
+so too when the participants used more than 85% of the machine's cores, or when the
+run was shorter than 30 minutes.
 
 ## Run it
 
@@ -57,7 +82,8 @@ only from its own machine and needs `--node-ip` with that machine's address.
 Warnings go to standard error. `M0E_LOG_FILE=run.log` also keeps what the SDK and
 the engine log in detail. Tokens are cut out, but addresses are not.
 
-**Two devices**, 30 minutes for each pair, started within a minute of each other:
+**Two devices**, 30 minutes for each pair, started within five minutes of each
+other. The measurement begins once both are in:
 
 ```sh
 aulora-m0e join --call pair-1 --name mac --devices real --media video --seconds 1800 --out results
@@ -77,8 +103,26 @@ done; done; done
 aulora-m0e worksheet --out results --server-per-hour 0.02 --egress-per-gib 0.01
 ```
 
-Eight synthetic cameras need a strong machine. If the participants starve the
-server, start them elsewhere with `join` and the same `--call`.
+Eight cameras need a strong machine. To split them, give each machine a part of the
+same call, within five minutes:
+
+```sh
+# On the server's machine
+aulora-m0e bench --call eight --participants 8 --first 0 --here 2 --media video \
+  --path direct --seconds 1800 --sfu-pid "$PID" --sfu-cores 2 --out results
+# On another machine, with LIVEKIT_URL and the key and secret set
+aulora-m0e bench --call eight --participants 8 --first 2 --here 6 --media video \
+  --path direct --seconds 1800 --out results
+```
+
+Then copy the second machine's `results` into the first one's and run `worksheet`,
+which puts the parts of a call together and says if any are missing.
+
+**The CPU they need** hasn't been measured with this picture yet. Each run prints the
+cores that its participants used, and the worksheet has them per participant. Before
+a long run, do one of 30 seconds with `--participants 8` and multiply: the machine
+needs that many cores and a fifth more. On Linux the CSV and the summary also have
+the encoder's part of a client's CPU.
 
 ## What it judges
 

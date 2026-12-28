@@ -230,12 +230,20 @@ jobs:
       - name: Run a short benchmark of each kind
         run: |
           pid=$(docker inspect -f '{{.State.Pid}}' m0e-livekit)
-          for case in "2 audio direct" "2 video direct" "2 video relay"; do
-            read -r participants media path <<<"$case"
-            target/debug/aulora-m0e bench --participants "$participants" --media "$media" \
-              --path "$path" --seconds 15 --sfu-pid "$pid" --sfu-cores "$(nproc)" \
+          for case in "audio direct" "video direct" "video relay"; do
+            read -r media path <<<"$case"
+            target/debug/aulora-m0e bench --participants 2 --media "$media" \
+              --path "$path" --seconds 30 --sfu-pid "$pid" --sfu-cores "$(nproc)" \
               --out "$RUNNER_TEMP/m0e"
           done
+          # Four participants in two halves, as if from two machines.
+          half() {
+            target/debug/aulora-m0e bench --participants 4 --media video --path direct \
+              --seconds 30 --call halves --here 2 --out "$RUNNER_TEMP/m0e" "$@"
+          }
+          half --first 2 &
+          half --first 0 --sfu-pid "$pid" --sfu-cores "$(nproc)"
+          wait $!
           target/debug/aulora-m0e worksheet --out "$RUNNER_TEMP/m0e" \
             --server-per-hour 0 --egress-per-gib 0 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Show what LiveKit and the SDK logged

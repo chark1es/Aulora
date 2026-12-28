@@ -98,6 +98,12 @@ The engine depends on these rules:
    up, so delete the old room afterwards.
 8. **No LiveKit:** refuse `join` and `grant` with `unavailable`.
 
+## Logs
+
+A client installs its logger as `logging::Quiet(logger)`, which passes only
+warnings and errors from libwebrtc. A program has one logger and chooses it itself,
+so the engine can't do this alone.
+
 ## Behavior worth knowing
 
 - After a lost connection the SDK repairs what it can. When it gives up, the

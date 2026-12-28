@@ -16,6 +16,7 @@ use aulora_media::{
     livekit::LiveKitTransport,
     session::Notice,
     share::SourceId,
+    synthetic::ColourCamera,
     transport::{RemoteMedia, Source, TrackKey, Transport, TransportError},
     video::DecodedPicture,
 };
@@ -112,7 +113,15 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
     let expired = livekit.token(&server.room(), &nobody, Duration::ZERO);
     let expired_at = Instant::now();
     let party = |name: &str, client: &str, hz, rgb| {
-        Party::synthetic(name, server.control(name, client), client, hz, rgb, relay)
+        let camera = Arc::new(ColourCamera::new(rgb));
+        Party::synthetic(
+            name,
+            server.control(name, client),
+            client,
+            hz,
+            camera,
+            relay,
+        )
     };
     let ana = party("ana", "desk", ANA_HZ, RED);
     let ben = party("ben", "laptop", BEN_HZ, BLUE);

@@ -43,6 +43,19 @@ pub struct LinkSample {
     pub round_trip_ms: Option<f64>,
     pub bytes_sent: u64,
     pub bytes_received: u64,
+    /// Our own pictures, one entry for each size that is sent.
+    pub video: Vec<EncodedLayer>,
+    /// When this was measured, in milliseconds since 1970.
+    pub at_ms: u64,
+}
+
+/// One size of a picture that we send.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EncodedLayer {
+    pub width: u32,
+    pub height: u32,
+    /// What the encoder made, without headers, padding and repeats.
+    pub bytes: u64,
 }
 
 /// Turns totals into loss since the last sample. Loss since the start would keep
