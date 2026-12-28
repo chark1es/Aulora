@@ -37,7 +37,7 @@ pub enum Field {
     LargestUpload,
     /// The value of one of the server's variables.
     Variable(String),
-    /// `smtp` or `resend`.
+    /// How mail is sent, `smtp` or `resend`. Or who writes summaries, `openrouter` or `other`.
     Provider,
     Sender,
     Host,
@@ -45,6 +45,14 @@ pub enum Field {
     /// `implicit`, `starttls` or `none`.
     Tls,
     Username,
+    /// Where the service is that writes summaries.
+    Address,
+    Model,
+    /// Of summaries. Empty is that of the call.
+    Language,
+    Style,
+    /// For how many days a transcript is kept. 0 is for good.
+    KeptDays,
     /// Where a bot may be, as IDs with spaces between them, or `*` for everywhere.
     Places,
     /// A file of a bot, by its path.

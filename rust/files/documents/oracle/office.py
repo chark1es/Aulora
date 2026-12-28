@@ -346,28 +346,39 @@ def unedited_failure(office, directory, case):
 
 def main(root):
     office = Office()
+
+    def renew():
+        nonlocal office
+        office.close()
+        office = Office()
+
     paths = [*pathlib.Path(root).glob("*/case.json")]
     paths += pathlib.Path(root).glob("*/parse.json")
     for path in sorted(paths):
         case = json.loads(path.read_text())
         line = {"case": path.parent.name}
+
+        def reading():
+            return office.within(lambda d, f: read(d, f, path.parent, case))
+
         try:
-            line.update(office.within(lambda d, f: read(d, f, path.parent, case)))
+            found, gone = judging.read_twice(reading, renew)
+            line.update(found)
+            if gone:
+                line["went_away"] = gone
         except Exception as error:
             line["error"] = judging.told(error)
             if not judging.of_office(error):
                 traceback.print_exception(error, file=sys.stderr)
             # A failure can leave LibreOffice answering wrongly, so each of
             # the two readings after it gets a fresh one.
-            office.close()
-            office = Office()
+            renew()
             # Only LibreOffice failing alike on the file as it was excuses it.
             if judging.of_office(error):
                 unedited = unedited_failure(office, path.parent, case)
                 if judging.same_failure(error, unedited):
                     line["before_too"] = True
-            office.close()
-            office = Office()
+            renew()
         print(json.dumps(line), flush=True)
     office.close()
 

@@ -12,7 +12,7 @@ use super::{
 use crate::{Caller, Error, Result, State, access as policy, connections, stored_id};
 use aulora_api::{
     Id,
-    files::{self as api, Format, Picked, PickedFile, PickedUse, Saved},
+    files::{self as api, DriveHistory, Format, Picked, PickedFile, PickedUse, Saved},
 };
 use aulora_drive_sync::{DriveError, Metadata};
 use futures_util::future::join_all;
@@ -153,7 +153,35 @@ impl Act for api::GetPicked {
     }
 }
 
-/// Before a file is linked. A repeat of what is linked already needs no new pick.
+impl Act for api::GetDriveHistory {
+    async fn act(self, state: &State, caller: &Caller) -> Result<DriveHistory> {
+        throttle(state, caller).await?;
+        {
+            let mut db = state.pool().acquire().await?;
+            let (user, now) = (&caller.user, state.now());
+            policy::member(&mut db, user, false, now).await?;
+            connections::require_pick(&mut db, user, &self.connection, &self.drive_file, now)
+                .await?;
+        }
+        let engine = sync(state).await?;
+        let found = engine.depth(self.connection.as_str(), &self.drive_file);
+        Ok(history(&found.await.map_err(from_sync)?))
+    }
+}
+
+pub(super) fn history(pins: &aulora_drive_sync::Pins) -> DriveHistory {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    DriveHistory {
+        versions: count(pins.listed),
+        pinned: count(pins.pinned),
+        unpinned: count(pins.unpinned),
+        headroom: count(pins.headroom),
+        early_purge: pins.early_purge,
+    }
+}
+
+/// Before a file is linked. A repeat of what is linked already needs no new pick. Whoever can't
+/// read the file hears the same as if it wasn't linked.
 pub(super) async fn may_link(state: &State, caller: &Caller, link: &api::Link) -> Result<()> {
     let mut db = state.pool().acquire().await?;
     let there: bool = sqlx::query_scalar(
@@ -163,10 +191,14 @@ pub(super) async fn may_link(state: &State, caller: &Caller, link: &api::Link) -
     .bind(&link.drive_file)
     .fetch_one(&mut *db)
     .await?;
-    if there {
-        return Ok(());
-    }
     let (user, now) = (&caller.user, state.now());
+    if there {
+        match rights::reads(&mut db, user, link.file.as_str(), Hold::No, now).await {
+            Ok(_) => return Ok(()),
+            Err(Error::Failure(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
     connections::require_pick(&mut db, user, &link.connection, &link.drive_file, now).await
 }
 

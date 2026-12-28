@@ -65,6 +65,8 @@ pub(crate) enum Asked {
     },
     /// All files of a list are to be downloaded, and this is the next page.
     Sweep(u64),
+    /// Which of these kept files this person can still read.
+    Readable(Vec<Id>),
     /// Whether a kept file is still there.
     Check(Id),
     KeepView(Id),
@@ -72,6 +74,8 @@ pub(crate) enum Asked {
     GoogleFiles,
     Picked,
     Terms,
+    /// Of this picked file, by Drive's ID.
+    DriveHistory(String),
     Affected,
     Notices,
     AddGoogle(u64),
@@ -80,11 +84,16 @@ pub(crate) enum Asked {
     OpenDoc(Id),
     ReadDoc {
         doc: Id,
-        round: u32,
+        round: u64,
     },
     Cells {
         doc: Id,
-        round: u32,
+        round: u64,
+    },
+    /// A Google document as a whole.
+    Overview {
+        doc: Id,
+        round: u64,
     },
     EditDoc(Id),
     /// Something else leads to this file, and shows what it is called.
@@ -248,6 +257,11 @@ impl Hub {
     /// Whether that is on the disk. Before it is, nothing that it speaks of may leave.
     pub fn is_down(&self, slot: &Slot, version: u64) -> bool {
         self.ledger.is_down(slot, version)
+    }
+
+    /// Of what is written down there, or on its way. A later one is higher, and none comes twice.
+    pub fn version(&self, slot: &Slot) -> u64 {
+        self.ledger.version(slot)
     }
 
     pub fn wrote(&mut self, write: u64, done: bool, now: Now) {
