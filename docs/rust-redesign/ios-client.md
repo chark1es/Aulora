@@ -108,7 +108,13 @@ only one with a step left out has its own. XCTest runs them by the alphabet, and
 [`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
 [`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
 taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
-`does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. Files have no storage there yet, so those checks are only on Android.
+`does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. `asks` and
+`fetches` are for what somebody else can see, such as whether a photo still says where it was taken. There is no Docker on
+these Macs, so [`bucket.mjs`](../../rust/apps/mobile-ios/device/bucket.mjs) keeps the files in place of MinIO.
+
+**Conversations** have their checks in [`talk.rs`](../../rust/apps/mobile-ios/device/talk.rs): answering, an emoji found by
+its name, a photo from the library, the search and its way back, and a server without calls. Apple's audit then looks at
+each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends

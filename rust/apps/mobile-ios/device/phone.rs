@@ -41,6 +41,9 @@ pub enum Kind {
     Row,
     /// Of the keyboard on the screen.
     Key,
+    /// A field above a list, which then shows what is found.
+    Search,
+    Image,
 }
 
 /// Values of `UIDeviceOrientation`.
@@ -101,6 +104,8 @@ impl App {
                 Kind::Button => msg_send![app, buttons],
                 Kind::Row => msg_send![app, cells],
                 Kind::Key => msg_send![app, keys],
+                Kind::Search => msg_send![app, searchFields],
+                Kind::Image => msg_send![app, images],
             }
         }
     }
@@ -117,6 +122,18 @@ impl App {
 
     pub fn ends(&self, kind: Kind, name: &str) -> Element {
         self.first(kind, "label ENDSWITH %@", name)
+    }
+
+    /// In `name`, a `*` stands for anything.
+    pub fn like(&self, kind: Kind, name: &str) -> Element {
+        self.first(kind, "label LIKE %@", name)
+    }
+
+    /// A photo in the sheet that iOS has for picking one, but none of those that come with a
+    /// simulator. These are from 2009 to 2018, and iOS says so.
+    pub fn own_photo(&self) -> Element {
+        const FORMAT: &str = "label BEGINSWITH %@ AND NOT label MATCHES '.*20[01][0-9].*'";
+        self.first(Kind::Image, FORMAT, "Photo")
     }
 
     fn first(&self, kind: Kind, format: &str, name: &str) -> Element {
@@ -326,6 +343,12 @@ impl Element {
         unsafe { msg_send![&*self.object, exists] }
     }
 
+    /// Whether a tap does something.
+    pub fn is_enabled(&self) -> bool {
+        // SAFETY: the getter of a property that every element has.
+        self.is_there() && unsafe { msg_send![&*self.object, isEnabled] }
+    }
+
     /// What a field holds.
     pub fn text(&self) -> String {
         self.wait();
@@ -333,6 +356,18 @@ impl Element {
         let value: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.object, value] };
         let text = value.and_then(|value| value.downcast::<NSString>().ok());
         text.map_or_else(String::new, |text| text.to_string())
+    }
+}
+
+/// Looks until it `is_so`, as long as something may take to appear.
+pub fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(
+            start.elapsed().as_secs_f64() < PATIENCE,
+            "it takes too long until {what}"
+        );
+        sleep(PAUSE);
     }
 }
 

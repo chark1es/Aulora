@@ -15,7 +15,7 @@ use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
     phone::{App, Held, Kind, hold},
-    server,
+    server, talk,
 };
 
 /// Runs when the runner loads this library, before it looks for tests.
@@ -62,6 +62,16 @@ extern "C" fn register() {
         testServerMessage: server::writes,
         testServerReturns: server::returns,
         testServerNews: server::hears,
+        testTalkAnswer: talk::answers,
+        testTalkReaction: talk::reacts,
+        testTalkPhoto: talk::sends_a_photo,
+        testTalkSearch: talk::searches,
+        testTalkNoCalls: talk::explains_calls,
+        testTalkAudit: talk::everyone_can_use_it,
+    }
+    // Only for the probe, which has faults on purpose.
+    checks! { c"AuloraProbeChecks":
+        testAudit: finds_faults,
     }
 }
 
@@ -87,7 +97,7 @@ fn run(case: &AnyObject, name: &str, check: fn()) {
     }
 }
 
-fn words(why: &(dyn Any + Send)) -> String {
+pub fn words(why: &(dyn Any + Send)) -> String {
     let text = why.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| why.downcast_ref::<&str>().copied());
     text.unwrap_or("a check failed without saying why").into()
@@ -117,6 +127,13 @@ pub fn open() -> App {
 /// The only one that also runs on the probe, where it once looks for what isn't there.
 fn shows() {
     open().shows(&given("AULORA_LOOK_FOR"));
+}
+
+/// So that nobody trusts an audit that finds nothing anywhere.
+fn finds_faults() {
+    let app = open();
+    app.shows("Ready");
+    app.audit(&given("AULORA_PICTURES"));
 }
 
 pub const ADDRESS: &str = "Server address";
