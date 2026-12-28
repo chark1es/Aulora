@@ -19,6 +19,32 @@ impl Places {
         Self::from(|name| std::env::var_os(name).map(PathBuf::from))
     }
 
+    /// Where the web view of 1.x kept everything: what people read, their drafts and their
+    /// sessions. It is one store for all accounts of all workspaces.
+    pub(crate) fn stores(&self) -> Vec<PathBuf> {
+        /// The web view shares this folder with the files of 1.x, and with 2.0. So only its own
+        /// names count.
+        const LINUX: [&str; 9] = [
+            "cookies",
+            "databases",
+            "deviceidhashsalts",
+            "hsts-storage.sqlite",
+            "localstorage",
+            "mediakeys",
+            "serviceworkers",
+            "storage",
+            "WebKitCache",
+        ];
+        let Some(web) = &self.web else { return vec![] };
+        if cfg!(target_os = "macos") {
+            vec![web.clone()]
+        } else if cfg!(target_os = "windows") {
+            vec![web.join("EBWebView")]
+        } else {
+            LINUX.iter().map(|name| web.join(name)).collect()
+        }
+    }
+
     fn from(variable: impl Fn(&str) -> Option<PathBuf>) -> Self {
         let absolute = |name| variable(name).filter(|path| path.is_absolute());
         let (data, web) = if cfg!(target_os = "windows") {

@@ -2,6 +2,7 @@
 //! never sent, and what they chose for this device. `docs/rust-redesign/client-handoff.md` is the contract.
 //!
 //! **The files of 1.x are only read,** so somebody who goes back finds everything as it was.
+//! The one exception is an account that somebody deletes: see [`Past::forget`].
 //! What is done with is written down in a file of our own, which never has a word of a message.
 //! Nothing here sends anything.
 use std::{
@@ -15,13 +16,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod choices;
+mod gone;
 mod places;
 mod read;
 
 use choices::Choices;
+use gone::Gone;
 use read::Found;
 pub use {
     choices::{Part, Theme},
+    gone::Removal,
     places::Places,
     read::{State, Work, Workspace},
 };
@@ -45,6 +49,10 @@ struct Kept {
     /// The parts of the choices that 2.0 has taken over, or doesn't need.
     #[serde(default)]
     chosen: BTreeSet<String>,
+    /// The accounts that were deleted, and of which 1.x still has something or can write
+    /// something again.
+    #[serde(default)]
+    gone: Vec<Gone>,
 }
 
 pub struct Past {
@@ -53,6 +61,9 @@ pub struct Past {
     work: Vec<Work>,
     unreadable: bool,
     choices: Choices,
+    /// The folder with 1.x's files, and what its web view keeps.
+    theirs: Option<PathBuf>,
+    stores: Vec<PathBuf>,
 }
 
 impl Past {
@@ -76,11 +87,14 @@ impl Past {
             },
             unreadable,
             choices: theirs.as_deref().map(choices::choices).unwrap_or_default(),
+            theirs: theirs.clone(),
+            stores: places.stores(),
         };
         let known = fs::read(&past.file).ok();
         let known: Option<Kept> = known.and_then(|text| serde_json::from_slice(&text).ok());
         let first = known.is_none();
         past.kept = known.unwrap_or_default();
+        past.hide_gone();
         // Without a list it looks again: somebody can have gone back to 1.x, and that one
         // leaves a list once it has been updated.
         if !first && !past.kept.unlisted {
@@ -104,6 +118,7 @@ impl Past {
             }
         };
         if first || found {
+            past.hide_gone();
             past.save()?;
         }
         Ok(past)
@@ -207,6 +222,79 @@ impl Past {
             self.save()?;
         }
         Ok(())
+    }
+
+    /// Somebody has deleted this account from here. What this app offers of it is gone at once,
+    /// and what 1.x has on the disk too, as far as that is possible. Nobody else loses anything.
+    /// `runs` says whether 1.x is running: then it would write all of it again. Say
+    /// [`Removal::words`]. It works on the disk, so call it away from the interface.
+    ///
+    /// Not for somebody who signs out, or whose session ends: they can come back.
+    ///
+    /// # Errors
+    ///
+    /// If this can't be written down. Then the next start knows nothing of it.
+    pub fn forget(&mut self, user: &Id, address: &str, runs: bool) -> io::Result<Removal> {
+        let gone = Gone::new(user.as_str(), address);
+        if !self.kept.gone.contains(&gone) {
+            self.kept.gone.push(gone);
+        }
+        self.hide_gone();
+        // First, in case the app ends meanwhile.
+        let saved = self.save();
+        let how = self.remove_gone(runs)?;
+        saved.map(|()| how)
+    }
+
+    /// Goes on with what [`Past::forget`] couldn't remove, and removes what 1.x has written
+    /// again since then. Call it once after each start, away from the interface too.
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn forget_again(&mut self, runs: bool) -> io::Result<()> {
+        if self.kept.gone.is_empty() {
+            return Ok(());
+        }
+        self.remove_gone(runs).map(|_| ())
+    }
+
+    /// This person is signed in, so the account wasn't deleted after all, or it is there again.
+    /// Nothing more of it is removed. Call it for each sign-in, like [`Past::arrived`].
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn returned(&mut self, user: &Id) -> io::Result<()> {
+        let before = self.kept.gone.len();
+        self.kept.gone.retain(|gone| !gone.is_user(user.as_str()));
+        if self.kept.gone.len() == before {
+            return Ok(());
+        }
+        self.save()
+    }
+
+    fn hide_gone(&mut self) {
+        let gone = &self.kept.gone;
+        self.work.retain(|work| {
+            let user = work.user.as_ref();
+            !user.is_some_and(|user| gone.iter().any(|gone| gone.is_user(user.as_str())))
+        });
+        self.kept
+            .workspaces
+            .retain(|one| !gone.iter().any(|gone| gone.is_address(&one.address)));
+    }
+
+    fn remove_gone(&mut self, runs: bool) -> io::Result<Removal> {
+        if runs {
+            return Ok(Removal::Later);
+        }
+        let how = gone::remove(&self.kept.gone, self.theirs.as_deref(), &self.stores);
+        if how == Removal::Done {
+            self.kept.gone.clear();
+            self.save()?;
+        }
+        Ok(how)
     }
 
     fn save(&self) -> io::Result<()> {
