@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     Unsent,
-    outbox::{Answer, Next as Leaving},
+    outbox::{Answer, Next as Leaving, Posted, Posting},
 };
 use aulora_client_emoji::recent::SETTING;
 use aulora_storage::{Hit, Store};

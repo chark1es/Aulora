@@ -244,6 +244,26 @@ fn the_end_is_followed_until_the_reader_leaves_it() {
 }
 
 #[test]
+fn what_is_in_view_is_known_also_at_the_end() {
+    let mut rig = Rig::new(3_000, 0);
+    let seen = |rig: &Rig| {
+        // The rows are in the order of their IDs.
+        let shown = rig.shown();
+        shown[0].0 as usize..shown[shown.len() - 1].0 as usize + 1
+    };
+    assert_eq!(rig.list.in_view(), seen(&rig));
+    assert_eq!(rig.list.in_view().end, 3_000);
+    for delta in [-300., -5_000., 700.] {
+        rig.scroll(delta);
+        rig.frame();
+        assert_eq!(rig.list.in_view(), seen(&rig), "{delta}");
+    }
+    // Few rows, which don't fill the list.
+    let few = Rig::new(3, 0);
+    assert_eq!(few.list.in_view(), 0..3);
+}
+
+#[test]
 fn rows_sit_exactly_below_each_other_after_any_change() {
     let mut rig = Rig::new(2_000, 0);
     let mut seed = 7_u64;
