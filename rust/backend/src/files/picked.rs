@@ -225,7 +225,7 @@ impl Act for api::Import {
                 .await?;
         }
         let engine = sync(state).await?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let fetched = engine.fetch(self.connection.as_str(), &self.drive_file);
         let (meta, bytes) = fetched.await.map_err(from_sync)?;
         let command = aulora_files::Create {
