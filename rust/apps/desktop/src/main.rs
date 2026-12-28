@@ -15,8 +15,8 @@ use aulora_ui_gpui::{
 };
 use desktop::Desktop;
 use gpui::{
-    AnyWindowHandle, App, Entity, Pixels, QuitMode, Size, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    AnyWindowHandle, App, Entity, Pixels, QuitMode, Size, WindowDecorations, WindowOptions, px,
+    size,
 };
 use std::{cell::Cell, rc::Rc};
 use window::Windows;
@@ -93,6 +93,7 @@ fn open(
     let windows = desktop.windows.clone();
     let opening = windows.start_opening(saved.as_ref(), remaining, default, cx);
     let place = opening.place;
+    let state = saved.as_ref().map(|it| it.state).unwrap_or_default();
     let layout = moving
         .as_ref()
         .map(|m| m.request.layout.clone())
@@ -107,7 +108,7 @@ fn open(
     let ready = accepted.clone();
     let opened = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(opening.bounds)),
+            window_bounds: Some(window::bounds_for(state, opening.bounds)),
             display_id: opening.display,
             window_min_size: Some(window::MIN_SIZE),
             titlebar: system_buttons().then(|| gpui::TitlebarOptions {
@@ -138,6 +139,10 @@ fn open(
                     "windows",
                     "Could not use the saved layout, using the default".into(),
                 );
+                // A layout that moves between windows isn't in the file.
+                if request.is_none() {
+                    group.windows.set_aside();
+                }
             } else if let Some(request) = request {
                 let taken = shell.update(cx, |s, cx| s.receive_move(&request, cx));
                 ready.set(taken);

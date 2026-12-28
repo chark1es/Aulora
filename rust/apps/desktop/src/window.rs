@@ -2,10 +2,10 @@
 //! the next. A window reopens on the display it was on, moved or shrunk as
 //! needed to fit there. Wayland neither reports nor accepts a position, so its
 //! compositor places the windows.
-use aulora_preferences::{SavedPlace, SavedWindow, WindowFile};
+use aulora_preferences::{SavedPlace, SavedState, SavedWindow, WindowFile};
 use gpui::{
     AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size,
-    WeakEntity, Window, point, px, size,
+    WeakEntity, Window, WindowBounds, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -64,6 +64,26 @@ fn screens(cx: &App) -> Vec<Screen> {
         })
         .filter(|it| it.visible.size.width > px(0.) && it.visible.size.height > px(0.))
         .collect()
+}
+
+/// How to ask for a window that fills its display. `bounds` is what it goes back
+/// to.
+pub fn bounds_for(state: SavedState, bounds: Bounds<Pixels>) -> WindowBounds {
+    match state {
+        SavedState::Windowed => WindowBounds::Windowed(bounds),
+        SavedState::Maximized => WindowBounds::Maximized(bounds),
+        SavedState::FullScreen => WindowBounds::Fullscreen(bounds),
+    }
+}
+
+fn state_of(window: &Window) -> SavedState {
+    if window.is_fullscreen() {
+        SavedState::FullScreen
+    } else if window.is_maximized() {
+        SavedState::Maximized
+    } else {
+        SavedState::Windowed
+    }
 }
 
 /// Where a window is about to open.
@@ -223,14 +243,24 @@ fn reported(window: &Window, cx: &App) -> Normal {
     }
 }
 
-fn track(normal: &Cell<NormalBounds>, window: &Window, cx: &App) {
-    let mut bounds = normal.get();
-    bounds.changed(
-        reported(window, cx),
-        window.viewport_size(),
-        !window.is_maximized() && !window.is_fullscreen(),
-    );
-    normal.set(bounds);
+/// What to save of a window's outside.
+struct Frame {
+    normal: Cell<NormalBounds>,
+    state: Cell<SavedState>,
+}
+
+impl Frame {
+    fn track(&self, window: &Window, cx: &App) {
+        let state = state_of(window);
+        let mut bounds = self.normal.get();
+        bounds.changed(
+            reported(window, cx),
+            window.viewport_size(),
+            state == SavedState::Windowed,
+        );
+        self.normal.set(bounds);
+        self.state.set(state);
+    }
 }
 
 // A longer one would never be saved.
@@ -239,7 +269,9 @@ const _: () = assert!(aulora_ui_gpui::MAX_LAYOUT <= aulora_preferences::MAX_LAYO
 struct Entry<V: 'static> {
     handle: AnyWindowHandle,
     view: WeakEntity<V>,
-    normal: Rc<Cell<NormalBounds>>,
+    frame: Rc<Frame>,
+    /// The last layout it had, should the view not have one to give.
+    layout: RefCell<Option<String>>,
 }
 
 /// How long changes collect before they are written, so that dragging an edge
@@ -364,6 +396,14 @@ impl<V: 'static> Windows<V> {
         self.entries.borrow().iter().map(|it| it.handle).collect()
     }
 
+    /// Keeps a copy of the file, since the next save replaces what this start
+    /// couldn't use.
+    pub fn set_aside(&self) {
+        if let Some(writer) = &self.writer {
+            writer.file.set_aside();
+        }
+    }
+
     /// The windows as the last save left them.
     pub fn saved(&self) -> Vec<SavedWindow> {
         self.writer
@@ -399,7 +439,7 @@ impl<V: 'static> Windows<V> {
             .entries
             .borrow()
             .iter()
-            .map(|entry| entry.normal.get().to_save().place)
+            .map(|entry| entry.frame.normal.get().to_save().place)
             .chain(self.opening.borrow().iter().copied())
             .chain(remaining.iter().map(|window| window.place))
             .flatten()
@@ -491,30 +531,37 @@ impl<V: 'static> Windows<V> {
             .iter()
             .filter_map(|entry| {
                 let view = entry.view.upgrade()?;
-                let Normal { size, place } = entry.normal.get().to_save();
+                let Normal { size, place } = entry.frame.normal.get().to_save();
+                if let Some(layout) = (self.snapshot)(view.read(cx), cx) {
+                    entry.layout.replace(Some(layout));
+                }
                 Some(SavedWindow {
                     width: size.width.as_f32().round() as u32,
                     height: size.height.as_f32().round() as u32,
+                    state: entry.frame.state.get(),
                     place,
-                    layout: (self.snapshot)(view.read(cx), cx),
+                    layout: entry.layout.borrow().clone(),
                 })
             })
             .collect()
     }
 
     pub fn remember(self: &Rc<Self>, view: &Entity<V>, window: &mut Window, cx: &mut App) {
-        let normal = Rc::new(Cell::new(NormalBounds::new(reported(window, cx))));
+        let frame = Rc::new(Frame {
+            normal: Cell::new(NormalBounds::new(reported(window, cx))),
+            state: Cell::new(state_of(window)),
+        });
         view.update(cx, |_, cx| {
-            let (moved, group) = (normal.clone(), self.clone());
+            let (moved, group) = (frame.clone(), self.clone());
             cx.observe_window_bounds(window, move |_, window, cx| {
-                track(&moved, window, cx);
+                moved.track(window, cx);
                 group.changed(cx);
             })
             .detach();
             // The platform can report the move before the new display.
-            let (moved, group) = (normal.clone(), self.clone());
+            let (moved, group) = (frame.clone(), self.clone());
             cx.observe_window_display(window, move |_, window, cx| {
-                track(&moved, window, cx);
+                moved.track(window, cx);
                 group.changed(cx);
             })
             .detach();
@@ -527,7 +574,8 @@ impl<V: 'static> Windows<V> {
         self.entries.borrow_mut().push(Entry {
             handle: window.window_handle(),
             view: view.downgrade(),
-            normal,
+            frame,
+            layout: RefCell::default(),
         });
     }
 }
@@ -597,6 +645,7 @@ mod tests {
         SavedWindow {
             width,
             height,
+            state: SavedState::Windowed,
             place: at(0, 0, display),
             layout: Some("arranged".into()),
         }
@@ -623,6 +672,41 @@ mod tests {
         cx.run_until_parked();
         cx.executor().advance_clock(SETTLE);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_full_screen_window_is_saved_as_one_with_its_old_size(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("filled");
+        let windows = scratch.windows(cx);
+        let handle = open(&windows, cx);
+        for state in [SavedState::FullScreen, SavedState::Windowed] {
+            handle
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.simulate_window_resize(
+                handle,
+                if state == SavedState::Windowed {
+                    size(px(1000.), px(700.))
+                } else {
+                    size(px(1920.), px(1080.))
+                },
+            );
+            settle(cx);
+            let saved = SavedWindow {
+                state,
+                ..arranged(1000, 700, cx)
+            };
+            assert_eq!(scratch.file().load().unwrap(), [saved]);
+        }
+        let bounds = area(10., 20., 1000., 700.);
+        assert_eq!(
+            bounds_for(SavedState::Maximized, bounds),
+            WindowBounds::Maximized(bounds)
+        );
+        assert_eq!(
+            bounds_for(SavedState::FullScreen, bounds),
+            WindowBounds::Fullscreen(bounds)
+        );
     }
 
     /// Without closing or quitting, as after a crash.
@@ -687,6 +771,7 @@ mod tests {
         let window = |width| SavedWindow {
             width,
             height: 700,
+            state: SavedState::Windowed,
             place: None,
             layout: None,
         };
@@ -740,6 +825,7 @@ mod tests {
             let saved = wanted.map(|(width, height)| SavedWindow {
                 width,
                 height,
+                state: SavedState::Windowed,
                 place: None,
                 layout: None,
             });

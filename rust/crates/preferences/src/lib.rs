@@ -164,12 +164,23 @@ impl SavedPlace {
     }
 }
 
+/// How a window filled its display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SavedState {
+    #[default]
+    Windowed,
+    Maximized,
+    FullScreen,
+}
+
 /// The window as it was last left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedWindow {
     /// Logical pixels, when neither maximized nor full screen.
     pub width: u32,
     pub height: u32,
+    /// How to open it. The size and place are for when it leaves that state.
+    pub state: SavedState,
     /// `None` where the compositor places windows, and in files written
     /// before places were saved.
     pub place: Option<SavedPlace>,
@@ -181,14 +192,19 @@ impl SavedWindow {
     fn parse(saved: &str) -> Option<Self> {
         let (header, layout) = saved.split_once('\n')?;
         let mut words = header.split(' ');
-        let placed = match words.next()? {
-            "1" => false,
-            "3" => true,
-            _ => return None,
-        };
+        let version = words.next()?;
         let width: u32 = words.next()?.parse().ok()?;
         let height: u32 = words.next()?.parse().ok()?;
-        let place = if placed {
+        let state = match version {
+            "1" | "3" => SavedState::Windowed,
+            "4" | "5" => match words.next()? {
+                "maximized" => SavedState::Maximized,
+                "full" => SavedState::FullScreen,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let place = if matches!(version, "3" | "5") {
             Some(SavedPlace {
                 x: words.next()?.parse().ok()?,
                 y: words.next()?.parse().ok()?,
@@ -200,6 +216,7 @@ impl SavedWindow {
         let window = Self {
             width,
             height,
+            state,
             place,
             layout: (!layout.is_empty()).then(|| layout.to_owned()),
         };
@@ -216,9 +233,10 @@ impl SavedWindow {
 }
 
 /// A record starts with `1 width height`, or `3 width height x y display` when
-/// the place is known, and the layout follows. One window is a lone record.
-/// Version 2 groups several: a count, then a byte length before each record,
-/// as layouts may contain newlines.
+/// the place is known, and the layout follows. Records 4 and 5 are the same for
+/// a window that filled its display, with `maximized` or `full` after the height.
+/// One window is a lone record. Version 2 groups several: a count, then a byte
+/// length before each record, as layouts may contain newlines.
 pub struct WindowFile {
     dir: PathBuf,
 }
@@ -234,14 +252,32 @@ impl WindowFile {
         Self { dir }
     }
 
+    /// A copy of the file as it is now, for when something in it can't be used.
+    /// The next save would remove every trace of it.
+    pub fn set_aside(&self) {
+        // Without a file there is nothing to keep.
+        let _ = fs::copy(self.dir.join("window"), self.dir.join("window.old"));
+    }
+
+    /// Sets the file aside if any of it is damaged.
     pub fn load(&self) -> io::Result<Vec<SavedWindow>> {
+        let result = self.read_windows();
+        let whole = result.as_ref().is_ok_and(|(_, whole)| *whole);
+        if !whole {
+            self.set_aside();
+        }
+        result.map(|(windows, _)| windows)
+    }
+
+    /// The windows, and whether the file had no others.
+    fn read_windows(&self) -> io::Result<(Vec<SavedWindow>, bool)> {
         let limit = MAX_HEADER + MAX_WINDOWS * (2 * MAX_HEADER + MAX_LAYOUT);
         let Some(saved) = read(&self.dir.join("window"), limit)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         };
         let bad = || invalid("invalid saved window");
         let Some(group) = saved.strip_prefix("2 ") else {
-            return Ok(vec![SavedWindow::parse(&saved).ok_or_else(bad)?]);
+            return Ok((vec![SavedWindow::parse(&saved).ok_or_else(bad)?], true));
         };
         let (count, mut records) = group.split_once('\n').ok_or_else(bad)?;
         let count = count.parse::<usize>().map_err(|_| bad())?;
@@ -260,7 +296,8 @@ impl WindowFile {
         if !records.is_empty() || windows.is_empty() {
             return Err(bad());
         }
-        Ok(windows)
+        let whole = windows.len() == count;
+        Ok((windows, whole))
     }
 
     /// Leaves out a window that couldn't be read back. Without any other, the
@@ -277,15 +314,22 @@ impl WindowFile {
         for SavedWindow {
             width,
             height,
+            state,
             place,
             layout,
         } in &windows
         {
             let layout = layout.as_deref().unwrap_or_default();
+            // Versions that don't know the state can still read the others.
+            let (plain, placed, state) = match state {
+                SavedState::Windowed => (1, 3, ""),
+                SavedState::Maximized => (4, 5, " maximized"),
+                SavedState::FullScreen => (4, 5, " full"),
+            };
             let record = match place {
-                None => format!("1 {width} {height}\n{layout}"),
+                None => format!("{plain} {width} {height}{state}\n{layout}"),
                 Some(SavedPlace { x, y, display }) => {
-                    format!("3 {width} {height} {x} {y} {display}\n{layout}")
+                    format!("{placed} {width} {height}{state} {x} {y} {display}\n{layout}")
                 }
             };
             if windows.len() > 1 {
@@ -533,6 +577,7 @@ mod tests {
             let window = SavedWindow {
                 width: MAX_SIDE,
                 height: 676,
+                state: SavedState::Windowed,
                 place: None,
                 layout,
             };
@@ -553,12 +598,14 @@ mod tests {
             SavedWindow {
                 width: 1024,
                 height: 800,
+                state: SavedState::Windowed,
                 place: SavedPlace::new(-12.4, 30.6, u16::MAX),
                 layout: Some("a\n🗺️".into()),
             },
             SavedWindow {
                 width: 1190,
                 height: 840,
+                state: SavedState::Windowed,
                 place: None,
                 layout: None,
             },
@@ -571,6 +618,12 @@ mod tests {
         let damaged = damaged.replace("1 1190 840", "1 1190 nil");
         fs::write(&path, damaged).unwrap();
         assert_eq!(file.load().unwrap(), windows[..1]);
+        // What couldn't be used is still there after the next save.
+        let aside = || fs::read_to_string(file.dir.join("window.old")).unwrap();
+        assert!(aside().contains("1190 nil"));
+        file.save(&windows[..1]).unwrap();
+        file.load().unwrap();
+        assert!(aside().contains("1190 nil"));
         let long = SavedWindow {
             layout: Some("x".repeat(MAX_LAYOUT + 1)),
             ..windows[0].clone()
@@ -584,6 +637,25 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_filled_its_display_does_so_again() {
+        let scratch = Scratch::new("filled");
+        let file = scratch.window();
+        for state in [SavedState::Maximized, SavedState::FullScreen] {
+            for place in [None, SavedPlace::new(40., -8., 7)] {
+                let window = SavedWindow {
+                    width: 1024,
+                    height: 800,
+                    state,
+                    place,
+                    layout: Some("tabs\n".into()),
+                };
+                file.save(std::slice::from_ref(&window)).unwrap();
+                assert_eq!(file.load().unwrap(), [window]);
+            }
+        }
+    }
+
+    #[test]
     fn a_place_survives_at_its_limits() {
         let scratch = Scratch::new("place");
         let file = scratch.window();
@@ -591,6 +663,7 @@ mod tests {
             let window = SavedWindow {
                 width: MAX_SIDE,
                 height: MAX_SIDE,
+                state: SavedState::Windowed,
                 place: Some(SavedPlace {
                     x,
                     y,
@@ -618,6 +691,7 @@ mod tests {
         let window = |width, height, layout: Option<&str>| SavedWindow {
             width,
             height,
+            state: SavedState::Windowed,
             place: None,
             layout: layout.map(Into::into),
         };
@@ -657,6 +731,10 @@ mod tests {
             b"3 800 700 65537 0 0\n",
             b"3 800 700 0 -2147483648 0\n",
             b"4 800 700\n",
+            b"4 800 700 wide\n",
+            b"4 800 700 maximized 0 0 0\n",
+            b"5 800 700 full\n",
+            b"6 800 700\n",
             b"1 800 700\n\xff",
             too_long.as_bytes(),
             &[b'x'; 2 * MAX_LAYOUT],
@@ -674,6 +752,7 @@ mod tests {
         let good = SavedWindow {
             width: 800,
             height: 700,
+            state: SavedState::Windowed,
             place: None,
             layout: Some("good".into()),
         };
