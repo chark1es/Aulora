@@ -494,6 +494,13 @@ fn choices_that_nobody_can_read_are_told_from_none() {
     let phone = Phone::new("odd-choices");
     let store = phone.iphone(&[(VOICE, "{\"backgr")]);
     assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+    // A longer value has a file of its own, and that one is gone.
+    let phone = Phone::new("gone-choices");
+    let long = json!({"backgroundEffect": "blur", "other": "x".repeat(2000)}).to_string();
+    let store = phone.iphone(&[(VOICE, &long)]);
+    let folder = phone.0.join("support/RCTAsyncLocalStorage_V1");
+    fs::remove_file(folder.join(iphone::name(VOICE))).unwrap();
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
     let phone = Phone::new("lost-choices");
     let store = Store::of_android(&phone.0);
     fs::write(phone.0.join("RKStorage"), "no database".repeat(100)).unwrap();

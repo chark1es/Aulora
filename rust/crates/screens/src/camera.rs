@@ -248,7 +248,10 @@ impl Client {
     }
 
     pub(crate) fn reveal_view(&self, account: u64) -> View {
-        let words = if self.calling.tuning.is_known {
+        let tuning = &self.calling.tuning;
+        // What 1.x has left can become known while this is open, also that nothing was hidden.
+        let hid = tuning.settings.background_effect != BackgroundEffect::None;
+        let words = if tuning.is_known && hid {
             HIDDEN
         } else {
             UNKNOWN
