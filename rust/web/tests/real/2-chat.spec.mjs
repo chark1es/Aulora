@@ -302,6 +302,34 @@ test("the mark stands over the first missed message, and nothing missed is spoke
   await expect(list.getByRole("list", { name: "Channels" })).toHaveCount(1);
 });
 
+test("a channel that was just read for the search still speaks what arrives", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("visited");
+  await owner.say(id, "seen before");
+  // The search reads each channel once by itself, and the server keeps the stream for a while.
+  const visited = new Promise((done) => {
+    theo.context.on("page", (page) =>
+      page.on("websocket", (socket) =>
+        socket.on("framesent", ({ payload }) => {
+          if (String(payload).includes(`chat:${id}`)) done();
+        }),
+      ),
+    );
+  });
+  const page = await theo.open("/chat");
+  await visited;
+  await page.locator(`a[href="/chat/${id}"]:visible`).click();
+  await expect(row(page, "seen before")).toBeVisible();
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+});
+
 test("typing is shown and ends", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
   const id = await newChannel("typing");
