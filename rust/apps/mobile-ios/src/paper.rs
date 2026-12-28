@@ -691,6 +691,13 @@ impl PageScreen {
             let tap = action(&offer.name, None, take, mtm);
             let button =
                 UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
+            // The letters of such a button are small, whatever size is chosen.
+            if let Some(label) = button.titleLabel() {
+                // SAFETY: a constant on every iOS, and the property accepts
+                // any font.
+                unsafe { label.setFont(Some(&font(UIFontTextStyleBody))) };
+                label.setAdjustsFontForContentSizeCategory(true);
+            }
             let spoken = string(&format!("{}, {}", offer.name, offer.kind));
             button.setAccessibilityLabel(Some(&spoken), mtm);
             for side in [button.widthAnchor(), button.heightAnchor()] {
