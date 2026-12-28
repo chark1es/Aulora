@@ -7,6 +7,7 @@ mod desktop;
 #[cfg(test)]
 mod drive_tests;
 mod instance;
+mod licences;
 mod motion;
 #[cfg(test)]
 mod notes;

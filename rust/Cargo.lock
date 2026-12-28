@@ -927,6 +927,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-notices",
  "aulora-people",
  "aulora-player",
  "aulora-preferences",
