@@ -1,0 +1,201 @@
+// What someone is told about: levels, sounds and quiet times, notices in the page, and a push
+// that arrives while no page is open.
+import { chromium } from "@playwright/test";
+import { pusher } from "../support.mjs";
+import {
+  OWNER,
+  PASSWORD,
+  Person,
+  SITE,
+  expect,
+  heading,
+  menu,
+  phone,
+  row,
+  stage,
+  test,
+  view,
+} from "./people.mjs";
+
+const rail = (page) => page.getByRole("navigation", { name: "Aulora" });
+const cards = (page) => page.getByRole("list", { name: "Notifications" }).getByRole("listitem");
+const section = (page, name) => page.getByRole("region", { name });
+const dialog = (page) => page.getByRole("dialog");
+test("a mention shows a notice, and a message that isn't wanted doesn't count", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const [quiet, other] = [await newChannel("levels"), await newChannel("elsewhere")];
+  await theo.run("access.join_channel", { channel: quiet });
+  const page = await owner.open(`/chat/${quiet}`);
+  await expect(heading(page)).toHaveText(/^levels/);
+  await menu(page, "Notifications");
+  await dialog(page).getByLabel("Notify me about").selectOption({ label: "Only mentions and calls" });
+  await expect(dialog(page).getByText(/Not saved yet/)).toHaveCount(0);
+  await dialog(page).getByRole("button", { name: "Close" }).click();
+
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  await expect(heading(page)).toHaveText("Settings");
+  // The settings name each channel that differs.
+  const channels = section(page, "Channels and conversations");
+  await expect(channels.getByText("Only mentions")).toBeVisible();
+  await theo.say(quiet, "Nobody has to hear this");
+  await theo.say(quiet, `<@${owner.user}> please look at the map`);
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page)).toContainText("Theo Park in #levels");
+  await expect(cards(page)).toContainText("please look at the map");
+  await expect(page).toHaveTitle(/^\(\d+\) Settings · Aulora$/);
+  await cards(page).getByRole("button", { name: "Open" }).click();
+  await expect(heading(page)).toHaveText(/^levels/);
+  await expect(row(page, "please look at the map")).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+
+  // What is in front of someone needs no notice, and another channel does.
+  await theo.say(quiet, `<@${owner.user}> thank you`);
+  await expect(row(page, "thank you")).toBeVisible();
+  await theo.run("access.join_channel", { channel: other });
+  await theo.say(other, `<@${owner.user}> and over here`);
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page)).toContainText("and over here");
+  await cards(page).getByRole("button", { name: "Dismiss" }).click();
+  await expect(cards(page)).toHaveCount(0);
+});
+
+test("a mute holds in every browser of a person", async ({ owner, member, newChannel, browser, contextOptions }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("muted");
+  await theo.run("access.join_channel", { channel: id });
+  const page = await owner.open(`/chat/${id}`);
+  await menu(page, "Notifications");
+  await dialog(page).getByLabel("Mute").selectOption({ label: "For an hour" });
+  await expect(dialog(page).getByLabel("Mute")).toHaveValue("until");
+  await expect(dialog(page).getByText(/Not saved yet/)).toHaveCount(0);
+
+  const second = new Person(await browser.newContext(contextOptions));
+  await second.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
+  const other = await second.open(`/chat/${id}`);
+  await menu(other, "Notifications");
+  await expect(dialog(other).getByLabel("Mute")).toHaveValue("until");
+  await dialog(other).getByLabel("Mute").selectOption({ label: "Not muted" });
+  // The first one hears of it without a reload.
+  await expect(dialog(page).getByLabel("Mute")).toHaveValue("no");
+  await second.context.close();
+});
+
+test("choices for this browser stay, and only what they allow is shown", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("discreet");
+  await theo.run("access.join_channel", { channel: id });
+  const page = await owner.open("/settings");
+  const device = section(page, "In this browser");
+  await device.getByLabel("What they show").selectOption({ label: "Only who and where" });
+  await section(page, "Sounds in this browser").getByLabel("Volume").selectOption("25");
+  await section(page, "Quiet times in this browser").getByLabel("Quiet hours").check();
+  await page.reload();
+  await expect(device.getByLabel("What they show")).toHaveValue("who");
+  await expect(section(page, "Sounds in this browser").getByLabel("Volume")).toHaveValue("25");
+  const quiet = section(page, "Quiet times in this browser");
+  await expect(quiet.getByLabel("From")).toHaveValue("22:00");
+  await quiet.getByLabel("Quiet hours").uncheck();
+
+  await theo.say(id, `<@${owner.user}> the code is 7391`);
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page)).toContainText("Mentioned you");
+  await expect(cards(page)).not.toContainText("7391");
+  await cards(page).getByRole("button", { name: "Dismiss" }).click();
+  await quiet.getByRole("button", { name: "Pause for an hour" }).click();
+  await expect(quiet.getByText(/^Quiet until /)).toBeVisible();
+  await theo.say(id, `<@${owner.user}> are you there?`);
+  // It counts, and nobody is told.
+  await expect(rail(page).getByRole("link", { name: /^Chat, \d+ for you$/ })).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+  await quiet.getByRole("button", { name: "End the pause" }).click();
+  await expect(quiet.getByText("Not quiet now.")).toBeVisible();
+});
+
+test("a push wakes the browser while no page is open, and says nothing of what it is about", async ({
+  owner,
+  member,
+  newChannel,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium" || phone(), "Only Chromium lets a test deliver a push.");
+  const theo = await member("Theo Park");
+  const id = await newChannel("woken");
+  await theo.run("access.join_channel", { channel: id });
+  // The smaller build that the other tests use shows no notifications at all.
+  const full = await chromium.launch({ channel: "chromium" });
+  try {
+    const context = await full.newContext({ ignoreHTTPSErrors: true, baseURL: `${SITE}/` });
+    await context.grantPermissions(["notifications"], { origin: SITE });
+    // A test has no push service, so the browser's half of a subscription is made up. The
+    // server's half, the service worker and the notification are real.
+    await context.addInitScript(() => {
+      const KEY = "test.subscription";
+      const made = (endpoint) =>
+        Object.create(PushSubscription.prototype, {
+          toJSON: { value: () => ({ endpoint, keys: { p256dh: "AA", auth: "AA" } }) },
+          unsubscribe: { value: async () => !localStorage.removeItem(KEY) },
+        });
+      PushManager.prototype.subscribe = async () => {
+        const known = localStorage.getItem(KEY);
+        const endpoint = known ?? `https://push.example.com/${crypto.randomUUID()}`;
+        localStorage.setItem(KEY, endpoint);
+        return made(endpoint);
+      };
+      PushManager.prototype.getSubscription = async () => {
+        const known = localStorage.getItem(KEY);
+        return known ? made(known) : null;
+      };
+    });
+    const person = new Person(context);
+    await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
+    const page = await person.open("/settings");
+    const away = section(page, "When Aulora is closed");
+    await away.getByRole("button", { name: "Turn on notifications" }).click();
+    await expect(away.getByText(/^On\. /)).toBeVisible();
+    const devices = section(page, "Devices that the server wakes");
+    await expect(devices.getByRole("listitem").filter({ hasText: "This one" })).toHaveCount(1);
+    // It stays on, and stays one device.
+    await page.reload();
+    await expect(away.getByText(/^On\. /)).toBeVisible();
+    await expect(devices.getByRole("listitem").filter({ hasText: "This one" })).toHaveCount(1);
+    const push = await pusher(page, SITE);
+
+    await page.goto(`${SITE}/call/guest`);
+    const said = await theo.say(id, `<@${owner.user}> the private words`);
+    await expect.poll(async () => (await stage(owner.context, "pushed")).count).toBeGreaterThan(0);
+    await push();
+    const shown = () =>
+      page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration("/");
+        const all = await registration.getNotifications();
+        return all.map(({ title, body, data }) => ({ title, body, open: data?.open }));
+      });
+    const body = "Something new is waiting for you.";
+    const open = expect.stringMatching(/^wake=./);
+    await expect.poll(shown).toEqual([{ title: "Aulora", body, open }]);
+    // What a click on it opens, and where that leads.
+    const [notice] = await shown();
+    await page.goto(`${SITE}/#${notice.open}`);
+    await expect(heading(page)).toHaveText(/^woken/);
+    await expect(page).toHaveURL(new RegExp(`/chat/${id}/message/`));
+    await expect(row(page, "the private words")).toBeVisible();
+    expect(said).toBeTruthy();
+
+    // Taken off the list elsewhere, it doesn't come back by itself.
+    const all = await owner.ask("notifications.devices");
+    for (const { id: device } of all) await owner.run("notifications.revoke_device", { device });
+    await page.goto(`${SITE}/settings`);
+    await expect(away.getByRole("button", { name: "Turn on notifications" })).toBeVisible();
+    await expect(devices.getByText("None yet.")).toBeVisible();
+  } finally {
+    await full.close();
+  }
+});

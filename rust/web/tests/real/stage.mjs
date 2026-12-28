@@ -6,7 +6,7 @@
 //        stage.mjs --check <server binary>, which ends once the server is ready
 // PG_CONTAINER names the Docker container with Postgres.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createECDH, createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -30,6 +30,14 @@ const sql = (text, base = "postgres") =>
     ["exec", "-i", process.env.PG_CONTAINER ?? "web-pg", "psql", "-qU", "postgres", "-d", base],
     { input: `\\set ON_ERROR_STOP on\n${text}`, stdio: ["pipe", "inherit", "inherit"] },
   );
+const answer = (text, base) =>
+  execFileSync(
+    "docker",
+    ["exec", "-i", process.env.PG_CONTAINER ?? "web-pg", "psql", "-qAtU", "postgres", "-d", base],
+    { input: `\\set ON_ERROR_STOP on\n${text}`, stdio: ["pipe", "pipe", "inherit"] },
+  )
+    .toString()
+    .trim();
 sql(`
   DO $$ BEGIN
     CREATE ROLE web_owner LOGIN PASSWORD 'fixture';
@@ -39,6 +47,10 @@ sql(`
 sql(`CREATE DATABASE ${database} OWNER web_owner;`);
 const url = (role) =>
   `postgres://${role}:fixture@127.0.0.1:${process.env.PG_PORT ?? 55432}/${database}`;
+
+/** For pushes. They are of this run only. */
+const vapid = createECDH("prime256v1");
+vapid.generateKeys();
 
 let server;
 /** The tests send more than a person does, so the limit is only there for one
@@ -59,6 +71,9 @@ function launch() {
       AULORA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
       SETUP_TOKEN: "fixture-setup-token",
       AUTH_RATE_LIMIT_MAX: "100000",
+      VAPID_PUBLIC_KEY: vapid.getPublicKey("base64url"),
+      VAPID_PRIVATE_KEY: vapid.getPrivateKey("base64url"),
+      VAPID_SUBJECT: "mailto:operator@example.test",
       OIDC_DISPLAY_NAME: "Trail SSO",
       OIDC_ISSUER: PROVIDER,
       OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
@@ -339,6 +354,13 @@ async function control(name, request, response) {
     for (const go of now) go();
   }
   if (name === "limit") await limit(args.on);
+  // There is no push service here, so this takes its place: it takes every wake that the
+  // server has written down. The browser's half of a push comes from the test.
+  if (name === "pushed") {
+    sql("UPDATE wakes SET state = 'sent' WHERE state = 'waiting';", database);
+    const count = Number(answer("SELECT count(*) FROM wakes WHERE state = 'sent';", database));
+    return json(response, { count });
+  }
   if (name === "asked") {
     const list = asked;
     asked = [];
