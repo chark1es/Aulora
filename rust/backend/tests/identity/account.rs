@@ -32,7 +32,9 @@ async fn nobody_joins_before_there_is_an_owner_and_mail() {
     );
     // What the page for signing in shows, and nothing else about the workspace.
     let shown = setup["workspace"].as_object().unwrap();
-    assert!(shown.keys().eq(["description", "iconSeed", "logo", "name"]));
+    let mut fields: Vec<_> = shown.keys().collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["description", "iconSeed", "logo", "name"]);
     assert!(shown["name"].is_string() && shown["logo"] == false);
     world.register(MIRA).await.ok();
     world.server.close().await;

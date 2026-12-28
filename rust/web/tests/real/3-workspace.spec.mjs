@@ -65,6 +65,7 @@ test("the rail has icons, and says what they mean", async ({ owner }) => {
   await tip.hover();
   await page.keyboard.press("Escape");
   await expect(tip).toBeHidden();
+  // The mouse still rests where the tip comes up again, and nobody moves it.
   await people.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
