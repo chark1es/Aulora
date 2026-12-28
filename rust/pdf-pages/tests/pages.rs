@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../src/damage.rs"]
+mod damage;
 #[path = "../src/synthetic.rs"]
 mod synthetic;
 use synthetic::{Dice, damaged, hostile, report, simple};
@@ -276,4 +278,69 @@ fn another_program_in_its_place_is_not_believed() {
     assert!(matches!(found, Err(Fault::Nonsense)), "{found:?}");
     let found = Pages::open(&setup("/nowhere"), b"", None).map(drop);
     assert!(matches!(found, Err(Fault::Io(_))), "{found:?}");
+}
+
+/// The process starts in another folder than the one that this test runs in.
+#[cfg(unix)]
+#[test]
+fn a_relative_path_leads_to_the_process() {
+    let Some(mut setup) = setup() else { return };
+    let here = std::env::current_dir().unwrap();
+    let mut path: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    path.push(setup.worker.strip_prefix("/").unwrap());
+    assert!(path.is_relative());
+    setup.worker = path;
+    let pages = Pages::open(&setup, &simple(""), None).unwrap();
+    assert_eq!(pages.sizes().len(), 1);
+}
+
+/// Damage reaches what is compressed, in every stream, and never a picture.
+#[test]
+fn damage_gets_inside_of_every_stream_but_a_picture() {
+    use damage::{Kind, damaged as deep, parts};
+    use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+    use std::io::{Read, Write};
+    let packed = |text: &[u8]| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(text).unwrap();
+        encoder.finish().unwrap()
+    };
+    let stream = |entries: &str, data: &[u8]| {
+        let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    let picture = [7u8; 500];
+    let one = b"BT (one) Tj ET 12 34 l".repeat(20);
+    let two = b"q 1 0 0 1 5 5 cm Q".repeat(20);
+    let file = synthetic::pdf(&[
+        stream("/Filter /FlateDecode", &packed(&one)),
+        stream("/Subtype /Image /Filter /DCTDecode", &picture),
+        stream("/Filter /FlateDecode", &packed(&two)),
+    ]);
+    let found = parts(&file);
+    let kinds: Vec<Kind> = found.iter().map(|part| part.1).collect();
+    let (plain, inside) = (Kind::Plain, Kind::Packed);
+    let expected = [plain, inside, plain, Kind::Picture, plain, inside, plain];
+    assert_eq!(kinds, expected);
+    let whole: Vec<u8> = found
+        .iter()
+        .flat_map(|it| &file[it.0.clone()])
+        .copied()
+        .collect();
+    assert_eq!(whole, file, "nothing is left out");
+
+    let mut inner = 0;
+    for number in 1..200 {
+        let bad = deep(&file, &mut Dice(number));
+        assert!(
+            bad.windows(picture.len()).any(|it| it == picture),
+            "the picture is damaged"
+        );
+        for (range, _) in parts(&bad).iter().filter(|part| part.1 == inside) {
+            let mut text = Vec::new();
+            let read = ZlibDecoder::new(&bad[range.clone()]).read_to_end(&mut text);
+            inner += usize::from(read.is_ok() && text != one && text != two);
+        }
+    }
+    assert!(inner > 50, "{inner}");
 }

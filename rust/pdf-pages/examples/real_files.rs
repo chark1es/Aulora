@@ -1,9 +1,11 @@
 //! Draws real files as the server and the desktop would, without any font of the system, and
 //! compares them with what another program makes of them with fonts.
 //!
-//! `real_files <the process> <PDFium's library> <folder from real.sh>` prints a table and
-//! writes both pictures side by side into `<folder>/both`. It says where to look. What it
-//! means that a page looks different, somebody has to see.
+//! `real_files <the process> <PDFium's library> <folder from real.sh> <real.sha256>` prints a
+//! table and writes both pictures side by side into `<folder>/both`. It says where to look.
+//! What it means that a page looks different, somebody has to see.
+//!
+//! It fails if a listed file isn't there, or if any page isn't drawn and compared.
 use aulora_pdf_pages::{Area, Fault, Limits, Pages, Setup};
 use image::{GrayImage, Luma, RgbImage, imageops};
 use std::{
@@ -103,8 +105,8 @@ fn beside(ours: &RgbImage, theirs: &RgbImage, to: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [worker, library, folder] = &args[..] else {
-        return Err("name the process, the library and the folder".into());
+    let [worker, library, folder, list] = &args[..] else {
+        return Err("name the process, the library, the folder and the list".into());
     };
     let setup = Setup {
         worker: worker.clone(),
@@ -113,10 +115,15 @@ fn main() -> Result<()> {
         limits: Limits::default(),
     };
     std::fs::create_dir_all(folder.join("both"))?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(folder.join("files"))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<_>>()?;
+    let list = std::fs::read_to_string(list)?;
+    let addresses = list.lines().filter(|line| !line.starts_with('#'));
+    let names = addresses.filter_map(|line| line.rsplit('/').next());
+    let mut files: Vec<PathBuf> = names.map(|name| folder.join("files").join(name)).collect();
     files.sort();
+    if files.is_empty() {
+        return Err("no file is listed".into());
+    }
+    let mut missing = Vec::new();
     println!(
         "## {} real files without the system's fonts\n\nLeft ours, right Poppler with fonts, in \
          the artifact. *Empty here* are squares of the page where only Poppler has something.\n\n\
@@ -126,20 +133,30 @@ fn main() -> Result<()> {
     );
     for file in &files {
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
-        let bytes = std::fs::read(file)?;
+        let Ok(bytes) = std::fs::read(file) else {
+            println!("| {name} | | **not there** | | | | |");
+            missing.push(format!("{name}: it couldn't be fetched, or has changed"));
+            continue;
+        };
         let mut pages = match Pages::open(&setup, &bytes, None) {
             Ok(pages) => pages,
             Err(why) => {
                 println!("| {name} | | **{why}** | | | | |");
+                missing.push(format!("{name}: {why}"));
                 continue;
             }
         };
+        if pages.sizes().is_empty() {
+            println!("| {name} | | **no pages** | | | | |");
+            missing.push(format!("{name}: no pages"));
+        }
         for page in 0..pages.sizes().len().min(2) as u32 {
             let started = Instant::now();
             let ours = match draw(&mut pages, page) {
                 Ok(ours) => ours,
                 Err(why) => {
                     println!("| {name} | {} | **{why}** | | | | |", page + 1);
+                    missing.push(format!("{name}, page {}: {why}", page + 1));
                     break;
                 }
             };
@@ -149,7 +166,14 @@ fn main() -> Result<()> {
                 .join("reference")
                 .join(format!("{name}-{}", page + 1));
             let Ok(theirs) = image::open(other.with_added_extension("png")) else {
-                println!("| {name} | {} | {took} ms | | no reference | | |", page + 1);
+                println!(
+                    "| {name} | {} | {took} ms | | **no reference** | | |",
+                    page + 1
+                );
+                missing.push(format!(
+                    "{name}, page {}: no picture of Poppler's",
+                    page + 1
+                ));
                 continue;
             };
             let theirs = theirs.to_rgb8();
@@ -166,5 +190,11 @@ fn main() -> Result<()> {
             beside(&ours, &theirs, &folder.join(to))?;
         }
     }
-    Ok(())
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for what in &missing {
+        eprintln!("{what}");
+    }
+    Err(format!("{} files or pages weren't compared", missing.len()).into())
 }

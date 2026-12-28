@@ -140,10 +140,11 @@ no network. The numbers are from 28 December 2026, commit `15948541`. The middle
   tax forms and gazettes of the US government, old scans, Arabic, Chinese, Japanese, Korean and Russian, and fonts that
   are named and missing. All are public domain, CC BY-SA or from Mozilla's tests under Apache 2.0, and none is kept here.
   [`real_files`](examples/real_files.rs) puts each page beside Poppler's, which has fonts, and says where one of
-  the two has something and the other nothing.
+  the two has something and the other nothing. The job fails if a listed file or page isn't compared. If a file has
+  changed at its address, look at the new one and correct the list.
 - **Damaged files,** for two hours. [`long_fuzz`](examples/long_fuzz.rs) unpacks streams, damages them and packs them
   again, and leaves pictures alone. What ends PDFium's process is kept with the run, for a report to its authors. The
-  job fails only if a file does more than that.
+  job fails if a file does more than that, or if the process doesn't start.
 
 ## Checks
 
