@@ -28,7 +28,7 @@ fn input(kind: Kind) -> (jint, &'static str) {
     const NO_SUGGESTIONS: jint = 0x8_0000;
     const CAPITAL_WORDS: jint = 0x2000;
     match kind {
-        Kind::Address => (TEXT | 0x10, ""),
+        Kind::Address | Kind::Invite => (TEXT | 0x10, ""),
         Kind::Email => (TEXT | 0x20, "username"),
         Kind::Password => (TEXT | 0x80, "password"),
         Kind::NewPassword => (TEXT | 0x80, "newPassword"),

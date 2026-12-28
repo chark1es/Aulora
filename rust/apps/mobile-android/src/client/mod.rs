@@ -12,7 +12,8 @@ pub mod view;
 use std::collections::BTreeMap;
 
 use aulora_api::{
-    Code, Failure, Id, Server,
+    Code, Command, Failure, Id, Server,
+    access::{Join, RedeemInvite, normalize_code},
     identity::{self, Device, RevokeSession, path},
 };
 use aulora_api_client::{
@@ -20,13 +21,12 @@ use aulora_api_client::{
     sign_in::{Method, PendingVisit, Request, Session, Ticket},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub use self::account::Kept;
 use self::{
-    account::Account,
+    account::{Account, Work},
     enter::{Enter, Outcome},
-    lists::Need,
+    lists::{Need, Standing},
     view::{Action, Button, Kind, Row, Shape, Typed, View},
 };
 
@@ -40,6 +40,7 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
     restart.";
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
+const NO_INVITE: &str = "Enter the invite as you got it.";
 const UNANSWERED: &str = "The server didn’t answer. Try again.";
 
 /// Why Android won't trust a server's certificate. Nothing was sent to that server.
@@ -656,35 +657,57 @@ impl Client {
                 enter.act(action, typed, now.unix, random, tickets)
             });
         }
-        if let (Action::Continue, Place::End(number, session)) = (action, self.place.clone()) {
-            self.place = Place::Account(number);
-            return self.end(number, session, now);
+        match (action, self.place.clone()) {
+            (Action::Continue, Place::End(number, session)) => {
+                self.place = Place::Account(number);
+                self.end(number, session, now)
+            }
+            (Action::Continue | Action::Join, Place::Channels(number)) => {
+                self.join(number, action, typed, now)
+            }
+            _ => vec![],
         }
-        vec![]
     }
 
     /// Ends the session of another device.
     fn end(&mut self, number: u64, session: String, now: Now) -> Vec<Do> {
+        let Some(session) = Id::new(session) else {
+            return vec![];
+        };
+        let command = RevokeSession {
+            session: session.clone(),
+        };
+        self.change(number, Work::End(session), &command, now)
+    }
+
+    fn change<C: Command>(&mut self, number: u64, work: Work, command: &C, now: Now) -> Vec<Do> {
         let bytes = (self.chance.bytes)();
+        let op = bytes.and_then(|bytes| Id::new(hex(&bytes[..16])));
         self.with(
             |account| account.number == number,
-            |account, tickets| {
-                let op = bytes.and_then(|bytes| Id::new(hex(&bytes[..16])));
-                let (Some(op), Some(session)) = (op, Id::new(session)) else {
+            |account, tickets| match op {
+                Some(op) => account.change(op, work, command, now.ticks, tickets),
+                None => {
                     account.problem = Some(UNANSWERED.into());
-                    return vec![];
-                };
-                let args = serde_json::to_value(RevokeSession {
-                    session: session.clone(),
-                });
-                account.problem = None;
-                account.ending = Some((op.clone(), session));
-                account.act(now.ticks, tickets, |live, now| {
-                    let name = <RevokeSession as aulora_api::Command>::NAME;
-                    live.command(op, name, args.unwrap_or(Value::Null), now)
-                })
+                    vec![]
+                }
             },
         )
+    }
+
+    /// Joins the workspace, with an invite unless the action says that none is needed.
+    fn join(&mut self, number: u64, action: &Action, typed: &Typed, now: Now) -> Vec<Do> {
+        if *action == Action::Join {
+            return self.change(number, Work::Join, &Join {}, now);
+        }
+        let code = normalize_code(typed.get(Kind::Invite));
+        if code.is_empty() {
+            if let Some(account) = self.account(number) {
+                account.problem = Some(NO_INVITE.into());
+            }
+            return vec![];
+        }
+        self.change(number, Work::Join, &RedeemInvite { code }, now)
     }
 
     fn sign_out(&mut self, number: u64) -> Vec<Do> {
@@ -745,6 +768,7 @@ impl Client {
         Some(match place {
             Place::End(_, session) => ending(account, &session),
             Place::Account(_) => devices(account),
+            _ if account.lists.standing() == Standing::Outside => joining(account),
             _ => channels(account, notice),
         })
     }
@@ -804,6 +828,62 @@ fn channels(account: &mut Account, notice: Option<String>) -> View {
         status: notice.or(status).or(empty),
         busy: false,
         rows,
+    }
+}
+
+/// For someone who is signed in, and not in the workspace.
+fn joining(account: &Account) -> View {
+    let found = account.joining.as_ref();
+    let banned = found.is_some_and(|found| found.banned);
+    let listed = found.filter(|found| found.allowlisted && !found.banned);
+    let open = listed.is_some_and(|found| found.email_verified)
+        || found.is_some_and(|found| !found.invite_only && !found.banned);
+    let mut text = String::from(if banned {
+        "This account can’t join. Ask an owner of the workspace."
+    } else {
+        "You’re signed in, but not in this workspace yet. Paste the invite that you got, as a \
+         link or a code."
+    });
+    if let Some(found) = listed.filter(|found| !found.email_verified) {
+        let address = found.email_hint.as_deref().unwrap_or("your address");
+        text += &format!(
+            "\n\nWithout an invite, {address} may join once it is confirmed. You can do that in a \
+             browser."
+        );
+    }
+    let mut buttons = vec![];
+    if !banned {
+        buttons.push(Button::main(Action::Continue, "Join with an invite"));
+    }
+    if open {
+        buttons.push(Button::other(Action::Join, "Join without one"));
+    }
+    buttons.push(Button::other(
+        Action::OpenAccount(account.number),
+        "Account",
+    ));
+    let busy = account.is_joining();
+    let status = if busy {
+        Some("Joining…".to_owned())
+    } else {
+        let offline = account.status().filter(|_| !account.is_online());
+        account.problem.clone().or(offline.map(str::to_owned))
+    };
+    View {
+        shape: Shape {
+            title: found.map_or_else(
+                || "Join the workspace".into(),
+                |found| format!("Join {}", found.workspace),
+            ),
+            text: Some(text),
+            fields: if banned { vec![] } else { vec![Kind::Invite] },
+            buttons,
+            goes_back: true,
+            is_list: false,
+        },
+        status,
+        busy,
+        rows: vec![],
     }
 }
 

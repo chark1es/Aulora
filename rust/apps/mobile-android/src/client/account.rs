@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use aulora_api::{
-    Code, Failure, Id, Query, Server,
-    access::{Channels, Directs},
+    Code, Command, Failure, Id, Query, Server,
+    access::{Channels, Directs, GetJoining, Joining},
     identity::{self, Sessions},
     people::PeopleById,
 };
@@ -31,6 +31,12 @@ pub struct Kept {
     pub token: Secret,
 }
 
+pub enum Work {
+    /// Ends this session, which is another device's.
+    End(Id),
+    Join,
+}
+
 pub struct Account {
     /// Names it for as long as the app runs.
     pub number: u64,
@@ -40,9 +46,11 @@ pub struct Account {
     pub sessions: Option<Vec<identity::Session>>,
     /// Row ids by session, which stay while others leave the list.
     numbers: BTreeMap<Id, i64>,
-    /// The operation that ends the session of another device, and that session.
-    pub ending: Option<(Id, Id)>,
-    /// Why the last question about the sessions failed.
+    /// What this account changes now, under its operation. One thing at a time.
+    work: Option<(Id, Work)>,
+    /// How it can get into the workspace, while it is outside.
+    pub joining: Option<Joining>,
+    /// Why the last question or change failed.
     pub problem: Option<String>,
     /// The server ended this session.
     pub over: bool,
@@ -66,7 +74,8 @@ impl Account {
             kept,
             sessions: None,
             numbers: BTreeMap::new(),
-            ending: None,
+            work: None,
+            joining: None,
             problem: None,
             over: false,
             live: Connection::native(random),
@@ -99,20 +108,43 @@ impl Account {
     }
 
     pub fn is_ending(&self, session: &Id) -> bool {
-        self.ending
-            .as_ref()
-            .is_some_and(|(_, ending)| ending == session)
+        matches!(&self.work, Some((_, Work::End(ending))) if ending == session)
+    }
+
+    pub fn is_joining(&self) -> bool {
+        matches!(self.work, Some((_, Work::Join)))
+    }
+
+    /// Sends one change. The answer comes on the live connection.
+    pub(super) fn change<C: Command>(
+        &mut self,
+        op: Id,
+        work: Work,
+        command: &C,
+        now: u64,
+        tickets: &mut Tickets,
+    ) -> Vec<Do> {
+        self.problem = None;
+        self.work = Some((op.clone(), work));
+        let args = serde_json::to_value(command).unwrap_or_default();
+        self.act(now, tickets, |live, now| {
+            live.command(op, C::NAME, args, now)
+        })
     }
 
     fn own_stream(&self) -> String {
         format!("user:{}", self.kept.user)
     }
 
+    pub fn is_online(&self) -> bool {
+        self.live.link() == Link::Online
+    }
+
     /// Nothing while all is well.
     pub fn status(&self) -> Option<&'static str> {
         match self.live.link() {
             Link::Online if self.lists.standing() == Standing::Outside => {
-                Some("This account isn’t in the workspace. Open your invite in a browser to join.")
+                Some("This account isn’t in the workspace yet.")
             }
             Link::Online if self.lists.standing() == Standing::Unknown => Some("Loading…"),
             Link::Online => None,
@@ -276,6 +308,7 @@ impl Account {
             Need::Names(users) => query(&PeopleById {
                 users: users.clone(),
             }),
+            Need::Joining => query(&GetJoining {}),
             Need::Follow(_) => return None,
         };
         Some(self.send(ask, Asked::Need(self.number, need), tickets))
@@ -328,6 +361,10 @@ impl Account {
                 self.lists.found(&wanted, people);
                 vec![]
             }),
+            Need::Joining => {
+                self.joining = read(&text);
+                None
+            }
             Need::Follow(_) => None,
         };
         let mut out = vec![];
@@ -347,8 +384,8 @@ impl Account {
             .collect()
     }
 
-    fn ends(&self, op: &Id) -> bool {
-        self.ending.as_ref().is_some_and(|(own, _)| own == op)
+    fn works_on(&self, op: &Id) -> bool {
+        self.work.as_ref().is_some_and(|(own, _)| own == op)
     }
 
     fn hear(&mut self, news: News) -> Vec<Need> {
@@ -367,16 +404,17 @@ impl Account {
                 data: Some(data),
                 ..
             } => self.lists.event(&kind, &data),
-            News::Done { op, .. } if self.ends(&op) => {
-                if let Some((_, gone)) = self.ending.take()
+            News::Done { op, .. } if self.works_on(&op) => {
+                // After joining, the lists come by themselves.
+                if let Some((_, Work::End(gone))) = self.work.take()
                     && let Some(sessions) = &mut self.sessions
                 {
                     sessions.retain(|session| session.id != gone);
                 }
                 vec![]
             }
-            News::Failed { op, error } if self.ends(&op) => {
-                self.ending = None;
+            News::Failed { op, error } if self.works_on(&op) => {
+                self.work = None;
                 self.problem = Some(error.message);
                 vec![]
             }

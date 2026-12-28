@@ -12,6 +12,7 @@ pub enum Kind {
     NewPassword,
     Name,
     Code,
+    Invite,
 }
 
 impl Kind {
@@ -22,6 +23,7 @@ impl Kind {
             Self::Password | Self::NewPassword => "Password",
             Self::Name => "Your name",
             Self::Code => "Code",
+            Self::Invite => "Invite link or code",
         }
     }
 
@@ -46,6 +48,8 @@ pub enum Action {
     OpenWorkspace(u64),
     OpenAccount(u64),
     SignOut(u64),
+    /// The workspace takes this account without an invite.
+    Join,
     /// Asks first.
     EndSession(u64, String),
 }

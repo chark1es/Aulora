@@ -1,5 +1,5 @@
 use aulora_api::Config;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
     lists::tests::{channel, direct, person, user, workspace},
@@ -466,6 +466,61 @@ fn another_device_is_signed_out_after_a_question() {
     };
     frame(&mut client, socket, done);
     assert_eq!(titles(&mut client), ["Pixel 8"]);
+}
+
+#[test]
+fn someone_outside_joins_with_a_link_that_they_paste() {
+    let (mut client, out) = one_account();
+    let socket = socket(&out);
+    frame(&mut client, socket, welcome());
+    let out = frame(
+        &mut client,
+        socket,
+        snapshot("user:mira", user(false, &[], false)),
+    );
+    let (ticket, _) = only(&out, "/v2/query/access.joining");
+    let joining = json!({"workspace": "Ridgeline", "member": false, "inviteOnly": true,
+        "banned": false, "allowlisted": false, "emailVerified": true, "emailHint": null});
+    client.handle(reply(ticket, 200, joining), NOW);
+    let shape = view(&mut client).shape;
+    assert_eq!(shape.title, "Join Ridgeline");
+    assert_eq!(shape.fields, [Kind::Invite]);
+    // There is no way in without an invite.
+    assert!(shape.buttons.iter().all(|b| b.action != Action::Join));
+    assert!(go(&mut client, &[]).is_empty());
+    assert_eq!(status(&mut client), NO_INVITE);
+
+    let link = "https://chat.example.org/invite/abcd-efgh";
+    let out = go(&mut client, &[(Kind::Invite, link)]);
+    let [Do::Frame { text, .. }, ..] = &out[..] else {
+        panic!("{out:?}")
+    };
+    let call: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(call["name"], "access.redeem_invite");
+    assert_eq!(call["args"], json!({"code": "ABCDEFGH"}));
+    assert!(view(&mut client).busy);
+    let failed = Server::Failed {
+        op: Id::new(call["op"].as_str().unwrap()).unwrap(),
+        error: Failure {
+            code: Code::NotFound,
+            message: "There's no invite with that code.".into(),
+            retry_after_ms: None,
+        },
+    };
+    frame(&mut client, socket, failed);
+    assert_eq!(status(&mut client), "There's no invite with that code.");
+    assert!(!view(&mut client).busy);
+
+    // Once it works, the lists come by themselves.
+    let access = lists::tests::access(&[channel("general", "text", 0)], false);
+    let member = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "access".into(),
+        data: Some(access),
+    };
+    frame(&mut client, socket, member);
+    assert_eq!(titles(&mut client), ["Channels", "general"]);
 }
 
 #[test]

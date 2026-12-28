@@ -41,6 +41,8 @@ pub enum Need {
     /// More conversations.
     Directs(u32, Option<Cursor>),
     Names(Vec<Id>),
+    /// How someone who is outside can get in.
+    Joining,
 }
 
 #[derive(Default)]
@@ -237,7 +239,7 @@ impl Lists {
     }
 
     fn outside(&mut self) -> Vec<Need> {
-        let followed = self.standing == Standing::Member;
+        let before = self.standing;
         // An answer that is on its way must not bring anything back.
         self.channel_pages.restart(vec![]);
         self.direct_pages.restart(vec![]);
@@ -249,10 +251,10 @@ impl Lists {
             numbers: std::mem::take(&mut self.numbers),
             ..Self::default()
         };
-        if followed {
-            vec![Need::Follow(false)]
-        } else {
-            vec![]
+        match before {
+            Standing::Member => vec![Need::Follow(false), Need::Joining],
+            Standing::Unknown => vec![Need::Joining],
+            Standing::Outside => vec![],
         }
     }
 
@@ -556,7 +558,8 @@ pub mod tests {
         // Out of the workspace, and nothing is left to read.
         let mut nobody = access(&[], false);
         nobody["me"] = Value::Null;
-        assert_eq!(lists.event("access", &nobody), [Need::Follow(false)]);
+        let needs = lists.event("access", &nobody);
+        assert_eq!(needs, [Need::Follow(false), Need::Joining]);
         assert_eq!(lists.standing(), Standing::Outside);
         assert!(lists.rows().is_empty() && lists.name().is_none());
         // Back in.

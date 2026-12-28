@@ -9,7 +9,7 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 | Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
 | Signed-in devices, and signing them out | The same |
 | Chat, drafts and the outbox | Next |
-| Joining a workspace with an invite | Only in the browser so far |
+| Joining a workspace with an invite link or code, or without one where that is allowed | The same |
 
 ## Servers and certificates
 
