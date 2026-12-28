@@ -240,6 +240,10 @@ impl Client {
     fn settled(&mut self, out: &mut Vec<Do>, now: Now) {
         self.now = now;
         loop {
+            // Before anyone is told something: whoever isn't listening yet would miss it.
+            if let Some(calls) = &mut self.calling.calls {
+                out.extend(calls.follow_accounts(&mut self.accounts, now));
+            }
             // It can make the accounts say more.
             out.extend(self.sync(now));
             let told = self.accounts.told();
@@ -257,9 +261,6 @@ impl Client {
                     out.extend(calls.told(&told, &mut self.accounts, now));
                 }
                 self.follow(told);
-            }
-            if let Some(calls) = &mut self.calling.calls {
-                out.extend(calls.follow_accounts(&mut self.accounts, now));
             }
         }
         self.check_call();
