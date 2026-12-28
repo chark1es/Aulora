@@ -65,6 +65,8 @@ pub(crate) enum Asked {
     },
     /// All files of a list are to be downloaded, and this is the next page.
     Sweep(u64),
+    /// Which of these kept files this person can still read.
+    Readable(Vec<Id>),
     /// Whether a kept file is still there.
     Check(Id),
     KeepView(Id),

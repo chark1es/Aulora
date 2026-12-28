@@ -455,12 +455,9 @@ mod tests {
         assert_eq!(left.open().theme(), None);
     }
 
-    #[gpui::test]
-    fn without_anybody_signed_in_the_workspaces_are_named_and_texts_can_be_copied(
-        cx: &mut TestAppContext,
-    ) {
-        let left = Left::new("sign-in");
-        let (desktop, _events) = start(cx);
+    /// The first page of an app where nobody is signed in, and what has to stay for it.
+    fn first(past: Past, cx: &mut TestAppContext) -> (VisualTestContext, impl Sized + use<>) {
+        let (desktop, events) = start(cx);
         cx.executor().allow_parking();
         let people = cx.update(|cx| People::start(None, cx)).unwrap();
         cx.update(|cx| desktop.connect(people.clone(), cx));
@@ -475,17 +472,27 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        people.update(cx, |people, cx| people.found_past(left.open(), cx));
+        people.update(cx, |people, cx| people.found_past(past, cx));
         cx.run_until_parked();
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.simulate_accessibility_activation();
-        let page = |view: &mut VisualTestContext| {
-            view.run_until_parked();
-            view.update(|w, cx| {
-                w.draw(cx).clear(cx);
-                w.debug_a11y_tree_json().unwrap()
-            })
-        };
+        (view, (desktop, events, people))
+    }
+
+    fn page(view: &mut VisualTestContext) -> String {
+        view.run_until_parked();
+        view.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        })
+    }
+
+    #[gpui::test]
+    fn without_anybody_signed_in_the_workspaces_are_named_and_texts_can_be_copied(
+        cx: &mut TestAppContext,
+    ) {
+        let left = Left::new("sign-in");
+        let (mut view, _stays) = first(left.open(), cx);
         let first = page(&mut view);
         assert!(first.contains("Acme (tiles.example.com)"), "{first}");
         assert!(first.contains(&format!("{TITLE} (4)")), "{first}");
@@ -513,5 +520,40 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("Not for Mira"));
         view.simulate_keystrokes("escape");
         assert!(page(&mut view).contains("Acme (tiles.example.com)"));
+    }
+
+    #[gpui::test]
+    fn whoever_skipped_the_last_1x_hears_how_to_get_unsent_messages(cx: &mut TestAppContext) {
+        let left = Left::new("older");
+        std::fs::remove_dir_all(left.0.join("theirs/migration")).unwrap();
+        let places = Places {
+            data: Some(left.0.join("theirs")),
+            web: Some(left.0.join("theirs")),
+        };
+        let past = Past::open(&left.0.join("ours"), &places).unwrap();
+        let (mut view, _stays) = first(past, cx);
+        let page = page(&mut view);
+        assert!(page.contains("left no list of your workspaces"), "{page}");
+        assert!(page.contains("messages that you never sent"), "{page}");
+        assert!(
+            page.contains("install Aulora 1.9.2 over this app"),
+            "{page}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_workspace_that_cannot_be_opened_where_it_was_is_named(cx: &mut TestAppContext) {
+        let left = Left::new("elsewhere");
+        let profiles = json!({"format": "aulora-profile-handoff", "version": 1,
+            "activeAddress": null, "profiles": [
+                {"address": "https://tiles.example.com/one", "name": "Slate"},
+                {"address": "https://tiles.example.com/two", "name": "Clay"}]});
+        let file = left.0.join("theirs/migration/v1/profiles.json");
+        std::fs::write(file, profiles.to_string()).unwrap();
+        let (mut view, _stays) = first(left.open(), cx);
+        let page = page(&mut view);
+        for one in ["Slate was at https://tiles.example.com/one", "Clay was at"] {
+            assert!(page.contains(one), "{page}");
+        }
     }
 }

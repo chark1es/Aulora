@@ -446,8 +446,12 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     assert_eq!(stage.focused(cx), "Content of B2");
     stage.press("escape", cx);
 
-    // The first row stays in sight at the other end, and no cell is there twice.
+    // The first row stays in sight at the other end, and no cell is there twice. The grid ends 20
+    // empty rows below the last one that holds something, which can be more than fit.
     stage.press("ctrl-end", cx);
+    for _ in 0..20 {
+        stage.press("up", cx);
+    }
     let mut all = cells(&stage, cx);
     assert!(has(&all, "A1: month") && has(&all, "A500: end"), "{all:?}");
     assert!(!has(&all, "A2: "));
@@ -1616,7 +1620,7 @@ fn how_long_a_frame_takes_in_a_presentation() {
             600_000,
         );
         let kind = ["shape", "shape", "picture"][at % 3];
-        let text = (at % 3 == 0).then_some(at / 3);
+        let text = at.is_multiple_of(3).then_some(at / 3);
         let words = json!([{"text": format!("Slide {slide}, tide {at}"), "locked": [], "runs": [],
             "align": null, "level": 0, "list": null}]);
         json!({"id": at + 2, "name": format!("Tide {at}"), "kind": kind, "placeholder": null,

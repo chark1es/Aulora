@@ -1,0 +1,667 @@
+//! Uploading what someone has picked. The rules are in `aulora-client-files`.
+use crate::{
+    Arrived, Care, Fresh, Held, Tray,
+    care::{Asked, Batch, refusal, unsure},
+    clean::{Look, look},
+    picture, size_text,
+};
+use aulora_api::{
+    Id,
+    attachments::{Discard, Start, Variant},
+};
+use aulora_client_clean::REMOVE;
+use aulora_client_files::{
+    Trouble,
+    upload::{Next, Record, State, Upload},
+};
+use aulora_web_client::Link;
+use aulora_web_shell::Shell;
+use aulora_web_ui::{For, Show};
+use futures_channel::oneshot;
+use leptos::{prelude::*, task::spawn_local};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{Blob, File};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Stand {
+    Beginning,
+    /// Bytes that the server has, and all of them.
+    Going(u64, u64),
+    /// It goes on by itself.
+    Interrupted,
+    /// Only the person can decide about it.
+    Asking,
+    /// The same, together with others.
+    Waiting,
+    Here,
+    Failed(String),
+    /// Another try would end in the same way.
+    Refused(&'static str),
+}
+
+#[derive(Clone)]
+struct Row {
+    number: u32,
+    name: String,
+    size: u64,
+    about: String,
+    care: Care,
+    /// Counted: it is made in an effect, which would drop any other.
+    stand: ArcRwSignal<Stand>,
+}
+
+struct Job {
+    shell: Shell,
+    tray: Tray,
+    row: Row,
+    /// What is sent, which needn't be the file as it was picked.
+    body: Blob,
+    small: Option<Blob>,
+    upload: RefCell<Upload>,
+}
+
+/// A file as it was picked.
+#[derive(Clone)]
+struct Picked {
+    file: File,
+    /// Whether the person wants it as it is, although it can say where it was
+    /// taken. `None` before they were asked.
+    as_it_is: Option<bool>,
+}
+
+/// Something for each row, by its number. There are few rows, and a `BTreeMap` for each of
+/// these is several times as large in the file that people load.
+struct ByRow<T>(Vec<(u32, T)>);
+
+impl<T> Default for ByRow<T> {
+    fn default() -> Self {
+        Self(vec![])
+    }
+}
+
+impl<T> ByRow<T> {
+    /// In place of what was there.
+    fn put(&mut self, row: u32, value: T) {
+        self.take(row);
+        self.0.push((row, value));
+    }
+
+    fn take(&mut self, row: u32) -> Option<T> {
+        let at = self.0.iter().position(|(own, _)| *own == row)?;
+        Some(self.0.swap_remove(at).1)
+    }
+
+    fn get_mut(&mut self, row: u32) -> Option<&mut T> {
+        let own = self.0.iter_mut().find(|(own, _)| *own == row);
+        own.map(|(_, value)| value)
+    }
+
+    fn keep(&mut self, rows: &[u32]) {
+        self.0.retain(|(own, _)| rows.contains(own));
+    }
+}
+
+/// What belongs to one tray. Everything is by the number of its row.
+#[derive(Clone, Copy)]
+pub struct Desk {
+    shell: Shell,
+    tray: Tray,
+    files: StoredValue<ByRow<Picked>, LocalStorage>,
+    /// Each waits for an answer, whether to take it as it is. Without a sender
+    /// there is none to come.
+    questions: StoredValue<ByRow<oneshot::Sender<bool>>, LocalStorage>,
+    asked: RwSignal<Vec<Asked>>,
+    rows: RwSignal<Vec<Row>>,
+    jobs: StoredValue<ByRow<Rc<Job>>, LocalStorage>,
+}
+
+/// Draws the tray that is in the context, and uploads what comes into it.
+pub fn draw(shell: Shell) -> AnyView {
+    let Some(tray) = use_context::<Tray>() else {
+        return ().into_any();
+    };
+    let rows = RwSignal::new(Vec::<Row>::new());
+    let desk = Desk {
+        shell,
+        tray,
+        files: StoredValue::new_local(ByRow::default()),
+        questions: StoredValue::new_local(ByRow::default()),
+        asked: RwSignal::new(vec![]),
+        rows,
+        jobs: StoredValue::new_local(ByRow::default()),
+    };
+    let Desk {
+        files,
+        questions,
+        asked,
+        jobs,
+        ..
+    } = desk;
+    // Numbers the rows and what was picked together.
+    let last = StoredValue::new(0_u32);
+    Effect::new(move |_| {
+        tray.news.track();
+        let picked = tray.picked.try_update_value(std::mem::take);
+        tray.problem.set(None);
+        let picked = picked.unwrap_or_default();
+        // Where only one fits, the next one takes the place of one that failed.
+        if tray.most == 1 && !picked.is_empty() {
+            tray.held.update(|held| held.retain(|one| !one.failed));
+        }
+        let room = tray.most.saturating_sub(tray.held.with_untracked(Vec::len));
+        last.update_value(|last| *last += 1);
+        let batch = Batch::new(last.get_value(), picked.len().min(room));
+        for Fresh { file, about, care } in picked {
+            if tray.held.with_untracked(Vec::len) >= tray.most {
+                let most = tray.most;
+                tray.problem.set(Some(if most == 1 {
+                    "Only one file can be here.".into()
+                } else {
+                    format!("At most {most} files can be here.")
+                }));
+                break;
+            }
+            last.update_value(|last| *last += 1);
+            let row = Row {
+                number: last.get_value(),
+                name: file.name(),
+                size: file.size() as u64,
+                about,
+                care,
+                stand: ArcRwSignal::new(Stand::Beginning),
+            };
+            tray.held.update(|held| {
+                held.push(Held {
+                    number: row.number,
+                    done: None,
+                    failed: false,
+                    asks: false,
+                });
+            });
+            files.update_value(|files| {
+                let as_it_is = None;
+                files.put(row.number, Picked { file, as_it_is });
+            });
+            rows.update(|rows| rows.push(row.clone()));
+            spawn_local(begin(desk, row, batch.clone()));
+        }
+    });
+    // A message has taken them.
+    Effect::new(move |_| {
+        let held: Vec<u32> = tray
+            .held
+            .with(|held| held.iter().map(|one| one.number).collect());
+        jobs.update_value(|jobs| jobs.keep(&held));
+        files.update_value(|files| files.keep(&held));
+        questions.update_value(|all| all.keep(&held));
+        // Nothing is left to answer if all of them were removed.
+        let over = |one: &Asked| one.rows.iter().all(|row| !held.contains(row));
+        if asked.with_untracked(|asked| asked.iter().any(over)) {
+            asked.update(|asked| asked.retain(|one| !over(one)));
+        }
+        rows.update(|rows| rows.retain(|row| held.contains(&row.number)));
+    });
+    let link = shell.link();
+    Effect::new(move |_| {
+        if link.get() == Link::Online {
+            let all = jobs.with_value(|jobs| {
+                let jobs = jobs.0.iter().map(|(_, job)| job.clone());
+                jobs.collect::<Vec<Rc<Job>>>()
+            });
+            for job in all {
+                job.upload.borrow_mut().go_on();
+                job.pump();
+            }
+        }
+    });
+    on_cleanup(move || {
+        let left = jobs.try_update_value(std::mem::take).unwrap_or_default();
+        // A message can have taken those that have arrived. If not, the server
+        // clears them after a while.
+        for (_, job) in left.0 {
+            if *job.upload.borrow().state() != State::Done {
+                job.give_up();
+            }
+        }
+    });
+    let remove = move |number: u32| {
+        let job = jobs.try_update_value(|jobs| jobs.take(number));
+        if let Some(job) = job.flatten() {
+            job.give_up();
+        }
+        tray.held
+            .update(|held| held.retain(|one| one.number != number));
+    };
+    let again = move |row: Row| {
+        tray.mark(row.number, None, false);
+        row.stand.set(Stand::Beginning);
+        last.update_value(|last| *last += 1);
+        let batch = Batch::new(last.get_value(), 1);
+        spawn_local(begin(desk, row, batch));
+    };
+    let line = move |row: Row| {
+        let (stand, number) = (RwSignal::from(row.stand.clone()), row.number);
+        let (name, size) = (row.name.clone(), row.size);
+        let label = format!("Remove {name}");
+        let question = StoredValue::new(name.clone());
+        let (warning, allow) = unsure(row.care);
+        let row = StoredValue::new(row);
+        let failed = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Failed(_))));
+        let refused = Memo::new(move |_| stand.with(|s| matches!(s, Stand::Refused(_))));
+        let asks = Memo::new(move |_| stand.with(|s| *s == Stand::Asking));
+        let text = move || match stand.get() {
+            Stand::Beginning => "Starting…".to_owned(),
+            Stand::Going(done, all) => {
+                format!("{} of {}", size_text(done), size_text(all))
+            }
+            Stand::Interrupted => "Interrupted. It goes on by itself.".into(),
+            Stand::Asking | Stand::Waiting => "Waits for your answer".into(),
+            Stand::Here => "Ready".into(),
+            Stand::Failed(why) => why,
+            Stand::Refused(why) => why.into(),
+        };
+        let part = move || match stand.get() {
+            Stand::Going(done, all) => done as f64 / all.max(1) as f64,
+            Stand::Here => 1.,
+            _ => 0.,
+        };
+        view! {
+            <li class="file">
+                <span class="file-name">{name.clone()}</span>
+                <span class="hint">{size_text(size)}</span>
+                <progress aria-label=name max="1" prop:value=part></progress>
+                <span class="hint" class:problem=move || failed.get() || refused.get()>
+                    {text}
+                </span>
+                <Show when=move || failed.get()>
+                    <button class="link" type="button" on:click=move |_| again(row.get_value())>
+                        "Try again"
+                    </button>
+                </Show>
+                <Show when=move || !asks.get()>
+                    <button
+                        class="link"
+                        type="button"
+                        aria-label=label.clone()
+                        on:click=move |_| remove(number)
+                    >
+                        "Remove"
+                    </button>
+                </Show>
+                <Show when=move || asks.get()>
+                    <div
+                        class="question"
+                        role="group"
+                        tabindex="-1"
+                        aria-label=question.with_value(|name| format!("Question about {name}"))
+                        on:keydown=move |event| {
+                            if event.key() == "Escape" && tray.wish.get_untracked() {
+                                event.prevent_default();
+                                tray.take_back();
+                            }
+                        }
+                    >
+                        <p>{warning.clone()}</p>
+                        <div class="actions">
+                            <button class="button" type="button" on:click=move |_| desk.answer(&[number], true)>
+                                {allow}
+                            </button>
+                            <button class="button" type="button" on:click=move |_| remove(number)>
+                                {REMOVE}
+                            </button>
+                        </div>
+                    </div>
+                </Show>
+            </li>
+        }
+    };
+    let together = move |one: Asked| {
+        let rows = StoredValue::new(one.rows);
+        let answer = move |as_it_is: bool| {
+            asked.update(|asked| asked.retain(|own| own.number != one.number));
+            rows.with_value(|rows| desk.answer(rows, as_it_is));
+        };
+        view! {
+            <div class="question" role="group" tabindex="-1" aria-label="Question about the files">
+                <p>{one.text}</p>
+                <div class="actions">
+                    <button class="button" type="button" on:click=move |_| answer(false)>
+                        {one.clean}
+                    </button>
+                    <button class="button" type="button" on:click=move |_| answer(true)>
+                        {one.as_it_is}
+                    </button>
+                </div>
+            </div>
+        }
+    };
+    view! {
+        <For each=move || asked.get() key=|one| one.number children=together />
+        <Show when=move || rows.with(|rows| !rows.is_empty())>
+            <ul role="list" class="tray" id=tray.list.get_value() aria-label="Files to send">
+                <For each=move || rows.get() key=|row| row.number children=line />
+            </ul>
+        </Show>
+        <p class="problem" role="alert">
+            {move || tray.problem.get()}
+        </p>
+    }
+    .into_any()
+}
+
+/// Cleans the file and opens the upload. From then on [`Job`] goes on with it.
+/// `batch` hears about it once, whatever comes of it.
+async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
+    let Desk {
+        shell, tray, jobs, ..
+    } = desk;
+    let fail = |why: String| {
+        row.stand.set(Stand::Failed(why));
+        tray.mark(row.number, None, true);
+    };
+    let picked = desk
+        .files
+        .try_update_value(|files| files.get_mut(row.number).cloned());
+    let Some(Picked { file, as_it_is }) = picked.flatten() else {
+        return;
+    };
+    if !readable(&file).await {
+        batch.looked(desk, row.number, None);
+        fail("This can't be read. A folder can't be attached.".into());
+        return;
+    }
+    // Every file enters here, picked, dropped or pasted. Everything below is
+    // about what is left of it.
+    let found = if row.care == Care::Keep {
+        Look::Nothing
+    } else {
+        look(&file).await
+    };
+    if row.care == Care::Picture {
+        let size = match &found {
+            Look::Cleaned(body, ..) => body.size(),
+            _ => file.size(),
+        };
+        if let Some(why) = refusal(&found, &file.type_(), size) {
+            row.stand.set(Stand::Refused(why));
+            shell.say(why);
+            tray.mark(row.number, None, true);
+            return;
+        }
+    }
+    let answer = match (&found, as_it_is, row.care) {
+        // It doesn't matter for these.
+        (Look::Nothing, ..) | (Look::Cleaned(..), _, Care::Clean | Care::Picture) => Some(false),
+        (Look::Cleaned(..), Some(answer), _) | (Look::Unsure, Some(answer @ true), _) => {
+            Some(answer)
+        }
+        (Look::Unsure, ..) => {
+            batch.looked(desk, row.number, None);
+            desk.wait(&row, Stand::Asking).await
+        }
+        (Look::Cleaned(..), None, _) => {
+            let answer = desk.wait(&row, Stand::Beginning);
+            batch.looked(desk, row.number, Some(&found));
+            answer.await
+        }
+    };
+    if matches!(found, Look::Nothing) {
+        batch.looked(desk, row.number, Some(&found));
+    }
+    let body = match (found, answer) {
+        (_, None) => return,
+        (Look::Cleaned(body, ..), Some(false)) => body,
+        // There is nothing in it, or the person has said so.
+        (Look::Nothing, _) | (_, Some(true)) => file.clone().into(),
+        (Look::Unsure, Some(false)) => return,
+    };
+    let picture = picture::read(&body, &file.type_()).await;
+    let Some(place) = tray.place.try_get_value() else {
+        return;
+    };
+    let kind = file.type_();
+    let small = picture.as_ref().and_then(|picture| picture.small.clone());
+    let start = Start {
+        place,
+        name: row.name.clone(),
+        mime: if kind.is_empty() {
+            "application/octet-stream".into()
+        } else {
+            kind
+        },
+        size: body.size() as u64,
+        dimensions: picture.map(|p| format!("{}x{}", p.width, p.height)),
+        blurhash: None,
+        thumbnail_size: small.as_ref().map(|small| small.size() as u64),
+    };
+    let started = match shell.live().run(&start).await {
+        Ok(started) => started,
+        Err(failure) => {
+            fail(failure.message);
+            return;
+        }
+    };
+    let record = Record::new(&start, &started, Some(file.last_modified() as i64));
+    let job = Rc::new(Job {
+        shell,
+        tray,
+        row: row.clone(),
+        body,
+        small,
+        upload: RefCell::new(Upload::new(record)),
+    });
+    // It can have been removed, or its view can be gone.
+    let wanted = tray
+        .held
+        .try_with_untracked(|held| held.iter().any(|one| one.number == row.number));
+    if wanted != Some(true) {
+        job.give_up();
+        return;
+    }
+    jobs.try_update_value(|jobs| jobs.put(row.number, job.clone()));
+    job.pump();
+}
+
+async fn readable(file: &File) -> bool {
+    let Ok(first) = file.slice_with_f64_and_f64(0., 1.) else {
+        return false;
+    };
+    JsFuture::from(first.array_buffer()).await.is_ok()
+}
+
+impl Desk {
+    pub fn holds(self, row: u32) -> bool {
+        let held = |held: &Vec<Held>| held.iter().any(|one| one.number == row);
+        self.tray.held.try_with_untracked(held) == Some(true)
+    }
+
+    /// Shows a question about several files.
+    pub fn ask(self, asked: Asked) {
+        for row in &asked.rows {
+            self.tray.asks(*row, true);
+        }
+        self.stand(&asked.rows, Stand::Waiting);
+        self.shell.say(asked.text.clone());
+        self.asked.try_update(|all| all.push(asked));
+    }
+
+    /// Lets these files go on.
+    pub fn answer(self, rows: &[u32], as_it_is: bool) {
+        for row in rows {
+            let waiting = self.questions.try_update_value(|all| all.take(*row));
+            if let Some(waiting) = waiting.flatten() {
+                let _ = waiting.send(as_it_is);
+            }
+        }
+    }
+
+    fn stand(self, rows: &[u32], stand: Stand) {
+        self.rows.try_with_untracked(|all| {
+            for row in all.iter().filter(|row| rows.contains(&row.number)) {
+                row.stand.set(stand.clone());
+            }
+        });
+    }
+
+    /// Whether to take this file as it is, as soon as somebody has said so.
+    /// `None` if it was removed, or if its view is gone. It is waited for from
+    /// the call on, and not only once something awaits it.
+    fn wait(self, row: &Row, stand: Stand) -> impl Future<Output = Option<bool>> + use<> {
+        let (sender, answer) = oneshot::channel();
+        let (number, own) = (row.number, row.stand.clone());
+        self.questions.try_update_value(|all| {
+            all.put(number, sender);
+        });
+        if stand == Stand::Asking {
+            self.tray.asks(number, true);
+            own.set(stand);
+        }
+        async move {
+            let answer = answer.await.ok()?;
+            self.files.try_update_value(|files| {
+                if let Some(own) = files.get_mut(number) {
+                    own.as_it_is = Some(answer);
+                }
+            });
+            self.tray.asks(number, false);
+            own.set(Stand::Beginning);
+            Some(answer)
+        }
+    }
+}
+
+impl Tray {
+    fn asks(&self, number: u32, asks: bool) {
+        self.held.try_update(|held| {
+            if let Some(own) = held.iter_mut().find(|own| own.number == number) {
+                own.asks = asks;
+            }
+        });
+    }
+
+    fn mark(&self, number: u32, done: Option<Id>, failed: bool) {
+        self.held.try_update(|held| {
+            if let Some(own) = held.iter_mut().find(|own| own.number == number) {
+                own.done = done;
+                own.failed = failed;
+            }
+        });
+    }
+
+    fn arrived(&self, row: &Row, id: Id) {
+        if self.held.is_disposed() {
+            return;
+        }
+        let Some(each) = self.each else {
+            self.mark(row.number, Some(id), false);
+            return;
+        };
+        let there = self.held.try_update(|held| {
+            let before = held.len();
+            held.retain(|one| one.number != row.number);
+            held.len() < before
+        });
+        if there == Some(true) {
+            each.run(Arrived {
+                id,
+                name: row.name.clone(),
+                about: row.about.clone(),
+                care: row.care,
+            });
+        }
+    }
+}
+
+impl Job {
+    /// Sends what is due. Each answer calls it again.
+    fn pump(self: &Rc<Self>) {
+        let clock = || self.shell.live().clock();
+        loop {
+            let next = self.upload.borrow_mut().next(clock());
+            let Some(next) = next else { break };
+            let job = self.clone();
+            spawn_local(async move {
+                job.carry(next).await;
+                job.pump();
+            });
+        }
+        self.tell();
+        let state = self.upload.borrow().state().clone();
+        if let State::Waiting(until) = state {
+            let job = self.clone();
+            let wait = Duration::from_millis(until.saturating_sub(clock()) + 10);
+            set_timeout(move || job.pump(), wait);
+        }
+    }
+
+    async fn carry(&self, next: Next) {
+        let live = self.shell.live();
+        let failed = |piece, trouble| {
+            self.upload
+                .borrow_mut()
+                .failed(piece, trouble, live.clock());
+        };
+        match next {
+            Next::Ask(question) => match self.shell.http().ask(&question).await {
+                Ok(found) => self.upload.borrow_mut().progress(&found),
+                Err(failure) => failed(None, Trouble::of(Some(&failure))),
+            },
+            Next::Send(part) => {
+                let whole: Option<&Blob> = match part.piece.variant {
+                    Variant::Original => Some(&self.body),
+                    Variant::Thumbnail => self.small.as_ref(),
+                };
+                let (from, to) = (part.bytes.start as f64, part.bytes.end as f64);
+                let bytes = whole.and_then(|all| all.slice_with_f64_and_f64(from, to).ok());
+                let Some(bytes) = bytes else {
+                    let why = "This file can't be read any more.".into();
+                    failed(Some(part.piece), Trouble::Refused(why));
+                    return;
+                };
+                match self.shell.http().put(&part.path, &bytes).await {
+                    Ok(()) => self.upload.borrow_mut().arrived(part.piece),
+                    Err(failure) => failed(Some(part.piece), Trouble::of(failure.as_ref())),
+                }
+            }
+            Next::Finish(finish) => match live.run(&finish).await {
+                Ok(_) => self.upload.borrow_mut().finished(),
+                Err(failure) => failed(None, Trouble::of(Some(&failure))),
+            },
+        }
+    }
+
+    /// Shows how it stands.
+    fn tell(&self) {
+        let upload = self.upload.borrow();
+        let (done, all) = upload.bytes();
+        let stand = match upload.state() {
+            State::Running => Stand::Going(done, all),
+            State::Waiting(_) | State::Paused | State::SignIn => Stand::Interrupted,
+            State::Done => Stand::Here,
+            State::Gone => Stand::Failed("This upload has ended. Try again.".into()),
+            State::Refused(why) => Stand::Failed(why.clone()),
+        };
+        let id = upload.record().id.clone();
+        drop(upload);
+        if self.row.stand.with_untracked(|before| *before == stand) {
+            return;
+        }
+        self.row.stand.set(stand.clone());
+        match stand {
+            Stand::Here => self.tray.arrived(&self.row, id),
+            Stand::Failed(_) => self.tray.mark(self.row.number, None, true),
+            _ => {}
+        }
+    }
+
+    /// Nobody wants it any more, whether it has arrived or not.
+    fn give_up(&self) {
+        let id = self.upload.borrow().record().id.clone();
+        self.upload.borrow_mut().cancel();
+        let live = self.shell.live();
+        spawn_local(async move {
+            let _ = live.run(&Discard { id }).await;
+        });
+    }
+}

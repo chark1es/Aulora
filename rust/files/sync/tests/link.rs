@@ -91,13 +91,25 @@ both!(a_grant_reaches_only_what_it_picked, |shared| {
 
 both!(a_history_without_an_end_is_not_read_for_ever, |shared| {
     let world = World::new(shared).await;
-    world.fake.state().page_size = 1;
-    for edit in 0..100 {
-        let bytes = pdf(&format!("synthetic-{edit}"));
-        world.fake.edit(&world.drive_file, &bytes);
+    {
+        // Drive deletes old versions at 100 of them. This one keeps more, one on each page.
+        let mut state = world.fake.state();
+        (state.page_size, state.purge_at) = (1, 1000);
     }
+    let edit = |at: usize| {
+        let bytes = pdf(&format!("synthetic-{at}"));
+        world.fake.edit(&world.drive_file, &bytes);
+    };
+    // With the one from the beginning.
+    (0..99).for_each(edit);
     let before = world.fake.calls(Kind::List);
     let pick = again(&world, &"0".repeat(32));
+    world.engine.pick(&world.mira, pick).await.unwrap();
+    assert_eq!(world.fake.calls(Kind::List) - before, 100, "all of it");
+
+    edit(99);
+    let before = world.fake.calls(Kind::List);
+    let pick = again(&world, &"1".repeat(32));
     let refused = world.engine.pick(&world.mira, pick).await.unwrap_err();
     assert!(
         matches!(refused, Error::Invalid(why) if why.contains("too long")),

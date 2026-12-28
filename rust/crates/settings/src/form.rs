@@ -3,10 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use aulora_api::{
-    Id,
-    access::{Override, Permissions, Target},
-};
+use aulora_api::Id;
 use serde::{Deserialize, Serialize};
 
 use crate::Page;
@@ -29,9 +26,10 @@ pub enum Field {
     AuditDays,
     /// `#rrggbb`, or empty.
     Color,
-    /// [`Permissions`] as a number. See [`parse_rights`].
+    /// The number of [`Permissions`](aulora_api::access::Permissions). See
+    /// [`parse_rights`](crate::parse_rights).
     Rights,
-    /// What a role changes in a channel or category. See [`Grants`].
+    /// What a role changes in a channel or category. See [`Grants`](crate::Grants).
     ForRole(Id),
     ForMember(Id),
     /// 0 is no limit. See [`parse_bytes`](crate::words::parse_bytes).
@@ -51,58 +49,6 @@ pub enum Field {
     Places,
     /// A file of a bot, by its path.
     File(String),
-}
-
-/// What an override allows and refuses. Everything else is as elsewhere.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Grants {
-    pub allow: Permissions,
-    pub deny: Permissions,
-}
-
-impl Grants {
-    pub fn text(self) -> String {
-        if self == Self::default() {
-            return String::new();
-        }
-        format!("{} {}", self.allow.bits(), self.deny.bits())
-    }
-
-    /// An empty text changes nothing.
-    pub fn parse(text: &str) -> Option<Self> {
-        if text.is_empty() {
-            return Some(Self::default());
-        }
-        let (allow, deny) = text.split_once(' ')?;
-        Some(Self {
-            allow: parse_rights(allow)?,
-            deny: parse_rights(deny)?,
-        })
-    }
-
-    pub(crate) fn of(overrides: &[Override], target: &Target) -> Self {
-        let own = overrides.iter().find(|one| one.target == *target);
-        own.map_or_else(Self::default, |one| Self {
-            allow: one.allow,
-            deny: one.deny,
-        })
-    }
-}
-
-pub fn parse_rights(text: &str) -> Option<Permissions> {
-    text.parse().ok().map(Permissions::from_bits)
-}
-
-/// What is there `now`, with everything that this person changed from `before` to `mine`. So
-/// two people can change different rights at the same time.
-pub(crate) fn merge(before: Grants, mine: Grants, now: Grants) -> Grants {
-    let differ = |a: Permissions, b: Permissions| a.without(b).with(b.without(a));
-    let changed = differ(before.allow, mine.allow).with(differ(before.deny, mine.deny));
-    let one = |mine: Permissions, now: Permissions| now.without(changed).with(mine.both(changed));
-    Grants {
-        allow: one(mine.allow, now.allow),
-        deny: one(mine.deny, now.deny),
-    }
 }
 
 /// Words that someone typed.
