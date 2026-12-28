@@ -1,0 +1,477 @@
+use crate::{Kept, View, worker::Worker};
+use aulora_api::{Config, Failure, Id};
+use aulora_storage::{Account, Store, Window};
+use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
+use aulora_web_storage::Local;
+use leptos::{prelude::*, task::spawn_local};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent};
+
+/// The version that a server's minimum is compared with.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How often a page that can't start looks again by itself.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// This client's one saved window, and the format of its text.
+const WINDOW: &str = "web";
+const FORMAT: &str = "web:1 ";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    /// Nothing is known yet. This is normally over in an instant.
+    Starting,
+    /// The version gate is closed.
+    Blocked(Gate),
+    SignedOut,
+    Open,
+}
+
+/// Whether this account's data survives a reload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Storage {
+    Opening,
+    Ready,
+    /// It works, and closing the tab loses what is unsent.
+    MemoryOnly,
+    /// Data is stored and can't be read. Only [`Shell::discard`] gets past it.
+    Unreadable,
+}
+
+/// The whole shell. It is cheap to copy, and every copy is the same shell.
+#[derive(Clone, Copy)]
+pub struct Shell {
+    live: StoredValue<Live, LocalStorage>,
+    features: StoredValue<Rc<[Box<dyn View>]>, LocalStorage>,
+    local: StoredValue<Option<Local>, LocalStorage>,
+    checking: StoredValue<bool>,
+    phase: RwSignal<Phase>,
+    config: RwSignal<Option<Config>>,
+    link: RwSignal<Link>,
+    user: RwSignal<Option<Id>>,
+    storage: RwSignal<Storage>,
+    /// `None` when the address means nothing here.
+    route: RwSignal<Option<Route>>,
+    kept: RwSignal<Kept>,
+    unsaved: RwSignal<BTreeSet<u64>>,
+    next_hold: StoredValue<u64>,
+    announcement: RwSignal<String>,
+    worker: Worker,
+}
+
+fn here() -> Option<Route> {
+    Route::parse(&window().location().pathname().unwrap_or_default())
+}
+
+impl Shell {
+    pub(crate) fn new(features: Vec<Box<dyn View>>) -> Self {
+        Self {
+            live: StoredValue::new_local(Live::new()),
+            features: StoredValue::new_local(features.into()),
+            local: StoredValue::new_local(None),
+            checking: StoredValue::new(false),
+            phase: RwSignal::new(Phase::Starting),
+            config: RwSignal::new(None),
+            link: RwSignal::new(Link::Offline),
+            user: RwSignal::new(None),
+            storage: RwSignal::new(Storage::Opening),
+            route: RwSignal::new(None),
+            kept: RwSignal::new(Kept::default()),
+            unsaved: RwSignal::new(BTreeSet::new()),
+            next_hold: StoredValue::new(0),
+            announcement: RwSignal::new(String::new()),
+            worker: Worker::new(),
+        }
+    }
+
+    // What features use.
+
+    /// The connection: streams, commands and signals.
+    pub fn live(&self) -> Live {
+        self.live.with_value(Clone::clone)
+    }
+
+    /// Reads that need no stream.
+    pub fn http(&self) -> Http {
+        Http::session()
+    }
+
+    /// This account's stored data, once [`Shell::storage`] says so.
+    pub fn local(&self) -> Option<Local> {
+        self.local.with_value(Clone::clone)
+    }
+
+    pub fn storage(&self) -> Signal<Storage> {
+        self.storage.into()
+    }
+
+    pub fn config(&self) -> Signal<Option<Config>> {
+        self.config.into()
+    }
+
+    /// What the server says that it offers, such as `calls`.
+    pub fn offers(&self, capability: &str) -> bool {
+        self.config.with(|c| {
+            c.as_ref()
+                .is_some_and(|c| c.capabilities.iter().any(|o| o == capability))
+        })
+    }
+
+    pub fn user(&self) -> Signal<Option<Id>> {
+        self.user.into()
+    }
+
+    pub fn link(&self) -> Signal<Link> {
+        self.link.into()
+    }
+
+    pub fn route(&self) -> Signal<Option<Route>> {
+        self.route.into()
+    }
+
+    /// Opens an address of this client. Plain links do this by themselves.
+    pub fn go(&self, route: &Route) {
+        if self.route.with_untracked(|r| r.as_ref() == Some(route)) {
+            return;
+        }
+        if let Ok(history) = window().history() {
+            let path = route.to_string();
+            let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&path));
+        }
+        self.show(Some(route.clone()));
+    }
+
+    /// Changes the address of the present view without a new history entry.
+    pub fn replace(&self, route: &Route) {
+        if let Ok(history) = window().history() {
+            let path = route.to_string();
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+        }
+        self.show(Some(route.clone()));
+    }
+
+    /// Has a screen reader say something that has no other element. Don't put
+    /// private text here that isn't on screen.
+    pub fn say(&self, text: impl Into<String>) {
+        self.announcement.set(text.into());
+    }
+
+    /// While `unsaved` is true, the browser asks before it closes the page,
+    /// and no view is dropped. Call it once in a view.
+    pub fn protect(&self, unsaved: Signal<bool>) {
+        let id = self.next_hold.with_value(|id| *id);
+        self.next_hold.set_value(id + 1);
+        let held = self.unsaved;
+        Effect::new(move |_| {
+            let unsaved = unsaved.get();
+            held.update(|held| {
+                if unsaved {
+                    held.insert(id);
+                } else {
+                    held.remove(&id);
+                }
+            });
+        });
+        on_cleanup(move || {
+            held.try_update(|h| h.remove(&id));
+        });
+    }
+
+    /// Call after the server has set the session's cookie.
+    pub fn signed_in(&self) {
+        self.live().signed_in();
+    }
+
+    /// Clears this account here, then ends the session with `revoke`. The
+    /// local part happens even if the server can't be reached. Returns
+    /// whether the local data is certainly gone.
+    pub async fn sign_out(
+        self,
+        revoke: impl Future<Output = Result<(), Failure>>,
+    ) -> (bool, Result<(), Failure>) {
+        let local = self.local.with_value(Clone::clone);
+        self.local.set_value(None);
+        let cleared = match local {
+            Some(local) => local.sign_out().await,
+            None => true,
+        };
+        let revoked = revoke.await;
+        self.close();
+        self.phase.set(Phase::SignedOut);
+        (cleared, revoked)
+    }
+
+    // What the frame uses.
+
+    pub(crate) fn phase(&self) -> Signal<Phase> {
+        self.phase.into()
+    }
+
+    pub(crate) fn kept(&self) -> Signal<Kept> {
+        self.kept.into()
+    }
+
+    pub(crate) fn announcement(&self) -> Signal<String> {
+        self.announcement.into()
+    }
+
+    pub(crate) fn worker(&self) -> Worker {
+        self.worker
+    }
+
+    pub(crate) fn features(&self) -> Rc<[Box<dyn View>]> {
+        self.features.with_value(Clone::clone)
+    }
+
+    pub(crate) fn owner(&self, route: &Route) -> Owner {
+        self.config.with(|config| {
+            config.as_ref().map_or(Owner::Missing, |config| {
+                self.features.with_value(|f| owner(&f[..], config, route))
+            })
+        })
+    }
+
+    pub(crate) fn begin(&self) {
+        let shell = *self;
+        self.show(here());
+        self.live().watch(move |news| shell.hear(news));
+        self.listen();
+        self.worker.start(shell);
+        self.look();
+    }
+
+    /// Asks which server this is, now.
+    pub(crate) fn look(&self) {
+        if self.checking.get_value() || self.config.with_untracked(Option::is_some) {
+            return;
+        }
+        self.checking.set_value(true);
+        let shell = *self;
+        spawn_local(async move {
+            let gate = check(&Http::session(), VERSION).await;
+            shell.checking.set_value(false);
+            match gate {
+                Gate::Open(config) => {
+                    shell.config.set(Some(*config));
+                    shell.phase.set(Phase::Starting);
+                    shell.live().start();
+                }
+                closed => {
+                    shell.phase.set(Phase::Blocked(closed));
+                    set_timeout(move || shell.look(), LOOK_AGAIN);
+                }
+            }
+        });
+    }
+
+    fn hear(&self, news: &News) {
+        match news {
+            News::Link(link) => {
+                self.link.set(*link);
+                match link {
+                    Link::Online => self.phase.set(Phase::Open),
+                    Link::SignedOut => {
+                        // The account's stored data stays. An expired session
+                        // must not cost anyone a draft.
+                        self.close();
+                        self.phase.set(Phase::SignedOut);
+                    }
+                    Link::Offline | Link::Connecting => {}
+                }
+            }
+            News::Welcome { user, .. } => self.welcome(user.clone()),
+            News::Closed { stream, .. } => {
+                if let Some(local) = self.local() {
+                    // Access ended, so what was cached goes too. An unfinished
+                    // purge keeps the stream hidden and runs again later.
+                    let _ = local.with(|store| store.purge(&[stream.as_str()]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Drops every view and all that they held in memory.
+    fn close(&self) {
+        self.kept.update(Kept::clear);
+        self.user.set(None);
+        self.local.set_value(None);
+        self.storage.set(Storage::Opening);
+    }
+
+    fn welcome(&self, user: Id) {
+        if self.user.with_untracked(|u| u.as_ref() == Some(&user)) {
+            if let Some(local) = self.local() {
+                let _ = local.with(Store::authorize);
+            }
+            return;
+        }
+        self.user.set(Some(user.clone()));
+        // The views were dropped if someone else was signed in before.
+        self.show(self.route.get_untracked());
+        self.open_storage(user);
+    }
+
+    fn account(user: &Id) -> Option<Account> {
+        let origin = window().location().origin().ok()?;
+        Account::new(&origin, user.as_str()).ok()
+    }
+
+    fn open_storage(&self, user: Id) {
+        let shell = *self;
+        spawn_local(async move {
+            let Some(account) = Self::account(&user) else {
+                return;
+            };
+            let opened = Local::open(account).await;
+            if shell.user.with_untracked(|u| u.as_ref() != Some(&user)) {
+                // Signed out meanwhile. Dropping it frees the account.
+                return;
+            }
+            let Ok(local) = opened else {
+                shell.storage.set(Storage::Unreadable);
+                return;
+            };
+            let _ = local.with(Store::authorize);
+            let state = if local.memory_only().is_some() {
+                Storage::MemoryOnly
+            } else {
+                Storage::Ready
+            };
+            shell.local.set_value(Some(local));
+            shell.storage.set(state);
+            shell.reopen();
+        });
+    }
+
+    /// Deletes stored data that can't be read, and starts again without it.
+    pub(crate) fn discard(&self) {
+        let shell = *self;
+        spawn_local(async move {
+            let Some(user) = shell.user.get_untracked() else {
+                return;
+            };
+            if let Some(account) = Self::account(&user)
+                && Local::discard(&account).await.is_ok()
+            {
+                shell.storage.set(Storage::Opening);
+                shell.open_storage(user);
+            }
+        });
+    }
+
+    /// Goes back to where this account was, if the address asks for nothing.
+    fn reopen(&self) {
+        if self.route.get_untracked() != Some(Route::Home) {
+            self.remember();
+            return;
+        }
+        let saved = self
+            .local()
+            .and_then(|local| local.with(|store| store.windows()).ok())
+            .and_then(|windows| windows.into_iter().find(|(id, _)| id == WINDOW))
+            .and_then(|(_, window)| Route::parse(window.layout.strip_prefix(FORMAT)?))
+            .filter(|route| route.restore() == Restore::Reopen);
+        if let Some(route) = saved {
+            self.replace(&route);
+        }
+    }
+
+    fn remember(&self) {
+        let route = self.route.get_untracked();
+        let route = route.filter(|route| route.restore() == Restore::Reopen);
+        if let (Some(local), Some(route)) = (self.local(), route) {
+            let window = Window {
+                layout: format!("{FORMAT}{route}"),
+                tabs: vec![],
+            };
+            // Losing this costs one click.
+            let _ = local.with(|store| store.save_window(WINDOW, &window));
+        }
+    }
+
+    fn show(&self, route: Option<Route>) {
+        let before = self.route.with_untracked(|r| r.as_ref().map(Route::view));
+        self.route.set(route.clone());
+        let after = route.as_ref().map(Route::view);
+        if let Some(view) = &after {
+            let pinned = self.unsaved.with_untracked(|u| !u.is_empty());
+            let view = view.clone();
+            self.kept.update(|kept| kept.show(view, pinned));
+        }
+        self.remember();
+        if before != after && before.is_some() {
+            // Once the view is on screen.
+            request_animation_frame(arrive);
+        } else {
+            request_animation_frame(entitle);
+        }
+    }
+
+    fn listen(&self) {
+        let shell = *self;
+        // The shell lives as long as the page, and so do these.
+        let _ = window_event_listener_untyped("popstate", move |_| {
+            shell.show(here());
+        });
+        let _ = window_event_listener_untyped("online", move |_| {
+            shell.look();
+        });
+        let _ = window_event_listener_untyped("beforeunload", move |event| {
+            if shell.unsaved.with_untracked(|u| !u.is_empty()) {
+                event.prevent_default();
+            }
+        });
+        let _ = window_event_listener_untyped("click", move |event| {
+            if let Some(route) = followed(event.unchecked_ref()) {
+                event.prevent_default();
+                shell.go(&route);
+            }
+        });
+    }
+}
+
+/// The route of a plain click on a link inside this client. Every other click
+/// is the browser's: a new tab, a download, the guest page, another site.
+fn followed(event: &MouseEvent) -> Option<Route> {
+    let plain = event.button() == 0
+        && !event.default_prevented()
+        && !(event.ctrl_key() || event.meta_key() || event.shift_key() || event.alt_key());
+    let target = event.target()?.dyn_into::<Element>().ok()?;
+    let link: HtmlAnchorElement = target.closest("a[href]").ok()??.dyn_into().ok()?;
+    let ours = link.origin() == window().location().origin().ok()?
+        && !link.has_attribute("download")
+        && matches!(link.target().as_str(), "" | "_self")
+        // A link to a place in the present page.
+        && link.hash().is_empty();
+    (plain && ours)
+        .then(|| Route::parse(&link.pathname()))
+        .flatten()
+}
+
+fn heading() -> Option<HtmlElement> {
+    document()
+        .query_selector("[data-view]:not([inert]) h1")
+        .ok()??
+        .dyn_into()
+        .ok()
+}
+
+/// Names the page after its heading.
+fn entitle() {
+    if let Some(text) = heading().and_then(|h| h.text_content()) {
+        document().set_title(&format!("{} · Aulora", text.trim()));
+    }
+}
+
+/// A new view starts at its heading, for the keyboard and for screen readers.
+fn arrive() {
+    entitle();
+    let inside = document()
+        .active_element()
+        .and_then(|e| e.closest("[data-view]:not([inert])").ok().flatten())
+        .is_some();
+    if !inside && let Some(heading) = heading() {
+        let _ = heading.set_attribute("tabindex", "-1");
+        let _ = heading.focus();
+    }
+}

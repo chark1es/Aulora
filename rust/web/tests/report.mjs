@@ -1,4 +1,4 @@
-// Prints one browser's measurements, and the size of what it downloads.
+// Prints one browser's measurements, and the size of the real client's files.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
@@ -17,7 +17,9 @@ const visit = (suite) => {
   }
   for (const inner of suite.suites ?? []) visit(inner);
 };
-for (const suite of JSON.parse(readFileSync(results)).suites) visit(suite);
+for (const file of readdirSync(results).filter((name) => name.endsWith(".json"))) {
+  for (const suite of JSON.parse(readFileSync(join(results, file))).suites) visit(suite);
+}
 console.log("| browser | measure | value |\n|---|---|---|");
 console.log([...new Set(rows)].join("\n"));
 console.log("\n| file | bytes | gzip | brotli |\n|---|---|---|---|");

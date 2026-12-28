@@ -58,6 +58,8 @@ struct World {
     lose_next_answer: bool,
     log: Vec<Value>,
     next_session: u64,
+    /// Makes the service worker differ, as a new release would.
+    release: u32,
 }
 
 impl World {
@@ -71,6 +73,7 @@ impl World {
             lose_next_answer: false,
             log: vec![],
             next_session: 1,
+            release: 0,
         }
     }
     fn head(&self) -> i64 {
@@ -394,6 +397,7 @@ async fn control(
             let _ = shared.wakes.send(Wake::Drop);
         }
         "lose-next-answer" => world.lose_next_answer = true,
+        "release" => world.release += 1,
         "log" => {
             let messages = world.messages.len();
             let log = std::mem::take(&mut world.log);
@@ -441,9 +445,12 @@ async fn page(State(shared): App, uri: Uri) -> Response {
             "index.html"
         });
     }
-    let Ok(body) = tokio::fs::read(&file).await else {
+    let Ok(mut body) = tokio::fs::read(&file).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if path == "sw.js" {
+        body.extend(format!("// Release {}\n", shared.world().release).into_bytes());
+    }
     let mut response = body.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime(&file)));

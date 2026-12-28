@@ -62,19 +62,52 @@ VoiceOver, NVDA, Orca and TalkBack. Real input methods, above all on phones. Sel
 momentum scrolling and the on-screen keyboard in iOS Safari and Android Chrome. Playwright's WebKit
 isn't Safari, and CI machines have no graphics hardware.
 
+## Add a feature
+
+Each feature is a crate of its own in `features/<name>`, so packages can work side by side.
+
+1. Implement [`Feature`](crates/client/src/feature.rs): its name, its label on the rail, its home and
+   whether this server offers it. It draws every [`Route`](crates/client/src/route.rs) whose
+   `feature()` is its name. The routes already exist.
+2. Implement [`View`](crates/shell/src/lib.rs): `view(shell, place)` draws one view with one `<h1>`,
+   and `badge(shell)` says what waits.
+3. Add one line to `features()` in [`apps/web`](apps/web/src/lib.rs).
+
+[`Shell`](crates/shell/src/shell.rs) gives a feature what it needs:
+
+| | |
+| --- | --- |
+| `live()` | Streams, commands and signals over the page's one socket. Views of the same stream share it |
+| `http()` | Queries |
+| `local()`, `storage()` | The account's encrypted store: drafts, cached records, the outbox |
+| `go`, `replace`, `route()` | Addresses. Plain links to a `Route` work by themselves |
+| `protect(unsaved)` | Keeps the view and asks before the page closes |
+| `say(text)` | Speaks through the shell's live region |
+| `offers(capability)`, `user()`, `link()` | The server, the account and the connection |
+
+The shell drops all views when the session ends, keeps the five most recent ones mounted while they
+are hidden, moves focus to a new view's heading, and purges what was cached for a stream that this
+account may no longer read. `place.visible` says whether anyone sees the view.
+
+[`crates/demo`](crates/demo/src/room.rs) has a conversation written this way. The identity package
+replaces `sign_in` in `apps/web` and calls `shell.signed_in()` once the cookie is set.
+
 ## Layout
 
 | Path | What it is |
 | --- | --- |
+| [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
 | [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
 | [`crates/client`](crates/client/src/lib.rs) | The version gate, the socket's rules, every [route](crates/client/src/route.rs) and the [feature interface](crates/client/src/feature.rs). No views |
+| [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
-| [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs) | For browser tests only |
+| [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
 | [`trial`](trial/leptos/src/lib.rs) | The trial's screens, which the [component checks](trial/tests/trial.spec.mjs) run on |
 
-`./build.sh <client package>` writes `dist/`, and `trial/build.sh` writes the trial there. The
-[platform checks](tests/platform.spec.mjs) cover storage, the connection, the gate, the worker and
-the guest page. `rust-web.yml` fails when any check fails in any browser.
+`./build.sh <package> <name>` writes `dist/<name>`, and `trial/build.sh` writes the trial to `dist/`.
+The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
+the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
+`rust-web.yml` fails when any check fails in any browser.

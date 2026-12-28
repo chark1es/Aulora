@@ -276,6 +276,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web"
+version = "2.0.0"
+dependencies = [
+ "aulora-web-shell",
+ "leptos",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "aulora-web-bundle"
 version = "2.0.0"
 dependencies = [
@@ -296,6 +305,21 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "aulora-web-demo"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-storage",
+ "aulora-web-client",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -333,6 +357,21 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "aulora-web-shell"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-storage",
+ "aulora-web-client",
+ "aulora-web-storage",
+ "js-sys",
+ "leptos",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
