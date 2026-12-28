@@ -501,8 +501,16 @@ impl Text {
         (!waits).then(|| self.value.get_untracked())
     }
 
-    /// The server took this.
+    /// The server took this. The page can have heard of it before the answer, and then it isn't
+    /// somebody else's.
     pub fn saved(self, text: String) {
+        if self
+            .theirs
+            .try_with_untracked(|theirs| theirs.as_ref() == Some(&text))
+            == Some(true)
+        {
+            self.theirs.set(None);
+        }
         self.base.try_set(text);
     }
 

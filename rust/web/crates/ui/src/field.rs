@@ -177,6 +177,18 @@ pub fn Choice(
     }
 }
 
+/// Call this with a field when its text is sent, and what it returns once the server has
+/// taken that. It empties the field. The server can answer seconds later, and what was typed
+/// meanwhile stays.
+pub fn empties(field: RwSignal<String>) -> impl FnOnce() + 'static {
+    let sent = field.get_untracked();
+    move || {
+        if field.try_with_untracked(|now| *now == sent) == Some(true) {
+            field.set(String::new());
+        }
+    }
+}
+
 /// For a field that a click brings up. Set what this returns to true before the
 /// field is drawn, and it gets the focus once, in the same turn of the browser.
 /// A frame later would be too late: the first letters would go nowhere.
