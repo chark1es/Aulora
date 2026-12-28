@@ -13,6 +13,8 @@ pub struct Counts {
     pub rows_recycled: Cell<u64>,
     /// Pages of older messages that went in above the reader.
     pub pages: Cell<u64>,
+    /// Callbacks from views that were being taken down.
+    pub closing: Cell<u64>,
     pub back_started: Cell<u64>,
     pub back_moved: Cell<u64>,
     pub back_cancelled: Cell<u64>,
@@ -60,6 +62,7 @@ pub fn report(more: &[(&str, u64)]) -> String {
             ("rows_bound", &counts.rows_bound),
             ("rows_recycled", &counts.rows_recycled),
             ("pages", &counts.pages),
+            ("closing", &counts.closing),
             ("back_started", &counts.back_started),
             ("back_moved", &counts.back_moved),
             ("back_cancelled", &counts.back_cancelled),

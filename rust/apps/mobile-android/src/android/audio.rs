@@ -66,6 +66,7 @@ bind! { AudioFocusRequestBuilder => "android.media.AudioFocusRequest$Builder",
         fn set_will_pause_when_ducked(pause: jboolean) -> AudioFocusRequestBuilder,
     },
 }
+bind! { OnCommunicationDeviceChangedListener => "android.media.AudioManager$OnCommunicationDeviceChangedListener", }
 bind! { AudioDeviceCallback => "android.media.AudioDeviceCallback", }
 bind! { AudioDeviceInfo => "android.media.AudioDeviceInfo",
     methods {
@@ -76,10 +77,17 @@ bind! { AudioDeviceInfo => "android.media.AudioDeviceInfo",
 bind! { AudioManager => "android.media.AudioManager",
     methods {
         fn abandon_audio_focus_request(request: AudioFocusRequest) -> jint,
+        fn add_on_communication_device_changed_listener(
+            executor: Executor,
+            listener: OnCommunicationDeviceChangedListener
+        ),
         fn clear_communication_device(),
         fn get_available_communication_devices() -> JList,
         fn get_communication_device() -> AudioDeviceInfo,
         fn register_audio_device_callback(callback: AudioDeviceCallback, handler: Handler),
+        fn remove_on_communication_device_changed_listener(
+            listener: OnCommunicationDeviceChangedListener
+        ),
         fn request_audio_focus(request: AudioFocusRequest) -> jint,
         fn set_communication_device(device: AudioDeviceInfo) -> jboolean,
         fn set_mode(mode: jint),

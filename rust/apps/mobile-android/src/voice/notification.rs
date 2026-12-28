@@ -2,7 +2,7 @@
 
 use jni::{Env, errors::Result, refs::Reference, sys::jint};
 
-use super::END;
+use super::{END, OPEN};
 use crate::{android::*, model::voice::Phase};
 
 pub const ID: jint = 1;
@@ -63,7 +63,8 @@ pub fn build<'local>(
     manager(env, context)?.create_notification_channel(env, &channel)?;
 
     let icon = icon(env, context)?;
-    let open = intent::<SpikeActivity>(env, context)?;
+    let open = env.new_string(OPEN)?;
+    let open = intent::<SpikeActivity>(env, context)?.set_action(env, &open)?;
     let open = PendingIntent::get_activity(env, context, 0, &open, FLAG_IMMUTABLE)?;
     let end = service_intent(env, context, Some(END))?;
     let end = PendingIntent::get_service(env, context, 0, &end, FLAG_IMMUTABLE)?;

@@ -4,6 +4,7 @@ use super::*;
 
 const INTENT: Type = Type("android.content.Intent", "Intent");
 const NETWORK: Type = Type("android.net.Network", "");
+const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
@@ -20,6 +21,8 @@ const STUBS: &[Stub] = &[
         system: true,
         methods: &[
             step("onCreate", &[pass(BUNDLE, "state")]),
+            // Its notification leads back to it.
+            step("onNewIntent", &[pass(INTENT, "intent")]),
             step("onPause", &[]),
             step("onStop", &[]),
             step("onSaveInstanceState", &[pass(BUNDLE, "state")]),
@@ -94,6 +97,20 @@ const STUBS: &[Stub] = &[
         module: "service",
         ..LISTENER
     },
+    // Android says which output it really uses.
+    Stub {
+        class: "OutputListener",
+        parent: Type(
+            "android.media.AudioManager$OnCommunicationDeviceChangedListener",
+            "OnCommunicationDeviceChangedListener",
+        ),
+        methods: &[event(
+            "onCommunicationDeviceChanged",
+            &[skip(DEVICE, "device")],
+        )],
+        module: "service",
+        ..LISTENER
+    },
     // The app itself. The other activity is the trial of M7.
     Stub {
         class: "MainActivity",
@@ -142,7 +159,7 @@ const STUBS: &[Stub] = &[
         module: "net",
         ..LISTENER
     },
-    // The audio thread posts this to the main thread when it can't go on.
+    // The audio thread posts this to the main thread when it has ended.
     Stub {
         class: "EngineNotice",
         parent: Type("java.lang.Runnable", "Runnable"),

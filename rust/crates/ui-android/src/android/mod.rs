@@ -21,6 +21,7 @@ macro_rules! bind {
                 Context => "android.content.Context",
                 DisplayMetrics => "android.util.DisplayMetrics",
                 Drawable => "android.graphics.drawable.Drawable",
+                Executor => "java.util.concurrent.Executor",
                 File => "java.io.File",
                 Handler => "android.os.Handler",
                 Insets => "android.graphics.Insets",

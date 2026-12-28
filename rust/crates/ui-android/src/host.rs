@@ -148,6 +148,9 @@ impl Host {
 /// Who a callback is for, unless its screen is closed or replaced.
 pub(crate) fn current(id: jlong, screen: jint) -> Option<(Rc<Host>, Rc<dyn Screen>)> {
     let host = HOSTS.with_borrow(|hosts| hosts.current(id, screen))?;
-    let shown = host.shown()?;
-    Some((host, shown))
+    let shown = host.shown();
+    if shown.is_none() {
+        diagnostics::count(|counts| &counts.closing);
+    }
+    Some((host, shown?))
 }

@@ -5,6 +5,7 @@ use super::*;
 bind! { Context => "android.content.Context",
     methods {
         fn get_assets() -> AssetManager,
+        fn get_main_executor() -> Executor,
         fn get_no_backup_files_dir() -> File,
         fn get_package_name() -> JString,
         fn get_resources() -> Resources,
@@ -14,6 +15,8 @@ bind! { Context => "android.content.Context",
         fn start_service(intent: Intent) -> ComponentName,
     },
 }
+
+bind! { Executor => "java.util.concurrent.Executor", }
 
 bind! { ComponentName => "android.content.ComponentName", }
 

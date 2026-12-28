@@ -14,6 +14,8 @@ pub enum Phase {
     Live,
     /// Another app has the audio for now.
     Interrupted,
+    /// Told to stop. The microphone may still be on until the audio thread is done.
+    Stopping,
     /// It ended or never started, for a reason worth showing.
     Stopped(Reason),
 }
@@ -25,6 +27,8 @@ pub enum Reason {
     Busy,
     /// Another app took the audio and won't give it back.
     TakenOver,
+    /// Android didn't let it start, such as from the background.
+    Refused,
     Failed,
 }
 
@@ -36,11 +40,19 @@ pub enum Order {
     Stop,
 }
 
+/// Where the sound goes: the number of an `AudioDeviceInfo`, and its type. There can be
+/// two of one type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub id: i32,
+    pub kind: i32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Voice {
     pub phase: Phase,
-    /// `AudioDeviceInfo` type of the output, while there is one.
-    pub output: Option<i32>,
+    /// The one that Android says it uses, whatever was asked for.
+    pub output: Option<Output>,
     /// How many outputs there are to choose from.
     pub outputs: usize,
     /// The person turned notifications off, so there is no shortcut to the call.
@@ -75,11 +87,15 @@ impl Voice {
             Phase::Off => "Audio is off",
             Phase::Live => "Recording, and playing a test tone",
             Phase::Interrupted => "Paused while another app uses the audio",
+            Phase::Stopping => "Turning the audio off…",
             Phase::Stopped(Reason::MicrophoneDenied) => {
                 "Aulora can’t use the microphone. Allow it in Android’s settings."
             }
             Phase::Stopped(Reason::Busy) => "Another app is using the audio. Try again later.",
             Phase::Stopped(Reason::TakenOver) => "Another app took over the audio",
+            Phase::Stopped(Reason::Refused) => {
+                "Android didn’t let the audio start. Open Aulora and try again."
+            }
             Phase::Stopped(Reason::Failed) => "The audio stopped working",
         }
     }
@@ -98,19 +114,48 @@ pub fn output_name(kind: i32) -> &'static str {
     }
 }
 
-/// Which of the outputs to use first: something the person put on or plugged in,
-/// then the speaker.
-pub fn preferred(kinds: &[i32]) -> Option<usize> {
-    let rank = |kind: i32| match output_name(kind) {
+fn rank(kind: i32) -> i32 {
+    match output_name(kind) {
         "Hearing aid" => 0,
         "Bluetooth" => 1,
         "Wired headset" | "USB headset" => 2,
         "Speaker" => 3,
         "Phone" => 4,
         _ => 5,
-    };
-    (0..kinds.len()).min_by_key(|&index| rank(kinds[index]))
+    }
 }
+
+/// Which output the person means, as devices come and go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    /// The one that they chose, until it is gone.
+    pub picked: Option<i32>,
+    /// Something at their ear went away. What they heard there must not come out of the
+    /// speaker.
+    private: bool,
+}
+
+impl Choice {
+    /// Which of `outputs` to use. First what they picked, then something that they put on
+    /// or plugged in, then the speaker, or the phone at the ear once it was private.
+    pub fn among(&mut self, outputs: &[Output], current: Option<Output>) -> Option<usize> {
+        let there = |id: i32| outputs.iter().position(|output| output.id == id);
+        if let Some(at) = self.picked.and_then(there) {
+            return Some(at);
+        }
+        self.picked = None;
+        if let Some(gone) = current.filter(|current| there(current.id).is_none()) {
+            self.private |= rank(gone.kind) < rank(SPEAKER);
+        }
+        (0..outputs.len()).min_by_key(|&index| match rank(outputs[index].kind) {
+            4 if self.private => 3,
+            3 if self.private => 4,
+            rank => rank,
+        })
+    }
+}
+
+const SPEAKER: i32 = 2;
 
 /// The output after the current one, around the end.
 pub fn next(ids: &[i32], current: Option<i32>) -> Option<usize> {
@@ -157,13 +202,48 @@ mod tests {
         assert_eq!(live().focus(99), None);
     }
 
+    fn outputs(kinds: &[i32]) -> Vec<Output> {
+        let numbered = (10..).zip(kinds);
+        numbered.map(|(id, &kind)| Output { id, kind }).collect()
+    }
+
     #[test]
     fn plugging_something_in_wins_over_the_speaker() {
-        assert_eq!(preferred(&[]), None);
-        assert_eq!(preferred(&[1, 2]), Some(1));
-        assert_eq!(preferred(&[1, 2, 22]), Some(2));
-        assert_eq!(preferred(&[2, 3, 7]), Some(2));
-        assert_eq!(preferred(&[2, 26, 23]), Some(2));
+        for (kinds, wanted) in [
+            (&[][..], None),
+            (&[1, 2], Some(1)),
+            (&[1, 2, 22], Some(2)),
+            (&[2, 3, 7], Some(2)),
+            (&[2, 26, 23], Some(2)),
+        ] {
+            let found = Choice::default().among(&outputs(kinds), None);
+            assert_eq!(found, wanted, "{kinds:?}");
+        }
+    }
+
+    #[test]
+    fn unplugging_a_headset_never_turns_the_speaker_on() {
+        let all = outputs(&[1, 2, 3]);
+        let mut choice = Choice::default();
+        assert_eq!(choice.among(&all, None), Some(2));
+        // The headset is gone, and it stays private however often devices change.
+        assert_eq!(choice.among(&all[..2], Some(all[2])), Some(0));
+        assert_eq!(choice.among(&all[..2], Some(all[0])), Some(0));
+        // Until they ask for the speaker themselves.
+        choice.picked = Some(all[1].id);
+        assert_eq!(choice.among(&all[..2], Some(all[0])), Some(1));
+        // A tablet has nothing to hold to the ear.
+        assert_eq!(choice.among(&[], Some(all[1])), None);
+    }
+
+    #[test]
+    fn of_two_outputs_of_one_type_the_picked_one_counts() {
+        let two = outputs(&[7, 7]);
+        let mut choice = Choice {
+            picked: Some(two[1].id),
+            ..Choice::default()
+        };
+        assert_eq!(choice.among(&two, Some(two[0])), Some(1));
     }
 
     #[test]

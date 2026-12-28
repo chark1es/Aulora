@@ -16,7 +16,7 @@ use jni::{
 };
 
 use crate::{
-    android::{Activity, Bundle, Context, PrintWriter, SpikeActivity},
+    android::{Activity, Bundle, Context, Intent, PrintWriter, SpikeActivity},
     model::{
         Model,
         chat::ChatModel,
@@ -60,6 +60,9 @@ pub fn on_create<'local>(
             };
             let mut chat = ChatModel::new(chat, edit);
             chat.load_archive(archive(env, &activity)?);
+            let intent = activity.get_intent(env)?;
+            let opens = state.is_null() && !intent.is_null() && voice::is_open(env, &intent)?;
+            let audio = audio || opens;
             (store, Model { chat, audio })
         }
     };
@@ -70,6 +73,25 @@ pub fn on_create<'local>(
         state: state.clone(),
     });
     screens::show(env, &host, &state)
+}
+
+/// The notification leads back to the audio screen, whatever is open.
+pub fn on_new_intent<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+    intent: Intent<'local>,
+) -> Result<()> {
+    let Some(session) = state::get(id) else {
+        return Ok(());
+    };
+    if intent.is_null() || !voice::is_open(env, &intent)? {
+        return Ok(());
+    }
+    session.host.collect(env)?;
+    session.state.model.borrow_mut().audio = true;
+    screens::show(env, &session.host, &session.state)
 }
 
 fn archive(env: &mut Env, activity: &Activity) -> Result<usize> {
