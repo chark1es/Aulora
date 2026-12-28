@@ -23,6 +23,23 @@ fn choices(stage: &mut Stage, cx: &mut TestAppContext) {
     let choices = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
         "noConnections": false, "channels": [], "next": null});
     stage.answer("notifications.preferences", &choices, cx);
+    let status = json!({"choice": "automatic",
+        "presence": {"user": "mira", "status": "online", "text": null, "version": 1}});
+    stage.answer("people.status", &status, cx);
+}
+
+/// Goes on with Tab to the row of the channel. The tab of the window has its name too.
+fn to_row(stage: &Stage, name: &str, cx: &mut TestAppContext) {
+    for _ in 0..80 {
+        let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+        let focus = page["gpui_focus"].as_str().unwrap_or_default();
+        let here = &page["nodes"][focus]["aria"];
+        if here["label"] == name && here["role"] == "Button" {
+            return;
+        }
+        stage.press("tab", cx);
+    }
+    panic!("Tab never came to the row {name}");
 }
 
 #[gpui::test]
@@ -30,7 +47,7 @@ fn a_row_has_a_menu_for_the_keyboard(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Hello")], 1, cx);
     choices(&mut stage, cx);
-    stage.tab_to("general", cx);
+    to_row(&stage, "general", cx);
     stage.press("shift-f10", cx);
     assert_eq!(stage.focused(cx), "Open in new tab");
     let page = stage.page(cx);
@@ -49,9 +66,8 @@ fn a_row_has_a_menu_for_the_keyboard(cx: &mut TestAppContext) {
     stage.press("menu up escape", cx);
     assert_eq!(stage.focused(cx), "general");
     stage.press("menu", cx);
-    while stage.focused(cx) != "Mute" {
-        stage.press("down", cx);
-    }
+    stage.press("m", cx);
+    assert_eq!(stage.focused(cx), "Mute");
     stage.press("enter", cx);
     // The row says so at once, also before the server has it.
     assert_eq!(stage.focused(cx), "general, muted");
@@ -62,7 +78,7 @@ fn a_row_has_a_menu_for_the_keyboard(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_someone_closed_is_kept(cx: &mut TestAppContext) {
-    let mut stage = Stage::new(cx);
+    let stage = Stage::new(cx);
     stage.has(vec![], 0, cx);
     stage.tab_to("Channels", cx);
     stage.press("enter", cx);
