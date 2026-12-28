@@ -11,7 +11,7 @@ use aulora_api::{
 use aulora_client_board::Detail;
 use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
-use aulora_web_shell::{Rewrite, Route};
+use aulora_web_shell::{Rewrite, Route, Shell};
 use aulora_web_ui::{Composer, Confirm, Dialog, For, Show, TextArea};
 use aulora_web_workspace::{Naming, Suggestions, named, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
@@ -156,6 +156,7 @@ fn Write(whole: Whole) -> impl IntoView {
             .flatten()
     });
     let found = RwSignal::new(BTreeSet::<Id>::new());
+    let (looks, asked) = (RwSignal::new(false), RwSignal::new(None::<String>));
     let names = Memo::new(move |_| {
         let mut names = known();
         let people = private.get().or_else(|| {
@@ -173,23 +174,8 @@ fn Write(whole: Whole) -> impl IntoView {
         if token.mark != '@' || private.with_untracked(Option::is_some) {
             return;
         }
-        let query = token.query.trim().to_owned();
-        spawn_local(async move {
-            let question = Directory {
-                section: Section::All,
-                search: (!query.is_empty()).then_some(query),
-                after: None,
-            };
-            let Ok(page) = shell.http().ask(&question).await else {
-                return;
-            };
-            if found.is_disposed() {
-                return;
-            }
-            let people: Vec<Id> = page.items.iter().map(|one| one.user.clone()).collect();
-            workspace().meet(page.items);
-            found.update(|found| found.extend(people));
-        });
+        asked.set(Some(token.query.trim().to_owned()));
+        looks.set(true);
     });
     let naming = Naming::new(draft.text, node, names.into(), wanted);
     let send = move |()| {
@@ -230,11 +216,36 @@ fn Write(whole: Whole) -> impl IntoView {
                 assist=naming.assist()
                 action="Comment"
             />
+            {dialog(whole.open, looks, Tool::Names { shell, asked, found })}
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
         </div>
     }
+}
+
+/// Asks the server whose name begins with what is `asked`, and draws nothing. Loaded with
+/// the first `@`: see `tools.rs`.
+pub fn look_for(shell: Shell, asked: RwSignal<Option<String>>, found: RwSignal<BTreeSet<Id>>) {
+    Effect::new(move |_| {
+        let Some(query) = asked.get() else { return };
+        spawn_local(async move {
+            let question = Directory {
+                section: Section::All,
+                search: (!query.is_empty()).then_some(query),
+                after: None,
+            };
+            let Ok(page) = shell.http().ask(&question).await else {
+                return;
+            };
+            if found.is_disposed() {
+                return;
+            }
+            let people: Vec<Id> = page.items.iter().map(|one| one.user.clone()).collect();
+            workspace().meet(page.items);
+            found.update(|found| found.extend(people));
+        });
+    });
 }
 
 /// Loaded with the first use: see `tools.rs`.

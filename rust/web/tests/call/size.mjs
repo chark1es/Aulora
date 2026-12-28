@@ -6,7 +6,7 @@ import { brotliCompressSync, constants } from "node:zlib";
 
 // As a program of its own, with an allocator and all. In the client it shares
 // those with the other parts.
-const LIMIT = 64_000;
+const LIMIT = 68_000;
 /** Of the program that finds a person, about 3 % above what it measures. 190,614 of it are
  * the weights. */
 const COVER = 211_000;

@@ -3,7 +3,7 @@
 //! [`aulora_web_call::Page`], where they are explained. Nothing is explained
 //! here, because wasm-bindgen writes that into the script.
 #![cfg(target_family = "wasm")]
-use aulora_web_call::{Mine, Over, Sound, Source, State, Status, Track};
+use aulora_web_call::{Filter, Mine, Over, Sound, Source, State, Status, Track};
 use js_sys::Array;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -134,6 +134,17 @@ impl Call {
     }
     pub async fn microphone(&self, constraints: JsValue) -> Result<bool, JsValue> {
         self.0.microphone(&constraints).await
+    }
+    pub async fn filtered(
+        &self,
+        constraints: JsValue,
+        gain: f64,
+        open: f64,
+    ) -> Result<bool, JsValue> {
+        self.0.filtered(&constraints, Filter { gain, open }).await
+    }
+    pub fn filter(&self, gain: f64, open: f64) {
+        self.0.filter(Filter { gain, open });
     }
     pub async fn camera(
         &self,

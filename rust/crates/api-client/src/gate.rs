@@ -1,6 +1,7 @@
 //! Discovery and the version gate. Nothing else may run before it opens.
 use aulora_api::{API_VERSION, CONFIG, Config, DISCOVERY, Discovery, SYNC};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 
 const LEGACY: &str = "/.well-known/aulora.json";
 /// D13. The wording is the owner's.
@@ -90,12 +91,19 @@ async fn ask(fetch: &impl Fetch, path: &str) -> Option<Reply> {
     (!matches!(reply.status, 502..=504)).then_some(reply)
 }
 
+/// Through [`Value`], as the web client reads everything else. The compiler writes a
+/// reader again for each kind of input, and a page has to be downloaded.
+fn read<T: DeserializeOwned>(body: &str) -> Option<T> {
+    let value: Value = serde_json::from_slice(body.as_bytes()).ok()?;
+    T::deserialize(&value).ok()
+}
+
 pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
     let Some(reply) = ask(fetch, DISCOVERY).await else {
         return Gate::Offline;
     };
     let discovery = (reply.status == 200)
-        .then(|| serde_json::from_str::<Discovery>(&reply.body).ok())
+        .then(|| read::<Discovery>(&reply.body))
         .flatten();
     // Fixed paths, so that a changed document can't send the client elsewhere.
     let supported = Discovery {
@@ -110,7 +118,7 @@ pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
         return Gate::Offline;
     };
     let config = (reply.status == 200)
-        .then(|| serde_json::from_str::<Config>(&reply.body).ok())
+        .then(|| read::<Config>(&reply.body))
         .flatten()
         .filter(|c| c.api_version == API_VERSION);
     let Some(config) = config else {
@@ -131,7 +139,7 @@ async fn legacy(fetch: &impl Fetch) -> Gate {
     let Some(reply) = ask(fetch, LEGACY).await else {
         return Gate::Offline;
     };
-    let old = serde_json::from_str::<Legacy>(&reply.body).is_ok_and(|l| {
+    let old = read::<Legacy>(&reply.body).is_some_and(|l| {
         l.api_version == 1
             && !l.name.trim().is_empty()
             && !l.convex_url.trim().is_empty()

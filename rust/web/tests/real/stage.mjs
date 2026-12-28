@@ -77,6 +77,9 @@ function launch() {
       OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
       OIDC_CLIENT_ID: "aulora",
       OIDC_CLIENT_SECRET: "fixture-secret",
+      // Never used at GitHub: the tests answer in its place.
+      GITHUB_APP_CLIENT_ID: "fixture-app",
+      GITHUB_APP_CLIENT_SECRET: "fixture-secret",
       ...(limited ? {} : { SEND_RATE_LIMIT: "100000" }),
     },
   });
@@ -296,8 +299,9 @@ const kinds = {
   ".ttf": "font/ttf",
   ".webmanifest": "application/manifest+json",
 };
+// As in rust/deploy/proxy/site.conf. GitHub and Google send people back to /oauth/.
 const served = (path) =>
-  ["/v2/", "/api/auth/", "/api/webhooks/", "/api/mcp", "/bots/", "/health/"].some((start) => path.startsWith(start)) ||
+  ["/v2/", "/api/auth/", "/api/webhooks/", "/api/mcp", "/bots/", "/health/", "/oauth/"].some((start) => path.startsWith(start)) ||
   path === "/.well-known/aulora-v2.json";
 /** The server believes this only because the stage is a trusted proxy. Each
  * request seems to come from elsewhere, so that no test uses up a limit. */

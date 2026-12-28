@@ -6,6 +6,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
+    access::Addon,
     attachments::Place,
     board::{
         AttachFile, Card, DetachFile, GithubTarget, Label, Link, LinkKind, MAX_FILES, Priority,
@@ -18,8 +19,9 @@ use aulora_client_board::{
     links, tracked_ms,
 };
 use aulora_web_attachments::{Arrived, Pick, Tray, attached};
+use aulora_web_connections::Picks;
 use aulora_web_identity::run;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Part, Route, Shell, piece};
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -543,19 +545,24 @@ pub fn Links(whole: Whole) -> impl IntoView {
     let links = part(whole, |card| card.links.clone());
     let may = Memo::new(move |_| whole.may_edit());
     let address = RwSignal::new(String::new());
-    let problem = RwSignal::new(None::<&'static str>);
+    let wrong = RwSignal::new(false);
     let add = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let url = address.get_untracked().trim().to_owned();
-        if github_link(&url).is_none() {
-            problem.set(Some(
-                "Use the address of a repository, an issue or a pull request on github.com.",
-            ));
+        wrong.set(github_link(&url).is_none());
+        if wrong.get_untracked() {
             return;
         }
-        problem.set(None);
         whole.apply(Change::GithubLink(url, true));
         address.set(String::new());
+    };
+    let choosing = RwSignal::new(false);
+    let picks = move || {
+        let about = workspace().about();
+        about.with(|about| {
+            let about = about.as_ref();
+            about.is_some_and(|about| about.addons.contains(&Addon::Github))
+        })
     };
     let remove = move |name: Signal<String>, change: Change| {
         let change = StoredValue::new(change);
@@ -637,12 +644,54 @@ pub fn Links(whole: Whole) -> impl IntoView {
                             "Link it"
                         </button>
                     </form>
+                    <Show when=picks>
+                        <button
+                            class="button"
+                            type="button"
+                            aria-haspopup="dialog"
+                            on:click=move |_| choosing.set(true)
+                        >
+                            "Choose from GitHub"
+                        </button>
+                    </Show>
                     <p class="problem" role="alert">
-                        {move || problem.get()}
+                        {move || {
+                            wrong
+                                .get()
+                                .then_some(
+                                    "Use the address of a repository, an issue or a pull request on github.com.",
+                                )
+                        }}
                     </p>
                 </Show>
             </section>
         </Show>
+        {dialog(
+            whole.open,
+            choosing,
+            Tool::Github {
+                whole,
+                open: choosing,
+            },
+        )}
+    }
+}
+
+/// Issues and pull requests to link. `picker` is GitHub's part for choosing one.
+#[component]
+pub fn GithubDialog(whole: Whole, open: RwSignal<bool>, picker: Part) -> impl IntoView {
+    let picked = Callback::new(move |url: String| {
+        open.set(false);
+        whole.apply(Change::GithubLink(url, true));
+    });
+    let choose = move || {
+        provide_context(Picks(picked));
+        piece(whole.open.shell, picker, "stack")
+    };
+    view! {
+        <Dialog open title="Choose from GitHub">
+            {choose()}
+        </Dialog>
     }
 }
 

@@ -1,6 +1,7 @@
 //! Everything that happens goes through one queue, so that one step is done
 //! before the next begins. Descriptions of a connection allow nothing else.
 use crate::{sending::Capture, signal::Source};
+use aulora_client_calls::devices::Filter;
 use core::{
     cell::{Cell, RefCell},
     future::poll_fn,
@@ -73,8 +74,12 @@ pub enum Event {
         who: String,
         volume: f64,
     },
+    /// For everybody, from 0 to 1.
+    Loudness(f64),
     Deafen(bool),
     Speaker(String),
+    /// What is done to our own voice, if anything is.
+    Filter(Filter),
     Listen,
     /// What the browser said about playing a track.
     Started {

@@ -1,7 +1,7 @@
 //! Who stands where on the stage. People keep the order in which they came, and
 //! whoever speaks is marked where they are: a stage that sorts itself moves away
-//! from whoever wants to click on it. While the pointer is over it, nothing moves
-//! at all.
+//! from whoever wants to click on it. While somebody moves the pointer over it,
+//! nothing moves at all.
 use aulora_api::{Id, calls::Call};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,6 +25,42 @@ pub struct Place {
     /// Its owner isn't there any more, and the place is only kept so that the
     /// others stay where they are.
     pub is_left: bool,
+}
+
+/// The mouse, as a browser tells of it. It holds the stage once somebody moves it there, and
+/// not if the stage was drawn under it while it lay still: whoever left it there would see
+/// no screen that is shared. Browsers say in both cases that it came over the stage, and
+/// Safari also tells of moves that nobody made, at the same place.
+///
+/// Each of these returns what [`Stage::hold`] has to hear, if there is anything new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    at: Option<(i32, i32)>,
+    is_over: bool,
+    holds: bool,
+}
+
+impl Pointer {
+    pub fn enters(&mut self) -> Option<bool> {
+        self.is_over = true;
+        None
+    }
+
+    pub fn leaves(&mut self) -> Option<bool> {
+        self.is_over = false;
+        core::mem::take(&mut self.holds).then_some(false)
+    }
+
+    /// It is at this place of the window. Tell it also of moves beside the stage.
+    pub fn moves(&mut self, to: (i32, i32)) -> Option<bool> {
+        let old = self.at.replace(to);
+        let is_moved = old.is_some_and(|old| old != to);
+        if self.holds || !self.is_over || !is_moved {
+            return None;
+        }
+        self.holds = true;
+        Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,7 +104,7 @@ impl Stage {
         }
     }
 
-    /// The pointer is over the stage, or has left it.
+    /// The pointer holds the stage, or has left it. [`Pointer`] knows which.
     pub fn hold(&mut self, held: bool) {
         self.held = held;
         if !held {

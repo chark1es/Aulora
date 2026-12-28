@@ -155,12 +155,31 @@ turned on.
 | With step 3 | V10 | Choice of devices and resolution, echo cancellation, automatic gain, mirroring, join defaults | The browser's own constraints, and `Call.speaker` where a browser has it | M | No |
 | With step 5 | V08 | Resolution, rate and sound of a share | The engine has it | S | No |
 | 1 | V14 | Camera down and then off on a bad network, with undo | `getStats` every 3 seconds, in the engine | S | No |
-| 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own in Rust. `Call.send` takes its track | M | No |
+| 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own | M | No |
 | 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video. Off, and closed at once, without `Workspace::pip_video_enabled` | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
 | 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
 | 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
 | 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |
 | 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
+
+**V10 is built** (28 December 2026). What differs from the table, and from 1.x:
+
+- The choices stay where 1.x kept them in the browser, `aulora.voiceSettings.v1`, with its names. Whatever
+  2.0 doesn't know of them stays there too.
+- The filter for level and gate is 50 lines of plain JavaScript beside the page, in the file that reads a voice for
+  the transcript. For arithmetic this small, a Wasm of its own would only cost time to load. The network of V11
+  needs one.
+- Only somebody who changes the level or the gate has a filter. In 1.x everybody had one, with a gate far below any
+  voice. A choice saved in 1.x holds, also that one.
+- If a browser can't run the filter, the microphone is sent as it is, and the dialog says so.
+- A device that isn't connected gives way to the system's own, and the dialog shows that.
+- The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
+  one with it. There is a button to hold as well, for phones and for whoever can't hold a key.
+- **Whoever hid their background in 1.x** is asked before the camera goes on for the first time, because 2.0 can't
+  hide it yet. For them it never goes on by itself, also after a yes. The choice of 1.x stays, and the yes is beside
+  it as `backgroundShown`, as on the desktop.
+- **Still missing:** making the others louder than they are. 1.x went to 200 %, by playing them through Web Audio.
+  Here a browser's own player plays them, and it ends at 100 %.
 
 So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
 runtime is Q1 as well, but on the server.

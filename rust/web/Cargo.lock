@@ -292,6 +292,15 @@ name = "aulora-client-clean"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-connections"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-emoji"
 version = "0.1.0"
 
@@ -365,10 +374,14 @@ dependencies = [
  "aulora-web-attachments",
  "aulora-web-board",
  "aulora-web-bots",
+ "aulora-web-calendar",
  "aulora-web-calls",
  "aulora-web-chat",
+ "aulora-web-connections",
  "aulora-web-files",
+ "aulora-web-github",
  "aulora-web-identity",
+ "aulora-web-meetings",
  "aulora-web-notes",
  "aulora-web-server",
  "aulora-web-shell",
@@ -404,6 +417,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-web-attachments",
  "aulora-web-client",
+ "aulora-web-connections",
  "aulora-web-identity",
  "aulora-web-shell",
  "aulora-web-ui",
@@ -440,9 +454,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web-calendar"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-connections",
+ "aulora-web-client",
+ "aulora-web-connections",
+ "aulora-web-identity",
+ "aulora-web-meetings",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "aulora-web-call"
 version = "2.0.0"
 dependencies = [
+ "aulora-api",
+ "aulora-client-calls",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -519,6 +556,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web-connections"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-connections",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
+]
+
+[[package]]
 name = "aulora-web-cover"
 version = "2.0.0"
 dependencies = [
@@ -574,12 +627,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web-github"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-connections",
+ "aulora-web-chat",
+ "aulora-web-client",
+ "aulora-web-connections",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "leptos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-web-guest"
 version = "2.0.0"
 dependencies = [
+ "aulora-api",
+ "aulora-client-calls",
+ "aulora-web-call",
  "aulora-web-client",
+ "js-sys",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm_split_helpers",
  "web-sys",
 ]
 
@@ -615,6 +693,27 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "aulora-web-meetings"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-calls",
+ "aulora-client-connections",
+ "aulora-web-calls",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
  "web-sys",
 ]
 

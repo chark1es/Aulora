@@ -16,6 +16,23 @@ use aulora_web_shell::{Draft, Route};
 use aulora_web_ui::{For, Menu, MenuItem, Show, fresh_id, icon, icons};
 use aulora_web_workspace::{LOOSE, LateDialog, OwnStatus, late, workspace};
 use leptos::{ev::MouseEvent, html::Nav, prelude::*};
+use std::cell::Cell;
+
+type Draw = fn(Id) -> AnyView;
+
+thread_local! {
+    static UNDER: Cell<Option<Draw>> = const { Cell::new(None) };
+}
+
+/// Draws something below each channel in the list, such as who is in its call. Call it
+/// once, before anything is drawn.
+pub fn under_channels(draw: Draw) {
+    UNDER.set(Some(draw));
+}
+
+fn under(channel: &Id) -> Option<AnyView> {
+    UNDER.get().map(|draw| draw(channel.clone()))
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Kind {
@@ -230,7 +247,8 @@ fn Line(id: Id, arranging: Arranging, #[prop(into)] folded: Signal<bool>) -> imp
                 }
             }
         >
-            <Entry id />
+            <Entry id=id.clone() />
+            {under(&id)}
         </li>
     }
 }
@@ -254,6 +272,7 @@ fn GroupView(kind: Kind, all: Memo<Vec<Group>>, arranging: Arranging, folds: Fol
                     <For each=channels key=Clone::clone let(id)>
                         <li data-channel=id.to_string()>
                             <Entry id=id.clone() />
+                            {under(&id)}
                         </li>
                     </For>
                 </ul>

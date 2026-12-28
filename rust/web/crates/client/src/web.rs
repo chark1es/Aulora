@@ -61,10 +61,26 @@ impl Http {
         body: Option<&str>,
         limit: u32,
     ) -> Option<Reply> {
+        self.send_as(None, method, path, body, limit).await
+    }
+
+    async fn send_as(
+        &self,
+        bearer: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        limit: u32,
+    ) -> Option<Reply> {
         let options = self.options(method, limit);
         if let Some(body) = body {
             let headers = Headers::new().ok()?;
             headers.set("content-type", "application/json").ok()?;
+            if let Some(bearer) = bearer {
+                headers
+                    .set("authorization", &format!("Bearer {bearer}"))
+                    .ok()?;
+            }
             options.set_headers_headers(&headers);
             options.set_body_opt_str(Some(body));
         }
@@ -137,6 +153,11 @@ impl Http {
         }
     }
 
+    /// The same with its answer.
+    pub async fn obtain<T: DeserializeOwned>(&self, request: &Request) -> Result<T, Failure> {
+        answered(self.carry(request).await)
+    }
+
     /// The same for a caller that only wants to know why it failed.
     pub async fn finish(&self, request: &Request) -> Result<(), Failure> {
         answered(self.carry(request).await)
@@ -151,6 +172,18 @@ impl Http {
     ) -> Result<T, Failure> {
         let body = serde_json::to_string(body).map_err(|_| unreadable())?;
         answered(self.send("POST", path, Some(&body), CALL_LIMIT).await)
+    }
+
+    /// The same for a guest, who has no session and proves themselves with a token.
+    pub async fn call_as<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, Failure> {
+        let body = serde_json::to_string(body).map_err(|_| unreadable())?;
+        let sent = self.send_as(Some(token), "POST", path, Some(&body), CALL_LIMIT);
+        answered(sent.await)
     }
 
     /// What is at an address that the server gave out, as text. `None` if it

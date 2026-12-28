@@ -95,6 +95,7 @@ a.button { display: inline-grid; place-items: center; color: var(--text); text-d
   background: var(--surface-1); color: var(--text); font: inherit;
 }
 .field textarea { padding: 0.5rem 0.75rem; resize: vertical; }
+.field input[type="range"] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
 .toggle { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; }
 .toggle input { width: 1.125rem; height: 1.125rem; flex: none; accent-color: var(--accent); }
 form { display: grid; gap: 0.75rem; }
@@ -577,6 +578,7 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .document h1 { font-size: 2.25rem; line-height: 2.5rem; }
 .document h2 { margin-top: 2rem; font-size: 1.25rem; line-height: 1.75rem; }
 .document p { margin-top: 0.75rem; }
+.answers { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 
 /* == files == */
 .content { display: grid; justify-items: start; gap: 0.75rem; min-width: 0; }
@@ -637,6 +639,75 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
   .directory a[aria-current="page"] { border: 1px solid Highlight; }
 }
 
+/* == github == */
+.line-number { display: inline-block; min-width: 3rem; color: var(--text-muted); user-select: none; }
+.github-cards { display: grid; gap: 0.25rem; margin-top: 0.25rem; }
+.github-card {
+  display: grid; gap: 0.125rem; max-width: 36rem; padding: 0.375rem 0.625rem;
+  border-left: 0.1875rem solid var(--secondary); border-radius: 0.25rem; background: var(--surface-1);
+}
+
+/* == calendar == */
+.calendar { display: flex; flex-direction: column; gap: 0.5rem; height: 100%; padding: 1rem 1.5rem; overflow-y: auto; }
+/* On a low page the rest scrolls away above it. */
+.calendar > .days { flex: 1 0 20rem; min-height: 0; }
+.calendar > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.calendar h1 { flex: 1; font-size: 1.25rem; line-height: 1.75rem; }
+.calendar .range { font-weight: 600; }
+.calendar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.calendar .problem:empty { display: none; }
+.calendar fieldset { display: grid; gap: 0.75rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.hours, .month, .agenda { height: 100%; overflow: auto; }
+.hours {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(6.5rem, 1fr);
+  grid-template: auto auto 72rem / 3.5rem;
+}
+.hours > * { display: grid; grid-row: 1 / 4; grid-template-rows: subgrid; min-width: 0; }
+.hours h2 { position: sticky; top: 0; z-index: 2; border-bottom: 1px solid var(--border); background: var(--bg); }
+.hours .date { border-left: 1px solid var(--border); }
+.clocks > div { position: relative; grid-row: 3; }
+.clocks span { position: absolute; right: 0.5rem; color: var(--text-muted); font-size: 0.75rem; transform: translateY(-50%); }
+.whole { display: grid; align-content: start; gap: 0.125rem; padding: 0.125rem; }
+.timed { position: relative; }
+.timed ul {
+  height: 100%;
+  background: repeating-linear-gradient(var(--border) 0 1px, transparent 1px calc(100% / 24));
+}
+.timed li { position: absolute; padding: 0 0.125rem 0.125rem 0; }
+.timed .entry { height: 100%; }
+.now-line { position: absolute; right: 0; left: 0; border-top: 0.125rem solid var(--danger); pointer-events: none; }
+.day-name { width: 100%; min-height: 2rem; padding: 0 0.5rem; border: 0; background: none; font-size: 0.875rem; text-align: left; cursor: pointer; }
+.day-name:focus-visible { outline-offset: -0.125rem; }
+.day-name[aria-current="date"] { color: var(--accent-text); text-decoration: underline; }
+/* The color is only a mark, so the title keeps its contrast. */
+.entry {
+  display: block; width: 100%; min-height: 1.5rem; padding: 0 0.375rem; overflow: hidden;
+  border: 1px solid var(--border); border-left: 0.25rem solid var(--label); border-radius: 0.25rem;
+  background: var(--surface-2); font-size: 0.8125rem; text-align: left; text-overflow: ellipsis;
+  white-space: nowrap; cursor: pointer;
+}
+.entry:hover { background: var(--surface-3); }
+.entry.declined { color: var(--text-muted); text-decoration: line-through; }
+.month { display: grid; grid-template: auto / repeat(7, minmax(6rem, 1fr)); grid-auto-rows: minmax(7rem, 1fr); }
+.month .weekdays { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-self: end; color: var(--text-muted); font-size: 0.875rem; }
+.month .weekdays span { padding: 0 0.5rem; }
+.month .date { min-width: 0; padding: 0.125rem; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
+.month .stack { gap: 0.125rem; }
+.month .other { background: var(--surface-1); }
+.month .other .day-name { color: var(--text-muted); }
+.agenda { display: grid; align-content: start; gap: 1rem; max-width: 46rem; }
+.agenda h2 { font-size: 0.9375rem; }
+.agenda .entry { min-height: 2.25rem; }
+
+/* == guest page == */
+/* The page for guests, which draws itself without the client. */
+.guest { width: min(100%, 64rem); margin-inline: auto; }
+.guest [hidden] { display: none; }
+.guest section { display: grid; gap: 0.75rem; }
+.guest h1:focus { outline: none; }
+.guest video.mirror { width: min(100%, 24rem); border-radius: 0.5rem; transform: scaleX(-1); }
+.guest .seat video.mirror { width: 100%; border-radius: 0; }
+
 /* == calls == */
 /* Calls: the bar and the way in, above every view. */
 .call-bar, .call-strip, .ringing {
@@ -661,12 +732,37 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .seat video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .seat.screen video { object-fit: contain; }
 .seat video.mirror { transform: scaleX(-1); }
-.letter { font-size: 2rem; color: var(--text-muted); }
+.letter { font-size: 2rem; color: var(--text-muted); text-transform: uppercase; }
 .seat-name {
   position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 0.125rem 0.5rem;
   border-top-right-radius: 0.5rem; background: var(--surface-1);
 }
-.seat .button { position: absolute; top: 0.25rem; right: 0.25rem; }
+.seat > .button, .seat-buttons { position: absolute; top: 0.25rem; right: 0.25rem; }
+.seat-buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 0.25rem; }
+/* A long press would select its text, or scroll. */
+.hold { touch-action: none; user-select: none; -webkit-user-select: none; }
+.occupants { padding-left: 1.5rem; font-size: 0.8125rem; }
+.occupants .speaking > span:first-child { font-weight: 600; }
 @media (forced-colors: active) {
   .seat.speaking { border-color: Highlight; }
 }
+
+/* == meetings == */
+/* Meetings, and who waits to be let in. */
+.at-the-door, .guests-wait {
+  max-height: 30dvh; overflow-y: auto; padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border); background: var(--accent-soft);
+}
+.guests-wait:not([hidden]) { display: grid; gap: 0.5rem; }
+.of-day { display: grid; gap: 0.5rem; justify-items: start; }
+.of-day > .rows { width: 100%; }
+.of-day h2 { font-size: 1rem; }
+.meeting { display: grid; gap: 0.125rem; min-width: 0; }
+.turns { display: grid; gap: 0.75rem; }
+/* A long one has thousands of these, and only a few are on the screen. */
+.turns > li { content-visibility: auto; contain-intrinsic-size: auto 4rem; }
+.points { display: grid; gap: 0.25rem; padding-left: 1.25rem; list-style: disc; }
+.meeting-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
+.meeting-facts dt { color: var(--text-muted); }
+.meeting-facts dd { margin: 0; }
+.side-by-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 0.75rem; }

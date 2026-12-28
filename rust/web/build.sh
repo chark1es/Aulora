@@ -2,7 +2,8 @@
 # Builds one client and the guest page into dist/<name>. Run it from rust/web.
 # usage: build.sh <package of the client> <name> [parts]
 # With "parts", what the client marks in `parts.rs` becomes files of its own,
-# which are loaded later. That needs wasm-split-cli in the PATH.
+# which are loaded later. The guest page always has such a file, so it needs
+# wasm-split-cli in the PATH.
 set -euo pipefail
 package=$1
 crate=${package//-/_}
@@ -19,30 +20,35 @@ bind() {
     --out-name app --out-dir "target/bindings/$1" "$2"
 }
 
-if [[ ${3:-} == parts ]]; then
+# cut <package> <directory> [option]: the same with files that are loaded later
+cut() {
+  local crate=${1//-/_}
   # The names and relocations say what belongs to which part. The bundler
   # leaves them out.
   CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$flags -C link-args=--emit-relocs" \
-    cargo build --locked --profile web --target $target -p "$package" \
+    cargo build --locked --profile web --target $target -p "$1" \
     --config 'profile.web.strip=false'
-  rm -rf target/parts
-  mkdir -p target/parts
+  rm -rf "$2"
+  mkdir -p "$2"
+  wasm-split-cli --target web --out-name app "${@:3}" "target/$target/web/$crate.wasm" "$2"
+  # The parts need the table of functions, which it would leave out.
+  bind "$crate" "$2/app.wasm" --keep-lld-exports
+  for file in "$2"/*; do
+    [[ $file == */app.wasm ]] || cp "$file" "target/bindings/$crate/"
+  done
+}
+
+if [[ ${3:-} == parts ]]; then
   # It puts code that several parts share into files of their own, and joins those where it
   # expects that to save something, also with the first screen. Its own number for one more
   # request is 16 kB. Ours all come at once over one connection.
-  wasm-split-cli --target web --out-name app --cost-model binary --request-cost 4096 \
-    "target/$target/web/$crate.wasm" target/parts
-  # The parts need the table of functions, which it would leave out.
-  bind "$crate" target/parts/app.wasm --keep-lld-exports
-  for file in target/parts/*; do
-    [[ $file == */app.wasm ]] || cp "$file" "target/bindings/$crate/"
-  done
+  cut "$package" target/parts --cost-model binary --request-cost 4096
 else
   cargo build --locked --profile web --target $target -p "$package"
   bind "$crate" "target/$target/web/$crate.wasm"
 fi
-cargo build --locked --profile web --target $target -p aulora-web-guest
-bind aulora_web_guest "target/$target/web/aulora_web_guest.wasm"
+# Always, because it has only one form.
+cut aulora-web-guest target/guest-parts
 # Who made what is in both programs, for the page that says so.
 TARGETS=$target python3 -B ../deploy/release/release.py licences aulora-web target/licences.json
 rm -rf "$out"

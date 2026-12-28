@@ -363,6 +363,12 @@ test("nothing on the stage moves under the pointer", async ({ page, server, rust
   test.skip(Boolean(project.use.hasTouch), "a finger is over nothing");
   const calls = await arrive(page, server, rust);
   const { stage, tiles } = await onStage(page, calls);
+  // What a browser says when the stage is drawn under a mouse at rest. That holds nothing.
+  await stage.getByRole("list").dispatchEvent("pointerenter", { pointerType: "mouse" });
+  await calls.change(calls.call(seated(), { sharer: "mira" }));
+  await expect(tiles).toHaveText([/Mira Solen's screen/, /Mira Solen/, /Eli Rowan/]);
+  await calls.change(calls.call(seated()));
+  await expect(tiles).toHaveText([/Mira Solen/, /Eli Rowan/]);
   await tiles.nth(1).hover();
   const before = await tiles.nth(1).boundingBox();
   await calls.change(
@@ -676,6 +682,145 @@ test("a call goes on when a transcript starts in the middle", async ({ page, ser
   expect(await quiet(calls)).not.toContain(true);
 });
 
+test("the transcript of a call is a click away, during the call and after it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls, 0, { transcript: "t" });
+  const link = bar(page).getByRole("link", { name: "Open the transcript" });
+  await expect(link).toHaveAttribute("href", "/transcripts/t");
+  // Somebody stops it. What was written stays.
+  await calls.change(calls.call(seated()));
+  await expect(bar(page)).not.toContainText("Being transcribed");
+  await expect(link).toBeVisible();
+  await calls.change(calls.call([], { status: "ended", endedBecause: "finished" }));
+  const last = page.getByRole("region", { name: "Last call" });
+  await expect(last).toContainText("Your last call was transcribed.");
+  await expect(bar(page)).toHaveCount(0);
+  await button(last, "Open the transcript").click();
+  await expect(page).toHaveURL(/\/transcripts\/t$/);
+  await expect(last).toHaveCount(0);
+});
+
+/** In a call with a transcript, speaking without a pause. */
+async function dictate(page, server, rust) {
+  const calls = await arrive(page, server, rust);
+  await calls.answer("transcripts.ticket", { token: "fixture-voice", expiresAt: 0 });
+  await calls.answer("transcripts.opt_out", null);
+  await join(page, calls, 0, { transcript: "t" });
+  // Playwright's WebKit on Linux is built without streams.
+  const able = await page.evaluate(() => "MediaStream" in window && "AudioWorkletNode" in window);
+  test.skip(!able, "this browser has no sound to read");
+  await calls.says(0, "voice");
+  return calls;
+}
+const speech = (page) => page.getByRole("status").filter({ hasText: "What you say is written" });
+
+test("a voice goes to the transcriber once the notice has stood, and never while muted", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await dictate(page, server, rust);
+  await expect(speech(page)).toBeVisible();
+  expect(await server("transcriber")).toMatchObject({ tickets: [], frames: 0 });
+  await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(5);
+  await expect(speech(page)).toHaveCount(0);
+  await button(page, "Mute").click();
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  // What was on its way is there by then.
+  await page.waitForTimeout(300);
+  const { frames } = await server("transcriber");
+  await page.waitForTimeout(700);
+  expect((await server("transcriber")).frames).toBe(frames);
+  await button(page, "Mute").click();
+  await expect.poll(async () => (await server("transcriber")).frames).toBeGreaterThan(frames + 3);
+  // Every frame was whole, and one connection was enough for all of it.
+  expect(await server("transcriber")).toMatchObject({ tickets: ["fixture-voice"], bad: 0 });
+});
+
+test("keeping one's voice out ends the stream, and coming back opens another", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await dictate(page, server, rust);
+  await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(0);
+  const out = button(page, "Keep my voice out");
+  await expect(out).toHaveAttribute("aria-pressed", "false");
+  await out.click();
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  await expect(bar(page)).toContainText("Being transcribed, without your voice");
+  await expect.poll(async () => (await server("transcriber")).ends).toBe(1);
+  const told = () => calls.sent("transcripts.opt_out");
+  await expect.poll(told).toEqual([{ transcript: "t", out: true }]);
+  await out.click();
+  await expect(out).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(async () => (await server("transcriber")).tickets.length).toBe(2);
+  expect((await told()).at(-1)).toEqual({ transcript: "t", out: false });
+});
+
+test("a transcriber without a model is named, and can be tried again", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await server("transcriber", { refuse: 4503 });
+  await dictate(page, server, rust);
+  const problem = page.getByRole("status").filter({ hasText: "the server has no speech model" });
+  await expect(problem).toBeVisible();
+  expect((await server("transcriber", { refuse: null })).frames).toBe(0);
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  await expect.poll(async () => (await server("transcriber")).loud).toBeGreaterThan(0);
+});
+
+test("one's voice can be kept out before anything for transcripts is loaded", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await rust("voice_is", "on its way");
+  await calls.answer("transcripts.ticket", { token: "fixture-voice", expiresAt: 0 });
+  await calls.answer("transcripts.opt_out", null);
+  await join(page, calls, 0, { transcript: "t" });
+  await expect(speech(page)).toBeVisible();
+  const out = button(page, "Keep my voice out");
+  await out.click();
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  await expect(bar(page)).toContainText("Being transcribed, without your voice");
+  // The server hears of it as soon as it can be told, and nothing was sent in between.
+  await rust("voice_is", "");
+  await expect
+    .poll(() => calls.sent("transcripts.opt_out"))
+    .toEqual([{ transcript: "t", out: true }]);
+  await expect(out).toHaveAttribute("aria-pressed", "true");
+  expect(await server("transcriber")).toMatchObject({ tickets: [], frames: 0 });
+});
+
+test("whoever can't load what a transcript needs is told, and can try again", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await rust("voice_is", "missing");
+  await join(page, calls, 0, { transcript: "t" });
+  const problem = page.getByRole("status").filter({ hasText: "the transcriber can't be reached" });
+  await expect(problem).toBeVisible();
+  await rust("voice_is", "");
+  await problem.getByRole("button", { name: "Try again" }).click();
+  await expect(problem).toHaveCount(0);
+  await expect(speech(page)).toBeVisible();
+  // The transcript ends, and nothing about it is left.
+  await calls.change(calls.call(seated()));
+  await expect(speech(page)).toHaveCount(0);
+  await expect(bar(page)).not.toContainText("Being transcribed");
+});
+
 test("whoever is alone is warned and can stay", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
@@ -697,6 +842,298 @@ test("whoever a moderator muted can't unmute", async ({ page, server, rust }) =>
   await expect(button(page, "Mute")).toHaveCount(0);
   await calls.change(calls.call(seated()));
   await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a moderator takes a microphone away, gives it back, and puts somebody out", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  for (const name of ["calls.silence", "calls.remove"]) await calls.answer(name, null);
+  await onStage(page, calls);
+  const manage = button(page, "Manage Mira Solen");
+  await expect(button(page, "Put in front").first()).toBeVisible();
+  await expect(manage).toHaveCount(0);
+  await rust("calls_moderated", true, true);
+  await calls.change(calls.call(seated()));
+  await expect(button(page, "Manage Eli Rowan")).toHaveCount(0);
+
+  await manage.click();
+  const about = page.getByRole("dialog", { name: "Mira Solen" });
+  await button(about, "Take the microphone away").click();
+  const silence = { call: "call", user: "mira" };
+  await expect
+    .poll(() => calls.sent("calls.silence"))
+    .toEqual([{ ...silence, silenced: true }]);
+  await calls.change(calls.call([person("mira", 1, { silenced: true }), eli(7)]));
+  await expect(about).toContainText("Muted by a moderator");
+  await button(about, "Give the microphone back").click();
+  await expect
+    .poll(async () => (await calls.sent("calls.silence")).at(-1))
+    .toEqual({ ...silence, silenced: false });
+
+  await button(about, "Remove from the call…").click();
+  const sure = page.getByRole("dialog", { name: "Remove Mira Solen?" });
+  await expect(sure).toContainText("until somebody lets them in again");
+  expect(await calls.sent("calls.remove")).toEqual([]);
+  await button(sure, "Remove").click();
+  await expect
+    .poll(() => calls.sent("calls.remove"))
+    .toEqual([{ ...silence, removed: true }]);
+  await calls.change(calls.call([eli(7)]));
+  const out = page.getByText("You removed Mira Solen.");
+  await expect(out).toBeVisible();
+  await expect(manage).toHaveCount(0);
+  await button(page, "Let them in again").click();
+  await expect(out).toHaveCount(0);
+  expect((await calls.sent("calls.remove")).at(-1)).toEqual({ ...silence, removed: false });
+});
+
+test("whoever is in a call can end it for everyone, after a question", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await calls.answer("calls.end", null);
+  await onStage(page, calls);
+  await button(page, "End for everyone…").click();
+  const sure = page.getByRole("dialog", { name: "End this call for everyone?" });
+  await expect(sure).toContainText("can leave instead");
+  expect(await calls.sent("calls.end")).toEqual([]);
+  await button(sure, "End the call").click();
+  await expect.poll(() => calls.sent("calls.end")).toEqual([{ call: "call" }]);
+});
+
+test("the list of channels shows who is in a call, and who speaks in one's own", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await expect(heading(page)).toHaveText("Notes");
+  const people = page.getByRole("list", { name: "People in its call" }).getByRole("listitem");
+  await expect(people).toHaveText([/^Mira Solen\s*$/]);
+  await page.goBack();
+  await join(page, calls);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await expect(people).toHaveText([/Mira Solen/, /Eli Rowan/]);
+  await calls.says(0, "loud", "mira#1");
+  await expect(people.first()).toContainText("Speaking");
+  await calls.says(0, "silent", "mira#1");
+  await expect(people.first()).not.toContainText("Speaking");
+  const media = { muted: true, deafened: false, camera: false, sharing: true };
+  await calls.change(calls.call([person("x", 2, { guest: "Ada", media }), eli(7)]));
+  await expect(people).toHaveText([/Ada \(guest\).*Muted, Shares a screen/, /Eli Rowan/]);
+  await calls.list();
+  await expect(people).toHaveCount(0);
+});
+
+/** The devices of the computer, and what was chosen in this browser before. */
+async function equipped(page, kept = {}) {
+  await page.addInitScript((kept) => {
+    const device = (kind, deviceId, label) => ({ kind, deviceId, label });
+    const own = {
+      enumerateDevices: async () => [
+        device("audioinput", "desk", "Desk microphone"),
+        device("videoinput", "top", "Top camera"),
+      ],
+      getUserMedia: async () => {
+        throw new DOMException("The test says no.", "NotAllowedError");
+      },
+    };
+    // Playwright's WebKit has none on some systems.
+    if (navigator.mediaDevices) {
+      // Not on the object itself: nobody holds that, so WebKit may make a new one.
+      for (const [name, value] of Object.entries(own)) {
+        Object.defineProperty(MediaDevices.prototype, name, { value });
+      }
+    } else {
+      Object.defineProperty(navigator, "mediaDevices", { value: own });
+    }
+    const key = "aulora.voiceSettings.v1";
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(kept));
+  }, kept);
+}
+const chosen = (page) =>
+  page.evaluate(() => JSON.parse(localStorage.getItem("aulora.voiceSettings.v1")));
+
+test("devices are chosen in the middle of a call, hold at once, and stay chosen", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { streamQuality: "saver" });
+  const calls = await arrive(page, server, rust);
+  // Without these two, everything below would only say that there is nothing to choose.
+  const listed = await page.evaluate(() => navigator.mediaDevices.enumerateDevices());
+  expect(listed.map(({ label }) => label)).toEqual(["Desk microphone", "Top camera"]);
+  await join(page, calls);
+  const last = async (what) => (await calls.heard())[0].filter(([name]) => name === what).at(-1);
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  await dialog.getByRole("combobox", { name: "Microphone" }).selectOption("Desk microphone");
+  await expect.poll(() => last("from")).toEqual(["from", "desk"]);
+  await dialog.getByRole("slider", { name: "My level" }).fill("1.5");
+  await expect.poll(() => last("filter")).toEqual(["filter", 1.5, false]);
+  const opened = async () => (await calls.heard())[0].filter(([name]) => name === "microphone");
+  const before = (await opened()).length;
+  await dialog.getByRole("slider", { name: "My level" }).fill("0.5");
+  await dialog.getByRole("slider", { name: "Gate" }).fill("0.25");
+  await expect.poll(() => last("filter")).toEqual(["filter", 0.5, true]);
+  // Moving them doesn't open the microphone each time.
+  expect(await opened()).toHaveLength(before);
+  await dialog.getByRole("slider", { name: "Level of the others" }).fill("0.5");
+  await expect.poll(() => last("loudness")).toEqual(["loudness", 0.5]);
+  await calls.says(0, "unshaped");
+  await expect(dialog.getByText(/^This browser sends your microphone as it is/)).toBeVisible();
+  await dialog.getByRole("combobox", { name: /^Largest picture/ }).selectOption("1080p");
+  await dialog.getByRole("checkbox", { name: "Join muted" }).check();
+  expect(await chosen(page)).toEqual({
+    streamQuality: "saver",
+    inputDeviceId: "desk",
+    inputVolume: 0.5,
+    noiseGateThreshold: 0.25,
+    outputVolume: 0.5,
+    videoResolution: "1080p",
+    joinMuted: true,
+  });
+  // Whoever says no to the browser is told, and the test is over.
+  await button(dialog, "Test the microphone").click();
+  await expect(dialog.getByRole("alert")).toContainText("doesn't let Aulora use the microphone");
+  await expect(button(dialog, "Test the microphone")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await button(page, "Camera").click();
+  await expect.poll(() => calls.pictures()).toEqual([["camera", 1920, 1080]]);
+});
+
+test("what was chosen in 1.x holds for the next call", async ({ page, server, rust }) => {
+  await equipped(page, { inputDeviceId: "desk", outputVolume: 0.5, joinMuted: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  const heard = (await calls.heard())[0];
+  expect(heard).toContainEqual(["loudness", 0.5]);
+  expect(heard).toContainEqual(["mute", "microphone", true]);
+  // Nobody's microphone is opened who comes in muted.
+  expect(heard.map(([what]) => what)).not.toContain("microphone");
+  await button(page, "Mute").click();
+  await expect.poll(async () => (await calls.heard())[0]).toContainEqual(["from", "desk"]);
+});
+
+test("with push-to-talk one is heard only while something is held", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { pushToTalk: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const quiet = async () =>
+    (await calls.heard())[0].filter(([what, which]) => what === "mute" && which === "microphone").at(-1)[2];
+  const hold = button(page, "Hold to talk");
+  // The button that was clicked is gone, and this is the one to go on with.
+  await expect(hold).toBeFocused();
+  expect(await quiet()).toBe(true);
+  await page.keyboard.down("Space");
+  await expect(hold).toHaveAttribute("aria-pressed", "true");
+  expect(await quiet()).toBe(false);
+  await page.keyboard.up("Space");
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+  expect(await quiet()).toBe(true);
+  // From anywhere on the page, but a space in a text is a space.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.down("Space");
+  await expect.poll(quiet).toBe(false);
+  await page.keyboard.up("Space");
+  await expect.poll(quiet).toBe(true);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await page.getByRole("link", { name: "Pad 1" }).click();
+  const text = page.getByRole("textbox", { name: "Text" });
+  await text.focus();
+  await page.keyboard.down("Space");
+  await expect(text).toHaveValue(" ");
+  expect(await quiet()).toBe(true);
+  await page.keyboard.up("Space");
+  // Whoever is muted isn't heard by holding it.
+  await button(page, "Mute").click();
+  await expect(hold).toHaveCount(0);
+  await text.fill("");
+});
+
+test("a video call begins with the camera, unless somebody chose otherwise", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { videoResolution: "360p" });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls, 0, { kind: "video" });
+  await expect.poll(() => calls.pictures()).toEqual([["camera", 640, 360]]);
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  // Another line in the same call is no new call: who turned it off keeps it off.
+  await button(page, "Camera").click();
+  await calls.change(calls.call(seated(), { kind: "video", room: 2 }));
+  await expect.poll(async () => (await calls.heard()).length).toBe(2);
+  await calls.says(1, "connected");
+  expect(await calls.pictures(1)).toEqual([]);
+});
+
+test("whoever hid their room in 1.x is asked before anybody sees it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundEffect: "blur", joinWithCamera: true });
+  const calls = await arrive(page, server, rust);
+  // It doesn't go on by itself, not even in a video call.
+  await join(page, calls, 0, { kind: "video" });
+  const camera = button(page, "Camera");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.click();
+  const question = page.getByRole("dialog", { name: "Show your room?" });
+  await expect(question).toContainText(
+    "This version can’t hide your background yet, so everyone would see your room. The camera is off.",
+  );
+  await button(question, "Leave it off").click();
+  await expect(question).toHaveCount(0);
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect(await calls.pictures()).toEqual([]);
+  // Closing the question isn't a yes either.
+  await camera.click();
+  await expect(question).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  expect(await calls.pictures()).toEqual([]);
+
+  await camera.click();
+  await button(question, "Turn on the camera anyway").click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
+  // The choice of 1.x is still there, and the question isn't asked twice.
+  expect(await chosen(page)).toMatchObject({ backgroundEffect: "blur", backgroundShown: true });
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(question).toHaveCount(0);
+});
+
+test("after a yes the camera of a hidden room still waits for a click", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundEffect: "image", backgroundShown: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls, 0, { kind: "video" });
+  const camera = button(page, "Camera");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect(await calls.pictures()).toEqual([]);
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
 });
 
 test("signing out ends the call", async ({ page, server, rust }) => {
@@ -793,4 +1230,49 @@ test("without calls there is nothing about them", async ({ page }) => {
   await start(page, "/chat/porch");
   await expect(heading(page)).toBeVisible();
   await expect(strip(page)).toHaveCount(0);
+});
+
+test("the call of a meeting without a channel has the meeting's title", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = new Calls(server, rust);
+  const more = { id: "planned", channel: null };
+  await calls.list(calls.call([person("mira", 1)], more));
+  await start(page, "/calls/planned");
+  await expect(heading(page)).toHaveText("Trail review");
+});
+
+test("a transcript is started and ended in the bar, or it says why not", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const service = {
+    installed: true,
+    ready: false,
+    model: "fixture",
+    modelStatus: "notInstalled",
+    progress: null,
+    error: null,
+  };
+  await calls.answer("transcripts.service", service);
+  await calls.answer("transcripts.start", "t");
+  await calls.answer("transcripts.stop", null);
+  await join(page, calls);
+  const transcribe = button(page, "Transcribe");
+  await expect(transcribe).toHaveAttribute("aria-pressed", "false");
+  await transcribe.click();
+  await expect(page.getByText("The transcriber has no speech model yet.")).toBeVisible();
+  expect(await calls.sent("transcripts.start")).toEqual([]);
+  await button(page, "Dismiss").click();
+  await calls.answer("transcripts.service", { ...service, ready: true, modelStatus: "ready" });
+  await transcribe.click();
+  await expect.poll(() => calls.sent("transcripts.start")).toEqual([{ call: "call" }]);
+  await calls.change(calls.call(seated(), { transcript: "t" }));
+  await expect(transcribe).toHaveAttribute("aria-pressed", "true");
+  await transcribe.click();
+  await expect.poll(() => calls.sent("transcripts.stop")).toEqual([{ transcript: "t" }]);
 });

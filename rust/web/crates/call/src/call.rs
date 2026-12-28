@@ -2,6 +2,7 @@
 //! engine, so a page may call it from within its own listener.
 use crate::{
     engine::Engine,
+    filter::shape,
     hearing::Sound,
     js,
     mail::{Event, Mail},
@@ -9,6 +10,7 @@ use crate::{
     sending::Capture,
     signal::Source,
 };
+use aulora_client_calls::devices::Filter;
 use core::cell::RefCell;
 use js_sys::Array;
 use std::rc::Rc;
@@ -61,6 +63,11 @@ pub trait Page {
     /// Our own camera or screen as it is sent, or that there is none now. There can
     /// be a new one while it is on.
     fn own(&self, _source: Source, _stream: Option<&MediaStream>) {}
+    /// Our microphone as it is sent, or that there is none now. It can come again with
+    /// the same track.
+    fn voice(&self, _stream: Option<&MediaStream>) {}
+    /// Whether the microphone goes through the filter that was asked for.
+    fn shaped(&self, _is: bool) {}
     /// 0 is silence. It is also told of ourselves.
     fn speaking(&self, who: &str, level: f32);
     /// 0 poor, 1 good, 2 excellent, 3 lost.
@@ -93,9 +100,22 @@ pub async fn opened(options: &MediaStreamConstraints) -> Result<MediaStreamTrack
     first(&stream.get_tracks()).ok_or(JsValue::UNDEFINED)
 }
 
-/// The cameras of this computer, by the names that a browser takes as `deviceId`.
-/// Before the first camera is allowed, it names none.
-pub async fn cameras() -> Vec<String> {
+/// One relay, in the form that a browser takes as `iceServers`.
+#[must_use]
+pub fn relays(urls: &[String], username: &str, credential: &str) -> Array {
+    let urls: Array = urls.iter().map(|url| JsValue::from_str(url)).collect();
+    let server = js::object(&[
+        ("urls", urls.into()),
+        ("username", username.into()),
+        ("credential", credential.into()),
+    ]);
+    Array::of1(&server)
+}
+
+/// What this computer has of `audioinput`, `audiooutput` or `videoinput`: the name that a
+/// browser takes as `deviceId`, and the one for people. Before the first device is
+/// allowed, it names none.
+pub async fn devices_of(kind: &str) -> Vec<(String, String)> {
     let Ok(asked) = devices().and_then(|devices| devices.enumerate_devices()) else {
         return Vec::new();
     };
@@ -105,10 +125,16 @@ pub async fn cameras() -> Vec<String> {
     let found: Array = found.unchecked_into();
     found
         .iter()
-        .filter(|device| js::text(device, "kind") == "videoinput")
-        .map(|device| js::text(&device, "deviceId"))
-        .filter(|id| !id.is_empty())
+        .filter(|device| js::text(device, "kind") == kind)
+        .map(|device| (js::text(&device, "deviceId"), js::text(&device, "label")))
+        .filter(|(id, _)| !id.is_empty())
         .collect()
+}
+
+/// The cameras of this computer, by the names that a browser takes as `deviceId`.
+pub async fn cameras() -> Vec<String> {
+    let found = devices_of("videoinput").await;
+    found.into_iter().map(|(id, _)| id).collect()
 }
 
 fn first(tracks: &Array) -> Option<MediaStreamTrack> {
@@ -194,6 +220,37 @@ impl Call {
             .await
     }
 
+    /// The same through a filter, or without it if this browser has none.
+    pub async fn filtered(&self, constraints: &JsValue, filter: Filter) -> Result<bool, JsValue> {
+        let wish = self.wish(Source::Microphone);
+        let options = MediaStreamConstraints::new();
+        options.set_audio(constraints);
+        let raw = opened(&options).await?;
+        let shaped = shape(&raw, filter).await;
+        let (track, shaper) = shaped.map_or((raw, None), |(made, shaper)| (made, Some(shaper)));
+        let capture = Capture {
+            source: Source::Microphone,
+            track,
+            width: 0,
+            height: 0,
+            rate: 0,
+            ours: true,
+            again: None,
+            shaper,
+        };
+        if !self.is_newest(Source::Microphone, wish) {
+            capture.stop();
+            return Ok(false);
+        }
+        self.mail.push(Event::Send(capture));
+        Ok(true)
+    }
+
+    /// Changes the filter of a microphone that has one.
+    pub fn filter(&self, filter: Filter) {
+        self.mail.push(Event::Filter(filter));
+    }
+
     /// The same for a camera. The size is the most that it will ever have.
     pub async fn camera(
         &self,
@@ -224,6 +281,7 @@ impl Call {
             rate,
             ours: true,
             again: (source == Source::Camera).then(|| options.clone()),
+            shaper: None,
         };
         if !self.is_newest(source, wish) {
             capture.stop();
@@ -255,6 +313,7 @@ impl Call {
             rate,
             ours: true,
             again: None,
+            shaper: None,
         };
         let picture = capture(Source::Share, track);
         let sound =
@@ -291,6 +350,7 @@ impl Call {
             rate,
             ours: false,
             again: None,
+            shaper: None,
         }));
     }
 
@@ -314,11 +374,17 @@ impl Call {
         self.mail.push(Event::Volume { who, volume });
     }
 
+    /// The same for everybody. It goes with what was said about one.
+    pub fn loudness(&self, loudness: f64) {
+        self.mail.push(Event::Loudness(loudness));
+    }
+
     pub fn deafen(&self, deaf: bool) {
         self.mail.push(Event::Deafen(deaf));
     }
 
-    /// Where the browser allows it, plays on another speaker.
+    /// Where the browser allows it, plays on another speaker. Without a name it is the
+    /// system's own.
     pub fn speaker(&self, id: String) {
         self.mail.push(Event::Speaker(id));
     }

@@ -1,17 +1,20 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
-use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status};
-use aulora_web_calls::{Engine, Facts, Line, Open, Opening, Room, everywhere};
-use aulora_web_shell::{Draw, Part, Shell};
-use js_sys::Array;
+use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
+use aulora_web_calls::{
+    Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
+};
+use aulora_web_shell::{Draw, Part, Shell, pause};
+use js_sys::{Array, Reflect};
 use leptos::prelude::*;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 use wasm_bindgen::prelude::*;
-use web_sys::MediaStream;
+use web_sys::{AudioContext, MediaStream, OscillatorNode};
 
 struct Played {
     page: Rc<dyn Page>,
@@ -24,7 +27,13 @@ thread_local! {
     static MICROPHONE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The same for a camera or a screen.
     static PICTURE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Kept, or the browser would stop them.
+    static TONE: RefCell<Vec<(AudioContext, OscillatorNode)>> = const { RefCell::new(vec![]) };
     static MISSING: Cell<bool> = const { Cell::new(false) };
+    /// What becomes of the part for a voice.
+    static VOICE_IS: RefCell<String> = const { RefCell::new(String::new()) };
+    /// What the reader may do about others.
+    static MODERATES: Cell<Powers> = const { Cell::new(Powers { silences: false, removes: false }) };
     /// Whether the workspace wants calls.
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
 }
@@ -65,8 +74,19 @@ impl Line for Fake {
     fn allow(&self, identities: Vec<String>) {
         self.note(json!(["allow", identities]));
     }
-    fn microphone(&self, _: JsValue) -> Opening {
+    fn microphone(&self, wanted: JsValue, filter: Option<Filter>) -> Opening {
         self.note(json!(["microphone"]));
+        // Only what isn't usual, so that a test that says nothing about it reads the same.
+        let id = Reflect::get(&wanted, &"deviceId".into())
+            .and_then(|id| Reflect::get(&id, &"ideal".into()))
+            .ok()
+            .and_then(|id| id.as_string());
+        if let Some(id) = id {
+            self.note(json!(["from", id]));
+        }
+        if let Some(filter) = filter {
+            self.filter(filter);
+        }
         answer(MICROPHONE.with_borrow(Clone::clone))
     }
     fn camera(&self, _: JsValue, width: u32, height: u32, _: u32) -> Opening {
@@ -92,26 +112,80 @@ impl Line for Fake {
     fn deafen(&self, deaf: bool) {
         self.note(json!(["deafen", deaf]));
     }
+    fn filter(&self, filter: Filter) {
+        self.note(json!(["filter", filter.gain, filter.open > 0.0]));
+    }
+    fn speaker(&self, id: String) {
+        self.note(json!(["speaker", id]));
+    }
+    fn loudness(&self, loudness: f64) {
+        self.note(json!(["loudness", loudness]));
+    }
     fn listen(&self) {
         self.note(json!(["listen"]));
     }
 }
 
-const OPEN: Open = |page| {
-    let heard = Rc::new(RefCell::new(vec![]));
-    LINES.with_borrow_mut(|lines| {
-        lines.push(Played {
-            page,
-            heard: heard.clone(),
+/// The real one, which reads the tone and speaks to the fake server.
+fn writer(clerk: Rc<dyn Clerk>) -> Rc<dyn Writer> {
+    Voice::new(clerk)
+}
+
+const KIT: Kit = Kit {
+    line: |page| {
+        let heard = Rc::new(RefCell::new(vec![]));
+        LINES.with_borrow_mut(|lines| {
+            lines.push(Played {
+                page,
+                heard: heard.clone(),
+            });
         });
-    });
-    Rc::new(Fake(heard))
+        Rc::new(Fake(heard))
+    },
 };
 
-const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(OPEN) });
+/// Stands for somebody who speaks without a pause.
+fn tone() -> Result<MediaStream, JsValue> {
+    let context = AudioContext::new()?;
+    let (voice, end) = (
+        context.create_oscillator()?,
+        context.create_media_stream_destination()?,
+    );
+    voice.connect_with_audio_node(&end)?;
+    voice.start()?;
+    let _ = context.resume();
+    let stream = end.stream();
+    TONE.with_borrow_mut(|tones| tones.push((context, voice)));
+    Ok(stream)
+}
+
+const VOICE: Voices = || {
+    Box::pin(async {
+        while VOICE_IS.with_borrow(|is| is == "on its way") {
+            pause(Duration::from_millis(20)).await;
+        }
+        let make: MakeWriter = writer;
+        VOICE_IS.with_borrow(|is| is.is_empty()).then_some(make)
+    })
+};
+const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
-        let draw: Draw = |shell, _| everywhere(shell);
+        let draw: Draw = |shell, _| everywhere(shell, DEVICES);
+        Some(draw)
+    })
+};
+
+const DEVICES: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::devices();
+        Some(draw)
+    })
+};
+
+pub const MODERATE: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::moderate();
         Some(draw)
     })
 };
@@ -145,8 +219,14 @@ pub fn begin(shell: Shell) {
         },
         switched_on: || Some(SWITCHED_ON.get()),
         owner: || true,
+        meeting: |id| (id.as_str() == "planned").then(|| "Trail review".into()),
+        invites: |_, _| false,
+        invite: |_, _| {},
+        powers: |_, _| MODERATES.get(),
+        transcribes: || true,
+        reads: || true,
     };
-    aulora_web_calls::begin(shell, facts, ENGINE);
+    aulora_web_calls::begin(shell, facts, ENGINE, VOICE);
 }
 
 pub fn above(shell: Shell) -> AnyView {
@@ -187,6 +267,19 @@ pub fn calls_switched(on: bool) {
     SWITCHED_ON.set(on);
 }
 
+/// `on its way`, `missing`, or nothing for a part that comes at once.
+#[wasm_bindgen]
+pub fn voice_is(what: String) {
+    VOICE_IS.set(what);
+}
+
+/// What the reader may do about others from now on. Call it before the page is loaded or
+/// before the next news of the server.
+#[wasm_bindgen]
+pub fn calls_moderated(silences: bool, removes: bool) {
+    MODERATES.set(Powers { silences, removes });
+}
+
 /// Has a line say something, counted from 0.
 #[wasm_bindgen]
 pub fn engine_says(line: usize, what: &str, who: &str) {
@@ -201,9 +294,12 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "silent" => page.speaking(who, 0.0),
         "poor" => page.connection(who, 0),
         "good" => page.connection(who, 1),
+        "voice" => page.voice(tone().ok().as_ref()),
+        "no voice" => page.voice(None),
         "blocked" => page.sound(Sound::Blocked),
         "nothing" => page.sound(Sound::Nothing),
         "plays" => page.sound(Sound::Plays),
+        "unshaped" => page.shaped(false),
         "unplugged" => page.mine(Source::Microphone, Mine::Lost),
         "camera still" => page.mine(Source::Camera, Mine::Still),
         "camera on" => page.mine(Source::Camera, Mine::On),

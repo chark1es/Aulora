@@ -6,7 +6,7 @@ mod calls;
 mod room;
 mod sign_in;
 
-use aulora_api::Config;
+use aulora_api::{Config, Id};
 use aulora_web_shell::{Badge, Feature, Options, Place, Route, Shell, View, run};
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
@@ -19,6 +19,7 @@ pub fn start() {
         Box::new(SwitchedOff),
         Box::new(aulora_web_calls::Calls {
             stage: calls::STAGE,
+            moderate: calls::MODERATE,
         }),
     ];
     run(Options {
@@ -67,6 +68,8 @@ impl View for Pads {
                             })
                             .collect_view()}
                     </ul>
+                    // The real client has this below a channel.
+                    {Id::new("porch").map(aulora_web_calls::occupants)}
                 </div>
             }
             .into_any();

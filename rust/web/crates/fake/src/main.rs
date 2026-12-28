@@ -5,6 +5,7 @@
 //! `POST /test/<name>` changes what it does. Nothing here is a security model.
 mod scripted;
 mod tls;
+mod transcriber;
 
 use aulora_api::{
     CONFIG, Call, Client, Code, Config, DISCOVERY, Discovery, Failure, Id, QUERY, Query, SYNC,
@@ -70,6 +71,7 @@ struct World {
     /// Only the files of the client are there, as with a proxy whose server is away.
     outage: bool,
     script: scripted::Script,
+    transcriber: transcriber::Heard,
 }
 
 impl World {
@@ -86,6 +88,7 @@ impl World {
             release: 0,
             outage: false,
             script: scripted::Script::default(),
+            transcriber: transcriber::Heard::default(),
         }
     }
     fn head(&self) -> i64 {
@@ -260,6 +263,41 @@ async fn query(
     Json(json!({"messages": world.messages[start..end]})).into_response()
 }
 
+/// The routes of guests, with what a test has said about `guest.<name>`. Like the
+/// server, `watch` waits until its answer is another one.
+async fn guest(
+    State(shared): App,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    if shared.world().outage {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let cookie = session(&headers).is_some();
+    shared
+        .world()
+        .log
+        .push(json!({"guest": name, "cookie": cookie, "bearer": bearer, "args": args}));
+    for _ in 0..250 {
+        let answer = shared.world().script.answer(&format!("guest.{name}"));
+        match answer {
+            Some(Ok(output)) if name == "watch" && output["version"] == args["known"] => {}
+            Some(Ok(output)) => return Json(output).into_response(),
+            Some(Err(failure)) => {
+                return (StatusCode::BAD_REQUEST, Json(failure)).into_response();
+            }
+            None => return refuse(StatusCode::NOT_FOUND, Code::NotFound, "Nothing here."),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    StatusCode::GATEWAY_TIMEOUT.into_response()
+}
+
 async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     if shared.world().outage {
         return away();
@@ -271,6 +309,31 @@ async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> R
         // An error only means that the page is gone.
         let _ = serve(socket, &shared).await;
     })
+}
+
+/// Routes that take a secret, and so are no commands. A test answers them by the name
+/// `transcription.<name>`.
+async fn transcription(
+    State(shared): App,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    if !signed_in(&shared, &headers) {
+        return sign_in_first();
+    }
+    let mut world = shared.world();
+    let name = format!("transcription.{name}");
+    world.log.push(json!({"route": name, "args": args}));
+    match world.script.answer(&name) {
+        Some(Ok(output)) => Json(output).into_response(),
+        Some(Err(failure)) => (StatusCode::BAD_REQUEST, Json(failure)).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, Code::NotFound, "Nothing here."),
+    }
+}
+
+async fn transcribe(State(shared): App, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| transcriber::serve(socket, shared))
 }
 
 async fn send(socket: &mut WebSocket, frame: &Server) -> Result<(), axum::Error> {
@@ -516,6 +579,10 @@ async fn control(
             let log = std::mem::take(&mut world.log);
             return Json(json!({"log": log, "messages": messages})).into_response();
         }
+        "transcriber" => {
+            world.transcriber.set(&args);
+            return Json(json!(world.transcriber)).into_response();
+        }
         // Whether a request arrived with a member's session.
         "cookie" => return Json(json!(session(&headers).is_some())).into_response(),
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -618,6 +685,9 @@ async fn main() {
         .route(CONFIG, get(config))
         .route(&format!("{QUERY}/{{name}}"), post(query))
         .route(SYNC, get(sync))
+        .route("/v2/guest/{name}", post(guest))
+        .route("/v2/transcription/{name}", post(transcription))
+        .route(aulora_api::transcripts::SOCKET, get(transcribe))
         .route("/test/evaluate.js", get(evaluate))
         .route("/test/{name}", post(control))
         .fallback(get(page))

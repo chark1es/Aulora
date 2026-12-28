@@ -2,8 +2,8 @@
 #![cfg(target_family = "wasm")]
 mod parts;
 
-use aulora_api::access::ChannelKind;
-use aulora_web_calls::{Facts, Room};
+use aulora_api::{Id, access::ChannelKind};
+use aulora_web_calls::{Facts, Powers, Room};
 use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -14,8 +14,11 @@ fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
+        Box::new(Later(parts::MEETINGS_PAGE, parts::MEETINGS)),
         Box::new(parts::BOARDS),
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
+        Box::new(Later(parts::DAYS, parts::CALENDAR)),
+        Box::new(Later(parts::GITHUB_PAGES, parts::GITHUB)),
         Box::new(Later(parts::SHELVES, parts::FILES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
@@ -30,11 +33,14 @@ fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell, parts::DIALOGS, parts::JOIN, parts::EMOJIS);
     aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
+    aulora_web_connections::begin(shell);
     aulora_web_chat::begin(shell, parts::CHAT);
-    aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
+    aulora_web_chat::under_channels(aulora_web_calls::occupants);
+    aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE, parts::CALL_VOICE);
+    aulora_web_meetings::begin(shell);
 }
 
-/// What calls need to know of the workspace.
+/// What calls need to know of the workspace and of meetings.
 fn facts() -> Facts {
     Facts {
         person: |id| workspace().name(id),
@@ -51,7 +57,27 @@ fn facts() -> Facts {
             about.with(|about| about.as_ref().map(|about| about.voice_enabled))
         },
         owner: || workspace().is_owner(),
+        meeting: aulora_web_meetings::title,
+        invites: aulora_web_meetings::invites,
+        invite: aulora_web_meetings::invite,
+        powers,
+        transcribes: aulora_web_meetings::transcribes,
+        reads: aulora_web_meetings::reads,
     }
+}
+
+/// The rights in the channel count, and in the workspace for a room of its own.
+fn powers(call: &Id, channel: Option<&Id>) -> Powers {
+    let hosts = aulora_web_meetings::hosts(call);
+    let Some(channel) = channel else {
+        let me = workspace().me();
+        let held = me.with(|me| me.as_ref().map(|me| me.permissions));
+        return Powers::of(held.unwrap_or_default(), hosts, false);
+    };
+    let channel = workspace().channel(channel);
+    channel.map_or_else(Powers::default, |channel| {
+        Powers::of(channel.permissions, hosts, channel.kind.is_direct())
+    })
 }
 
 fn sign_in(shell: Shell) -> AnyView {
@@ -64,6 +90,7 @@ fn above(shell: Shell) -> AnyView {
         {aulora_web_workspace::above(shell)}
         {aulora_web_chat::above(shell)}
         {aulora_web_calls::above(shell, parts::CALLS)}
+        {aulora_web_meetings::above(shell, parts::DOORS)}
     }
     .into_any()
 }
@@ -81,12 +108,17 @@ pub fn start() {
         parts: vec![
             parts::ADMIN,
             parts::SIGN_IN,
+            parts::CONNECTIONS,
             parts::PREFERENCES,
             parts::HERE,
             parts::EMOJI,
             parts::JUMP,
             parts::PEOPLE,
             parts::BOARD_SETTINGS,
+            parts::GITHUB_CARDS,
+            parts::GITHUB,
+            parts::CALENDAR_DIALOGS,
+            parts::CALENDAR,
             parts::BOARD_LIST,
             parts::BOARD_TOOLS,
             parts::CARD,
@@ -94,6 +126,9 @@ pub fn start() {
             parts::FILES,
             parts::NOTE,
             parts::NOTES,
+            parts::LINKS,
+            parts::PLANNING,
+            parts::MEETINGS,
             parts::BOARD,
             parts::TRAY,
             parts::ATTACHED,

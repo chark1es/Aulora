@@ -7,6 +7,7 @@ use crate::{
     sight::Eye,
     signal::{Layer, NewTrack, Source, add_track},
 };
+use aulora_client_calls::devices::Filter;
 use js_sys::{Array, Map};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -15,6 +16,12 @@ use web_sys::{
     MediaStream, MediaStreamConstraints, MediaStreamTrack, RtcRtpTransceiver,
     RtcRtpTransceiverDirection,
 };
+
+/// Makes the track that is sent from the one that a device gives.
+pub trait Shaper {
+    fn source(&self) -> &MediaStreamTrack;
+    fn set(&self, filter: Filter);
+}
 
 /// A track that is to be sent.
 pub struct Capture {
@@ -28,13 +35,27 @@ pub struct Capture {
     pub ours: bool,
     /// How to open it again.
     pub again: Option<MediaStreamConstraints>,
+    pub shaper: Option<Box<dyn Shaper>>,
 }
 
 impl Capture {
     pub fn stop(&self) {
         if self.ours {
             self.track.stop();
+            self.device().stop();
         }
+    }
+
+    /// What isn't sent isn't recorded either, also before a filter.
+    pub fn enable(&self, enabled: bool) {
+        self.track.set_enabled(enabled);
+        self.device().set_enabled(enabled);
+    }
+
+    /// What ends when the device is gone.
+    fn device(&self) -> &MediaStreamTrack {
+        let shaper = self.shaper.as_ref();
+        shaper.map_or(&self.track, |shaper| shaper.source())
     }
 }
 
@@ -75,7 +96,7 @@ fn watch(capture: &Capture, mail: &Rc<Mail>) -> Closure<dyn FnMut()> {
         inbox.push(Event::Ended { source, id });
     });
     capture
-        .track
+        .device()
         .set_onended(Some(ended.as_ref().unchecked_ref()));
     ended
 }
@@ -131,7 +152,21 @@ impl Sending {
 
     pub fn enable(&self, enabled: bool) {
         if let Some(capture) = &self.capture {
-            capture.track.set_enabled(enabled);
+            capture.enable(enabled);
+        }
+    }
+
+    /// Whether something is done to it before it is sent.
+    pub fn is_shaped(&self) -> bool {
+        let capture = self.capture.as_ref();
+        capture.is_some_and(|capture| capture.shaper.is_some())
+    }
+
+    pub fn shape(&self, filter: Filter) {
+        if let Some(capture) = &self.capture
+            && let Some(shaper) = &capture.shaper
+        {
+            shaper.set(filter);
         }
     }
 
@@ -168,7 +203,7 @@ impl Sending {
 
     fn release(&mut self) {
         if let Some(old) = self.capture.take() {
-            old.track.set_onended(None);
+            old.device().set_onended(None);
             old.stop();
         }
     }

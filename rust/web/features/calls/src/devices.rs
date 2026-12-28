@@ -1,0 +1,271 @@
+//! Choosing microphone, speaker and camera, and how they are used. Everything holds at
+//! once and stays in this browser.
+use crate::desk::{Desk, desk, on_change};
+use aulora_client_calls::devices::{Kind, Level, SIZES, Switch, loudness};
+use aulora_web_call::{Meter, Trouble, devices_of};
+use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
+use js_sys::Reflect;
+use leptos::{prelude::*, task::spawn_local};
+use std::time::Duration;
+use web_sys::HtmlInputElement;
+
+/// How often the level is drawn.
+const LOOK: Duration = Duration::from_millis(100);
+/// How often the devices are listed again, in milliseconds.
+const AGAIN: u64 = 3_000;
+
+type Named = Vec<(String, String)>;
+
+/// Not every browser lets a page choose the speaker.
+fn can_choose_speaker() -> bool {
+    let sound = document().create_element("audio").ok();
+    let choose = sound.and_then(|sound| Reflect::get(&sound, &"setSinkId".into()).ok());
+    choose.is_some_and(|choose| choose.is_function())
+}
+
+/// What there is, with the choice of the system first.
+fn options(desk: Desk, kind: Kind, found: RwSignal<Named>) -> Signal<Named> {
+    Signal::derive(move || {
+        let chosen = desk
+            .devices
+            .with(|devices| devices.device(kind).map(str::to_owned));
+        let mut all = vec![(String::new(), "The system's choice".to_owned())];
+        let named = found.get().into_iter().map(|(id, name)| {
+            let name = if name.is_empty() {
+                "Without a name".to_owned()
+            } else {
+                name
+            };
+            (id, name)
+        });
+        all.extend(named);
+        if let Some(chosen) = chosen
+            && !all.iter().any(|(id, _)| *id == chosen)
+        {
+            all.push((chosen, "Your choice, not connected now".to_owned()));
+        }
+        all
+    })
+}
+
+fn picker(desk: Desk, label: &'static str, kind: Kind, found: RwSignal<Named>) -> AnyView {
+    let value = Signal::derive(move || {
+        desk.devices
+            .with(|devices| devices.device(kind).unwrap_or_default().to_owned())
+    });
+    let choose = Callback::new(move |id: String| {
+        desk.arrange(|devices| devices.choose(kind, Some(&id)));
+    });
+    view! { <Choice label options=options(desk, kind, found) value on_change=choose /> }.into_any()
+}
+
+fn slider(
+    desk: Desk,
+    label: &'static str,
+    level: Level,
+    most: &'static str,
+    hint: &'static str,
+) -> AnyView {
+    let id = fresh_id("level");
+    let described = format!("{id}-hint");
+    let value = move || desk.devices.with(|devices| devices.level(level));
+    let percent = move || format!("{} %", (value() * 100.0).round());
+    view! {
+        <div class="field">
+            <label for=id.clone()>
+                {label} " " <span class="hint" aria-hidden="true">{percent}</span>
+            </label>
+            <input
+                id=id
+                type="range"
+                min="0"
+                max=most
+                step="0.01"
+                prop:value=move || value().to_string()
+                aria-valuetext=percent
+                aria-describedby=described.clone()
+                on:input=move |event| {
+                    let value = event_target::<HtmlInputElement>(&event).value_as_number();
+                    desk.arrange(|devices| devices.set_level(level, value));
+                }
+            />
+            <p class="hint" id=described>
+                {hint}
+            </p>
+        </div>
+    }
+    .into_any()
+}
+
+fn toggle(desk: Desk, (label, switch): (&'static str, Switch)) -> AnyView {
+    let checked = Signal::derive(move || desk.has(switch));
+    let turn = Callback::new(move |on| desk.arrange(|devices| devices.switch(switch, on)));
+    view! { <Toggle label=label checked on_change=turn /> }.into_any()
+}
+
+/// Shows how loud the microphone is, without a call.
+fn test(desk: Desk, listed: RwSignal<u32>) -> AnyView {
+    let meter = StoredValue::new_local(None::<Meter>);
+    let (runs, height) = (RwSignal::new(false), RwSignal::new(0.0_f64));
+    let trouble = RwSignal::new(None::<Trouble>);
+    let open = move || {
+        let wanted = desk.devices.get_untracked().microphone();
+        trouble.set(None);
+        runs.set(true);
+        spawn_local(async move {
+            let found = Meter::open(&crate::desk::constraints(&wanted)).await;
+            // Whoever stopped it or left in the meantime needs none any more, and
+            // dropping it closes the microphone.
+            if runs.try_get_untracked() != Some(true) {
+                return;
+            }
+            match found {
+                Ok(found) => meter.set_value(Some(found)),
+                Err(error) => {
+                    runs.set(false);
+                    trouble.set(Some(Trouble::of(&error)));
+                }
+            }
+            // The devices have names only once one of them was allowed.
+            listed.update(|count| *count += 1);
+        });
+    };
+    let stop = move || {
+        runs.set(false);
+        meter.set_value(None);
+        height.set(0.0);
+    };
+    // Another microphone, or the same in another way.
+    let wanted = Memo::new(move |_| desk.devices.with(|d| d.microphone().to_string()));
+    Effect::new(move |before: Option<String>| {
+        let now = wanted.get();
+        if before.is_some_and(|before| before != now) && runs.get_untracked() {
+            stop();
+            open();
+        }
+        now
+    });
+    let looks = set_interval_with_handle(
+        move || {
+            let now = meter.with_value(|meter| meter.as_ref().map(Meter::loudest));
+            if let Some(now) = now {
+                height.set(now);
+            }
+        },
+        LOOK,
+    )
+    .ok();
+    on_cleanup(move || {
+        if let Some(looks) = looks {
+            looks.clear();
+        }
+    });
+    let is_sent = move || {
+        let open = desk
+            .devices
+            .with(|devices| devices.filter().map_or(0.0, |filter| filter.open));
+        height.get() >= open
+    };
+    view! {
+        <div class="actions">
+            <button
+                class="button"
+                type="button"
+                on:click=move |_| if runs.get_untracked() { stop() } else { open() }
+            >
+                {move || if runs.get() { "Stop the test" } else { "Test the microphone" }}
+            </button>
+            <Show when=move || runs.get()>
+                <meter
+                    aria-label="Microphone level"
+                    min="0"
+                    max="1"
+                    prop:value=move || loudness(height.get())
+                ></meter>
+                <span class="hint">
+                    {move || if is_sent() { "Loud enough to be sent" } else { "Too quiet to be sent" }}
+                </span>
+            </Show>
+        </div>
+        <Show when=move || trouble.get().is_some()>
+            <p role="alert">{move || trouble.get().map(|trouble| trouble.words().0)}</p>
+        </Show>
+    }
+    .into_any()
+}
+
+/// Reach it only from its part.
+pub fn devices() -> AnyView {
+    let desk = desk();
+    let none = || RwSignal::new(Named::new());
+    let (microphones, speakers, cameras) = (none(), none(), none());
+    let listed = RwSignal::new(0_u32);
+    // Something can be plugged in while one looks.
+    let turn = Memo::new(move |_| desk.clock.get() / AGAIN);
+    on_change(move || {
+        turn.track();
+        listed.track();
+        for (kind, all) in [
+            ("audioinput", microphones),
+            ("audiooutput", speakers),
+            ("videoinput", cameras),
+        ] {
+            spawn_local(async move {
+                let found = devices_of(kind).await;
+                // Drawing the same list again would close an open menu.
+                if all.try_with_untracked(|all| *all != found) == Some(true) {
+                    all.set(found);
+                }
+            });
+        }
+    });
+    let sizes: Named = SIZES
+        .iter()
+        .map(|(name, _)| ((*name).to_owned(), (*name).to_owned()))
+        .collect();
+    let size = Signal::derive(move || desk.devices.with(|devices| devices.size().0.to_owned()));
+    let resize = Callback::new(move |name: String| desk.arrange(|d| d.set_size(&name)));
+    let speaker = can_choose_speaker();
+    let sound = [
+        ("Remove the echo of my speakers", Switch::NoEcho),
+        ("Remove steady noise", Switch::NoNoise),
+        ("Keep my level even", Switch::EvenLevel),
+        ("Talk only while I hold the space bar", Switch::PushToTalk),
+        ("Join muted", Switch::JoinMuted),
+    ];
+    let pictures = [
+        ("Show me my own picture as in a mirror", Switch::Mirror),
+        ("Join video calls with my camera on", Switch::JoinWithCamera),
+    ];
+    view! {
+        <div class="stack">
+            <Show when=move || microphones.with(Vec::is_empty) && cameras.with(Vec::is_empty)>
+                <p class="hint">
+                    "This browser names the devices once it may use one. Test the microphone to allow it."
+                </p>
+            </Show>
+            {picker(desk, "Microphone", Kind::Microphone, microphones)}
+            {test(desk, listed)}
+            {slider(desk, "My level", Level::Own, "2", "At 100 % it stays as your microphone gives it.")}
+            {slider(
+                desk,
+                "Gate",
+                Level::Gate,
+                "0.5",
+                "Whatever is quieter isn't sent. At 0 % everything is.",
+            )}
+            <Show when=move || desk.unshaped.get()>
+                <p role="status">
+                    "This browser sends your microphone as it is, without your level and the gate."
+                </p>
+            </Show>
+            {sound.map(|one| toggle(desk, one)).into_iter().collect_view()}
+            {speaker.then(|| picker(desk, "Speaker", Kind::Speaker, speakers))}
+            {slider(desk, "Level of the others", Level::Others, "1", "In calls, on this device.")}
+            {picker(desk, "Camera", Kind::Camera, cameras)}
+            <Choice label="Largest picture of my camera" options=sizes value=size on_change=resize />
+            {pictures.map(|one| toggle(desk, one)).into_iter().collect_view()}
+        </div>
+    }
+    .into_any()
+}

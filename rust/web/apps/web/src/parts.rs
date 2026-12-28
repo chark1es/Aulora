@@ -1,7 +1,7 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
-use aulora_web_calls::{Engine, Open};
+use aulora_web_calls::{Engine, Kit, MakeWriter, Voices};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
@@ -42,6 +42,9 @@ part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
 part!(settings, draw_error_log, ERROR_LOG, |shell, _| {
     aulora_web_identity::error_log(shell)
 });
+part!(connections, draw_connections, CONNECTIONS, |shell, _| {
+    aulora_web_connections::page(shell)
+});
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()
@@ -58,6 +61,37 @@ part!(
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
+pub const MEETINGS_PAGE: aulora_web_meetings::Meetings = aulora_web_meetings::Meetings {
+    library: TRANSCRIPTS,
+    transcript: TRANSCRIPT,
+};
+part!(meetings, draw_meetings, MEETINGS, feature!(MEETINGS_PAGE));
+part!(library, draw_library, TRANSCRIPTS, |shell, _| {
+    aulora_web_meetings::library(shell, TRANSCRIPTION)
+});
+part!(
+    transcription,
+    draw_transcription,
+    TRANSCRIPTION,
+    |shell, _| { aulora_web_meetings::transcription(shell) }
+);
+part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_meetings::transcript(shell, place),
+    )
+});
+part!(doors, draw_doors, DOORS, |_, _| {
+    aulora_web_meetings::everywhere(aulora_web_meetings::Dialogs {
+        form: PLANNING,
+        links: LINKS,
+    })
+});
+part!(planning, draw_planning, PLANNING, |_, _| {
+    aulora_web_meetings::form()
+});
+part!(links, draw_links, LINKS, |_, _| aulora_web_meetings::links(
+));
 part!(join, draw_join, JOIN, |shell, _| {
     aulora_web_workspace::join(shell)
 });
@@ -93,23 +127,45 @@ pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
     jump: JUMP,
     here: HERE,
     dialogs: MESSAGE_DIALOGS,
+    cards: GITHUB_CARDS,
 };
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
-pub const SETTINGS: aulora_web_identity::Preferences =
-    aulora_web_identity::Preferences { groups: &[] };
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    groups: &[aulora_web_identity::Group {
+        section: "connections",
+        title: "Connected accounts",
+        part: CONNECTIONS,
+    }],
+};
 part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
-    aulora_web_calls::everywhere(shell)
+    aulora_web_calls::everywhere(shell, DEVICES)
 });
-pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
+part!(devices, draw_devices, DEVICES, |_, _| {
+    aulora_web_calls::devices()
+});
+pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls {
+    stage: STAGE,
+    moderate: MODERATE,
+};
 part!(calls, draw_call, CALL, feature!(CALL_PAGE));
 part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
+part!(moderate, draw_moderate, MODERATE, |_, _| {
+    aulora_web_calls::moderate()
+});
+
+/// The way of a voice into a transcript, for the first call that has one.
+#[wasm_split(voice, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_voice() -> Result<MakeWriter, SplitLoaderError> {
+    Ok(aulora_web_calls::voice())
+}
+pub const CALL_VOICE: Voices = || Box::pin(async { call_voice().await.ok() });
 
 /// Sound and pictures, for whoever joins a call. It draws nothing.
 #[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]
-fn call_engine() -> Result<Open, SplitLoaderError> {
+fn call_engine() -> Result<Kit, SplitLoaderError> {
     Ok(aulora_web_calls::engine())
 }
 /// The stage follows it, and is there when somebody opens the page of the call.
@@ -176,9 +232,12 @@ part!(board, draw_board, BOARD, |shell, place| {
     )
 });
 part!(board_tools, draw_board_tools, BOARD_TOOLS, |_, _| {
-    aulora_web_board::tools()
+    aulora_web_board::tools(GITHUB_PICK)
 });
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
+part!(github, draw_github_pick, GITHUB_PICK, |shell, _| {
+    aulora_web_github::pick(shell)
+});
 part!(
     board_settings,
     draw_board_settings,
@@ -211,3 +270,21 @@ part!(file, draw_file, FILE, |shell, place| {
         |place| aulora_web_files::one(shell, place),
     )
 });
+pub const GITHUB_PAGES: aulora_web_github::GitHub = aulora_web_github::GitHub { list: GITHUB_LIST };
+part!(github, draw_github, GITHUB, feature!(GITHUB_PAGES));
+part!(github, draw_github_list, GITHUB_LIST, |shell, _| {
+    aulora_web_github::list(shell)
+});
+part!(github_cards, draw_github_cards, GITHUB_CARDS, |shell, _| {
+    aulora_web_github::cards(shell)
+});
+pub const DAYS: aulora_web_calendar::Calendar = aulora_web_calendar::Calendar {
+    dialogs: CALENDAR_DIALOGS,
+};
+part!(calendar, draw_calendar, CALENDAR, feature!(DAYS));
+part!(
+    calendar_dialogs,
+    draw_calendar_dialogs,
+    CALENDAR_DIALOGS,
+    |_, _| { aulora_web_calendar::dialogs() }
+);

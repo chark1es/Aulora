@@ -36,7 +36,9 @@ mod worker;
 pub use {
     draft::{Draft, Rewrite},
     frame::{Options, Section, run},
-    part::{Draw, Later, Loading, Part, later, later_in, on_first_use, piece},
+    part::{
+        Draw, Later, Loading, Part, later, later_in, on_first_use, overhead, overhead_when, piece,
+    },
     rescue::clear_draft,
     session::pause,
     shared::Shared,

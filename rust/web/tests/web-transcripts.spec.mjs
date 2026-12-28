@@ -1,0 +1,258 @@
+// Transcripts in the released client. The real server has none without a transcriber, so
+// the fake one plays a workspace, a transcript that grows, and its summary.
+import { readFile } from "node:fs/promises";
+import { Hall } from "./hall.mjs";
+import { expect, start, test } from "./support.mjs";
+
+const view = (page) => page.locator("[data-view]:not([inert])");
+const heading = (page) => view(page).getByRole("heading", { level: 1 });
+const button = (within, name) => within.getByRole("button", { name, exact: true });
+const dialog = (page, name) => page.getByRole("dialog", { name });
+const turns = (page) =>
+  view(page).getByRole("list", { name: "What was said" }).getByRole("listitem");
+
+const DAY = 24 * 60 * 60 * 1000;
+const service = {
+  installed: true,
+  ready: true,
+  model: "fixture",
+  modelStatus: "ready",
+  progress: null,
+  error: null,
+};
+const transcript = (more = {}) => ({
+  id: "t1",
+  call: "c1",
+  channel: null,
+  meeting: null,
+  startedBy: "eli",
+  startedAt: Date.now() - DAY,
+  endedAt: null,
+  status: "active",
+  title: "Roof repairs",
+  lines: 3,
+  summary: "none",
+  expiresAt: null,
+  canEdit: true,
+  ...more,
+});
+const line = (id, speaker, name, startMs, text, more = {}) => ({
+  id,
+  speaker,
+  name,
+  text,
+  startMs,
+  endMs: startMs + 1_000,
+  confidence: null,
+  language: "en",
+  edited: false,
+  ...more,
+});
+const LINES = [
+  line("l1", "user:mira", "Mira Solen", 0, "The north side leaks."),
+  line("l2", "user:mira", "Mira Solen", 1_500, "We need new tyles."),
+  line("l3", "guest:ada", "Ada", 4_000, "I can come on Friday."),
+];
+const summary = {
+  title: "",
+  overview: "The roof leaks on the north side.",
+  keyPoints: ["New tiles are needed"],
+  decisions: ["Ada repairs it"],
+  actionItems: [{ text: "come on Friday", owner: "Ada" }],
+  speakerHighlights: [],
+  language: "en",
+};
+
+/** A workspace whose transcripts the test plays. */
+class Library extends Hall {
+  async opens() {
+    await super.opens({ sections: [["meetings", "available"]], addons: ["transcription"] });
+    await this.library(transcript());
+  }
+
+  async library(one, state = service) {
+    const all = { transcripts: one ? [one] : [], service: state };
+    await this.stream("transcripts", all, "service", state);
+  }
+
+  /** The transcript as it is now, with its lines and what is known besides. */
+  async has(one, lines, more = {}) {
+    this.now = one;
+    await this.answer("transcripts.lines", { lines, next: null });
+    await this.answer("transcripts.get", {
+      transcript: one,
+      summary: null,
+      summaryModel: null,
+      summaryAt: null,
+      summaryEditedAt: null,
+      summaryError: null,
+      summariesGoTo: "summaries.example",
+      ...more,
+    });
+    await this.stream("transcript:t1", { transcript: one, lines }, "transcript", one);
+  }
+
+  async says(lines, last) {
+    await this.stream("transcript:t1", { transcript: this.now, lines }, "line", last);
+  }
+}
+
+test("a transcript grows while people speak, and is corrected", async ({ page, server }) => {
+  const hall = new Library(server);
+  await hall.opens();
+  await hall.has(transcript(), LINES.slice(0, 2));
+  await start(page, "/meetings");
+  await expect(view(page).getByRole("heading", { name: "Transcripts" })).toBeVisible();
+  const list = view(page).getByRole("list", { name: "Transcripts" });
+  await expect(list).toContainText("Running now");
+  await list.getByRole("link", { name: "Roof repairs" }).click();
+  await expect(heading(page)).toHaveText("Roof repairs");
+  // What one person says without a pause is one turn.
+  await expect(turns(page)).toHaveText([/Mira Solen.*The north side leaks\. We need new tyles\./]);
+  await expect(view(page).getByText(/Whoever joined with a phone app/)).toBeVisible();
+  await hall.says(LINES, LINES[2]);
+  await expect(turns(page)).toHaveText([/Mira Solen/, /Ada \(guest\).*I can come on Friday\./]);
+
+  await hall.answer("transcripts.edit_line", null);
+  await button(view(page), "Correct what Mira Solen said at 0:00").click();
+  const form = dialog(page, "Correct what was said");
+  await form.getByRole("textbox", { name: "Part 2" }).fill("We need new tiles.");
+  await button(form, "Save").click();
+  await expect(form).toHaveCount(0);
+  // Only what was changed is sent.
+  const changed = { line: "l2", text: "We need new tiles." };
+  expect(await hall.sent("transcripts.edit_line")).toEqual([changed]);
+  const corrected = { ...LINES[1], text: changed.text, edited: true };
+  await hall.says([LINES[0], corrected, LINES[2]], corrected);
+  await expect(turns(page).first()).toContainText("new tiles.");
+  await expect(turns(page).first()).toContainText("Corrected");
+
+  await hall.answer("transcripts.stop", null);
+  await button(view(page), "Stop the transcript").click();
+  await expect.poll(() => hall.sent("transcripts.stop")).toEqual([{ transcript: "t1" }]);
+});
+
+test("a summary is asked for with the name of the host that gets the text", async ({
+  page,
+  server,
+}) => {
+  const hall = new Library(server);
+  await hall.opens();
+  const ended = transcript({ status: "ended", endedAt: Date.now() - DAY + 12 * 60_000 });
+  await hall.has(ended, LINES);
+  await hall.answer("transcripts.summarize", null);
+  await start(page, "/transcripts/t1");
+  await expect(view(page).getByText("There is no summary yet.")).toBeVisible();
+  await button(view(page), "Write a summary").click();
+  const sure = dialog(page, "Write a summary?");
+  await expect(sure).toContainText("sends the whole transcript to summaries.example");
+  expect(await hall.sent("transcripts.summarize")).toEqual([]);
+  await button(sure, "Send it").click();
+  await expect.poll(() => hall.sent("transcripts.summarize")).toEqual([{ transcript: "t1" }]);
+  await hall.has({ ...ended, summary: "pending" }, LINES);
+  await expect(view(page).getByText("The summary is being written.")).toBeVisible();
+  await hall.has({ ...ended, summary: "ready" }, LINES, { summary });
+  await expect(view(page).getByText(summary.overview)).toBeVisible();
+  await expect(view(page).getByText("Ada: come on Friday")).toBeVisible();
+  await expect(view(page).getByText(/^A machine wrote this summary/)).toBeVisible();
+
+  await hall.answer("transcripts.edit_summary", null);
+  await button(view(page), "Correct the summary").click();
+  const form = dialog(page, "Correct the summary");
+  await form.getByRole("textbox", { name: /^Decisions/ }).fill("Ada repairs it\n\nEli pays");
+  await button(form, "Save").click();
+  await expect(form).toHaveCount(0);
+  const [{ summary: sent }] = await hall.sent("transcripts.edit_summary");
+  expect(sent).toEqual({ ...summary, decisions: ["Ada repairs it", "Eli pays"] });
+});
+
+test("a transcript is found by what was said, saved as a file, and deleted", async ({
+  page,
+  server,
+}) => {
+  const hall = new Library(server);
+  await hall.opens();
+  const ended = transcript({ status: "ended", endedAt: Date.now() - DAY + 12 * 60_000 });
+  await hall.library(ended);
+  await hall.has(ended, LINES);
+  // The server looks through a part of all transcripts for each answer.
+  const next = { startedAt: 1, transcript: "t1", after: null };
+  const search = { name: "transcripts.search", once: true };
+  await server("answer", { ...search, output: { hits: [], next } });
+  await server("answer", {
+    ...search,
+    output: { hits: [{ transcript: ended, line: LINES[2] }], next: null },
+  });
+  await start(page, "/meetings");
+  await expect(view(page).getByText("12 min · 3 lines")).toBeVisible();
+  const name = view(page).getByRole("textbox", { name: "Filter by title or channel" });
+  await name.fill("nothing like this");
+  await expect(view(page).getByText("None of these is called that.")).toBeVisible();
+  await expect(view(page).getByRole("list", { name: "Transcripts" }).getByRole("link")).toHaveCount(0);
+  await name.fill("");
+  await expect(view(page).getByRole("list", { name: "Transcripts" }).getByRole("link")).toHaveCount(1);
+  const field = view(page).getByRole("textbox", { name: "Search what was said" });
+  await field.fill("friday");
+  await field.press("Enter");
+  const found = view(page).getByRole("list", { name: "Found" });
+  await expect(found).toContainText("Ada: I can come on Friday.");
+  await found.getByRole("link", { name: "Roof repairs" }).click();
+  await expect(heading(page)).toHaveText("Roof repairs");
+
+  const place = { startMs: 1_500, place: 2 };
+  const part = { name: "transcripts.export", once: true };
+  await server("answer", { ...part, output: { text: "# Roof repairs\n", next: place } });
+  await server("answer", { ...part, output: { text: "Mira: It leaks.\n", next: null } });
+  const saved = page.waitForEvent("download");
+  await button(view(page), "Save as a file").click();
+  const file = await saved;
+  expect(file.suggestedFilename()).toBe("transcript.md");
+  expect(await readFile(await file.path(), "utf8")).toBe("# Roof repairs\nMira: It leaks.\n");
+
+  await hall.answer("transcripts.delete", null);
+  await button(view(page), "Delete").click();
+  await button(dialog(page, "Delete this transcript?"), "Delete").click();
+  await expect(heading(page)).toHaveText("Meetings");
+  expect(await hall.sent("transcripts.delete")).toEqual([{ transcript: "t1" }]);
+});
+
+test("the settings show a download, and send only what was changed", async ({ page, server }) => {
+  const hall = new Library(server);
+  await hall.opens();
+  await hall.library(null, { ...service, ready: false, modelStatus: "notInstalled" });
+  await hall.answer("transcripts.install_model", null);
+  await hall.answer("transcripts.settings", {
+    provider: "openrouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "",
+    language: null,
+    style: null,
+    retentionDays: 30,
+    addressProblem: null,
+    hasKey: true,
+    service,
+  });
+  await hall.answer("transcription.settings", null);
+  await start(page, "/meetings");
+  await button(view(page), "Settings for transcripts").click();
+  const form = dialog(page, "Settings for transcripts");
+  await button(form, "Download the speech model").click();
+  await expect.poll(() => hall.sent("transcripts.install_model")).toHaveLength(1);
+  await hall.library(null, { ...service, ready: false, modelStatus: "downloading", progress: 40 });
+  await expect(form.getByText("The speech model is being downloaded. 40 %")).toBeVisible();
+
+  await expect(form.getByText(/^There is one already/)).toBeVisible();
+  const days = form.getByRole("spinbutton", { name: "Days" });
+  await days.fill("4000");
+  await button(form, "Save").click();
+  await expect(form.getByRole("alert")).toContainText("from 0 to 3650");
+  await days.fill("90");
+  await form.getByRole("textbox", { name: "Language of summaries" }).fill("German");
+  await button(form, "Save").click();
+  await expect(form).toHaveCount(0);
+  const routes = (await hall.read()).filter(({ route }) => route === "transcription.settings");
+  const nothing = { provider: null, baseUrl: null, key: null, model: null, style: null };
+  expect(routes.map(({ args }) => args)).toEqual([
+    { ...nothing, language: "German", retentionDays: 90 },
+  ]);
+});

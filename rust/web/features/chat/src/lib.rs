@@ -11,6 +11,7 @@ mod directory;
 mod here;
 mod jump;
 mod line;
+mod linked;
 mod outbox;
 mod parcel;
 mod reactors;
@@ -21,10 +22,12 @@ mod shelf;
 mod thread;
 mod when;
 mod write;
+pub use directory::under_channels;
 
 pub use dialogs::dialog;
 pub use here::here;
 pub use jump::{above, jump};
+pub use linked::{Linked, shared};
 
 use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, piece};
 use aulora_web_workspace::for_members;
@@ -45,6 +48,8 @@ pub struct Parts {
     pub here: Part,
     /// Draws [`dialog`].
     pub dialogs: Part,
+    /// Draws what is under a message with a link to GitHub, from [`Linked`].
+    pub cards: Part,
 }
 
 thread_local! {
@@ -59,6 +64,7 @@ fn parts() -> Parts {
 pub fn begin(shell: Shell, parts: Parts) {
     PARTS.set(Some(parts));
     room::begin();
+    linked::begin();
     jump::begin();
     counts::begin();
     outbox::begin(shell);
