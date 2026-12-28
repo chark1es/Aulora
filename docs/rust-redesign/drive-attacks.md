@@ -5,7 +5,11 @@ Preparation for the security review of 2.0, on 28 December 2026. One person read
 [the sync engine](../../rust/files/sync/README.md) and [the adapter for Google](../../rust/files/sync/google/README.md).
 
 **Nothing was tried against a real server or against Google.** "Holds" means: the code says so, and the test named beside it
-covers it. "By reading" means that no test shows it. ◦ marks a test that is written and hasn't run yet.
+covers it. "By reading" means that no test shows it.
+
+**Every test named here has passed**, on 28 December 2026 at `a9d7eaae2`: those of `rust/files` in the run
+[52350940560](https://github.com/chark1es/Aulora/actions/runs/52350940560), all others in `quick` of
+[52350940477](https://github.com/chark1es/Aulora/actions/runs/52350940477).
 
 ## Who attacks
 
@@ -18,15 +22,17 @@ covers it. "By reading" means that no test shows it. ◦ marks a test that is wr
 
 | What | Who could use it | Now |
 | --- | --- | --- |
-| **One person's limit at Google held everybody up.** While a request waited for the end of the limit, up to 16 seconds, it kept one of the 64 places that all people share. Eight people at their limit took all of them | A member with a busy Drive, also without meaning to | A request takes a shared place only once its own wait is over. `quota`, `whoever_waits_for_their_limit_takes_no_place_from_others` ◦ |
-| **A history without an end.** Before linking, the server read page after page of Drive's list of versions, with no limit | Google's answers | 100 pages of up to 1,000 versions, then it says no. `link`, `a_history_without_an_end_is_not_read_for_ever` ◦ |
-| **Saves that waited in the queue for ten minutes were given up**, and the link stood until somebody pressed "Try again" | A member who links hundreds of files, and a server that is off for ten minutes | The time in the queue doesn't count. The link and the overview say since when it waits. `link`, `a_push_that_waited_for_its_turn_says_so_and_is_sent` ◦ |
-| **One person's files could fill the queue.** The jobs of all links were taken by their time alone | A member who links hundreds of files made the saves of others wait | Jobs are taken in turn by the holder of the Google account. `cases_workers`, `whoever_has_one_save_goes_between_those_of_another` ◦ |
-| **An editor could let a link follow a file that was moved** to a shared drive, where other people may read it. For new readers in Aulora only the holder of the Google account can agree | An editor, together with whoever moved the file | Only the holder can, as decided on 28 December 2026. Nobody can tell whether the readers stayed the same, because Aulora doesn't record them. An editor sees why the link stands and whom to ask. `cases_sharing`, `a_moved_file_is_followed_only_when_asked` ◦ |
-| **An error that said too much.** `Link` answered differently if a file that you can't read was linked to the Drive file that you name. You need both IDs for that | A member without rights | Both answers are the same. `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day` ◦ |
+| **One person's limit at Google held everybody up.** While a request waited for the end of the limit, up to 16 seconds, it kept one of the 64 places that all people share. Eight people at their limit took all of them | A member with a busy Drive, also without meaning to | A request takes a shared place only once its own wait is over. `quota`, `whoever_waits_for_their_limit_takes_no_place_from_others` |
+| **A history without an end.** Before linking, the server read page after page of Drive's list of versions, with no limit | Google's answers | 100 pages of up to 1,000 versions, then it says no. `link`, `a_history_without_an_end_is_not_read_for_ever` |
+| **Saves that waited in the queue for ten minutes were given up**, and the link stood until somebody pressed "Try again" | A member who links hundreds of files, and a server that is off for ten minutes | The time in the queue doesn't count. The link and the overview say since when it waits. `link`, `a_push_that_waited_for_its_turn_says_so_and_is_sent` |
+| **One person's files could fill the queue.** The jobs of all links were taken by their time alone | A member who links hundreds of files made the saves of others wait | Jobs are taken in turn by the holder of the Google account. `cases_workers`, `whoever_has_one_save_goes_between_those_of_another` |
+| **An editor could let a link follow a file that was moved** to a shared drive, where other people may read it. For new readers in Aulora only the holder of the Google account can agree | An editor, together with whoever moved the file | Only the holder can, as decided on 28 December 2026. Nobody can tell whether the readers stayed the same, because Aulora doesn't record them. An editor sees why the link stands and whom to ask. `cases_sharing`, `a_moved_file_is_followed_only_when_asked` |
+| **Files kept for reading offline stayed after access had ended.** The app looked at most every ten minutes, one file after another | Whoever lost access, connected for a moment and went offline | One question names all kept files at each new connection, and what the server doesn't name is forgotten. Without a proper answer everything stays. `crates/drive`, `a_moment_of_connection_is_enough_to_forget_files_that_nobody_may_read_any_more` and `an_answer_for_another_account_takes_no_kept_file_away`; `files/tests`, `a_device_learns_with_one_question_what_it_has_to_forget` |
+| **An error that said too much.** `Link` answered differently if a file that you can't read was linked to the Drive file that you name. You need both IDs for that | A member without rights | Both answers are the same. `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day` |
 
-Found shortly before, and fixed too: a decision between two versions counted for one that nobody had seen, and a send that
-failed was recorded as answered.
+Three more faults were no attack, and are fixed too: a decision between two versions counted for one that nobody had seen, a
+send that failed was recorded as answered, and text that nobody had saved was erased without a word if the server said that
+the file was gone before the device had read that text back (`what_nobody_has_saved_is_offered_before_a_file_is_forgotten`).
 
 ## Open
 
@@ -51,8 +57,8 @@ failed was recorded as answered.
 | Hand in other bytes for a lost version | Holds: size and checksum have to fit. Two files with one MD5 can be made, and an editor could hand in one of them. They could save it as a new version just as well | `cases_review`, `supplied_bytes_go_where_the_capture_would_have` |
 | Lose access while a pull or a push is on its way | Holds: it is asked again under the lock, before anything is stored or sent | `cases_control`, `a6_a_new_reader_stops_an_import_in_hand`, and `access` |
 | Hear by a notice of a file that one can't read | Holds, when it is written, sent and read | `cases_notices`, `g_an_author_without_access_is_told_nothing` |
-| Open, copy or refresh a Google document in somebody else's list | Holds: every question names the caller as its owner | By reading, `own` in `native.rs` |
-| Learn whose Google document a copy was made of | Holds: other readers get only the times | By reading, `copy_of` in `native.rs` |
+| Open, view or copy a Google document in somebody else's list, or refresh a copy of it | Holds: every question names the caller as its owner | `files/tests/native`, `a_list_of_google_documents_is_its_owner_s_alone` and `a_copy_is_a_file_that_google_can_write_again` |
+| Learn whose Google document a copy was made of | Holds: other readers get only the times | `files/tests/native`, `a_copy_is_a_file_that_google_can_write_again` |
 
 ## Connections, tokens and picks
 
@@ -72,7 +78,7 @@ failed was recorded as answered.
 | Tried | Result | Shown by |
 | --- | --- | --- |
 | Send the token or a file's bytes to another address, by a redirect or by the address of an upload | Holds: no redirect is followed, and an upload goes only to Google's own origin | `google/tests/api`, `a_token_goes_to_no_other_origin` |
-| Say a small size and send more | Holds: it stops at the size that was said, which can't be above the limit of 100 MiB. Other answers end at 16 MiB | By reading, `read_up_to` in `http.rs` |
+| Say a small size and send more | Holds: it stops at the size that was said, which can't be above the limit of 100 MiB. Other answers end at 16 MiB | `google/tests/api`, `a_file_is_read_with_its_drive_context`. The 16 MiB by reading, `read_up_to` in `http.rs` |
 | Bytes that don't fit the checksum, or a file that keeps changing | Holds: nothing is stored | `link`, `a_torn_download_is_never_imported`, `a_head_that_never_holds_still_pauses_the_pull` |
 | Leave a field out, or answer with half a body | Holds: such an answer counts as unreadable, and nothing is guessed | `wire`, `google/tests/api`, `a_completion_that_lacks_a_field_names_nothing` |
 | Answer never, or slowly | Holds: each request has a deadline that closes the connection | `google/tests/api`, `a_deadline_closes_the_connection` |
@@ -84,11 +90,22 @@ failed was recorded as answered.
 
 | Tried | Result | Shown by |
 | --- | --- | --- |
-| More than 100 MiB in Drive | Holds: refused by the size that Drive says, before a byte is fetched | By reading, `original`, `pull_once` and `fetch` |
+| More than 100 MiB in Drive | Holds: refused by the size that Drive says, before a byte is fetched | `link`, `a_file_over_the_logs_limit_is_never_downloaded`, for a file that is linked. Before linking and for a copy by reading, `original` and `fetch` |
 | Fill the server's storage by saving in Drive again and again | Holds: a full server takes no more, and the link waits | `files/tests/drive`, `a_full_server_waits_with_what_comes_from_drive` |
 | Many large files at once | Holds: only so many are in memory for each person, and in all | By reading, `room` |
 | An empty file, or one that isn't what its name says | Holds: the log looks at the bytes of each version, and the link stops and says why | By reading, `check` in `files/src/stage.rs` |
 | Use up the 200 places for old versions in Drive | Aulora stops at 180 and says so. Whoever can write to the file can still use them up in Drive | `cases_pins` |
+
+## Held by reading alone
+
+No test would notice if one of these broke:
+
+- the ID of somebody else's file for a new link,
+- going on with a stopped link as a reader,
+- lists of changes and of permissions without an end, and the 16 MiB for other answers,
+- a file above 100 MiB before it is linked or copied,
+- many large files at once,
+- an empty file in Drive, or one that isn't what its name says, for a file that is linked.
 
 ## What times can tell
 
