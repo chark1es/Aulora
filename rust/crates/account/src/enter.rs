@@ -296,13 +296,13 @@ impl Enter {
         outcome
     }
 
-    /// The browser came back with this address.
     /// Whether the browser comes back to this sign-in with that address.
     pub(crate) fn awaits(&self, address: &str) -> bool {
         let rules = self.rules.as_ref();
         rules.is_some_and(|rules| rules.is_way_back(address))
     }
 
+    /// The browser came back with this address.
     pub(crate) fn returned(&mut self, address: &str, now: i64, tickets: &mut Tickets) -> Outcome {
         // Anything on this device can open a link here. What someone is reading on the page
         // must not go because of that either.
