@@ -88,6 +88,14 @@ pub(crate) fn ring(id: &str, volume: u8) {
     });
 }
 
+/// The calls that ring now and whose ID ends like this.
+pub(crate) fn ringing(end: &str) -> Vec<String> {
+    RINGING.with_borrow(|(calls, _)| {
+        let own = calls.iter().filter(|call| call.ends_with(end));
+        own.cloned().collect()
+    })
+}
+
 pub(crate) fn quiet(id: &str) {
     RINGING.with_borrow_mut(|(calls, again)| {
         calls.retain(|call| call != id);

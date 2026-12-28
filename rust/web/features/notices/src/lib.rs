@@ -28,5 +28,5 @@ pub use {
     choose::channel,
     engine::engine,
     settings::settings,
-    start::{ChannelNotices, Parts, above, begin, feed, in_chat},
+    start::{ChannelNotices, Parts, above, begin, declined, feed, in_chat, silence},
 };

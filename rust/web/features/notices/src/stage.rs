@@ -4,6 +4,7 @@
 //! Every tab decides for itself, but one of them speaks for all. Otherwise everything would
 //! come, and be heard, once for each tab. The tabs tell each other what is in front of someone.
 use crate::{device, engine, goal, sound};
+use aulora_api::Id;
 use aulora_client_notices::{Cue, Notice, Place as Goal};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shared, Shell, push};
@@ -265,6 +266,24 @@ impl Stage {
         self.say(&json!({"is": "gone", "id": id}));
     }
 
+    /// Ends the ringing of a call, here and in the tab that plays it.
+    pub fn silence(&self, call: &Id) {
+        self.end_ringing(call.as_str());
+        self.say(&json!({"is": "answered", "call": call.as_str()}));
+    }
+
+    fn end_ringing(&self, call: &str) {
+        // The rules name such a notice after the account and the call.
+        let end = format!("/ring:{call}");
+        let shown = self.cards.with_untracked(|cards| {
+            let own = cards.iter().filter(|card| card.id.ends_with(&end));
+            own.map(|card| card.id.clone()).collect::<Vec<_>>()
+        });
+        for id in shown.into_iter().chain(sound::ringing(&end)) {
+            self.forget(&id);
+        }
+    }
+
     // For the service worker, which waits for an answer.
 
     pub fn asked(&self, port: MessagePort) {
@@ -316,6 +335,7 @@ fn hear(said: &Value) {
                 });
             }
         }),
+        Some("answered") => engine::with_stage(|stage| stage.end_ringing(&text("call"))),
         Some("gone") => engine::with_stage(|stage| stage.forget(&text("id"))),
         _ => {}
     }

@@ -194,6 +194,7 @@ fn begin(shell: Shell) {
     });
     engine.stage.begin();
     begun().above.set(Some(stage::above));
+    begun().ringing.set_value(Some(end_ringing));
     device::tell_worker(engine.rules.borrow().settings());
 }
 
@@ -468,6 +469,18 @@ pub(crate) fn take(settings: Settings) {
 pub(crate) fn touch(id: String, opens: bool) {
     if let Some(engine) = here() {
         engine.touch(id, opens);
+    }
+}
+
+fn end_ringing(call: &Id, declined: bool) {
+    let Some(engine) = here() else { return };
+    engine.stage.silence(call);
+    if declined {
+        let call = call.clone();
+        engine.push(Box::new(move |rules, page, now| match page.number() {
+            Some(number) => rules.declined(page, number, &call, now),
+            None => Step::default(),
+        }));
     }
 }
 

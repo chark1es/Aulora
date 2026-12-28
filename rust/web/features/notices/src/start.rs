@@ -25,6 +25,9 @@ pub(crate) struct Start {
     loading: StoredValue<bool>,
     /// Of the page. What the part makes lives as long as this.
     owner: StoredValue<Option<Owner>>,
+    /// Ends the ringing of a call, once the part is here. The flag says that this person doesn't
+    /// want to answer it.
+    pub ringing: StoredValue<Option<fn(&Id, bool)>>,
     /// Draws what is above every view, once the part is here.
     pub above: Shared<Option<Draw>>,
     /// What waits in the chat, by what this person chose. Nothing before it is known.
@@ -73,6 +76,7 @@ pub fn begin(shell: Shell, parts: Parts) {
         unread: StoredValue::new(None),
         loading: StoredValue::new(false),
         owner: StoredValue::new(Owner::current()),
+        ringing: StoredValue::new(None),
         above: Shared::new(None),
         chat: Shared::new(None),
         open: Shared::new(clicked()),
@@ -113,6 +117,21 @@ pub fn feed(unread: Signal<BTreeMap<Id, Unread>>) {
 /// first seconds, and then count everything.
 pub fn in_chat() -> Option<Total> {
     begun().chat.get()
+}
+
+/// Someone has answered this call, so it is quiet at once and in every tab, before the server
+/// says so. Nothing happens if it doesn't ring.
+pub fn silence(call: &Id) {
+    if let Some(end) = begun().ringing.get_value() {
+        end(call, false);
+    }
+}
+
+/// The same for someone who doesn't want to answer it. It isn't a missed call then.
+pub fn declined(call: &Id) {
+    if let Some(end) = begun().ringing.get_value() {
+        end(call, true);
+    }
 }
 
 /// Notices and one question, above every view.
