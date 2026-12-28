@@ -162,6 +162,53 @@ pub fn piece(shell: Shell, part: Part, class: &'static str) -> AnyView {
     .into_any()
 }
 
+/// Draws a part once one of `opens` is true, such as a dialog that few people
+/// open. From then on it stays. `needs` puts into the context what it needs. If it
+/// can't be loaded, the page says so, and the next click tries again.
+pub fn on_first_use(
+    shell: Shell,
+    part: Part,
+    opens: Vec<RwSignal<bool>>,
+    needs: Box<dyn Fn() + Send + Sync>,
+) -> AnyView {
+    let found = RwSignal::new(None::<Draw>);
+    let loading = RwSignal::new(false);
+    Effect::new(move |_| {
+        let open = opens.iter().any(|open| open.get());
+        if !open || loading.get_untracked() || found.with_untracked(Option::is_some) {
+            return;
+        }
+        loading.set(true);
+        let opens = opens.clone();
+        spawn_local(async move {
+            let part = part().await;
+            // Its view can be gone by now.
+            if loading.try_set(false).is_some() {
+                return;
+            }
+            if part.is_none() {
+                for open in opens {
+                    open.try_set(false);
+                }
+                shell.tell(FAILED);
+            }
+            found.set(part);
+        });
+    });
+    (move || match found.get() {
+        Some(draw) => {
+            needs();
+            untrack(|| draw(shell, None))
+        }
+        None => (move || {
+            let waits = loading.get();
+            waits.then(|| view! { <p class="hint" role="status">"Loading…"</p> })
+        })
+        .into_any(),
+    })
+    .into_any()
+}
+
 /// Loads every part once someone is connected, one after the other. After a
 /// failure, the next connection goes on.
 pub(crate) fn load_all(shell: Shell, parts: Vec<Part>) {

@@ -2,6 +2,7 @@
 //!
 //! What the server says about rights replaces what was held before. Whatever a
 //! channel left behind here goes at the same moment: see [`Workspace::settle`].
+use crate::order::Pending;
 use aulora_api::{
     Code, Id, Query,
     access::{
@@ -12,10 +13,13 @@ use aulora_api::{
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
     webhooks::WebhookNames,
 };
-use aulora_client_chat::authors::{Authors, Kind, kind};
+use aulora_client_chat::{
+    authors::{Authors, Kind, kind},
+    order::Group,
+};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
-use aulora_web_shell::{Shared, Shell, pause};
+use aulora_web_shell::{Part, Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -74,6 +78,12 @@ pub struct Workspace {
     /// Which of the two lists of channels are here in full.
     whole: StoredValue<(bool, bool)>,
     listeners: StoredValue<Vec<Listener>, LocalStorage>,
+    /// What this person moves in the list: see `order.rs`.
+    pub(crate) moves: Shared<Vec<Pending>>,
+    pub(crate) next_move: StoredValue<u32>,
+    pub(crate) sending_moves: StoredValue<bool>,
+    /// See `dialogs.rs`.
+    pub(crate) dialogs: Part,
 }
 
 thread_local! {
@@ -85,7 +95,7 @@ pub fn workspace() -> Workspace {
     WORKSPACE.get().expect("begin ran first")
 }
 
-pub(crate) fn begin(shell: Shell) {
+pub(crate) fn begin(shell: Shell, dialogs: Part) {
     let workspace = Workspace {
         shell,
         standing: Shared::new(Standing::Unknown),
@@ -107,6 +117,10 @@ pub(crate) fn begin(shell: Shell) {
         profiles: StoredValue::new_local(None),
         whole: StoredValue::new((false, false)),
         listeners: StoredValue::new_local(vec![]),
+        moves: Shared::new(vec![]),
+        next_move: StoredValue::new(0),
+        sending_moves: StoredValue::new(false),
+        dialogs,
     };
     WORKSPACE.set(Some(workspace));
     let user = shell.account();
@@ -190,8 +204,8 @@ impl Workspace {
         self.channels.with(|channels| channels.get(id).cloned())
     }
 
-    /// Channels by category, those without one first. Without conversations.
-    pub fn arranged(&self) -> Vec<(Option<Category>, Vec<Channel>)> {
+    /// The order as the server has told it. Views want `arranged`.
+    pub(crate) fn known_order(&self) -> Vec<Group> {
         let mut groups: BTreeMap<Option<Id>, Vec<Channel>> = BTreeMap::new();
         self.channels.with(|channels| {
             for channel in channels.values().filter(|c| !c.kind.is_direct()) {
@@ -364,6 +378,7 @@ impl Workspace {
         self.preferences.set(BTreeMap::new());
         self.members.set(BTreeMap::new());
         self.people.set(BTreeMap::new());
+        self.moves.set(vec![]);
     }
 
     fn start(&self, user: &Id) {

@@ -11,6 +11,7 @@ mod comments;
 mod drag;
 mod facts;
 mod filter;
+mod menu;
 mod model;
 mod panel;
 mod search;

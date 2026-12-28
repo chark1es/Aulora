@@ -30,6 +30,7 @@ features = [
     "HtmlInputElement",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "MouseEvent",
     "NodeList",
     "PointerEvent",
     "ValidityState",

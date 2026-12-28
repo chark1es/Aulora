@@ -36,6 +36,10 @@ Rules without views, network or clock, for every client, in the way that `client
 | `crates/client-files` | An upload in parts with its pauses, a save that is sent again under the same ID, what each format offers, joining a view's parts |
 | `crates/client-chat` | `document` reads a longer text: headings, lists, checklists, quotes and code, by the rules of 1.x. Notes and cards use it. It returns data and never HTML |
 
+**A named link keeps its address in sight, in every client.** `[map](https://a.example)` reads as
+`map (https://a.example)`, because a name that hides where it leads is a gift for phishing. `document` does this, so no
+client may draw such a link in another way.
+
 The old crates `aulora-board` and `aulora-notes` hold sample data for the desktop shell. They aren't used here.
 
 ## Board
