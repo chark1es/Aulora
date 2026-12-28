@@ -16,6 +16,7 @@ use std::{
 
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device};
+use aulora_calls::MakeHosts;
 use aulora_screens::{
     Client,
     calling::{Act, Call, Output, Sound},
@@ -226,9 +227,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
     }
     if let Some(own) = folder.as_deref().and_then(installation) {
         let wake = net::waker(env, net::CALLS)?;
-        // This build has no engine, and whoever joins is told. It comes with LiveKit, in a build
-        // of its own.
-        client.with_calls(own, None, move || {
+        client.with_calls(own, engine(env, context), move || {
             wake();
         });
     }
@@ -269,6 +268,31 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Gives the engine its way to LiveKit and to the phone's sound. A build without it says that it
+/// can't make calls, and so does a phone on which libwebrtc can't start.
+#[cfg(all(feature = "calls", target_os = "android"))]
+fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
+    let started = context.get_application_context(env).and_then(|app| {
+        let vm = env.get_java_vm()?.get_raw();
+        // SAFETY: the VM lives as long as the process, and the context as long as this call,
+        // in which libwebrtc makes a reference of its own. This is the main thread, on which it
+        // finds its Java classes.
+        Ok(unsafe {
+            webrtc_sys::android::ffi::init_android_context(vm.cast(), app.as_raw() as usize)
+        })
+    });
+    if started.is_err() {
+        env.exception_clear();
+    }
+    let hosts: MakeHosts = Box::new(aulora_media::phone::hosts);
+    started.unwrap_or(false).then_some(hosts)
+}
+
+#[cfg(not(all(feature = "calls", target_os = "android")))]
+fn engine(_: &mut Env, _: &Context) -> Option<MakeHosts> {
+    None
 }
 
 /// Nothing if there is no such file. One that can't be read isn't the same: then it's empty.

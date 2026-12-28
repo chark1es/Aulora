@@ -1,0 +1,92 @@
+name: Rust Android app with calls
+
+# Compiles, links and packages the app with LiveKit for real phones, looks whether libwebrtc's
+# two halves find each other, and says how large it is. Nothing runs here, and nothing is kept:
+# only a libwebrtc without H.264 may be handed out.
+#
+# rust-android.yml checks the app without LiveKit. So this is only for what calls are made of.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/apps/mobile-android/Cargo.toml"
+      - "rust/apps/mobile-android/build.rs"
+      - "rust/apps/mobile-android/build.sh"
+      - "rust/apps/mobile-android/check-apk.sh"
+      - "rust/apps/mobile-android/ndk.sh"
+      - "rust/apps/mobile-android/manifests/calls.xml"
+      - "rust/apps/mobile-android/packaging/**"
+      - "rust/apps/mobile-android/src/call.rs"
+      - "rust/crates/calls/**"
+      - "rust/crates/media/**"
+      - ".github/workflows/rust-android-calls.yml"
+  pull_request:
+    paths:
+      - "rust/apps/mobile-android/Cargo.toml"
+      - "rust/apps/mobile-android/build.rs"
+      - "rust/apps/mobile-android/build.sh"
+      - "rust/apps/mobile-android/check-apk.sh"
+      - "rust/apps/mobile-android/ndk.sh"
+      - "rust/apps/mobile-android/manifests/calls.xml"
+      - "rust/apps/mobile-android/packaging/**"
+      - "rust/apps/mobile-android/src/call.rs"
+      - "rust/crates/calls/**"
+      - "rust/crates/media/**"
+      - ".github/workflows/rust-android-calls.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-android-calls-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: android-calls-v1
+      - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install the pinned SDK packages
+        run: |
+          manager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" \
+            "ndk;27.1.12297006" >/dev/null
+      - name: Build the packages
+        run: apps/mobile-android/build.sh --calls arm64-v8a
+      - name: Lint what only this build has
+        if: ${{ !cancelled() }}
+        run: |
+          source apps/mobile-android/ndk.sh
+          export AULORA_READELF=$ndk/llvm-readelf
+          LK_CUSTOM_WEBRTC=$(python crates/media/webrtc.py android-arm64 target/android-spike/webrtc)
+          export LK_CUSTOM_WEBRTC
+          cargo clippy --release --locked -p aulora-mobile-android --lib --features calls \
+            --target aarch64-linux-android -- -D warnings
+      - name: Is everything in it, and how large is it?
+        run: |
+          out=target/android-spike/release
+          apps/mobile-android/check-apk.sh --calls "$out/aulora-spike.apk" "$out/made/app/keep.pro" arm64-v8a
+          library=$(stat -c %s "$out/made/app/native/arm64-v8a/libaulora_mobile_android.so")
+          apk=$(stat -c %s "$out/aulora-spike.apk")
+          echo "The app for one kind of processor is $((apk / 1000000)) MB, and its library $((library / 1000000)) MB." |
+            tee -a "$GITHUB_STEP_SUMMARY"

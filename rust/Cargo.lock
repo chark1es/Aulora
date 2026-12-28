@@ -1090,6 +1090,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-bridge-generator",
+ "aulora-calls",
  "aulora-chat",
  "aulora-media",
  "aulora-screens",
@@ -1100,6 +1101,7 @@ dependencies = [
  "jni 0.22.5",
  "rustls",
  "serde_json",
+ "webrtc-sys",
  "zeroize",
 ]
 

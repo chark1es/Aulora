@@ -110,8 +110,18 @@ With more than one, every list has a button to switch. That lasts as long as the
 
 ### During a call
 
-**This build has no call engine,** so it says that it can't make calls. The engine comes with LiveKit, in a build of
-its own. What Android needs around it is here already, and no call has gone through it yet:
+**The usual build has no call engine,** so it says that it can't make calls. `build.sh --calls` adds it: LiveKit and
+libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. The workflow *Rust Android app with calls*
+builds that for real phones and says how large it is. **No call has gone through it yet,** and `--ship` refuses it until
+there is a libwebrtc without H.264.
+
+libwebrtc has a Java half and a C++ half, which find each other by name:
+
+- [`build.rs`](build.rs) has the linker keep and export the C++ functions that Java calls.
+- [`webrtc.pro`](packaging/app/webrtc.pro) has the shrinker keep the Java classes that C++ looks for.
+- `check-apk.sh --calls` looks for both in the finished package.
+
+What Android needs around a call is in every build:
 
 - [`call`](src/call.rs) keeps a service in the foreground with a notification: mute, leave, and a tap that opens the
   call. Android would take the microphone away behind another app without it. The service and the listeners are those
