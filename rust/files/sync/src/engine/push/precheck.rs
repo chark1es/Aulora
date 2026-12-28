@@ -105,7 +105,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         push: &Push,
     ) -> Result<Result<(), Stop>, Error> {
         let now = store::load_link(db, link).await?;
-        if let Some(why) = barred(db, &now).await? {
+        if let Some(why) = barred(self.files.host(), db, &now).await? {
             return Ok(Err(Stop::Halt(why)));
         }
         match push.delivers {

@@ -1,9 +1,12 @@
 //! People sign in after the move with what they had before.
 use crate::{
     content::{self, fixtures, workspace},
+    export::sha256,
+    support::call,
     world::{Server, World, real},
 };
-use aulora_api::identity::path;
+use aulora_api::{Code, access::RedeemInvite, identity::path};
+use aulora_backend::execute;
 use ring::hmac;
 use serde_json::{Value, json};
 
@@ -149,5 +152,46 @@ async fn a_provider_that_is_not_set_up_stops_the_move() {
     world.settings.env = right;
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+/// The export has only the plain hash of a typed code, and the database must
+/// not keep that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_invite_code_still_lets_people_in() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    // What 1.x stored for `welcome-team`.
+    let hash = sha256(b"WE1C0METEAM");
+    let invite = json!({
+        "code": hash, "createdBy": "owner", "maxUses": 0.0, "uses": 0.0, "kind": "code",
+        "codeHint": "team",
+    });
+    export.row("invites", "typed", invite);
+    let digest = export.write(&world.directory);
+    world.import(&real(&digest)).await.unwrap();
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    let typed = "invites WHERE id = 'typed'";
+    assert_eq!(world.count(typed).await, 1);
+    let plain = format!("{typed} AND code_mac = sha256('WE1C0METEAM')");
+    assert_eq!(world.count(&plain).await, 0);
+
+    // Ada has an account and was never a member.
+    let server = world.serve().await.unwrap();
+    let ada = server.caller("ada").await;
+    let redeem = async |op: &str, code: &str| {
+        let command = RedeemInvite { code: code.into() };
+        let call = call(op, server.state.now(), &command);
+        execute(&server.state, &ada, &call).await
+    };
+    let wrong = redeem("wrong", "welcome-teams").await.unwrap_err();
+    assert_eq!(wrong.code(), Code::NotFound);
+    assert_eq!(redeem("right", "welcome-team").await.unwrap(), true);
+    assert_eq!(world.count("members WHERE user_id = 'ada'").await, 1);
+    let used = format!("{typed} AND uses = 1");
+    assert_eq!(world.count(&used).await, 1);
     world.close().await;
 }

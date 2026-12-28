@@ -37,6 +37,10 @@ impl MessageHook for Counting {
 async fn workspace() -> Option<Fixture> {
     let mut all = modules();
     all.push(Module::new().message_hook::<Counting>());
+    workspace_of(all).await
+}
+
+async fn workspace_of(all: Vec<Module>) -> Option<Fixture> {
     let server = server_with(all, |settings| {
         settings.env = settings.env.with("SEND_RATE_LIMIT", "100000");
     })
@@ -296,5 +300,31 @@ async fn a_right_holds_until_the_message_is_stored() {
     let refused = run(&server, "theo", &message("general", "second")).await;
     assert_eq!(code(refused), Code::NotFound);
     assert_eq!(count(&server, "SELECT count(*) FROM messages").await, 1);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_can_be_attached_until_a_feature_checks_it() {
+    let mut all = modules();
+    for module in &mut all {
+        module.message_hooks.clear();
+    }
+    let Some(server) = workspace_of(all).await else {
+        return;
+    };
+    sqlx::raw_sql(&format!(
+        "UPDATE roles SET permissions = permissions | {}",
+        Permissions::of(&[Permission::AttachFiles]).bits()
+    ))
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    let with = SendMessage {
+        attachments: vec![id("anything")],
+        ..message("general", "look")
+    };
+    assert_eq!(code(run(&server, "mira", &with).await), Code::Invalid);
+    let without = message("general", "without it");
+    run(&server, "mira", &without).await.unwrap();
     server.close().await;
 }

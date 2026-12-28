@@ -1,6 +1,7 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
 import { Button } from "@aulora/ui-native";
 import { Alert, View } from "react-native";
+import { RecoveryButton } from "./RecoveryButton";
 
 export interface ConnectionRecoveryActionsProps {
   /** Named in the removal confirmation; omit when the name is unknown. */
@@ -37,6 +38,7 @@ export function ConnectionRecoveryActions(props: ConnectionRecoveryActionsProps)
           Remove this server
         </Button>
       )}
+      <RecoveryButton />
     </View>
   );
 }

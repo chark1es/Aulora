@@ -21,6 +21,7 @@ import {
   ConnectionRecoveryActions,
   type ConnectionRecoveryActionsProps,
 } from "./ConnectionRecoveryActions";
+import { RecoveryButton } from "./RecoveryButton";
 
 const DISMISSED_KEY = "aulora:client-version-dismissed";
 
@@ -121,6 +122,10 @@ export function ClientVersionRequired({ policy }: { readonly policy: ClientVersi
           <Text tone="muted" size="sm">
             Update before signing in so your messages and calls stay compatible with the server.
           </Text>
+          <Text tone="muted" size="sm">
+            Drafts and unsent messages on this device don’t move to the new version. Export them
+            first.
+          </Text>
         </div>
         {action.error !== null && (
           <Text tone="danger" size="sm" role="alert">
@@ -130,6 +135,7 @@ export function ClientVersionRequired({ policy }: { readonly policy: ClientVersi
         <Button loading={action.busy} onClick={() => void action.run()}>
           {action.desktop ? "Update now" : "Reload to update"}
         </Button>
+        <RecoveryButton />
       </Card>
     </div>
   );

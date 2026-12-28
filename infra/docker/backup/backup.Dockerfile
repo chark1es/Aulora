@@ -39,8 +39,13 @@ RUN apt-get update \
 # exists first and everything under /app is created as that user: a recursive
 # `chown -R /app` afterwards rewrites every file of node_modules into a new
 # layer, which dominated the build time of the sibling setup image.
-RUN groupadd --system aulora && useradd --system --gid aulora --home-dir /app aulora \
-  && mkdir -p /app && chown aulora:aulora /app
+# /backup exists for its owner: Docker copies it to a new, empty volume mounted
+# there, which would otherwise belong to root and refuse every backup.
+# The ids are the setup image's: setup makes .env private to that user, and the
+# runner saves BACKUP_TOKEN there. test/runner-image.sh covers both.
+RUN groupadd --system --gid 10001 aulora \
+  && useradd --system --uid 10001 --gid aulora --home-dir /app aulora \
+  && mkdir -p /app /backup && chown aulora:aulora /app /backup
 
 COPY --from=backend --chmod=0755 /convex/generate_key /usr/local/bin/generate_key
 COPY --from=minio-client /usr/bin/mc /usr/local/bin/mc
@@ -51,9 +56,11 @@ WORKDIR /app
 # reinstall them. The runner only drives the Convex CLI. The install runs as the
 # runner's user so node_modules is created with the right owner.
 COPY --from=manifests --chown=aulora:aulora /src ./
-RUN --mount=type=cache,target=/bun-cache \
-  chmod 777 /bun-cache \
-  && runuser -u aulora -- env BUN_INSTALL_CACHE_DIR=/bun-cache bun install --frozen-lockfile --filter '@aulora/convex'
+# The ids give this user a cache of its own, shared only with the setup image.
+# Without them it is the one that the web and bot-runner builds fill as root, and
+# the install fails on their files when the images are built together.
+RUN --mount=type=cache,target=/bun-cache,uid=10001,gid=10001 \
+  runuser -u aulora -- env BUN_INSTALL_CACHE_DIR=/bun-cache bun install --frozen-lockfile --filter '@aulora/convex'
 
 COPY --chown=aulora:aulora turbo.json ./
 COPY --chown=aulora:aulora packages ./packages
@@ -62,9 +69,11 @@ COPY --chown=aulora:aulora licenses /app/legal/third-party/
 COPY --chown=aulora:aulora --chmod=0755 infra/docker/setup /app/setup
 COPY --chown=aulora:aulora --chmod=0755 infra/docker/backup /app/backup
 
+# Compose grants root only to the bootstrap, which gives the volume to the runner
+# and drops all privileges. Direct image use is non-root.
 USER aulora
 
-ENTRYPOINT ["/app/backup/entrypoint.sh"]
+ENTRYPOINT ["/app/backup/bootstrap.sh", "/app/backup/entrypoint.sh"]
 
 # OCI metadata. The release workflow passes the version and commit; local
 # builds keep the defaults. Declared last so a new commit

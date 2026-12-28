@@ -4,7 +4,7 @@ use super::{
     Effect, Failure, Fake, Kind, Sender, Side,
     state::{self, Entry, File, Rev, State},
 };
-use aulora_sync::{
+use aulora_drive_sync::{
     Account, Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Grant, Head,
     Metadata, NewFile, Permission, PermissionPage, Reply, RevisionMeta, RevisionPage, SessionUri,
     UploadReply,

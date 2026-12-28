@@ -19,6 +19,7 @@ mkdir -p "$out"
 "$here/ready.sh"
 adb shell getprop ro.build.fingerprint | tee "$out/device.txt"
 adb shell wm size | tee -a "$out/device.txt"
+adb shell df -h /data | tee -a "$out/device.txt"
 
 adb install -r "$app"
 adb install -r "$tests"

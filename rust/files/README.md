@@ -9,16 +9,25 @@ The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
 and [`aulora-pdf`](pdf/README.md) reads PDF pages and adds
 [highlights](#pdf-highlights), ink and comments. [`aulora-plain`](plain/README.md)
-edits images, text, Markdown, CSV and code. [`aulora-sync`](sync/README.md) is the
+edits images, text, Markdown, CSV and code. [`aulora-drive-sync`](sync/README.md) is the
 first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
 ([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
 here counts as an M0d pass.
 
-This crate is a workspace of its own with its own lockfile, because `rust/`'s
-manifest, lockfile, server and crates are inputs to a recorded latency series.
-The M0d slices join the server once, at the end.
+This crate is a workspace of its own with its own lockfile and CI, so that its
+tests run without the rest of the server. The server uses it as a library:
+[`rust/backend/src/files`](../backend/src/files/README.md) mounts the log and Drive
+sync as one of its modules.
+
+**The host.** Who may use a file, how a name is stored and who is told of a change
+is not the log's to say. It asks a [`Host`](src/host.rs), inside its own
+transactions. With the default feature `standalone` that is the benchmark server's
+members and sessions with a list of grants, on which the tests here run. The 2.0
+server turns the feature off and brings its own. Both apply the same
+[tables](migrations/0001_files.sql), whose names all start with `file`, because
+they share a schema with every other feature of the server.
 
 [plan]: ../../docs/rust-redesign/architecture.md#authoritative-office-and-pdf-revisions
 [decision]: ../../docs/rust-redesign/architecture.md#m0d-early-start-23-december-2026
@@ -40,7 +49,7 @@ cargo deny --config ../deny.toml check licenses
 ```
 
 Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`,
-`-p aulora-pdf` and `-p aulora-plain` need no services. `-p aulora-sync` needs
+`-p aulora-pdf` and `-p aulora-plain` need no services. `-p aulora-drive-sync` needs
 both. CI runs each of those engines in a job of its own.
 
 `./fuzz.sh ENGINE SECONDS` runs an engine's fuzz targets with a nightly compiler
@@ -60,17 +69,29 @@ Times are milliseconds from an injected clock.
 
 | Table | Holds |
 | --- | --- |
-| `files`, `file_grants` | A file's workspace, name and format; who reads and who edits |
-| `objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
-| `revisions`, `revision_parents` | Immutable history. A trigger refuses updates and deletes |
-| `object_refs` | The revisions whose bytes are retained |
+| `files` | A file's workspace, format, and its name as the host stores it |
+| `file_losses` | Versions whose bytes a restore couldn't bring back |
+| `file_grants` | Who reads and who edits. The host's: [standalone.sql](migrations/standalone.sql) here, and a table of the server's own there |
+| `file_objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
+| `file_revisions`, `file_parents` | Immutable history. A trigger refuses updates and deletes |
+| `file_object_refs` | The revisions whose bytes are retained |
 | `file_heads` | One head and generation per file; the row every change to that file's log locks |
-| `conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
-| `save_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
+| `file_conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
+| `file_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
 | `file_streams`, `file_events` | Per-file sequence and events |
 | `file_jobs` | Stale-editor alerts |
-| `expiries`, `holds` | Retention log; protection hooks |
-| `gate`, `backups` | Restore switch; backups in progress |
+| `file_expiries`, `file_holds` | Retention log; protection hooks |
+| `file_gate`, `file_backups` | Restore switch; backups in progress |
+
+**Digests.** Nothing in the database says which document a file is, not even to
+somebody who has that document. Every stored digest is an HMAC under a key that the
+host keeps (`KeyProvider::digest_key`): of a revision, a stage, a command, and in
+[sync](sync/README.md) of Drive's MD5s. They are only ever compared with each other,
+so none has to be readable. The key is random, made once and never replaced. The host
+seals it like any other secret, so a rotation of its root key seals it again and
+leaves the digests as they are. Three things still show: a file's length, that two
+files hold the same bytes, and for backups the plain digest of each *sealed* object,
+which a fresh nonce makes different every time.
 
 ## Log invariants
 
@@ -177,13 +198,13 @@ deadlocks up to ten times with jitter and the same IDs.
 2. The gate, shared.
 3. Policy and resource rows: `sessions`, `members`, `files` (inserted here for a
    new file), `file_grants`.
-4. `file_heads`, by file ID. Taking it bumps `generation`. `conflicts` and
-   `holds` are only changed under it.
+4. `file_heads`, by file ID. Taking it bumps `generation`. `file_conflicts` and
+   `file_holds` are only changed under it.
 5. Link rows, by ID: [`drive_links`](sync/README.md#schema), then a link's
    `drive_jobs`, then `drive_cursors`. A transaction that only adds to a link's
    [ledger](sync/README.md#two-workers-and-the-ledger) takes the gate and then
    the link, before its first row.
-6. `objects` rows, by ascending key.
+6. `file_objects` rows, by ascending key.
 7. `file_streams`, by ascending `(workspace, stream_id)`.
 
 The rows a command needs are known from its input, so the set never expands.
@@ -274,8 +295,11 @@ restored one; without it `verify_restore` refuses, so it cannot end a running
 backup on a live system. The mark closes the gate. Verification checks every
 referenced object, then, in one transaction, makes the snapshot's stages `void`,
 adopts unknown objects as `void`, ends the snapshot's backups and reopens the
-gate. On a missing or altered object, or a death part way, the gate stays closed
-and it can be run again. Each mark is a new generation, and a run that finds the
+gate. If objects are missing or altered it changes nothing and names all of them in
+`Losses`. `accept_losses` takes the keys that the operator gives up, does the same, and
+opens the gate if no other loss is left. The versions that had those bytes are then
+`lost` for good: their rows stay, reading them says `Lost`, and anybody can save over
+them. After a death part way the gate stays closed, and it can be run again. Each mark is a new generation, and a run that finds the
 gate reopened or marked again changes nothing. Nothing detects a restored
 database by itself.
 
@@ -969,50 +993,30 @@ the key, file ID, plaintext digest and key version. `KeyProvider` supplies the
 current version and old ones for reading. Objects are not re-encrypted on
 rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 
-## What integration needs
+## In the server
 
-- **Migration.** `0001_files.sql` becomes the server's next migration; drop
-  `aulora_files::migrate`.
-- **Session lifetime.** The retry epoch must be at most 14 days. The server must
-  cap how far a session renewal can move its expiry; nothing here does.
-- **Restore procedure.** `mark_restored`, then `verify_restore`, before any server.
-- **Sessions.** `Actor` duplicates the session check because `Session` hides its
-  token hash and `Session::allowed` requires the design channel. The server needs
-  a channel-independent check that locks `sessions` then `members`.
-- **Revocation and delivery.** `revoke_access` has no file scope, and delivery
-  leases reference channels. File grant revocation and every byte chunk and event
-  written to a socket need the same lease fence as messages. Today a revocation
-  can commit between the access check and the caller's write.
-- **Wake-ups.** Share one Postgres listener with the server.
-- **Routes and protocol.** Authenticated routes for create, stage and save
-  upload, resolve, head, revision, history, conflicts, bytes and alerts; event
-  subscription over the sync socket, with message types in `aulora-protocol`;
-  request body limits.
-- **Configuration.** S3 endpoint, bucket and credentials; a `KeyProvider` over
-  operator-held keys; retention, backup retention, lease and size limits.
-- **Workers.** Scheduled `expire`, `collect` and `sweep`; delivery of
-  `file_jobs`; an alert for a backup left unfinished.
-- **Operations.** `begin_backup`/`finish_backup` around backups.
-- **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml` (the
-  LibreOffice test image included), and fold this workspace's CI into the Rust
-  workflow.
-- **License inventory, left open on purpose.** `cargo xtask license-drift` holds
-  `rust/licenses/inventory.toml` to `rust/Cargo.lock` alone, so an entry for a
-  crate that only this workspace uses would fail as stale. Until the lockfiles
-  are one, `cargo deny` checks this workspace's licenses in CI and nothing checks
-  its inventory. `image` brought in the crates to add then: `pxfm` 0.2.4,
-  `zune-core` 0.5.6 and `zune-jpeg` 0.5.19 have no entry at that version. Compare
-  again at the merge, since versions will have moved. The three `fuzz/Cargo.lock`
-  files are for testing only and neither check covers them: decide whether the
-  inventory should.
-- **Load.** Move hashing and encryption to blocking threads. The type check is on
-  one already.
-- **Sync.** `0001_sync.sql` follows as its own migration. A `Drive` adapter,
-  grant storage, workers that call `schedule`, `poll` and `run_next`, and routes
-  for picking, status, retry and audience approval.
-- **Edits.** A route that reads the opened revision, applies edits off the async
-  threads and stages the result; a UI that shows refusals and `stale_caches`,
-  and places highlights from the pages `aulora-pdf` reports.
+[`rust/backend/src/files`](../backend/src/files/README.md) has the migrations, routes,
+events, keys, settings and jobs that this needs. Sessions, access and revocation are its
+[`Host`](src/host.rs). Still owed:
+
+- **Restore.** The installer has to call `mark_restored` and `accept_losses`. The server
+  has [an entry](../backend/src/files/README.md#after-a-restore) for that.
+- **Backups.** The server's backup holds a lock that its deletions share, so
+  `begin_backup` and `finish_backup` aren't called.
+- **Wake-ups.** The log keeps a Postgres listener of its own, for `subscribe`, which the
+  server doesn't use.
+- **Alerts.** The rows of `file_jobs` aren't delivered. A stale save is announced on the
+  file's stream.
+- **Load.** Hashing and sealing run on the async threads, for at most four files at once.
+- **Workspace.** `rust/files` keeps its own lockfile and workflow. What the server uses of
+  it is in `rust/Cargo.lock` and `rust/licenses/inventory.toml` too. `cargo deny` checks
+  the licenses of the rest, and nothing checks its inventory: `cargo xtask license-drift`
+  would call an entry for a crate that only this workspace uses stale. The three
+  `fuzz/Cargo.lock` files are for testing only and neither check covers them.
+- **Edits.** The server runs the document engines in
+  [a process of their own](../backend/src/files/engines/README.md) for each request. An
+  app has to show refusals, results that can't be told and charts that are stale, and
+  place highlights from the pages that `aulora-pdf` reports.
 
 ## Limits of these slices
 
@@ -1020,8 +1024,8 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
   times the inflated size, more than a server should run many of at once.
 - Whole objects are held in memory to check, encrypt, verify and stream (100 MiB
   by default, about three copies at peak).
-- The 14-day epoch cap is not enforced (see above). Session expiry uses the
-  database clock; every rule this crate owns uses the injected one.
+- The 14-day epoch cap is the host's to enforce, and the server does. Session expiry in
+  `standalone` uses the database clock; every rule this crate owns uses the injected one.
 - A stale save off a base whose bytes already expired is still kept as a
   sibling; that base cannot be downloaded for comparison.
 - A delete request that times out may still be applied by the store later. Only

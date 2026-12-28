@@ -4,11 +4,11 @@
 mod common;
 mod google;
 
+use aulora_drive_sync::{Engine, LinkState, LinkStatus, Pick, Setup};
 use aulora_files::{Actor, Choice, Member, Resolve, S3, Save};
 use aulora_google_drive::{
     AccessToken, Endpoint, Event, GoogleDrive, Quota, TokenReply, Tokens, Trace,
 };
-use aulora_sync::{Engine, LinkState, LinkStatus, Pick, Setup};
 use common::{Base, Clock, MINUTE, START, Seeded, pdf};
 use google::Google;
 use std::sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering::SeqCst};

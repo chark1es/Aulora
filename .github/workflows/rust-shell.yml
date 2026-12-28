@@ -4,10 +4,26 @@ on:
   push:
     branches: [main]
     # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them.
+    # workflows. Nothing in this workspace reads them, except what the backend is built
+    # and tested with of `rust/files`.
     paths:
       - "rust/**"
       - "!rust/files/**"
+      - "rust/files/Cargo.toml"
+      - "rust/files/src/**"
+      - "rust/files/migrations/**"
+      - "rust/files/documents/Cargo.toml"
+      - "rust/files/documents/src/**"
+      - "rust/files/pdf/Cargo.toml"
+      - "rust/files/pdf/src/**"
+      - "rust/files/plain/Cargo.toml"
+      - "rust/files/plain/src/**"
+      - "rust/files/sync/Cargo.toml"
+      - "rust/files/sync/src/**"
+      - "rust/files/sync/migrations/**"
+      - "rust/files/sync/google/Cargo.toml"
+      - "rust/files/sync/google/src/**"
+      - "rust/files/sync/google/tests/google/**"
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"
@@ -15,10 +31,26 @@ on:
       - ".github/workflows/rust-shell.yml"
   pull_request:
     # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them.
+    # workflows. Nothing in this workspace reads them, except what the backend is built
+    # and tested with of `rust/files`.
     paths:
       - "rust/**"
       - "!rust/files/**"
+      - "rust/files/Cargo.toml"
+      - "rust/files/src/**"
+      - "rust/files/migrations/**"
+      - "rust/files/documents/Cargo.toml"
+      - "rust/files/documents/src/**"
+      - "rust/files/pdf/Cargo.toml"
+      - "rust/files/pdf/src/**"
+      - "rust/files/plain/Cargo.toml"
+      - "rust/files/plain/src/**"
+      - "rust/files/sync/Cargo.toml"
+      - "rust/files/sync/src/**"
+      - "rust/files/sync/migrations/**"
+      - "rust/files/sync/google/Cargo.toml"
+      - "rust/files/sync/google/src/**"
+      - "rust/files/sync/google/tests/google/**"
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"
@@ -114,6 +146,47 @@ jobs:
           DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
           docker exec m0b-pg createdb -U postgres faults
           DATABASE_URL="${DATABASE_URL%/*}/faults" python -B m0b/faults.py
+
+  calls:
+    # The rules of calls against the LiveKit that the deployment pins. `quick` has
+    # already checked them against an imitation.
+    needs: [changes, quick]
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: calls-v1
+      - run: cargo test --locked -p aulora-backend --test calls --no-run
+      - name: Test tokens, revocation, removal and webhooks against LiveKit
+        env:
+          AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+        run: |
+          # Docker Hub answers with an error now and then.
+          for image in postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c; do
+            for wait in 5 20 60 0; do docker pull -q "$image" && break; sleep "$wait"; done
+          done
+          docker run -d --name calls-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+          # On the host's network, so that its webhooks reach the test.
+          docker run -d --name calls-livekit --network host \
+            -v "$PWD/backend/tests/calls/livekit.yaml:/livekit.yaml:ro" \
+            livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c \
+            --config /livekit.yaml --node-ip 127.0.0.1
+          trap 'docker logs calls-livekit 2>&1 | tail -50; docker rm -f calls-pg calls-livekit' EXIT
+          for _ in {1..30}; do
+            if docker exec calls-pg pg_isready -h 127.0.0.1 -U postgres && curl -fs http://127.0.0.1:7880; then break; fi
+            sleep 1
+          done
+          cargo test --locked -p aulora-backend --test calls live:: -- --ignored --nocapture
 
   shell:
     needs: [changes, quick]

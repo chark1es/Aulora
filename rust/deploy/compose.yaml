@@ -1,0 +1,455 @@
+# An Aulora 2.0 server on one machine. `auloractl install` writes this file and
+# the .env next to it, and an update replaces it. Put your own changes into
+# compose.override.yaml, which Compose reads too and nothing overwrites.
+#
+# Settings: https://github.com/chark1es/Aulora/blob/main/rust/deploy/SETTINGS.md
+
+name: ${COMPOSE_PROJECT_NAME:-aulora}
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+# For our own images, which write nothing outside their volumes.
+x-sealed: &sealed
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+# Who may enter the database. Only `setup` and `operator` get the first two.
+x-owner: &owner
+  AULORA_ADMIN_DATABASE_URL: ${AULORA_ADMIN_DATABASE_URL-postgres://postgres:${POSTGRES_PASSWORD:?run auloractl install}@postgres:5432/postgres}
+  AULORA_MIGRATION_DATABASE_URL: ${AULORA_MIGRATION_DATABASE_URL:-postgres://aulora_owner:${AULORA_DB_OWNER_PASSWORD:?run auloractl install}@postgres:5432/aulora}
+x-serving: &serving
+  DATABASE_URL: ${DATABASE_URL:-postgres://aulora_server:${AULORA_DB_SERVER_PASSWORD:?run auloractl install}@postgres:5432/aulora}
+x-reading: &reading
+  AULORA_BACKUP_DATABASE_URL: ${AULORA_BACKUP_DATABASE_URL:-postgres://aulora_backup:${AULORA_DB_BACKUP_PASSWORD:?run auloractl install}@postgres:5432/aulora}
+
+x-storage: &storage
+  S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://minio:9000}
+  S3_BUCKET: ${S3_BUCKET:-aulora}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-aulora}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?run auloractl install}
+
+x-keys: &keys
+  AULORA_SITE_URL: ${AULORA_SITE_URL:?run auloractl install}
+  AULORA_EKM_PROVIDER: ${AULORA_EKM_PROVIDER:-local}
+  AULORA_EKM_KEY_ID: ${AULORA_EKM_KEY_ID:-aulora-kek}
+  AULORA_ENCRYPTION_KEY: ${AULORA_ENCRYPTION_KEY:-}
+  INSTANCE_SECRET: ${INSTANCE_SECRET:-}
+  AULORA_ENCRYPTION_KEY_VERSION: ${AULORA_ENCRYPTION_KEY_VERSION:-1}
+  AULORA_RETIRED_KEYS: ${AULORA_RETIRED_KEYS:-}
+  AULORA_KEK_WRAPPED: ${AULORA_KEK_WRAPPED:-}
+  VAULT_ADDR: ${VAULT_ADDR:-}
+  VAULT_TOKEN: ${VAULT_TOKEN:-}
+  VAULT_TRANSIT_MOUNT: ${VAULT_TRANSIT_MOUNT:-transit}
+  VAULT_NAMESPACE: ${VAULT_NAMESPACE:-}
+  AWS_REGION: ${AWS_REGION:-}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+  AWS_KMS_KEY_ID: ${AWS_KMS_KEY_ID:-}
+  GCP_KMS_KEY_NAME: ${GCP_KMS_KEY_NAME:-}
+  EKM_PROXY_URL: ${EKM_PROXY_URL:-}
+  EKM_PROXY_TOKEN: ${EKM_PROXY_TOKEN:-}
+
+# How people sign in. The import from 1.x compares it with the old server.
+x-people: &people
+  AUTH_LOCAL_ENABLED: ${AUTH_LOCAL_ENABLED:-}
+  AUTH_LOCAL_SIGNUP: ${AUTH_LOCAL_SIGNUP:-}
+  AUTH_MIN_PASSWORD_LENGTH: ${AUTH_MIN_PASSWORD_LENGTH:-}
+  AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-}
+  AULORA_ALLOW_UI_ENV_OVERRIDES: ${AULORA_ALLOW_UI_ENV_OVERRIDES:-}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+  MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
+  MICROSOFT_TENANT_ID: ${MICROSOFT_TENANT_ID:-}
+  APPLE_CLIENT_ID: ${APPLE_CLIENT_ID:-}
+  APPLE_CLIENT_SECRET: ${APPLE_CLIENT_SECRET:-}
+  OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-}
+  OIDC_ISSUER: ${OIDC_ISSUER:-}
+  OIDC_DISCOVERY_URL: ${OIDC_DISCOVERY_URL:-}
+  OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+  OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+  OIDC_SCOPES: ${OIDC_SCOPES:-}
+  OIDC_TRUST_EMAIL: ${OIDC_TRUST_EMAIL:-}
+  OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-}
+  OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
+  AULORA_OPEN_REHEARSAL: ${AULORA_OPEN_REHEARSAL:-}
+
+x-backups: &backups
+  AULORA_SITE_URL: ${AULORA_SITE_URL:?run auloractl install}
+  BACKUP_DIR: /backup
+  BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+  BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}
+  BACKUP_RETENTION: ${BACKUP_RETENTION:-7}
+  BACKUP_SEPARATE_DISK: ${BACKUP_SEPARATE_DISK:-false}
+  BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+  BACKUP_BUCKET: ${BACKUP_BUCKET:-aulora-backups}
+  BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+  BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
+  BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run auloractl install}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    networks: [data]
+    shm_size: 256m
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP, because the first start answers on the socket before it is done.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  minio:
+    <<: *service
+    image: sourcemation/minio:RELEASE.2025-10-15T17-29-55Z-20260920@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-aulora}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?run auloractl install}
+      MINIO_BROWSER: "off"
+    volumes: ["minio:/data"]
+    networks: [data]
+    healthcheck:
+      # It listens before it can store anything, and `setup` runs only once.
+      test:
+        - CMD
+        - bash
+        - -c
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /minio/health/cluster HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r _ code _ <&3 && ((code == 200))
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Runs before every start and changes nothing when all is in place: database
+  # roles, database, migrations, the serving role's rights and the bucket.
+  setup:
+    <<: *sealed
+    image: ${AULORA_TOOLS_IMAGE:?run auloractl install}
+    restart: "no"
+    command: ["setup-database"]
+    environment:
+      <<: [*owner, *serving, *reading, *storage]
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio: { condition: service_healthy }
+
+  server:
+    <<: *sealed
+    image: ${AULORA_SERVER_IMAGE:?run auloractl install}
+    environment:
+      <<: [*serving, *storage, *keys, *people]
+      AULORA_LISTEN: 0.0.0.0:38200
+      AULORA_SEPARATE_ROLES: "true"
+      # The bundled proxy, then whatever stands in front of it.
+      AULORA_TRUSTED_PROXIES: ${AULORA_PROXY_ADDRESS:-172.31.238.2} ${AULORA_OUTER_PROXIES:-}
+      AULORA_LEGACY_ORIGIN: ${AULORA_LEGACY_ORIGIN:-}
+      AULORA_MIN_CLIENT_VERSION: ${AULORA_MIN_CLIENT_VERSION:-}
+      AULORA_RECOMMENDED_CLIENT_VERSION: ${AULORA_RECOMMENDED_CLIENT_VERSION:-}
+      WORKSPACE_NAME: ${WORKSPACE_NAME:-Aulora}
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
+      OWNER_NAME: ${OWNER_NAME:-}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      AULORA_EMAIL_PROVIDER: ${AULORA_EMAIL_PROVIDER:-}
+      AULORA_EMAIL_FROM: ${AULORA_EMAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_TLS: ${SMTP_TLS:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      SEND_RATE_LIMIT: ${SEND_RATE_LIMIT:-}
+      SEND_RATE_WINDOW_MS: ${SEND_RATE_WINDOW_MS:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      DEVICE_RETENTION_DAYS: ${DEVICE_RETENTION_DAYS:-}
+      FILE_RETENTION_DAYS: ${FILE_RETENTION_DAYS:-}
+      UPLOAD_RATE_LIMIT: ${UPLOAD_RATE_LIMIT:-}
+      UPLOAD_RATE_WINDOW_MS: ${UPLOAD_RATE_WINDOW_MS:-}
+      DOCUMENT_MEMORY_MB: ${DOCUMENT_MEMORY_MB:-}
+      DOCUMENT_SECONDS: ${DOCUMENT_SECONDS:-}
+      DOCUMENT_WORKER: ${DOCUMENT_WORKER:-}
+      PUSH_RELAY_URL: ${PUSH_RELAY_URL:-}
+      PUSH_RELAY_TOKEN: ${PUSH_RELAY_TOKEN:-}
+      PUSH_RELAY_ENABLED: ${PUSH_RELAY_ENABLED:-}
+      AULORA_SERVER_ID: ${AULORA_SERVER_ID:-}
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_APP_WEBHOOK_SECRET: ${GITHUB_APP_WEBHOOK_SECRET:-}
+      GOOGLE_CALENDAR_CLIENT_ID: ${GOOGLE_CALENDAR_CLIENT_ID:-}
+      GOOGLE_CALENDAR_CLIENT_SECRET: ${GOOGLE_CALENDAR_CLIENT_SECRET:-}
+      GOOGLE_CALENDAR_PUSH: ${GOOGLE_CALENDAR_PUSH:-}
+      GOOGLE_DRIVE_CLIENT_ID: ${GOOGLE_DRIVE_CLIENT_ID:-}
+      GOOGLE_DRIVE_CLIENT_SECRET: ${GOOGLE_DRIVE_CLIENT_SECRET:-}
+      AULORA_HOSTED_BOTS: ${AULORA_HOSTED_BOTS:-}
+      BOT_RUNNER_TOKEN: ${BOT_RUNNER_TOKEN:-}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_URL: ${LIVEKIT_API_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+      TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
+      UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-}
+      # The proxy's limit, so that owners can't promise more.
+      AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
+      # Only to say so if nobody makes them.
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
+      AULORA_UPDATE_PROVIDER: ${AULORA_UPDATE_PROVIDER:-}
+      AULORA_UPDATE_MANIFEST_URL: ${AULORA_UPDATE_MANIFEST_URL:-}
+      AULORA_RELEASE_PUBLIC_KEY: ${AULORA_RELEASE_PUBLIC_KEY:-}
+      AULORA_COOLIFY_URL: ${AULORA_COOLIFY_URL:-}
+      AULORA_COOLIFY_API_TOKEN: ${AULORA_COOLIFY_API_TOKEN:-}
+      AULORA_COOLIFY_APPLICATION_UUID: ${AULORA_COOLIFY_APPLICATION_UUID:-}
+      AULORA_LICENSE_SERVER_URL: ${AULORA_LICENSE_SERVER_URL:-}
+      AULORA_LICENSE_PUBLIC_KEY: ${AULORA_LICENSE_PUBLIC_KEY:-}
+    networks: [data, front]
+    stop_grace_period: 30s
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "/aulora", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # Runs before the proxy and the relay, and at each renewal. It is root for a
+  # moment, with nothing but the rights to read the key and to give copies away.
+  certificate:
+    <<: *sealed
+    image: ${AULORA_PROXY_IMAGE:?run auloractl install}
+    user: "0:0"
+    restart: "no"
+    cap_add: [CHOWN, DAC_READ_SEARCH]
+    network_mode: none
+    entrypoint: ["/certificate.sh"]
+    environment:
+      AULORA_TLS: ${AULORA_TLS:-off}
+    volumes:
+      - ${AULORA_TLS_DIR:-tls}:/from:ro
+      - certificates:/certs
+
+  proxy:
+    <<: *sealed
+    image: ${AULORA_PROXY_IMAGE:?run auloractl install}
+    environment:
+      AULORA_TLS: ${AULORA_TLS:-off}
+      AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
+      AULORA_LEGACY_HOSTS: ${AULORA_LEGACY_HOSTS:-}
+    tmpfs: ["/tmp:mode=1777"]
+    volumes: ["certificates:/certs:ro"]
+    # Only this machine, until the installer is told otherwise.
+    ports:
+      - "${AULORA_HTTP_BIND:-127.0.0.1:8080}:8080"
+      - "${AULORA_HTTPS_BIND:-127.0.0.1:8443}:8443"
+    networks:
+      front:
+        ipv4_address: ${AULORA_PROXY_ADDRESS:-172.31.238.2}
+    depends_on:
+      certificate: { condition: service_completed_successfully }
+      server: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  backup:
+    <<: *sealed
+    image: ${AULORA_TOOLS_IMAGE:?run auloractl install}
+    command: ["backup", "watch"]
+    environment:
+      <<: [*reading, *storage, *backups]
+    volumes: ["${BACKUP_PATH:-backup}:/backup"]
+    networks: [data, out]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # For single commands: docker compose run --rm operator restore <backup>
+  operator:
+    <<: *sealed
+    image: ${AULORA_TOOLS_IMAGE:?run auloractl install}
+    profiles: [operator]
+    restart: "no"
+    command: ["help"]
+    environment:
+      <<: [*owner, *serving, *reading, *storage, *keys, *people, *backups]
+      # Only for the import from 1.x.
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-}
+    volumes: ["${BACKUP_PATH:-backup}:/backup"]
+    networks: [data, out]
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio: { condition: service_healthy }
+
+  # Calls. Open 7881/tcp and 7882/udp to this machine for the media.
+  livekit:
+    <<: *sealed
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    profiles: [calls]
+    environment:
+      NODE_IP: ${NODE_IP:-}
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-unset}: ${LIVEKIT_API_SECRET:-unset}"
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          # LiveKit asks the Internet for its address and then ignores NODE_IP,
+          # so this becomes "false #true" once NODE_IP is set.
+          use_external_ip: ${NODE_IP:+false #}true
+        # Without this a removed member can come back until their token ends. It
+        # has to be longer than the ten minutes of a token.
+        token_revocation:
+          enabled: true
+          ttl: 11m10s
+        # Tells the server at once who came and went. It stays in this network,
+        # and the proxy lets nobody else ask for it. The key is the one above.
+        webhook:
+          api_key: "${LIVEKIT_API_KEY:-unset}"
+          urls: ["http://server:38200/v2/calls/livekit"]
+        room:
+          auto_create: true
+          empty_timeout: 60
+          # No H.264 or H.265: a client without them couldn't show the picture.
+          # LiveKit gives whoever asks for another codec the first video one.
+          enabled_codecs:
+            - mime: audio/opus
+            - mime: audio/red
+            - mime: video/vp8
+            - mime: video/vp9
+            - mime: video/av1
+            - mime: video/rtx
+        logging:
+          level: info
+    ports: ["7881:7881/tcp", "7882:7882/udp"]
+    networks: [front]
+
+  # A relay for networks that block direct media. Open 3478 for both protocols,
+  # and 5349/tcp if the server has a certificate of its own.
+  coturn:
+    <<: *service
+    image: coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
+    profiles: [turn]
+    environment:
+      TURN_SECRET: ${TURN_SECRET:-}
+      NODE_IP: ${NODE_IP:-}
+      AULORA_TLS: ${AULORA_TLS:-off}
+    # The image's entrypoint expands each argument in a shell, so the secret
+    # and the address are filled in there.
+    command:
+      - --log-file=stdout
+      - --fingerprint
+      - --lt-cred-mech
+      - --use-auth-secret
+      - '--static-auth-secret="$$TURN_SECRET"'
+      - --realm=${TURN_REALM:-aulora}
+      - --server-name=${TURN_REALM:-aulora}
+      - --stale-nonce=600
+      - --listening-port=3478
+      - --tls-listening-port=5349
+      - --cert=/certs/relay/tls.crt
+      - --pkey=/certs/relay/tls.key
+      - '$$(if [ "$$AULORA_TLS" = on ]; then echo --fingerprint; else echo --no-tls; fi)'
+      - --min-port=49160
+      - --max-port=49200
+      - --no-tcp-relay
+      - --no-multicast-peers
+      - --no-software-attribute
+      - --user-quota=24
+      # It must reach public addresses only, never this machine's own networks.
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.0.0.0-192.0.0.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=198.18.0.0-198.19.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      # The one exception: LiveKit's own address, if NODE_IP says that it is a
+      # private one. Never a range. Anything else repeats a flag from above.
+      - '$$(case "$$NODE_IP" in *[!0-9.]* | *.*.*.*.*) echo --no-multicast-peers ;; 10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].* | 100.6[4-9].* | 100.[7-9]?.* | 100.1[01]?.* | 100.12[0-7].*) echo "--allowed-peer-ip=$$NODE_IP" ;; *) echo --no-multicast-peers ;; esac)'
+      # Without --external-ip, on purpose. coturn takes a peer at that address for
+      # itself, and LiveKit is at the same one, so it would refuse LiveKit. Apps
+      # don't need it: they open the way, and LiveKit answers on it.
+    volumes: ["certificates:/certs:ro"]
+    depends_on:
+      certificate: { condition: service_completed_successfully }
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+    networks: [relay]
+
+  # A key manager on the same machine. `auloractl vault setup` prepares it, and
+  # `auloractl vault unseal` opens it after each restart.
+  vault:
+    <<: *service
+    image: hashicorp/vault:1.21.4@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569
+    profiles: [vault]
+    command: ["server"]
+    environment:
+      VAULT_ADDR: http://127.0.0.1:8200
+      # Without the right to lock memory, so encrypt this machine's swap.
+      SKIP_SETCAP: "true"
+      VAULT_LOCAL_CONFIG: >-
+        {"storage": {"file": {"path": "/vault/file"}},
+        "listener": [{"tcp": {"address": "0.0.0.0:8200", "tls_disable": true}}],
+        "disable_mlock": true, "ui": false, "max_lease_ttl": "87600h"}
+    volumes: ["vault:/vault/file"]
+    networks: [data]
+
+volumes:
+  postgres:
+  minio:
+  backup:
+  tls:
+  certificates:
+  vault:
+
+networks:
+  # Nothing in it reaches the Internet or can be reached from there.
+  data:
+    internal: true
+  # The proxy keeps one address, because the server believes only that one. The
+  # others get theirs from the second half, so they can't take it.
+  front:
+    ipam:
+      config:
+        - subnet: ${AULORA_FRONT_SUBNET:-172.31.238.0/28}
+          ip_range: ${AULORA_FRONT_RANGE:-172.31.238.8/29}
+  # For backups that go somewhere else.
+  out:
+  relay:

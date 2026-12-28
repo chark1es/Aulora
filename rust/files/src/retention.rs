@@ -1,6 +1,6 @@
 //! Expiring references, and the holds that stop it.
 
-use crate::{Error, Files, ObjectStore, log::lock_head, tx};
+use crate::{Error, Files, ObjectStore, log::lock_head, restore::why_gone, tx};
 use sqlx::PgConnection;
 
 /// Why a later slice keeps a revision's bytes past retention.
@@ -39,13 +39,15 @@ pub async fn hold_in(
     holder: &str,
 ) -> Result<(), Error> {
     lock_head(db, file).await?;
-    sqlx::query("SELECT 1 FROM object_refs WHERE revision_id=$1 AND file_id=$2")
+    let kept = sqlx::query("SELECT 1 FROM file_object_refs WHERE revision_id=$1 AND file_id=$2")
         .bind(revision)
         .bind(file)
         .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::Gone)?;
-    sqlx::query("INSERT INTO holds VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+        .await?;
+    if kept.is_none() {
+        return Err(why_gone(db, revision).await?);
+    }
+    sqlx::query("INSERT INTO file_holds VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(revision)
         .bind(reason.as_str())
         .bind(holder)
@@ -64,7 +66,7 @@ pub async fn release_in(
 ) -> Result<(), Error> {
     lock_head(db, file).await?;
     sqlx::query(
-        "DELETE FROM holds h USING revisions v WHERE v.id=h.revision_id AND v.file_id=$1
+        "DELETE FROM file_holds h USING file_revisions v WHERE v.id=h.revision_id AND v.file_id=$1
          AND h.reason=$2 AND h.holder=$3",
     )
     .bind(file)
@@ -86,19 +88,19 @@ pub struct Expired {
 // Retention counts from when a revision stopped being a tip, which is when its
 // first child appeared, so a long-lived head is not lost the moment it moves.
 const ELIGIBLE: &str = "WITH RECURSIVE open(id, base) AS (
-    SELECT tip, base FROM conflicts WHERE file_id=$1 AND resolved_by IS NULL
+    SELECT tip, base FROM file_conflicts WHERE file_id=$1 AND resolved_by IS NULL
     UNION
     SELECT p.parent_id, o.base FROM open o
-    JOIN revision_parents p ON p.revision_id=o.id WHERE o.id<>o.base
+    JOIN file_parents p ON p.revision_id=o.id WHERE o.id<>o.base
 )
-SELECT r.revision_id, r.object_key FROM object_refs r
-JOIN revisions v ON v.id=r.revision_id
+SELECT r.revision_id, r.object_key FROM file_object_refs r
+JOIN file_revisions v ON v.id=r.revision_id
 WHERE r.file_id=$1
 AND r.revision_id<>(SELECT revision_id FROM file_heads WHERE file_id=$1)
 AND r.revision_id NOT IN (SELECT id FROM open)
-AND NOT EXISTS (SELECT FROM holds h WHERE h.revision_id=r.revision_id)
-AND COALESCE((SELECT min(c.created_at) FROM revision_parents p
-    JOIN revisions c ON c.id=p.revision_id WHERE p.parent_id=v.id), v.created_at)<=$2
+AND NOT EXISTS (SELECT FROM file_holds h WHERE h.revision_id=r.revision_id)
+AND COALESCE((SELECT min(c.created_at) FROM file_parents p
+    JOIN file_revisions c ON c.id=p.revision_id WHERE p.parent_id=v.id), v.created_at)<=$2
 ORDER BY r.object_key";
 
 impl<S: ObjectStore> Files<S> {
@@ -113,7 +115,7 @@ impl<S: ObjectStore> Files<S> {
         db.commit().await?;
         let before = self.clock.now_ms() - retention;
         let files = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT r.file_id FROM object_refs r JOIN revisions v ON v.id=r.revision_id
+            "SELECT DISTINCT r.file_id FROM file_object_refs r JOIN file_revisions v ON v.id=r.revision_id
              WHERE v.created_at<=$1 ORDER BY r.file_id",
         )
         .bind(before)
@@ -155,28 +157,59 @@ impl<S: ObjectStore> Files<S> {
         keys: &[String],
     ) -> Result<(), Error> {
         let now = self.clock.now_ms();
-        sqlx::query("SELECT 1 FROM objects WHERE key=ANY($1) ORDER BY key FOR UPDATE")
+        sqlx::query("SELECT 1 FROM file_objects WHERE key=ANY($1) ORDER BY key FOR UPDATE")
             .bind(keys)
             .execute(&mut *db)
             .await?;
-        sqlx::query("INSERT INTO expiries SELECT unnest($1::bigint[]), $2")
+        sqlx::query("INSERT INTO file_expiries SELECT unnest($1::bigint[]), $2")
             .bind(revisions)
             .bind(now)
             .execute(&mut *db)
             .await?;
-        sqlx::query("DELETE FROM object_refs WHERE revision_id=ANY($1)")
+        sqlx::query("DELETE FROM file_object_refs WHERE revision_id=ANY($1)")
             .bind(revisions)
             .execute(&mut *db)
             .await?;
         sqlx::query(
-            "UPDATE objects SET unreferenced_at=$2 WHERE key=ANY($1)
-             AND NOT EXISTS (SELECT FROM object_refs r WHERE r.object_key=objects.key)",
+            "UPDATE file_objects SET unreferenced_at=$2 WHERE key=ANY($1)
+             AND NOT EXISTS (SELECT FROM file_object_refs r WHERE r.object_key=file_objects.key)",
         )
         .bind(keys)
         .bind(now)
         .execute(db)
         .await?;
         Ok(())
+    }
+
+    /// Let go of every byte of a file that people have deleted, whatever holds it.
+    /// The history stays without its bytes, which go once no backup needs them.
+    /// The host has already hidden the file from everybody.
+    pub async fn purge(&self, file: &str) -> Result<usize, Error> {
+        tx::retry(|| self.purge_file(file)).await
+    }
+
+    async fn purge_file(&self, file: &str) -> Result<usize, Error> {
+        let mut db = tx::serializable(&self.pool).await?;
+        tx::gate(&mut db).await?;
+        lock_head(&mut db, file).await?;
+        sqlx::query(
+            "DELETE FROM file_holds h USING file_revisions v WHERE v.id=h.revision_id
+             AND v.file_id=$1",
+        )
+        .bind(file)
+        .execute(&mut *db)
+        .await?;
+        let kept = sqlx::query_as::<_, (i64, String)>(
+            "SELECT revision_id,object_key FROM file_object_refs WHERE file_id=$1
+             ORDER BY object_key",
+        )
+        .bind(file)
+        .fetch_all(&mut *db)
+        .await?;
+        let (revisions, keys): (Vec<i64>, Vec<String>) = kept.into_iter().unzip();
+        self.unreference(&mut db, &revisions, &keys).await?;
+        db.commit().await?;
+        Ok(revisions.len())
     }
 
     /// Keep a revision's bytes until released. Fails if they are already gone.
@@ -212,15 +245,16 @@ impl<S: ObjectStore> Files<S> {
     async fn release_once(&self, revision: i64, reason: Hold, holder: &str) -> Result<(), Error> {
         let mut db = tx::serializable(&self.pool).await?;
         tx::gate(&mut db).await?;
-        let file = sqlx::query_scalar::<_, String>("SELECT file_id FROM revisions WHERE id=$1")
-            .bind(revision)
-            .fetch_optional(&mut *db)
-            .await?;
+        let file =
+            sqlx::query_scalar::<_, String>("SELECT file_id FROM file_revisions WHERE id=$1")
+                .bind(revision)
+                .fetch_optional(&mut *db)
+                .await?;
         let Some(file) = file else {
             return Ok(());
         };
         lock_head(&mut db, &file).await?;
-        sqlx::query("DELETE FROM holds WHERE revision_id=$1 AND reason=$2 AND holder=$3")
+        sqlx::query("DELETE FROM file_holds WHERE revision_id=$1 AND reason=$2 AND holder=$3")
             .bind(revision)
             .bind(reason.as_str())
             .bind(holder)

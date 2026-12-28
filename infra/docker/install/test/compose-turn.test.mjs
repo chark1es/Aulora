@@ -49,6 +49,10 @@ for (const file of ["docker-compose.yml", "docker-compose.coolify.yml"]) {
     assert.match(block, /^ {6}- "49160-49200:49160-49200\/udp"$/m);
     assert.doesNotMatch(block, /49160-49200\/tcp/);
     assert.ok(block.includes('"--external-ip=$$(detect-external-ip)"'));
+    // Only the relay's own address, never a range. coturn/test/relay.sh runs it.
+    const exceptions = block.match(/--allowed-peer-ip=.*/g);
+    assert.equal(exceptions?.length, 1);
+    assert.ok(exceptions[0].startsWith("--allowed-peer-ip=$$(hostname -i "));
     assert.match(block, /^ {6}REAL_EXTERNAL_IP: \$\{TURN_EXTERNAL_IP:-\}$/m);
   });
 }

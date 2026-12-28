@@ -37,6 +37,7 @@
       "fields": {
         "phase": "required",
         "drainingAt": "required",
+        "jobsPausedAt": "optional",
         "frozenAt": "optional"
       }
     },
@@ -130,6 +131,7 @@
         "pushRelayUrl": "optional",
         "serverId": "optional",
         "backupsEnabled": "required",
+        "backupsChangedAt": "optional",
         "authProviders": "optional",
         "fileCount": "optional",
         "fileBytes": "optional",
@@ -166,6 +168,12 @@
         "sizeBytes": "optional",
         "location": "optional",
         "message": "optional"
+      }
+    },
+    "backupRunner": {
+      "fields": {
+        "seenAt": "required",
+        "skippedAt": "optional"
       }
     },
     "encryptionKeys": {

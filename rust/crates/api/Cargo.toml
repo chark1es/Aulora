@@ -6,4 +6,5 @@ publish.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Without this a number can come back one bit off, and a cell looks changed.
+serde_json = { version = "1", features = ["float_roundtrip"] }
