@@ -29,7 +29,6 @@ import { RecoveryButton } from "./RecoveryButton";
 
 const DISMISSED_KEY = "aulora:client-version-dismissed";
 
-
 /** The server’s advertised compatibility policy, or `null` while it loads. */
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents -- `ClientVersionPolicy` comes from @aulora/core, which this linter cannot resolve
 export function useClientVersionPolicy(): ClientVersionPolicy | null {

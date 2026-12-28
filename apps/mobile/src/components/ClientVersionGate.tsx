@@ -36,8 +36,8 @@ export function ClientVersionRequired({
         <View className="grow items-center justify-center gap-4 px-8 min-w-0">
           <Heading level={2}>This server is moving</Heading>
           <Text tone="muted" size="base" className="text-center">
-            It moves to Aulora v{minimum} and can’t be used until that is done. You can get the
-            new version here afterwards.
+            It moves to Aulora v{minimum} and can’t be used until that is done. You can get the new
+            version here afterwards.
           </Text>
           {switchServer}
           <RecoveryButton />

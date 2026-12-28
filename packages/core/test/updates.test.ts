@@ -230,9 +230,8 @@ describe("a newer major version", () => {
     for (const manifest of [null, two]) {
       expect(await offered({ manifest, latest: "v2.0.0", list })).toBe("v1.9.3");
       expect(await offered({ manifest, latest: "aulora-2.1.0", list })).toBe("v1.9.3");
-      expect(await offered({ manifest, latest: "v2.0.0", list, channel: "beta" })).toBe(
-        "v1.10.0-rc.1",
-      );
+      const beta = await offered({ manifest, latest: "v2.0.0", list, channel: "beta" });
+      expect(beta).toBe("v1.10.0-rc.1");
     }
     const none = { manifest: two, latest: "v2.0.0", list: ["v2.0.0"] };
     expect(await offered(none)).toBe("No published release found.");
@@ -245,9 +244,9 @@ describe("a newer major version", () => {
 
   it("is refused by the plan itself, too", () => {
     for (const input of [{ manifest: two }, { githubRelease: release("v2.0.0") }]) {
-      expect(
-        planWorkspaceUpdate({ sourceVersion: "1.9.2", channel: "stable", ...input }),
-      ).toMatchObject({ updateAvailable: false, apply: "none", gitTag: null, error: null });
+      const plan = planWorkspaceUpdate({ sourceVersion: "1.9.2", channel: "stable", ...input });
+      expect(plan).toMatchObject({ apply: "none", gitTag: null, error: null });
+      expect(plan.updateAvailable).toBe(false);
     }
   });
 });
