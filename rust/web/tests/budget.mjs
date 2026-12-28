@@ -54,23 +54,22 @@ const limits = [
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["Later: settings of a board", /^part-board_settings\./, 20_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
-  // A third of it finds and takes out where and with what a photo, film or voice was
-  // made, in 13 formats. It comes with the first file that somebody picks.
-  ["Later: uploading", /^part-attach\./, 88_000],
+  // It comes with the first file that somebody picks. Most of it is what it shares with a
+  // folder: see below.
+  ["Later: uploading", /^part-attach\./, 20_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: lists of files", /^part-files\./, 30_000],
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
-  // The rest aren't measured yet: guesses from the size of what is like them.
-  ["Later: documents and slides", /^part-paper\./, 30_000],
-  ["Later: tables", /^part-sheet\./, 30_000],
-  ["Later: the versions of a file", /^part-versions\./, 15_000],
-  ["Later: name, place and people of a file", /^part-file_dialog\./, 25_000],
-  ["Later: what a search for files finds", /^part-hits\./, 10_000],
-  ["Later: a whole folder", /^part-folder\./, 20_000],
+  ["Later: documents and slides", /^part-paper\./, 22_000],
+  ["Later: tables", /^part-sheet\./, 26_000],
+  ["Later: the versions of a file", /^part-versions\./, 15_500],
+  ["Later: name, place and people of a file", /^part-file_dialog\./, 22_500],
+  ["Later: what a search for files finds", /^part-hits\./, 9_000],
+  ["Later: a whole folder", /^part-folder\./, 22_500],
   // Only for whoever has connected Google.
-  ["Later: Google Drive", /^part-google\./, 25_000],
-  ["Later: one file", /^part-file\./, 35_000],
+  ["Later: Google Drive", /^part-google\./, 36_000],
+  ["Later: one file", /^part-file\./, 28_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
@@ -86,7 +85,6 @@ const waits = {
   versions: ["A file with its versions", ["file", "versions"], USUAL],
   file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
   hits: ["A search for files", ["files", "hits"], USUAL],
-  folder: ["Files, and a folder", ["files", "attach", "folder"], USUAL],
   google: ["Google Drive", ["files", "google"], USUAL],
   pages: ["A PDF, by its link", ["file", "pages"], USUAL],
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
@@ -120,14 +118,18 @@ const row = (name, bytes, limit) => {
 };
 console.log("| file | brotli | limit |\n|---|---|---|");
 for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
-// Large enough to be watched by itself, so that it doesn't hide what the others share.
-const around = new Set(["calls", "stage"]);
 const users = (chunk) =>
   [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
-const ofCalls = [...needs].filter(
-  ([name, { part }]) => !part && users(name).every((user) => around.has(user.part)),
-);
-row("Later: what calls and their stage share", sum(ofCalls.map(([, { file }]) => file)), 62_000);
+/** Files that only these parts load. */
+const between = (...parts) => {
+  const own = ([name, { part }]) => !part && users(name).every((user) => parts.includes(user.part));
+  return sum([...needs].filter(own).map(([, { file }]) => file));
+};
+// Large enough to be watched by themselves, so that they don't hide what the others share.
+row("Later: what calls and their stage share", between("calls", "stage"), 62_000);
+// A third of it finds and takes out where and with what a photo, film or voice was made, in
+// 13 formats.
+row("Later: what uploading and a whole folder share", between("attach", "folder"), 70_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
 for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {

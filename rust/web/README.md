@@ -340,17 +340,18 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
 | Later: showing attachments | 30 kB (now 25 kB) |
-| Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
-| Later: lists of files | 30 kB (now 24 kB) |
+| Later: uploading | 20 kB (now 18 kB) |
+| Later: a whole folder | 22.5 kB (now 21 kB) |
+| Later: what these two share, with what takes places out of photos | 70 kB (now 68 kB) |
+| Later: lists of files | 30 kB (now 28 kB) |
 | Later: the pages of a PDF | 26 kB (now 25 kB) |
-| Later: documents and slides | 30 kB (a guess, not measured yet) |
-| Later: tables | 30 kB (a guess, not measured yet) |
-| Later: the versions of a file | 15 kB (a guess, not measured yet) |
-| Later: name, place and people of a file | 25 kB (a guess, not measured yet) |
-| Later: what a search for files finds | 10 kB (a guess, not measured yet) |
-| Later: a whole folder | 20 kB (a guess, not measured yet) |
-| Later: Google Drive | 25 kB (a guess, not measured yet) |
-| Later: one file | 35 kB (now 29 kB) |
+| Later: documents and slides | 22 kB (now 20 kB) |
+| Later: tables | 26 kB (now 24 kB) |
+| Later: the versions of a file | 15.5 kB (now 14 kB) |
+| Later: name, place and people of a file | 22.5 kB (now 21 kB) |
+| Later: what a search for files finds | 9 kB (now 8 kB) |
+| Later: Google Drive | 36 kB (now 34 kB) |
+| Later: one file | 28 kB (now 26 kB) |
 | Later: dialogs of channels and messages | 45 kB (now 41 kB) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
@@ -365,7 +366,7 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | Signing in | 660 kB (now 600 kB) |
 | One card, by its link, with its board | 750 kB (now 732 kB) |
 | A call, by its link, with its stage and engine | 750 kB |
-| Any other page | 700 kB (now at most 631 kB, for a board) |
+| Any other page | 700 kB (now at most 687 kB, for a table) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
