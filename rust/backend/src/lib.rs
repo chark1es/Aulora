@@ -1,4 +1,5 @@
 //! The 2.0 server. See the README for how a feature plugs in.
+mod access;
 mod address;
 mod base;
 mod command;
@@ -6,10 +7,14 @@ mod env;
 mod error;
 mod http;
 mod hub;
+mod identity;
 mod jobs;
+mod keys;
 pub mod limit;
+mod mail;
 mod module;
 mod outbound;
+mod roles;
 mod session;
 mod socket;
 mod view;
@@ -19,12 +24,14 @@ pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
 pub use http::COOKIE;
+pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 
+use aulora_crypto::Keyring;
 use axum::Router;
 use hub::Hub;
 use module::Registry;
@@ -47,7 +54,7 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![]
+    vec![identity::module(), mail::module()]
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +69,11 @@ pub struct Settings {
     pub env: Env,
     pub outbound: Outbound,
     pub proxies: Proxies,
+    /// Connects as the role that owns the tables. Without it, the server's own
+    /// connection runs the migrations.
+    pub migrations: Option<PgPool>,
+    /// Refuses to start if the server's role could change the tables.
+    pub separate_roles: bool,
 }
 
 impl Settings {
@@ -75,6 +87,8 @@ impl Settings {
             env: Env::default(),
             outbound: Outbound::system(),
             proxies: Proxies::default(),
+            migrations: None,
+            separate_roles: false,
         }
     }
 
@@ -103,6 +117,7 @@ impl Settings {
         settings.recommended_client_version =
             std::env::var("AULORA_RECOMMENDED_CLIENT_VERSION").ok();
         settings.env = Env::process();
+        settings.separate_roles = !local;
         if let Some(list) = settings.env.get("AULORA_TRUSTED_PROXIES") {
             settings.proxies = Proxies::parse(list)?;
         }
@@ -133,6 +148,8 @@ struct Inner {
     registry: Registry,
     hub: Hub,
     settings: Settings,
+    keys: Keyring,
+    providers: identity::Cache,
 }
 
 /// Shared by every request, socket and job.
@@ -154,6 +171,13 @@ impl State {
     }
     pub fn outbound(&self) -> &Outbound {
         &self.0.settings.outbound
+    }
+    /// Seals and opens what is stored encrypted.
+    pub fn keys(&self) -> &Keyring {
+        &self.0.keys
+    }
+    pub(crate) fn providers(&self) -> &identity::Cache {
+        &self.0.providers
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -199,7 +223,20 @@ pub async fn start(
 ) -> anyhow::Result<(Router, State)> {
     let mut modules = vec![base::module()];
     modules.extend(features);
-    migrate(&pool, &modules).await?;
+    let owner = settings.migrations.as_ref().unwrap_or(&pool);
+    migrate(owner, &modules).await?;
+    if settings.migrations.is_some() {
+        let append_only: Vec<_> = modules
+            .iter()
+            .flat_map(|m| &m.append_only)
+            .copied()
+            .collect();
+        roles::grant(owner, &pool, &append_only).await?;
+    }
+    if settings.separate_roles {
+        roles::check(&pool).await?;
+    }
+    let keys = keys::load(&pool, &settings).await?;
     let registry = Registry::new(&mut modules);
     let hub = Hub::start(&pool)
         .await
@@ -209,6 +246,8 @@ pub async fn start(
         registry,
         hub,
         settings,
+        keys,
+        providers: identity::Cache::default(),
     }));
     jobs::schedule(&state)
         .await
