@@ -321,6 +321,10 @@ dialog::backdrop { background: var(--scrim); }
   background: var(--surface-2); color: var(--text-muted); cursor: pointer;
 }
 .more:hover { border-color: var(--control); color: var(--text); }
+/* One's own messages on the right, for whoever wants that. */
+[data-own-side="right"] .head.own { justify-content: flex-end; }
+[data-own-side="right"] .message.own { display: grid; justify-items: end; padding-right: 0; padding-left: 2.5rem; }
+[data-own-side="right"] .message.own .more { right: auto; left: 0; }
 .bio { white-space: pre-wrap; }
 .text { display: grid; gap: 0.25rem; }
 .text p { white-space: pre-wrap; }

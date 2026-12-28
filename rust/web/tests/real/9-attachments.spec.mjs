@@ -150,7 +150,9 @@ test("the words of a message that waited come back after a reload", async ({ own
   const page = await owner.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   // The file never gets there.
-  await stage(owner.context, "hold", { path: "/v2/attachments/" });
+  await owner.context.route(/\/v2\/attachments\//, (route) =>
+    route.request().method() === "PUT" ? new Promise(() => {}) : route.continue(),
+  );
   await pick(view(page), [film("lost.bin", 1)]);
   await write(page, "Words that stay");
   await expect(waiting(page)).toContainText("Words that stay");

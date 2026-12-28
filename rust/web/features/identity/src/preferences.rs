@@ -1,4 +1,5 @@
 use crate::{
+    appearance::Appearance,
     elsewhere::OtherServers,
     error_log::ErrorLog,
     profile::{Address, ProfileForm},
@@ -6,7 +7,7 @@ use crate::{
     sessions::SessionList,
     sign_in::{Providers, licences},
 };
-use aulora_web_shell::{Feature, Part, Place, Route, Shell, ThemePicker, View, piece};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, piece};
 use leptos::prelude::*;
 
 /// Settings that another feature brings, at `/settings/<section>`. Its part draws
@@ -77,7 +78,7 @@ impl View for Preferences {
         let links = links.collect_view();
         let content = match section.as_str() {
             "" => account(shell),
-            "appearance" => view! { <ThemePicker /> }.into_any(),
+            "appearance" => view! { <Appearance /> }.into_any(),
             "servers" => view! { <OtherServers shell /> }.into_any(),
             "log" => view! { <ErrorLog shell /> }.into_any(),
             other => match self.groups.iter().find(|group| group.section == other) {
