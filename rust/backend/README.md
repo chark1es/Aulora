@@ -49,6 +49,9 @@ table as `dead`.
 proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
 everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 
+**Data from 1.x.** Implement `Import` for your parts of the old tables. [The import
+guide](../../docs/rust-redesign/import.md#add-a-features-importer) shows how, and lists what is missing.
+
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
 tokens. It runs when a session ends and when an account is deleted.
 
