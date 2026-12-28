@@ -144,7 +144,7 @@ fn an_apk_has_every_file_of_each_of_its_bridges() {
         let file = files.iter().find(|file| file.path == path);
         &file.unwrap().text
     };
-    let activity = text("java/dev/spwnd/aulora/rustspike/SpikeActivity.java");
+    let activity = text("java/dev/spwnd/aulora/SpikeActivity.java");
     assert!(activity.contains("System.loadLibrary(\"aulora_mobile_android\")"));
     assert!(text("java/dev/spwnd/aulora/ui/ButtonListener.java").contains("onClick"));
     assert_eq!(*text("ui.rs"), UI.rust());

@@ -58,13 +58,13 @@
 }
 -keep class androidx.recyclerview.widget.RecyclerView$OnScrollListener {
 }
--keep class dev.spwnd.aulora.rustspike.SpikeActivity { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.VoiceService { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.AudioFocusListener { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.AudioRouteListener { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.OutputListener { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.MainActivity { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.NetNotice { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.NetworkListener { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.EngineNotice { <init>(...); native <methods>; }
--keep class dev.spwnd.aulora.rustspike.PictureListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.SpikeActivity { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.VoiceService { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.AudioFocusListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.AudioRouteListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.OutputListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.MainActivity { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.NetNotice { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.NetworkListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.EngineNotice { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.PictureListener { <init>(...); native <methods>; }

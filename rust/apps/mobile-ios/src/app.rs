@@ -54,8 +54,12 @@ use crate::{
     visit::Visit,
 };
 
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
     was sent. If your organization has its own certificate authority, install its profile in \

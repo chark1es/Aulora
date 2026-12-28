@@ -4,7 +4,7 @@
 use super::*;
 
 pub const DEVICE: Bridge = Bridge {
-    package: "dev.spwnd.aulora.rustspike.device",
+    package: "dev.spwnd.aulora.device",
     stubs: STUBS,
     libraries: &[],
 };
