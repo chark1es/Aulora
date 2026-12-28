@@ -34,6 +34,24 @@ export function releasePlan({
   };
 }
 
+/**
+ * Whether this release may become GitHub's "latest", where the apps and servers
+ * of 1.x look. A 2.x release must never be there. If one is, this one leaves it
+ * alone, because moving apps back and forth would be worse.
+ */
+export function mayBeLatest(version, latestTag) {
+  const major = /^(?:v|aulora-)(\d+)\.\d+\.\d+$/.exec(latestTag)?.[1] ?? 0;
+  return Number(major) <= Number(validateVersion(version).split(".")[0]);
+}
+
+function readLatestTag(repository) {
+  const args = ["api", `repos/${repository}/releases/latest`, "--jq", ".tag_name"];
+  const latest = spawnSync("gh", args, { encoding: "utf8" });
+  if (latest.status === 0) return latest.stdout.trim();
+  if (latest.stderr.includes("HTTP 404")) return "";
+  throw new Error("Cannot read the latest GitHub release.");
+}
+
 export function mobileVersion(version, buildNumber) {
   validateVersion(version);
   const number = Number(buildNumber);
@@ -84,7 +102,9 @@ function main() {
     publish: event.inputs?.publish === "true" || event.inputs?.publish === true,
     autoPublish: process.env.RELEASE_AUTO_PUBLISH !== "false",
   });
-  for (const [name, value] of Object.entries(plan))
+  const latest = mayBeLatest(version, readLatestTag(repository));
+  if (!latest) console.log("::warning::GitHub's latest release is not 1.x. See docs/releases.md.");
+  for (const [name, value] of Object.entries({ ...plan, latest }))
     appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
   console.log(`Version ${version}: build=${plan.build}, publish=${plan.publish}`);
 }

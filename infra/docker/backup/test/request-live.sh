@@ -81,6 +81,8 @@ EOT
 export COMPOSE_FILE=docker-compose.yml:slow-postgres.yml
 printf 'OWNER_EMAIL=owner@example.test\nOWNER_PASSWORD=synthetic-%s\n' \
   "$(openssl rand -hex 16)" >> .env
+# The buckets and the upload of the backup need it, and it looks like an option.
+echo 'MINIO_ROOT_PASSWORD=--synthetic-secret' >> .env
 # Starts the engine, Postgres and MinIO, and waits for them.
 compose run --rm -T setup > "$WORK/setup.log" 2>&1 ||
   { tail -n 60 "$WORK/setup.log" | mask >&2; bad "setup failed"; }
@@ -133,7 +135,8 @@ compose run --rm --no-deps -T --entrypoint bash backup -c '
   cd "/backup/${1#backups/}" && ls -l
   pg_restore --list postgres.dump > /dev/null
   export HOME=/tmp
-  mc alias set store "$S3_ENDPOINT_URL" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" > /dev/null
+  printf "%s\n" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" |
+    mc alias set store "$S3_ENDPOINT_URL" > /dev/null
   for file in postgres.dump convex.zip encryption.json; do
     test -s "$file"
     mc stat "store/$BACKUP_BUCKET/$1/$file" > /dev/null

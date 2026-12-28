@@ -107,6 +107,8 @@ dialog::backdrop { background: var(--scrim); }
 .late { visibility: hidden; animation: late 0s 10s forwards; }
 .late.now { visibility: visible; animation: none; }
 .late p { margin-bottom: 0.5rem; }
+/* Most answers are quicker than this. */
+.soon { visibility: hidden; animation: late 0s 1s forwards; }
 @keyframes late { to { visibility: visible; } }
 
 .sign-in { min-height: 100%; display: grid; place-items: center; padding: 1rem; }
