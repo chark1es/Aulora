@@ -9,7 +9,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Cursor, Write},
+    fs::{File, OpenOptions},
+    io::{self, Cursor, Write},
     path::Path,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -22,11 +23,34 @@ pub const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// 16 December 2026 at noon, when everything was frozen.
 pub const FROZEN: i64 = 1_797_422_400_000;
 
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(&Sha256::digest(bytes))
+}
+
+/// Adds to an export that is written already what is too large to hold in memory. Returns
+/// its new digest.
+pub fn extend(directory: &Path, add: impl FnOnce(&mut ZipWriter<File>, &mut Value)) -> String {
+    let (path, list) = (
+        directory.join("convex.zip"),
+        directory.join("manifest.json"),
+    );
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    let archive = OpenOptions::new().read(true).write(true).open(&path);
+    let mut zip = ZipWriter::new_append(archive.unwrap()).unwrap();
+    add(&mut zip, &mut manifest);
+    zip.finish().unwrap();
+    let mut hash = Sha256::new();
+    let bytes = io::copy(&mut File::open(&path).unwrap(), &mut hash).unwrap();
+    manifest["artifacts"]["snapshot"] = json!({
+        "file": "convex.zip", "bytes": bytes, "sha256": hex(&hash.finalize()),
+    });
+    let text = manifest.to_string();
+    std::fs::write(&list, &text).unwrap();
+    sha256(text.as_bytes())
 }
 
 fn derive(input: &[u8], salt: &str, info: &str) -> [u8; 32] {

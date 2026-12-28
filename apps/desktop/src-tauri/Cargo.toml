@@ -52,8 +52,9 @@ base64 = "0.22"
 # it already wraps process loopback in exclude mode (Windows 10 2004+).
 wasapi = "0.23"
 # Finds the WebView2 browser process (Toolhelp snapshot) so its playback can be
-# excluded from the loopback capture. 0.60 is already in the lock file.
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+# excluded from the loopback capture, and tells the version of Windows. 0.60 is
+# already in the lock file.
+windows-sys = { version = "0.60", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))'.dependencies]
 # The default sink's monitor source, which covers PulseAudio and pipewire-pulse.

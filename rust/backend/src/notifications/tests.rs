@@ -437,7 +437,7 @@ async fn no_wake_says_what_happened() {
             other => other,
         };
         let expected = json!({
-            "v": 1, "kind": "message", "serverId": "server-1", "channelId": "-",
+            "v": 2, "kind": "message", "serverId": "server-1", "channelId": "-",
             "messageId": notice, "platform": platform, "token": address,
         });
         assert_eq!(body, expected);

@@ -39,7 +39,7 @@ pub const MAX_READ: u64 = source::BLOCK;
 
 /// Goes up whenever the outcome for any file could be another one. Keep it with an upload
 /// that isn't finished: with another number it has to begin again.
-pub const RULES: u32 = 1;
+pub const RULES: u32 = 2;
 
 /// What to say about an [`Outcome::Uncleanable`] file. It waits for an answer, which counts
 /// for this one file, and nothing is chosen beforehand.
@@ -174,7 +174,7 @@ pub fn plan(file: &mut (impl Read + Seek)) -> io::Result<Outcome> {
 }
 
 async fn look(mut source: Source) -> Outcome {
-    let mut kind = match recognise(&mut source).await {
+    let kind = match identify(&mut source).await {
         Ok(Some(kind)) => kind,
         Ok(None) => return Outcome::Other,
         // Nobody knows yet what it is, and it can be a photo.
@@ -185,16 +185,6 @@ async fn look(mut source: Source) -> Outcome {
         Ok(start) => sound::is_tagged(start),
         Err(_) => false,
     };
-    if kind == Kind::Film {
-        let sound = if webm {
-            webm::is_sound(&mut source).await
-        } else {
-            boxes::is_sound(&mut source).await
-        };
-        if sound == Ok(true) {
-            kind = Kind::Sound;
-        }
-    }
     let done = match kind {
         Kind::Jpeg => jpeg::pieces(&mut source).await,
         Kind::Png => png::pieces(&mut source).await,
@@ -207,16 +197,46 @@ async fn look(mut source: Source) -> Outcome {
         }
         Kind::Raw | Kind::Rare => Err(Why::Unsupported),
     };
-    let settled = match done {
+    finish(source, kind, done).await
+}
+
+/// Makes an outcome of what was found.
+async fn finish(mut source: Source, kind: Kind, done: Result<Vec<Piece>, Why>) -> Outcome {
+    let mut settled = match done {
         Ok(pieces) => edits::settle(&mut source, kind, pieces).await,
         Err(why) => Err(why),
     };
+    if let Ok(Outcome::Cleaned(plan)) = &settled {
+        // Nobody would look a second time at a file that isn't what it was, or that nobody
+        // can open any more. So it is never sent.
+        source.becomes(plan);
+        match identify(&mut source).await {
+            Ok(Some(same)) if same == kind => {}
+            Err(Why::Unread) => settled = Err(Why::Unread),
+            _ => settled = Err(Why::Unsupported),
+        }
+    }
     match settled {
         Ok(outcome) => outcome,
         // As in 1.x: nobody expects a question about music.
         Err(_) if kind == Kind::Sound => Outcome::Other,
         Err(why) => Outcome::Uncleanable(kind, why),
     }
+}
+
+/// What it is for people: a film without pictures is a sound.
+async fn identify(source: &mut Source) -> Result<Option<Kind>, Why> {
+    let kind = recognise(source).await?;
+    if kind != Some(Kind::Film) {
+        return Ok(kind);
+    }
+    let sound = if source.holds(0, webm::SIGNATURE).await == Ok(true) {
+        webm::is_sound(source).await
+    } else {
+        boxes::is_sound(source).await
+    };
+    let sound = sound == Ok(true);
+    Ok(Some(if sound { Kind::Sound } else { Kind::Film }))
 }
 
 async fn recognise(source: &mut Source) -> Result<Option<Kind>, Why> {
@@ -273,4 +293,62 @@ async fn is_stream(source: &mut Source) -> Result<bool, Why> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILM: &[u8] = b"\0\0\0\x14ftypisom\0\0\0\0isom\0\0\0\x0cmdatdata";
+
+    /// What comes out if the cleaning of [`FILM`] had made these pieces.
+    fn finished(kind: Kind, pieces: Vec<Piece>, readable: bool) -> Outcome {
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let source = Source::new(FILM.len() as u64, slot.clone());
+        let mut cleaner = Cleaner {
+            slot,
+            state: State::Working(Box::pin(finish(source, kind, Ok(pieces)))),
+        };
+        loop {
+            match cleaner.step() {
+                Step::Done(outcome) => return outcome,
+                Step::Read(range) if readable => {
+                    cleaner.give(FILM[range.start as usize..range.end as usize].to_vec());
+                }
+                Step::Read(_) => cleaner.give(Vec::new()),
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_something_else_afterwards_is_never_sent() {
+        let Outcome::Cleaned(plan) = finished(
+            Kind::Film,
+            vec![Piece::Keep(0..28), Piece::New(b"none".to_vec())],
+            true,
+        ) else {
+            panic!("a film that still is one");
+        };
+        assert_eq!(plan.size(), 32);
+
+        let nothing = || vec![Piece::Zeros(8), Piece::Keep(8..32)];
+        let picture = vec![
+            Piece::Keep(0..8),
+            Piece::New(b"heic".to_vec()),
+            Piece::Keep(12..32),
+        ];
+        // Its first box is gone, and the rest stands where nobody expects it.
+        let shorter = vec![Piece::Keep(20..32), Piece::New(b"more".to_vec())];
+        let refused = Outcome::Uncleanable(Kind::Film, Why::Unsupported);
+        assert_eq!(finished(Kind::Film, nothing(), true), refused);
+        assert_eq!(finished(Kind::Film, picture, true), refused);
+        assert_eq!(
+            finished(Kind::Heif, shorter, true),
+            Outcome::Uncleanable(Kind::Heif, Why::Unsupported)
+        );
+        // Nobody is asked about a sound.
+        assert_eq!(finished(Kind::Sound, nothing(), true), Outcome::Other);
+        let unread = Outcome::Uncleanable(Kind::Film, Why::Unread);
+        assert_eq!(finished(Kind::Film, nothing(), false), unread);
+    }
 }
