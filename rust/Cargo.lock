@@ -612,6 +612,10 @@ name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
