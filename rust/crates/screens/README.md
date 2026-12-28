@@ -8,6 +8,7 @@ desktop has its own screens.
 | --- | --- |
 | [`Client`](src/lib.rs) | Runs `aulora-account`, goes where that leads, and describes the lists |
 | [`enter`](src/enter.rs) | The steps of adding a workspace, and what their buttons mean |
+| [`arriving`](src/arriving/mod.rs) | What 1.x has left on this phone, links that open the app, and the way to a newer version |
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
@@ -38,6 +39,32 @@ An app tells the client what happened, carries out what it returns, and draws wh
 `place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
 
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
+
+## Coming to 2.0
+
+**What 1.x has left.** Start a [`Disk`](src/arriving/disk.rs) with the app. It works in a thread of its own:
+
+1. When it wakes the main thread, hand `Disk::found()` to `Client::found_past`.
+2. Call `Disk::look()` whenever the app comes to the front. A phone that nobody has unlocked yet can't read the store of
+   1.x, and then this asks again.
+3. Pass `Hint::Leave1x` on to `Disk::leave()`.
+
+The workspaces of 1.x stand by name where someone adds one, and below those where they are signed in. Its unsent messages
+stand in a list, for everybody before the sign-in, and for one person in their workspace. **None is ever sent by itself.**
+
+| A message goes from the list | When |
+| --- | --- |
+| "Put into the conversation" | Once this phone's store has the text as a draft. If it can't keep it, the message stays |
+| "Don't show again" | After a question |
+
+1.x's sign-ins go from the phone once someone has seen every message in full, copied it or put it away. Without any
+message, that is at once.
+
+**Links.** Hand every address that opens the app to `returned`. `aulora://connect?server=…` fills in the address of a
+server, and `aulora://invite/<code>` the field for an invite. Any app can open one, so it never goes on by itself. An
+invite belongs to the first account that it can be for, and is gone when that one signs out.
+
+**A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 
 ## Conversations
 

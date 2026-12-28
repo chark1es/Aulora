@@ -5,6 +5,7 @@
 //! person has put each of them into its conversation or put it away. `aulora-from-1x` reads
 //! them, and the app does what is left to do on the disk: see [`Hint::Leave1x`].
 
+mod disk;
 mod links;
 
 use std::collections::BTreeSet;
@@ -19,6 +20,7 @@ use aulora_from_1x::{Past, UNREADABLE, Work};
 use aulora_storage::Store;
 use serde::{Deserialize, Serialize};
 
+pub use self::disk::Disk;
 use self::links::Link;
 use crate::{
     Client, Pane,
@@ -453,8 +455,7 @@ impl Arriving {
 }
 
 impl Client {
-    /// The app has read what 1.x left. Do that in another thread, with
-    /// `aulora_from_1x_phone::find`.
+    /// The app has read what 1.x left: see [`Disk`].
     pub fn found_past(&mut self, past: Past, now: Now) -> Vec<Do> {
         self.arriving.past = Some(past);
         self.arriving.meet(&self.accounts);

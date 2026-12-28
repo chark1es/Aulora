@@ -11,8 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aulora_account::{Chance, Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_from_1x_phone::Store as OldStore;
 use aulora_screens::{
     Client, Place,
+    arriving::Disk,
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
@@ -29,7 +31,7 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
+    NSArray, NSBundle, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
     NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
     NSURLIsExcludedFromBackupKey,
 };
@@ -56,6 +58,9 @@ use crate::{
 /// The version that a server's minimum is compared with.
 pub const VERSION: &str = "2.0.0";
 
+/// Where people get a newer version, as in 1.x.
+const STORE: &str = "https://testflight.apple.com/join/YUp4ugyv";
+
 const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
     was sent. If your organization has its own certificate authority, install its profile in \
     Settings, turn it on under General, About, Certificate Trust Settings, then try again.";
@@ -72,6 +77,8 @@ pub struct App {
     stores: RefCell<Stores<VaultKeys<StoreSecrets>>>,
     /// The same, for files in messages.
     files: Files,
+    /// The same, for what 1.x has left on this phone.
+    past: Disk,
     /// The sheet in which someone picks files holds what hears from it only weakly.
     picking: RefCell<Option<Sheet>>,
     /// Somebody will look soon how far photos are, or load pictures.
@@ -215,13 +222,28 @@ fn now() -> Now {
 
 /// iOS deletes this folder with the app, which the vault relies on.
 fn own_folder() -> PathBuf {
-    let folders = NSSearchPathForDirectoriesInDomains(
-        NSSearchPathDirectory::ApplicationSupportDirectory,
-        NSSearchPathDomainMask::UserDomainMask,
-        true,
-    );
+    folder_of(NSSearchPathDirectory::ApplicationSupportDirectory)
+}
+
+fn folder_of(kind: NSSearchPathDirectory) -> PathBuf {
+    let folders =
+        NSSearchPathForDirectoriesInDomains(kind, NSSearchPathDomainMask::UserDomainMask, true);
     let folder = folders.firstObject().map(|path| path.to_string());
     folder.map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// Looks for what 1.x has left. This app took its place, so it has the same folders.
+fn past(folder: &Path) -> Disk {
+    let id = NSBundle::mainBundle().bundleIdentifier();
+    let id = id.map_or_else(String::new, |id| id.to_string());
+    let store = OldStore::of_iphone(&folder.join(id));
+    let documents = folder_of(NSSearchPathDirectory::DocumentDirectory);
+    // It has a copy of unsent messages for a while.
+    without_backup(&folder.join("from-1x"));
+    Disk::start(store, documents, folder, || {
+        turn::wake(news);
+        true
+    })
 }
 
 /// Messages can be loaded again, and their keys never leave this phone. So a backup has no use
@@ -290,6 +312,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         net,
         stores: RefCell::new(stores),
         files,
+        past: past(&folder),
         picking: RefCell::new(None),
         watches: Cell::new(false),
         fetches: Cell::new(false),
@@ -321,6 +344,7 @@ fn news() {
     let Some(app) = running() else { return };
     let (events, stored) = (app.net.events(), app.stores.borrow().events());
     let files = app.files.events(&app.client.borrow(), random);
+    let past = app.past.found();
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     // Whatever still has to wait sets it again.
@@ -332,6 +356,9 @@ fn news() {
         }
         for event in stored {
             todo.extend(client.stored(event, now));
+        }
+        if let Some(past) = past {
+            todo.extend(client.found_past(past, now));
         }
         for done in files {
             todo.extend(match done {
@@ -366,6 +393,13 @@ fn news() {
             Done::Ready(path, name) => app.share(path, &name),
             _ => {}
         }
+    }
+}
+
+/// iOS opened the app with this address.
+pub fn opened(address: String) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.returned(address, now));
     }
 }
 
@@ -1196,7 +1230,8 @@ impl App {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone => after.push(hint),
+                Hint::Microphone | Hint::Store => after.push(hint),
+                Hint::Leave1x { messages } => self.past.leave(messages),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1218,6 +1253,10 @@ impl App {
                 }
                 Hint::Microphone => {
                     sound::ask(microphone);
+                    continue;
+                }
+                Hint::Store => {
+                    open_page(STORE, window.window().mtm());
                     continue;
                 }
                 Hint::Save {
@@ -1260,6 +1299,7 @@ impl App {
         }
         self.run(|client, now| client.shown(shown, now));
         if shown {
+            self.past.look();
             self.rest.end();
             if self.rest.is_paused.take() {
                 self.run(|client, now| client.go_on(now));

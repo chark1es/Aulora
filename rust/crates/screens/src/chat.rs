@@ -126,7 +126,7 @@ pub enum Hint {
     /// Open this app's page in the phone's store.
     Store,
     /// Nobody needs the sign-ins of 1.x any more, nor its unsent messages if `messages` says
-    /// so. Call `aulora_from_1x_phone::leave` in another thread.
+    /// so. It is for [`Disk::leave`](crate::arriving::Disk::leave).
     Leave1x {
         messages: bool,
     },

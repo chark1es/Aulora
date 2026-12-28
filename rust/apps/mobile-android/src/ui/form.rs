@@ -41,6 +41,9 @@ fn input(kind: Kind) -> (jint, &'static str) {
         Kind::Password => (TEXT | 0x80, "password"),
         Kind::NewPassword => (TEXT | 0x80, "newPassword"),
         Kind::Name => (TEXT | 0x60 | CAPITAL_WORDS, "personName"),
+        Kind::Workspace => (TEXT | CAPITAL_WORDS, ""),
+        // Neither the keyboard nor a password manager should learn it.
+        Kind::SetupToken => (TEXT | NO_SUGGESTIONS, ""),
         // A backup code has letters too.
         Kind::Code => (TEXT | NO_SUGGESTIONS, "2faAppOTPCode"),
     }

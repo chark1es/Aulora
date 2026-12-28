@@ -31,7 +31,9 @@ missing, read `<name>.new`. If neither parses, use the one-time reader for the o
 
 **In 2.0** [`aulora-from-1x`](../../rust/crates/from-1x/README.md) reads both files, for all native apps, and changes
 neither. The desktop names the workspaces on its first page. Unsent messages can be copied there, and after signing in
-also put into their conversation, where the person sends them. The one-time reader for older stores isn't written.
+also put into their conversation, where the person sends them. On phones,
+[`aulora-from-1x-phone`](../../rust/crates/from-1x-phone/README.md) reads the older store itself, because 1.9.1 leaves
+neither file. The desktop has no such reader.
 
 ## `profiles.json`
 

@@ -8,12 +8,12 @@ use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSet, NSSize, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplicationDelegate, UIButton,
-    UIButtonConfiguration, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
-    UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene,
-    UIWindowSceneDelegate,
+    UIButtonConfiguration, UIOpenURLContext, UIPopoverArrowDirection, UIResponder, UIScene,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
@@ -44,11 +44,18 @@ define_class!(
 
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connect(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
+        fn connect(&self, scene: &UIScene, _: &UISceneSession, how: &UISceneConnectionOptions) {
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
                 app::start(mtm).connect(scene, mtm);
+                // A link that started the app comes only here.
+                follow(&how.URLContexts());
             }
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn opened(&self, _: &UIScene, links: &NSSet<UIOpenURLContext>) {
+            follow(links);
         }
 
         #[unsafe(method(sceneDidDisconnect:))]
@@ -75,6 +82,16 @@ define_class!(
 
     unsafe impl UIWindowSceneDelegate for SceneDelegate {}
 );
+
+/// Any app can open any link with this app's scheme. The client decides what it means.
+fn follow(links: &NSSet<UIOpenURLContext>) {
+    // iOS opens one at a time.
+    let link = links.allObjects().firstObject();
+    let address = link.and_then(|link| link.URL().absoluteString());
+    if let Some(address) = address {
+        app::opened(address.to_string());
+    }
+}
 
 /// Info.plist names the second one.
 pub fn register() {

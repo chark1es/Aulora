@@ -114,6 +114,9 @@ fn prepare(field: &UITextField, kind: Kind) {
             Kind::Password => (UIKeyboardType::Default, Some(UITextContentTypePassword)),
             Kind::NewPassword => (UIKeyboardType::Default, Some(UITextContentTypeNewPassword)),
             Kind::Name => (UIKeyboardType::Default, Some(UITextContentTypeName)),
+            Kind::Workspace => (UIKeyboardType::Default, None),
+            // Nobody's password manager has it.
+            Kind::SetupToken => (UIKeyboardType::ASCIICapable, None),
             // A backup code has letters too.
             Kind::Code => (
                 UIKeyboardType::ASCIICapable,
@@ -126,7 +129,7 @@ fn prepare(field: &UITextField, kind: Kind) {
     input::set_secret(field, matches!(kind, Kind::Password | Kind::NewPassword));
     input::set_correction(field, UITextAutocorrectionType::No);
     let capitals = match kind {
-        Kind::Name => UITextAutocapitalizationType::Words,
+        Kind::Name | Kind::Workspace => UITextAutocapitalizationType::Words,
         _ => UITextAutocapitalizationType::None,
     };
     input::set_capitals(field, capitals);
