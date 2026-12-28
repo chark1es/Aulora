@@ -35,7 +35,7 @@ extern "C" fn register() {
             if let Some(mut builder) = ClassBuilder::new($class, case) {
                 $({
                     extern "C-unwind" fn test(case: &AnyObject, _: Sel) {
-                        run(case, $check);
+                        run(case, stringify!($name), $check);
                     }
                     // SAFETY: a test takes nothing beside itself and returns nothing.
                     unsafe {
@@ -54,7 +54,7 @@ extern "C" fn register() {
         testServerAway: a_server_that_is_away_is_explained,
         testAudit: everyone_can_use_the_first_screen,
     }
-    // Only with a server. prove.sh runs each of them on its own, by its name.
+    // Only with a server. prove.sh runs them by their names, and notices one that it forgot.
     checks! { c"AuloraServerChecks":
         testServerRefused: server::refuses,
         testServerSignIn: server::signs_in,
@@ -66,7 +66,7 @@ extern "C" fn register() {
 }
 
 /// A panic is a failed check, and must not go on through Objective-C.
-fn run(case: &AnyObject, check: fn()) {
+fn run(case: &AnyObject, name: &str, check: fn()) {
     if let Err(why) = catch_unwind(AssertUnwindSafe(check)) {
         fail(case, &words(&*why));
     }
@@ -78,7 +78,10 @@ fn run(case: &AnyObject, check: fn()) {
     };
     if failures > 0 {
         // Another panic would end the runner, and with it the reason for this failure.
-        let kept = catch_unwind(|| App::keep(&given("AULORA_APP"), &given("AULORA_PICTURES")));
+        let kept = catch_unwind(|| {
+            let pictures = format!("{}-{name}", given("AULORA_PICTURES"));
+            App::keep(&given("AULORA_APP"), &pictures)
+        });
         let kept = kept.unwrap_or_else(|why| words(&*why));
         eprintln!("checks: the screen of this failure is {kept}");
     }

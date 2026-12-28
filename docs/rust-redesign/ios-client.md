@@ -102,7 +102,9 @@ the workspace of Android's checks. The job signs in, starts the app again, and a
 each check once where it has to fail: before the simulator knows the server's authority, or before anyone is signed in.
 A new check goes into [`server.rs`](../../rust/apps/mobile-ios/device/server.rs) and into `check_server` in `prove.sh`.
 It begins with `lists`, because the app opens where it was in the check before. When a check fails, a picture of the
-screen and a description of every element on it are kept as `<iOS>-run-<number>-failed`.
+screen and a description of every element on it are kept as `<iOS>-run-<number>-<check>-failed`.
+**A start of the runner takes longer than most checks.** So all checks that have to pass share one, in `together`, and
+only one with a step left out has its own. XCTest runs them by the alphabet, and none may need what another one has left.
 [`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
 [`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
 taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
