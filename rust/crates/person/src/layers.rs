@@ -350,10 +350,8 @@ mod tests {
             added: vec![[1.0; LANES], [-1.0; LANES]],
         };
         let values: Vec<f32> = (0..21).map(|at| (at * at % 7) as f32).collect();
-        let alone: Vec<Lane> = values
-            .chunks_exact(3)
-            .flat_map(|pixel| mix.run(pixel))
-            .collect();
+        let pixels = values.as_chunks::<3>().0.iter();
+        let alone: Vec<Lane> = pixels.flat_map(|pixel| mix.run(pixel)).collect();
         assert_eq!(mix.run(&values), alone);
         assert_eq!(alone.len(), 14);
     }

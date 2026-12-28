@@ -30,6 +30,18 @@ impl Default for Cover {
 }
 
 impl Cover {
+    /// Whether to look for the person in the next picture.
+    pub fn is_due(&self) -> bool {
+        self.pace.is_due()
+    }
+
+    /// How long all of the work for a picture took, in milliseconds. True if this computer
+    /// can't keep up.
+    pub fn took(&mut self, milliseconds: f32) -> bool {
+        self.pace.took(milliseconds);
+        self.pace.is_too_slow()
+    }
+
     /// Looks at what is in `picture`, as a canvas gives it: red, green, blue and one more.
     pub fn look(&mut self) {
         let pixels = self.picture.as_chunks::<4>().0.iter();
@@ -84,17 +96,14 @@ mod beside_the_page {
     /// Whether to call `cover_look` for the next picture.
     #[unsafe(no_mangle)]
     pub extern "C" fn cover_is_due() -> bool {
-        COVER.with_borrow(|cover| cover.pace.is_due())
+        COVER.with_borrow(Cover::is_due)
     }
 
     /// How long all of the work for a picture took, with the drawing. True if this computer
     /// can't keep up: the camera then has to go off.
     #[unsafe(no_mangle)]
     pub extern "C" fn cover_took(milliseconds: f32) -> bool {
-        COVER.with_borrow_mut(|cover| {
-            cover.pace.took(milliseconds);
-            cover.pace.is_too_slow()
-        })
+        COVER.with_borrow_mut(|cover| cover.took(milliseconds))
     }
 }
 
@@ -108,11 +117,8 @@ mod tests {
     fn a_mask_follows_softly() {
         let mut cover = Cover::default();
         assert!(cover.mask.is_none());
-        for (pixel, rgb) in cover
-            .picture
-            .chunks_exact_mut(4)
-            .zip(FIGURE.chunks_exact(3))
-        {
+        let pixels = cover.picture.as_chunks_mut::<4>().0.iter_mut();
+        for (pixel, rgb) in pixels.zip(FIGURE.as_chunks::<3>().0) {
             pixel[..3].copy_from_slice(rgb);
         }
         cover.look();
@@ -128,6 +134,9 @@ mod tests {
         for _ in 0..8 {
             cover.look();
         }
-        assert!(cover.mask.expect("a mask")[face] < 40);
+        assert!(cover.mask.as_ref().expect("a mask")[face] < 40);
+        // Fast enough, and then not at all.
+        assert!(cover.is_due() && !cover.took(10.0));
+        assert!((0..60).any(|_| cover.took(500.0)));
     }
 }
