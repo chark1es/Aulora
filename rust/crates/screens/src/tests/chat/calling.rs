@@ -204,7 +204,10 @@ fn kept(phone: &mut Phone) -> Option<String> {
 
 /// The page, after it was opened, with the switch in it.
 fn joins_muted(phone: &mut Phone) -> Row {
-    phone.act(&Action::OpenTuning(phone.account));
+    phone.act(&Action::OpenAccount(phone.account));
+    let mut home = view(&mut phone.client).rows.into_iter();
+    let row = home.find(|row| row.title == "Voice and video");
+    phone.act(&row.unwrap().tap.unwrap().0);
     let page = view(&mut phone.client);
     assert_eq!(page.shape.title, "Voice and video");
     let row = page.rows.into_iter().find(|row| row.title == "Join muted");

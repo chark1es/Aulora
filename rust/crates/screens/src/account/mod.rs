@@ -271,6 +271,13 @@ impl<'a> Seen<'a> {
             "Open",
         );
         list.heading("This phone");
+        list.tap(
+            "tuning",
+            "Voice and video",
+            "How you join calls",
+            Action::OpenTuning(number),
+            "Open",
+        );
         let detail = "Follows this phone’s light or dark mode and its text size";
         list.row("look", "Appearance", detail);
         let detail = match self.log.len() {
