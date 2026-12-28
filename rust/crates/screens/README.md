@@ -160,6 +160,9 @@ meanwhile.
 `Field::fill` is only there if the field needs another text, and never while the keyboard composes: what others wrote
 then waits, and both become one text afterwards. After a fill, the app calls `wrote_page` as if someone had typed it.
 
+`Page::starts_in` is the field that someone begins in. Follow it once, when the screen was opened, and not after a
+rotation. What is pasted into a field of one line loses its breaks: `input::one_line` turns them into blanks.
+
 The buttons of such a screen are in the `Page` and not in the `Shape`. They change while someone types, and another
 shape is another screen, which would take the field away.
 

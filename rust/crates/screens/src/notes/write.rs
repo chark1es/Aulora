@@ -138,6 +138,8 @@ impl Seen<'_> {
             ],
             buttons,
             has_marks: !locked,
+            // It has a title already, also if it is new.
+            starts_in: (!locked).then_some(1),
         })
     }
 
@@ -157,6 +159,7 @@ impl Seen<'_> {
             }],
             buttons: (!naming.waits).then_some(make).into_iter().collect(),
             has_marks: false,
+            starts_in: Some(0),
         }
     }
 }

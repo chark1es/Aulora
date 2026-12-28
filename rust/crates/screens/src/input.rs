@@ -31,6 +31,16 @@ pub struct Change {
     pub chosen: Range<usize>,
 }
 
+/// For a field of one line: a break in what someone pasted becomes a blank. Do it with what
+/// [`Held::wrote`] returns, and the next [`Held::fill`] brings it into the field.
+pub fn one_line(text: String) -> String {
+    if text.contains(['\n', '\r']) {
+        text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+    } else {
+        text
+    }
+}
+
 /// What one field on the screen has, as far as the app said so. Keep it for as long as the
 /// field is there.
 #[derive(Clone, Debug, Default)]
@@ -200,6 +210,17 @@ mod tests {
         held.chose(6..10);
         let fill = held.fill("bring two maps").unwrap();
         assert_eq!(fill.chosen, Some(10..14));
+    }
+
+    #[test]
+    fn a_line_break_does_not_stay_in_a_field_of_one_line() {
+        let mut held = filled("Trip", 4);
+        let known = one_line(held.wrote("Trip\r\nto\nAlps".into(), 13..13, false, "Trip"));
+        assert_eq!(known, "Trip to Alps");
+        let fill = held.fill(&known).unwrap();
+        assert_eq!((fill.text, fill.chosen), (known.clone(), Some(12..12)));
+        held.wrote(known.clone(), 12..12, false, &known);
+        assert_eq!(held.fill(&known), None);
     }
 
     #[test]

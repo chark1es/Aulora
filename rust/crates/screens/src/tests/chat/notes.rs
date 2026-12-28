@@ -306,6 +306,7 @@ fn a_note_is_read_first_and_saved_after_a_pause_in_typing() {
     assert_eq!(filled, [Some("Title of a".into()), Some(a.body.clone())]);
     let page = phone.page(&paper);
     assert!(page.has_marks && !page.fields[1].is_locked);
+    assert_eq!(page.starts_in, Some(1));
 
     phone.typed(&paper, 1, "Bring maps and rope.");
     let state = |phone: &Phone| phone.page(&paper).fields[1].state.clone().unwrap();
@@ -407,6 +408,7 @@ fn a_word_that_is_being_composed_stays_in_its_field() {
     assert_eq!((&fields[0].fill, fields[0].is_locked), (&None, false));
     assert_eq!(fields[1].fill.as_ref().unwrap().text, "two maps");
     assert!(fields[1].is_locked);
+    assert_eq!(phone.page(&paper).starts_in, None);
     let account = phone.account;
     assert_eq!(phone.client.mark((account, &paper, 0), Format::Bold), None);
 }
@@ -603,8 +605,11 @@ fn a_new_note_gets_its_name_and_then_its_text() {
     phone.notes(Act::Make);
     let state = phone.page(&paper).fields[0].state.clone();
     assert_eq!(state, Some(("Give it a name first.".into(), true)));
+    phone.typed(&paper, 0, "Pack\ning");
+    assert_eq!(phone.fills(&paper), [Some("Pack ing".into())]);
     phone.typed(&paper, 0, "Packing");
     assert_eq!(phone.page(&paper).fields[0].state, None);
+    assert_eq!(phone.page(&paper).starts_in, Some(0));
     phone.notes(Act::Make);
     // The second of two quick taps.
     phone.notes(Act::Make);
