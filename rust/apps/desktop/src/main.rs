@@ -94,6 +94,7 @@ fn open(
     let opening = windows.start_opening(saved.as_ref(), remaining, default, cx);
     let place = opening.place;
     let state = saved.as_ref().map(|it| it.state).unwrap_or_default();
+    let opened_with = saved.as_ref().and_then(|it| it.layout.clone());
     let layout = moving
         .as_ref()
         .map(|m| m.request.layout.clone())
@@ -150,7 +151,7 @@ fn open(
             if system_buttons() {
                 shell.update(cx, |s, cx| s.use_system_buttons(cx));
             }
-            group.windows.remember(&shell, window, cx);
+            group.windows.remember(&shell, opened_with, window, cx);
             group.attach(&shell, window, cx);
             window
                 .subscribe(

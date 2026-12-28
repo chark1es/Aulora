@@ -3,6 +3,7 @@
 //! needed to fit there. Wayland neither reports nor accepts a position, so its
 //! compositor places the windows.
 use aulora_preferences::{SavedPlace, SavedState, SavedWindow, WindowFile};
+use aulora_ui_gpui::diagnostics::{Level, record};
 use gpui::{
     AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size,
     WeakEntity, Window, WindowBounds, point, px, size,
@@ -281,7 +282,7 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// Writes on whichever thread it is called, one after the other.
 struct Writer {
     file: WindowFile,
-    /// The number of the last save, and what the file has since.
+    /// The number of the latest save so far, and what the file has.
     last: Mutex<(u64, Vec<SavedWindow>)>,
 }
 
@@ -289,11 +290,17 @@ impl Writer {
     /// Does nothing if a later save got here first or nothing has changed.
     fn write(&self, turn: u64, windows: Vec<SavedWindow>) {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if turn < last.0 || windows == last.1 {
+        if turn < last.0 {
+            return;
+        }
+        // Also when there is nothing to write, or an older save could still
+        // come after this one.
+        last.0 = turn;
+        if windows == last.1 {
             return;
         }
         match self.file.save(&windows) {
-            Ok(()) => *last = (turn, windows),
+            Ok(()) => last.1 = windows,
             Err(error) => eprintln!("Could not save the windows: {error}"),
         }
     }
@@ -532,8 +539,16 @@ impl<V: 'static> Windows<V> {
             .filter_map(|entry| {
                 let view = entry.view.upgrade()?;
                 let Normal { size, place } = entry.frame.normal.get().to_save();
-                if let Some(layout) = (self.snapshot)(view.read(cx), cx) {
-                    entry.layout.replace(Some(layout));
+                match (self.snapshot)(view.read(cx), cx) {
+                    Some(layout) => {
+                        entry.layout.replace(Some(layout));
+                    }
+                    // Not the same as a window without tabs.
+                    None => record(
+                        Level::Warning,
+                        "windows",
+                        "could not describe a window, so its last layout stays",
+                    ),
                 }
                 Some(SavedWindow {
                     width: size.width.as_f32().round() as u32,
@@ -546,7 +561,15 @@ impl<V: 'static> Windows<V> {
             .collect()
     }
 
-    pub fn remember(self: &Rc<Self>, view: &Entity<V>, window: &mut Window, cx: &mut App) {
+    /// `layout` is what the window opened with, for as long as it can't give
+    /// one of its own.
+    pub fn remember(
+        self: &Rc<Self>,
+        view: &Entity<V>,
+        layout: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let frame = Rc::new(Frame {
             normal: Cell::new(NormalBounds::new(reported(window, cx))),
             state: Cell::new(state_of(window)),
@@ -575,7 +598,7 @@ impl<V: 'static> Windows<V> {
             handle: window.window_handle(),
             view: view.downgrade(),
             frame,
-            layout: RefCell::default(),
+            layout: RefCell::new(layout),
         });
     }
 }
@@ -611,7 +634,8 @@ mod tests {
         }
         fn windows(&self, cx: &mut TestAppContext) -> Rc<Windows<View>> {
             cx.update(|cx| {
-                Windows::new(Some(self.file()), |view: &View, _| Some(view.0.into()), cx)
+                let layout = |view: &View, _: &App| (view.0 != "broken").then(|| view.0.into());
+                Windows::new(Some(self.file()), layout, cx)
             })
         }
     }
@@ -629,7 +653,7 @@ mod tests {
         handle
             .update(cx, |root, window, cx| {
                 let view = root.downcast::<View>().ok().unwrap();
-                windows.remember(&view, window, cx);
+                windows.remember(&view, Some("before".into()), window, cx);
                 view.update(cx, |view, _| view.0 = "arranged");
             })
             .unwrap();
@@ -709,6 +733,31 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn a_window_that_cannot_be_described_keeps_its_last_layout(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("broken");
+        let windows = scratch.windows(cx);
+        let handle = open(&windows, cx);
+        for (view, saved) in [
+            ("broken", "before"),
+            ("arranged", "arranged"),
+            ("broken", "arranged"),
+        ] {
+            handle
+                .update(cx, |root, _, cx| {
+                    let root = root.downcast::<View>().ok().unwrap();
+                    root.update(cx, |it, cx| {
+                        it.0 = view;
+                        cx.notify();
+                    })
+                })
+                .unwrap();
+            settle(cx);
+            let layout = scratch.file().load().unwrap().remove(0).layout;
+            assert_eq!(layout.as_deref(), Some(saved));
+        }
+    }
+
     /// Without closing or quitting, as after a crash.
     #[gpui::test]
     fn the_arrangement_is_saved_while_the_app_runs(cx: &mut TestAppContext) {
@@ -780,6 +829,10 @@ mod tests {
         assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
         // Nothing to save leaves the file alone too.
         writer.write(3, vec![]);
+        assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
+        // Back to what the file has, while the change in between is on its way.
+        writer.write(6, vec![window(1000)]);
+        writer.write(5, vec![window(900)]);
         assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
     }
 
