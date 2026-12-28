@@ -24,7 +24,6 @@ use aulora_api::{
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
-    extract::DefaultBodyLimit,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -55,10 +54,6 @@ pub fn module() -> Module {
             api::path::MCP,
             post(mcp::call).get(mcp::refuse).delete(mcp::refuse),
         );
-    // Every file of a bot at once, with every byte escaped.
-    let large = Router::new()
-        .route(api::path::SAVE, post(source::save_large))
-        .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
     Module::new()
         .migration(1700, "bots", include_str!("../../migrations/1700_bots.sql"))
         .stream::<Bots>()
@@ -91,7 +86,6 @@ pub fn module() -> Module {
         .import::<import::Logs>()
         .import::<import::Tokens>()
         .routes(routes)
-        .routes(large)
 }
 
 /// Who changes a bot: someone who is signed in, or an AI client with a token of

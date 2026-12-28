@@ -43,7 +43,7 @@ pub const QUERY: &str = "/v2/query";
 /// The largest frame that a client may send.
 pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
 /// The largest frame with a command that is [`Command::LARGE`], so that a note of
-/// 100,000 characters fits in any script. The server decides by the start of the frame:
+/// 100,000 characters fits in any script, and so does each file of a bot. The server decides by the start of the frame:
 /// `args` has to come last, and once, as [`Call`] writes it.
 pub const MAX_LARGE_FRAME: usize = 1024 * 1024;
 /// The largest frame that the server sends.
@@ -175,8 +175,9 @@ mod tests {
     }
 
     #[test]
-    fn only_what_carries_a_whole_note_is_large() {
+    fn only_what_carries_a_whole_document_is_large() {
         const { assert!(notes::CreateNote::LARGE && notes::UpdateNote::LARGE) };
+        const { assert!(bots::SaveFiles::LARGE && !bots::SetEnv::LARGE) };
         const { assert!(!notes::CreateFolder::LARGE && !board::UpdateCard::LARGE) };
     }
 
