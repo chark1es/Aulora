@@ -55,6 +55,11 @@ pub fn module() -> Module {
             "recovery",
             include_str!("../../migrations/1604_recovery.sql"),
         )
+        .migration(
+            1606,
+            "given up",
+            include_str!("../../migrations/1606_given_up.sql"),
+        )
         .kept("host_updates")
         .query::<Backups>()
         .command::<RequestBackup>()
