@@ -80,7 +80,7 @@ These were checked because they may look like changes.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| A deleted message was hidden from everyone, and its sealed text and reactions stayed in the database. | They are erased. Only a marker with the author and the time stays. | Operators who looked into the database or a backup for it. | Export what must be kept before it is deleted. |
+| A deleted message was hidden from everyone, and its sealed text and reactions stayed in the database. | They are erased. Only a marker with the author and the time stays. | Operators who looked into the database for it. Backups that were made before still hold the sealed text until they expire. | Export what must be kept before it is deleted, and keep backups only as long as you need them. A message that was deleted in 1.x arrives without its text. |
 | An archived channel still let people edit messages and pin them. | Editing and pinning are refused. Deleting and unpinning still work. | Authors and moderators there. | Restore the channel. |
 | Someone in a timeout could still pin, and unpin. | A timeout leaves only reading. | Moderators in a timeout. | Another moderator ends it. |
 | A limit on sending started again after each window, 30 messages in 10 seconds and 3 calls of `@everyone` in a minute. | The same numbers refill steadily: three messages each second, and one call each 20 seconds. | Bots that send in bursts. | `SEND_RATE_LIMIT` and `SEND_RATE_WINDOW_MS` still work. |
