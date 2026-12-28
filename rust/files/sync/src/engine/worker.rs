@@ -313,15 +313,19 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// The time the earliest queued job becomes runnable.
+    /// When there is something to do next: the earliest queued job becomes
+    /// runnable, or `schedule` has an inspection to queue.
     pub async fn next_due(&self) -> Result<Option<i64>, Error> {
-        Ok(sqlx::query_scalar(
+        let mut db = self.pool.acquire().await?;
+        let job: Option<i64> = sqlx::query_scalar(
             "SELECT min(greatest(j.not_before, j.lease_until,
                CASE WHEN j.kind='capture' THEN 0 ELSE coalesce(l.lease_until,0) END)) FROM drive_jobs j
              LEFT JOIN drive_links l ON l.id=j.link_id WHERE j.state='queued'",
         )
-        .fetch_one(&self.pool)
-        .await?)
+        .fetch_one(&mut *db)
+        .await?;
+        let look = store::to_inspect(&mut db).await?.into_iter();
+        Ok(look.map(|(_, at)| at).chain(job).min())
     }
 }
 

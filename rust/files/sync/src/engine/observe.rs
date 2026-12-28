@@ -355,7 +355,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// G8 "suspected late completion": the last committed pair stays, and the
-    /// inspection from the stored boundary is owed (L1, L3, L4).
+    /// inspection from the stored boundary is owed (L1, L3, L4). A push whose G8
+    /// still waits for its review gets no second one: the match is noted on the
+    /// revision, which the reviewer sees, and the inspection is owed all the same.
     pub(crate) async fn late(
         &self,
         db: &mut PgConnection,
@@ -365,13 +367,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<(), Error> {
         let at = self.now();
         store::mark_wrote(db, &session.operation, Wrote::Sometime).await?;
-        let (operation, late) = (
-            Some(session.operation.as_str()),
-            "suspected late completion",
-        );
-        store::record_gap(db, Gap::of(&link.id, operation, "G8", late), at).await?;
-        let why = "G8: suspected late completion";
-        store::halt(db, &link.id, LinkState::Stopped, why, at).await?;
+        if !store::under_review(db, &session.operation).await? {
+            let (operation, late) = (
+                Some(session.operation.as_str()),
+                "suspected late completion",
+            );
+            store::record_gap(db, Gap::of(&link.id, operation, "G8", late), at).await?;
+            let why = "G8: suspected late completion";
+            store::halt(db, &link.id, LinkState::Stopped, why, at).await?;
+        }
         store::owe(db, &link.id, "inspection", &session.id, detail, at).await
     }
 }

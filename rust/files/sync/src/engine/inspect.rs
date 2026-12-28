@@ -38,7 +38,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn schedule_inspections(&self) -> Result<(), Error> {
         let now = self.now();
         let mut db = self.pool.acquire().await?;
-        for link in store::to_inspect(&mut db, now).await? {
+        let due = store::to_inspect(&mut db).await?.into_iter();
+        for (link, _) in due.filter(|(_, at)| *at <= now) {
             let job = NewJob {
                 kind: JobKind::Inspect,
                 link: &link,

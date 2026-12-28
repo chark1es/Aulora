@@ -160,6 +160,12 @@ pub(crate) async fn mark_inspected(db: &mut PgConnection, groups: &[Group]) -> R
     Ok(())
 }
 
+/// Those that wait neither for another one of their push nor for their bytes.
+fn in_turn(all: &[Wanted]) -> impl Iterator<Item = &Wanted> {
+    let first = |w: &&Wanted| !all.iter().any(|o| o.id() != w.id() && w.follows(o));
+    all.iter().filter(|w| !w.fetching).filter(first)
+}
+
 /// The revision whose turn it is, if one may be taken up now.
 pub(crate) async fn next_wanted(
     db: &mut PgConnection,
@@ -167,36 +173,42 @@ pub(crate) async fn next_wanted(
     now: i64,
 ) -> Result<Option<Wanted>, Error> {
     let all = all_wanted(db, link).await?;
-    let first = |w: &&Wanted| !all.iter().any(|o| o.id() != w.id() && w.follows(o));
-    let ready = |w: &&Wanted| w.look_at <= now && !w.fetching;
     // An interval blocks pushes, so its members come first.
-    let mut found: Vec<&Wanted> = all.iter().filter(ready).filter(first).collect();
+    let mut found: Vec<&Wanted> = in_turn(&all).filter(|w| w.look_at <= now).collect();
     found.sort_by_key(|w| (!w.about.in_interval, w.first_seq));
     Ok(found.first().map(|w| (*w).clone()))
 }
 
-/// The links with something for step 4 to do now and no inspection queued. A
-/// disconnected grant has no use to make of one.
-pub(crate) async fn to_inspect(db: &mut PgConnection, now: i64) -> Result<Vec<String>, Error> {
-    Ok(sqlx::query_scalar(
+/// The links with something for step 4 to do and no inspection queued, and when
+/// it may start. A disconnected grant has no use to make of one. Exactly what an
+/// inspection would take up counts: one that found nothing to do would be queued
+/// again at once, for ever.
+pub(crate) async fn to_inspect(db: &mut PgConnection) -> Result<Vec<(String, i64)>, Error> {
+    let links: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT o.link_id FROM drive_owed o JOIN drive_links l ON l.id=o.link_id
            JOIN drive_grants g ON g.id=l.grant_id
          WHERE o.closed_at IS NULL AND o.kind<>'delivery' AND NOT g.revoked
          AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=o.link_id AND j.kind='inspect'
-           AND j.state='queued')
-         AND ((o.kind<>'revision' AND NOT o.inspected AND o.look_at<=$1) OR EXISTS
-           (SELECT FROM drive_revisions r WHERE r.link_id=o.link_id AND r.look_at<=$1
-             AND r.imported IS NULL AND r.held IS NULL AND r.lost IS NULL
-             AND r.attributed_to IS NULL AND NOT r.linked AND r.annotation IS NULL
-             AND ((o.kind='interval' AND r.candidate_of=o.subject) OR (o.kind='revision'
-               AND r.revision_id=o.subject AND (o.settled OR drive_state(o.link_id)='stopped')))
-             AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=o.link_id
-               AND j.kind='capture' AND j.revision_id=r.revision_id AND j.state='queued')))
-         ORDER BY 1",
+           AND j.state='queued') ORDER BY 1",
     )
-    .bind(now)
-    .fetch_all(db)
-    .await?)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut due = Vec::new();
+    for link in links {
+        let listing: Option<i64> = sqlx::query_scalar(
+            "SELECT min(look_at) FROM drive_owed WHERE link_id=$1 AND closed_at IS NULL
+             AND NOT inspected AND kind NOT IN ('revision','delivery')",
+        )
+        .bind(&link)
+        .fetch_one(&mut *db)
+        .await?;
+        let all = all_wanted(db, &link).await?;
+        let wanted = in_turn(&all).map(|w| w.look_at).min();
+        if let Some(at) = listing.into_iter().chain(wanted).min() {
+            due.push((link, at));
+        }
+    }
+    Ok(due)
 }
 
 /// Look at nothing of this link again before `at`.
