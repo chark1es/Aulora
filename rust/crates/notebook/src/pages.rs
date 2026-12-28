@@ -46,6 +46,20 @@ impl Page {
             && self.sending.is_none()
             && self.load_at.is_none()
             && !(self.loading || self.stale || self.gone || self.contested)
+            && !self.is_unsure()
+    }
+
+    /// A save has begun, perhaps in an earlier start, and nobody knows how it ended. The note has
+    /// to come from the server before anything else is decided.
+    fn is_unsure(&self) -> bool {
+        self.sending.is_none() && self.editing.as_ref().is_some_and(Editing::is_unsure)
+    }
+
+    /// The server has said what the note is now, so that is over.
+    fn is_sure(&mut self) {
+        if let (None, Some(editing)) = (&self.sending, &mut self.editing) {
+            editing.refused();
+        }
     }
 
     /// Something else is unsaved now than what the device has.
@@ -358,7 +372,8 @@ impl Notebook {
             page.load_at = None;
         }
         let own = page.note.as_ref().map(|note| note.summary.revision);
-        let behind = page.stale || own.is_none_or(|own| newest.is_some_and(|new| new > own));
+        let doubts = page.stale || page.is_unsure();
+        let behind = doubts || own.is_none_or(|own| newest.is_some_and(|new| new > own));
         let free = !page.loading && page.sending.is_none() && page.load_at.is_none();
         let needed = page.views > 0 || page.is_unsaved();
         let asks = online && needed && behind && free && !page.gone;
@@ -393,6 +408,9 @@ impl Notebook {
         out.say(Say::Note(note.clone()));
         match page.next() {
             Some(Next::Send(update)) if page.too_long().is_none() => {
+                if let Some(editing) = &mut page.editing {
+                    editing.sends(&update);
+                }
                 page.sending = Some((*update).clone());
                 self.start(Acting::Save(note.clone()), *update, out);
             }
@@ -451,6 +469,7 @@ impl Notebook {
         // Something was saved while the answer was on its way.
         let older = |own: &Note| own.summary.revision > note.summary.revision;
         if page.note.as_ref().is_some_and(older) {
+            page.is_sure();
             return;
         }
         let same = |own: &Note| Text::of(own) == Text::of(&note);
@@ -463,6 +482,7 @@ impl Notebook {
             out.keep(Work::Body(Box::new(note.clone())));
         }
         page.note = Some(note);
+        page.is_sure();
         page.weigh();
         if page.quick && page.contested {
             page.drop_words(now);
@@ -509,6 +529,14 @@ impl Notebook {
             }
             Err(error) => error,
         };
+        if let Some(editing) = &mut page.editing {
+            if error.code == Code::Unavailable && editing.is_newer() {
+                // It can have got there all the same. The note is asked for.
+                page.load_at = None;
+            } else if error.code != Code::Conflict {
+                editing.refused();
+            }
+        }
         match error.code {
             Code::Conflict if page.tries < TRIES => {
                 page.tries += 1;
