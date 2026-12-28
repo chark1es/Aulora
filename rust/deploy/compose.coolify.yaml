@@ -12,8 +12,8 @@
 #   AULORA_ENCRYPTION_KEY, from `openssl rand -base64 32`. Keep a copy elsewhere
 #   AULORA_VERSION and the three AULORA_*_IMAGE lines of the release, which
 #   `auloractl release show` prints after it has checked the signature
-# Then open 7881/tcp and 7882/udp for calls, and 3478 and 49160-49200/udp for
-# the relay once TURN_URLS points at it.
+# Then open 7881/tcp and 7882/udp for calls, and 3478 for the relay once
+# TURN_URLS points at it.
 #
 # Never delete the volumes, and never change a generated password by hand.
 
@@ -200,10 +200,10 @@ services:
       LIVEKIT_API_URL: ${LIVEKIT_API_URL:-http://livekit:7880}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-aulora}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-${SERVICE_PASSWORD_64_LIVEKIT}}
+      AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
-      AULORA_CALL_ALONE_TIMEOUT_SECONDS: ${AULORA_CALL_ALONE_TIMEOUT_SECONDS:-}
       UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-}
       # Only to say so if nobody makes them.
       BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
@@ -292,6 +292,11 @@ services:
         token_revocation:
           enabled: true
           ttl: 11m10s
+        # Tells the server at once who came and went. It stays in this network,
+        # and the proxy lets nobody else ask for it. The key is the one above.
+        webhook:
+          api_key: "aulora"
+          urls: ["http://server:38200/v2/calls/livekit"]
         room:
           auto_create: true
           empty_timeout: 60
@@ -309,14 +314,12 @@ services:
     ports: ["7881:7881/tcp", "7882:7882/udp"]
     networks: [front]
 
-  # A relay for networks that block direct media. Open 3478 for both protocols
-  # and 49160-49200/udp.
+  # A relay for networks that block direct media. Open 3478 for both protocols.
   coturn:
     <<: *service
     image: coturn/coturn:4.18.0-r0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
     environment:
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
-      REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
       NODE_IP: ${NODE_IP:-}
     # The image's entrypoint expands each argument in a shell, so the secret
     # and the address are filled in there.
@@ -353,11 +356,12 @@ services:
       # The one exception: LiveKit's own address, if NODE_IP says that it is a
       # private one. Never a range. Anything else repeats a flag from above.
       - '$$(case "$$NODE_IP" in *[!0-9.]* | *.*.*.*.*) echo --no-multicast-peers ;; 10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].* | 100.6[4-9].* | 100.[7-9]?.* | 100.1[01]?.* | 100.12[0-7].*) echo "--allowed-peer-ip=$$NODE_IP" ;; *) echo --no-multicast-peers ;; esac)'
-      - --external-ip=$$(detect-external-ip)
+      # Without --external-ip, on purpose. coturn takes a peer at that address for
+      # itself, and LiveKit is at the same one, so it would refuse LiveKit. Apps
+      # don't need it: they open the way, and LiveKit answers on it.
     ports:
       - "3478:3478/udp"
       - "3478:3478/tcp"
-      - "49160-49200:49160-49200/udp"
     networks: [relay]
 
 volumes:

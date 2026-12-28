@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail};
 use aulora_backend::{
     Error, Settings, State, issue_setup_token, modules, operations::cli, recover_factor,
-    seed_owner, spawn_workers, start, stopped,
+    seed_owner, spawn_workers, start, start_serving, stopped,
 };
 use std::net::SocketAddr;
 
@@ -22,16 +22,20 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(32)
         .connect(&url)
         .await?;
-    let (router, state) = start(pool.clone(), settings, modules()).await?;
     if !args.is_empty() {
+        settings.without_keys = true;
+        let (_, state) = start(pool, settings, modules()).await?;
         return command(&state, &args).await;
     }
+    let address = std::env::var("AULORA_LISTEN").unwrap_or_else(|_| "127.0.0.1:38200".into());
+    let started = start_serving(&pool, &settings, modules, &address).await?;
+    let Some((router, state, listener)) = started else {
+        return Ok(());
+    };
     if seed_owner(&state).await.map_err(failure)? {
         println!("the owner's account was created");
     }
     spawn_workers(&state, 4);
-    let address = std::env::var("AULORA_LISTEN").unwrap_or_else(|_| "127.0.0.1:38200".into());
-    let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("listening on {address}");
     axum::serve(
         listener,

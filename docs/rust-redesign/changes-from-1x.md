@@ -84,6 +84,7 @@ These were checked because they may look like changes.
 | A restored server went on sending mail, notifications and webhooks. | It sends nothing until `aulora go-live`, and everyone signs in again. The same goes for a server whose public address changed. | Operators who restore or move a server. | Run `auloractl go-live` after checking it. |
 | Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
 | The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
+| The bundled relay needed 49160–49200/udp open and `TURN_EXTERNAL_IP` behind NAT. | It needs only 3478, and 5349/tcp for TLS. | Operators with a relay. | Close the range in the firewall and remove the setting. |
 | Installing meant cloning the repository, and updates built images on the machine if none were published. | `auloractl` needs only Docker and signed releases. | Operators with local changes to the source. | Build the images and use `--local-images`. |
 
 ## Administration

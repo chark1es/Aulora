@@ -3,8 +3,8 @@
 use super::{backup, database, host, jobs, restore::sealed_versions};
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
-    Clock, Ctx, Env, Request, Result, Settings, State, access, execute, installation, modules,
-    start, view::query,
+    Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
+    access, execute, installation, keys::Away, modules, start, start_serving, view::query,
 };
 use aulora_api::{
     Code, Command, Id, Query,
@@ -13,7 +13,16 @@ use aulora_api::{
         UpdateProvider,
     },
 };
+use serde_json::json;
 use sqlx::PgPool;
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 async fn claimed() -> Option<Fixture> {
     let server = server_with(modules(), |_| {}).await?;
@@ -115,6 +124,108 @@ impl Installation {
             ..Settings::new(origin)
         }
     }
+}
+
+/// A Vault that answers with one status until it is open.
+struct Vault {
+    open: AtomicBool,
+    status: u16,
+}
+
+impl HttpClient for Vault {
+    fn send(&self, _: Request) -> Sending<'_> {
+        let open = self.open.load(Ordering::SeqCst);
+        let body = json!({"data": {"plaintext": KEY}}).to_string();
+        Box::pin(async move {
+            Ok(Reply {
+                status: if open { 200 } else { self.status },
+                location: None,
+                body: if open { body.into_bytes() } else { vec![] },
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let vault = |status| {
+        let open = AtomicBool::new(false);
+        Arc::new(Vault { open, status })
+    };
+    let settings = |vault: &Arc<Vault>| Settings {
+        env: place
+            .env
+            .clone()
+            .with("AULORA_EKM_PROVIDER", "vault")
+            .with("AULORA_EKM_KEY_ID", "aulora-kek")
+            .with("AULORA_KEK_WRAPPED", "vault:v1:synthetic")
+            .with("VAULT_ADDR", "https://vault.example")
+            .with("VAULT_TOKEN", "synthetic"),
+        outbound: Outbound::new(vault.clone()),
+        ..place.settings("https://team.example")
+    };
+    let connect = async || {
+        let server = database::Connection::from_env(&place.env, "DATABASE_URL").unwrap();
+        server.pool().await.unwrap()
+    };
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+
+    let refusing = settings(&vault(403));
+    let pool = connect().await;
+    let ended = start_serving(&pool, &refusing, modules, &address).await;
+    let error = format!("{:#}", ended.err().unwrap());
+    assert!(error.contains("status 403"), "{error}");
+
+    let sealed = vault(503);
+    let settings = settings(&sealed);
+    let get = async |path: &str| {
+        let reply = reqwest::get(format!("http://{address}{path}")).await.ok()?;
+        Some((reply.status().as_u16(), reply.text().await.ok()?))
+    };
+    let meanwhile = async {
+        let (status, why) = loop {
+            if let Some(answer) = get("/health/ready").await {
+                break answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(status, 503);
+        assert!(why.contains("Vault is sealed"), "{why}");
+        assert_eq!(get("/health/live").await.unwrap().0, 200);
+        let (status, body) = get("/v2/config").await.unwrap();
+        assert!(status == 503 && body.contains(r#""code":"unavailable""#));
+        // A command works without the key.
+        let command = Settings {
+            without_keys: true,
+            ..settings.clone()
+        };
+        let own = connect().await;
+        let (_, state) = start(own.clone(), command, modules()).await.unwrap();
+        assert_eq!(state.keys().active_version(), None);
+        own.close().await;
+        sealed.open.store(true, Ordering::SeqCst);
+    };
+    let serving = start_serving(&pool, &settings, modules, &address);
+    let (started, ()) = tokio::join!(serving, meanwhile);
+    let (router, state, listener) = started.unwrap().unwrap();
+    assert_eq!(state.keys().active_version().as_deref(), Some("1"));
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    assert_eq!(get("/health/ready").await.unwrap().0, 200);
+
+    // The same with a key that is in use already.
+    sealed.open.store(false, Ordering::SeqCst);
+    let again = connect().await;
+    let error = start(again.clone(), settings.clone(), modules()).await;
+    assert!(error.err().unwrap().is::<Away>());
+    again.close().await;
+    pool.close().await;
+    place.remove().await;
 }
 
 async fn refused(pool: &PgPool, sql: &str) {

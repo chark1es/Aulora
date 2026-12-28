@@ -653,6 +653,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
+        "AULORA_CALL_ALONE_TIMEOUT_SECONDS",
+        "300",
+        SERVER,
+        "How long someone may be alone in a call before it ends for them, from 60 to 86400.",
+    ),
+    set(
+        CALLS,
         "NODE_IP",
         "found by LiveKit",
         &[To::LiveKit, To::Turn],
@@ -681,24 +688,10 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
-        "AULORA_CALL_ALONE_TIMEOUT_SECONDS",
-        "300",
-        SERVER,
-        "How long someone can be alone in a call before it ends.",
-    ),
-    set(
-        CALLS,
         "TURN_REALM",
         "aulora",
         &[To::Turn],
         "The relay's realm.",
-    ),
-    set(
-        CALLS,
-        "TURN_EXTERNAL_IP",
-        "found by the relay",
-        &[To::Turn],
-        "This machine's public address, if it is behind NAT.",
     ),
     set(
         PUSH,
@@ -1105,6 +1098,20 @@ mod tests {
         }
     }
 
+    /// LiveKit doesn't start if it lacks the key that its webhook names.
+    #[test]
+    fn livekit_tells_the_server_with_the_key_that_both_share() {
+        for file in [COMPOSE, COOLIFY] {
+            let livekit = &services(file)["livekit"];
+            let keys = livekit.split("LIVEKIT_KEYS: \"").nth(1).unwrap();
+            let (name, _) = keys.split_once(": ").unwrap();
+            let webhook = livekit.split("webhook:\n").nth(1).unwrap();
+            let next: Vec<&str> = webhook.lines().take(2).map(str::trim).collect();
+            assert_eq!(next[0], format!("api_key: \"{name}\""));
+            assert_eq!(next[1], r#"urls: ["http://server:38200/v2/calls/livekit"]"#);
+        }
+    }
+
     #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
@@ -1172,6 +1179,8 @@ mod tests {
             assert_eq!(expand(other), "--no-multicast-peers", "{other}");
         }
         for file in [COMPOSE, COOLIFY] {
+            // coturn would take LiveKit, at the same address, for itself.
+            assert!(!file.contains("- --external-ip"));
             for range in [
                 "10.0.0.0-10.255.255.255",
                 "100.64.0.0-100.127.255.255",

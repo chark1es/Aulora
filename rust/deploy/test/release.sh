@@ -2,7 +2,9 @@
 # Pushes the images to the run's registry and signs three releases of them:
 # `first`, `next`, and `broken`, whose server never answers. Only the build job
 # runs this. The private key is made here and ends with this script.
-set -euo pipefail
+set -Eeuo pipefail
+# The command is printed as it is written, so without the key.
+trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 ctl=${AULORACTL:?} share=${SHARE:?} registry=${REGISTRY:?}
 
 digest() {

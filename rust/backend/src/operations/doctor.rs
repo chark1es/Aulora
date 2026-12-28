@@ -5,7 +5,7 @@ use super::{
     relay::{self, Address, LiveKit},
     store::Store,
 };
-use crate::{Env, Outbound, Request, State, administration, mail};
+use crate::{Env, Outbound, Request, State, administration, keys::explain, mail};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
@@ -161,11 +161,22 @@ fn encryption(state: &State) -> Vec<Finding> {
             KeyState::Blocked(e) => finding(
                 "encryption key",
                 Level::Broken,
-                format!("{name} can't be used: {e}. What it sealed can't be read until it can"),
+                format!(
+                    "{name} can't be used: {}. What it sealed can't be read until it can",
+                    explain(Some(key.provider), &e)
+                ),
             ),
         }
     };
-    state.keys().readiness().into_iter().map(describe).collect()
+    let mut findings: Vec<_> = state.keys().readiness().into_iter().map(describe).collect();
+    if active.is_none() {
+        findings.push(finding(
+            "encryption key",
+            Level::Broken,
+            "none is active, because the configured one can't be used. The server's log says why",
+        ));
+    }
+    findings
 }
 
 async fn queue(state: &State) -> Finding {

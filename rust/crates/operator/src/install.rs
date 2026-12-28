@@ -109,7 +109,6 @@ fn offer_tls(env: &mut EnvFile) {
 /// Turns on calls, and a relay on this machine if one is wanted.
 fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
     let site = env.get("AULORA_SITE_URL").unwrap_or_default().to_owned();
-    let node = env.get("NODE_IP").unwrap_or_default().to_owned();
     let tls = env.get("AULORA_TLS") == Some("on");
     add_profile(env, "calls");
     let mut default = |name: &str, value: String| {
@@ -125,11 +124,6 @@ fn make_calls(env: &mut EnvFile, relay: bool) -> anyhow::Result<()> {
     if relay {
         let host = host_of(&site);
         default("TURN_SECRET", password()?);
-        // In a private network the relay is where LiveKit is, and asking the
-        // Internet would find the router.
-        if !node.is_empty() {
-            default("TURN_EXTERNAL_IP", node);
-        }
         default("TURN_URLS", relay_addresses(host, tls));
         add_profile(env, "turn");
     }
@@ -716,11 +710,7 @@ mod tests {
     fn a_dry_run_changes_nothing_and_shows_no_secret() {
         let fake = docker(Rc::new(Cell::new(true)));
         let place = Temporary::create();
-        let mut options = answers(&[
-            ("SMTP_USER", "me"),
-            ("SMTP_PASSWORD", "hunter2"),
-            ("NODE_IP", "192.168.1.20"),
-        ]);
+        let mut options = answers(&[("SMTP_USER", "me"), ("SMTP_PASSWORD", "hunter2")]);
         options.dry_run = true;
         options.calls = true;
         options.relay = true;
@@ -730,7 +720,6 @@ mod tests {
         let said = fake.said.borrow().join("\n");
         assert!(said.contains("SMTP_PASSWORD=(secret)") && !said.contains("hunter2"));
         assert!(said.contains("COMPOSE_PROFILES=calls,turn"));
-        assert!(said.contains("TURN_EXTERNAL_IP=192.168.1.20"));
         assert!(said.contains("LIVEKIT_URL=wss://team.example.com/livekit"));
         assert!(said.contains("turn:team.example.com:3478?transport=udp"));
     }

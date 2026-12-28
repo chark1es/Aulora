@@ -2,7 +2,6 @@
 # The bundled proxy with a certificate, the addresses of 1.x, and LiveKit.
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
-trap logs ERR
 export SITE_URL=https://team.example.com
 
 step 'a certificate from an authority of this job'
@@ -108,9 +107,11 @@ relay_ready
 wait_for 60 LiveKit livekit_answers
 aulora doctor | tee "$work/doctor"
 grep -q 'LiveKit answers and knows the key' "$work/doctor"
+# The doctor joined a call, and the server may not know the way for LiveKit's news.
+[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$(compose ps -q livekit)")" = 'true 0' ] ||
+  fail 'LiveKit restarted'
 
 step "the relay carries data to LiveKit's private address"
-[ "$(setting TURN_EXTERNAL_IP)" = "$node" ]
 grep -qF "$node:3478 over UDP carries data to LiveKit at $node:7882 and back" "$work/doctor"
 
 step 'and does so over TLS, for the strictest networks'
@@ -149,8 +150,8 @@ if compose exec -T coturn cat /certs/proxy/tls.key > /dev/null 2>&1; then fail '
 
 step 'and to no other private address'
 inside() { docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' "$(compose ps -q "$1")"; }
-mapfile -t others < <(for service in postgres minio server proxy livekit; do inside "$service"; done | grep .)
-[ "${#others[@]}" -ge 5 ]
+mapfile -t others < <(for service in postgres minio server proxy livekit coturn; do inside "$service"; done | grep .)
+[ "${#others[@]}" -ge 6 ]
 others+=(127.0.0.1 169.254.169.254 10.255.255.254 192.168.255.254)
 python3 -I "$here/turn.py" "$node" "$(setting TURN_SECRET)" "$node" "${others[@]}" | tee "$work/peers"
 grep -qxF "$node 200" "$work/peers"

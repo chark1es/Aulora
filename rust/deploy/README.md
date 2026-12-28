@@ -51,15 +51,19 @@ if it owns its tables, or if the database has other migrations than its own.
   tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
   `compose.override.yaml`.
 
-Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols and 49160–49200/udp. With a
+Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols. With a
 certificate of the server's own, the relay also speaks TLS on 5349/tcp, which gets people out of the
 strictest networks. Behind another proxy it has no certificate and doesn't offer that.
+
+LiveKit tells the server who came and went at `/v2/calls/livekit`, inside the deployment's own network.
+The proxy refuses that path to everyone. With a LiveKit elsewhere, the server therefore notices a crashed
+app only when it looks by itself, up to 30 seconds later.
 
 **In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
 the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
 `auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
 around the network. `NODE_IP` is the only exception, and never a range. `TURN_URLS` must name an address
-that the apps can reach, and `TURN_EXTERNAL_IP` is `NODE_IP` unless you set it. `auloractl check` sends
+that the apps can reach. `auloractl check` sends
 data through the relay to LiveKit and back.
 
 ## Updates
@@ -127,8 +131,10 @@ deploys. Coolify itself doesn't stop the server before the backup or go back by 
 
 `auloractl vault setup` makes a root key that only Vault can open, under a new key version. The old key
 stays for old data. Move `vault-unseal.json` to another machine, because whoever has it and `.env` has
-the key. After a restart, Vault stays closed until `auloractl vault unseal`, and the server can't start
-before that.
+the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
+answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
+Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or
+doesn't know the key, the server ends and says so. Backups need no key and go on.
 
 ## Publishing a release
 

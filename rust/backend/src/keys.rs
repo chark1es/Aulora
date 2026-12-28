@@ -2,12 +2,12 @@
 use crate::{Outbound, Request, Settings};
 use anyhow::{Context, anyhow, bail};
 use aulora_crypto::{
-    BoxFuture, HttpClient, HttpRequest, HttpResponse, KeyState, Keyring, NewVersion, ProviderKind,
-    Providers, Registry, Remote, RotationError, Secret, Status, StoreError, TransportFailed,
-    VersionRecord, rotate,
+    BoxFuture, Error as KeyError, HttpClient, HttpRequest, HttpResponse, KeyState, Keyring,
+    NewVersion, ProviderError, ProviderKind, Providers, Registry, Remote, RotationError, Secret,
+    Status, StoreError, TransportFailed, VersionRecord, rotate,
 };
 use sqlx::PgPool;
-use std::{sync::Arc, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 /// For one request to a key manager, with its redirects.
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -51,7 +51,10 @@ pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> anyhow::Result<K
         let records = registry.list().await.map_err(|e| anyhow!(e))?;
         let ring = Keyring::load(&providers, &records).await;
         if let Some(active) = ring.active_version() {
-            report(&ring, &active)?;
+            match usable(&ring, &active) {
+                Err(e) if settings.without_keys => eprintln!("{e:#}"),
+                result => result?,
+            }
             if active != providers.current_version() {
                 eprintln!("encryption key version {active} stays active until a rotation");
             }
@@ -64,21 +67,95 @@ pub(crate) async fn load(pool: &PgPool, settings: &Settings) -> anyhow::Result<K
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            Err(e) => return Err(e).context("the first encryption key can't be used"),
+            Err(e) => {
+                let kind = settings.env.get("AULORA_EKM_PROVIDER");
+                let error = first_failed(e, kind.and_then(ProviderKind::parse));
+                if settings.without_keys {
+                    eprintln!("{error:#}");
+                    return Ok(ring);
+                }
+                return Err(error);
+            }
         }
+    }
+}
+
+/// The key manager gives no key now and may later, for example because Vault is
+/// sealed after a restart. No other error gets better by waiting.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Away(String);
+
+impl fmt::Display for Away {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the encryption key isn't available: {}", self.0)
+    }
+}
+
+impl std::error::Error for Away {}
+
+fn may_pass(error: &KeyError) -> bool {
+    let KeyError::KeyUnavailable { cause, .. } = error else {
+        return false;
+    };
+    match cause {
+        ProviderError::Timeout | ProviderError::Transport => true,
+        // A wrong token or an unknown key is 400, 403 or 404.
+        ProviderError::Status(status) => matches!(*status, 408 | 412 | 425 | 429 | 500..=599),
+        _ => false,
+    }
+}
+
+/// Why a key can't be used, and what to do about the usual reason.
+pub(crate) fn explain(kind: Option<ProviderKind>, error: &KeyError) -> String {
+    match error {
+        KeyError::KeyUnavailable {
+            cause: ProviderError::Status(503),
+            ..
+        } if kind == Some(ProviderKind::Vault) => {
+            "Vault is sealed or under maintenance. If it is the bundled one, run \
+             `auloractl vault unseal`"
+                .into()
+        }
+        _ => error.to_string(),
+    }
+}
+
+fn first_failed(error: RotationError, kind: Option<ProviderKind>) -> anyhow::Error {
+    let away = match &error {
+        RotationError::Key(e) if may_pass(e) => Some(explain(kind, e)),
+        RotationError::NotRecoverable(versions) => {
+            versions.iter().find_map(|version| match &version.state {
+                KeyState::Blocked(e) if may_pass(e) => Some(explain(Some(version.provider), e)),
+                _ => None,
+            })
+        }
+        _ => None,
+    };
+    match away {
+        Some(why) => Away(why).into(),
+        None => anyhow::Error::new(error).context("the first encryption key can't be used"),
     }
 }
 
 /// Without the active key nothing can be stored. Data under another version
 /// that can't be read only fails where it's needed.
-fn report(ring: &Keyring, active: &str) -> anyhow::Result<()> {
-    for version in ring.readiness() {
-        if let KeyState::Blocked(error) = &version.state {
-            if version.version == active {
-                bail!("the active encryption key can't be used: {error}");
-            }
-            eprintln!("an older encryption key can't be used: {error}");
+fn usable(ring: &Keyring, active: &str) -> anyhow::Result<()> {
+    let versions = ring.readiness();
+    let blocked = versions.iter().filter_map(|version| match &version.state {
+        KeyState::Blocked(error) => Some((version, error)),
+        _ => None,
+    });
+    let (this, older): (Vec<_>, Vec<_>) =
+        blocked.partition(|(version, _)| version.version == active);
+    if let Some((version, error)) = this.first() {
+        let why = explain(Some(version.provider), error);
+        if may_pass(error) {
+            return Err(Away(why).into());
         }
+        bail!("the active encryption key can't be used: {why}");
+    }
+    for (_, error) in older {
+        eprintln!("an older encryption key can't be used: {error}");
     }
     Ok(())
 }
