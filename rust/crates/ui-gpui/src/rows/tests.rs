@@ -315,3 +315,25 @@ fn a_width_seen_before_needs_no_new_measurements_out_of_view() {
         "{first} then {again}, {shown} shown"
     );
 }
+
+#[test]
+fn a_list_from_the_top_stays_there_when_rows_are_added() {
+    let mut rig = Rig::new(2, 0);
+    let _ = rig.list.clone().from_top();
+    rig.frame();
+    let top = rig.list.viewport_bounds().top().as_f32();
+    assert_eq!(rig.shown()[0], (0, top), "a short list isn't at the bottom");
+    rig.insert(2, 2..200);
+    rig.frame();
+    assert_eq!(rig.shown()[0], (0, top));
+    // The end is no other place than the rest.
+    rig.list.scroll_to_end();
+    rig.frame();
+    let (id, before) = rig.shown()[0];
+    assert!(rig.shown().iter().any(|(id, _)| *id == 199));
+    rig.insert(200, 200..210);
+    let work = rig.frame();
+    let (same, after) = rig.shown()[0];
+    assert!(same == id && (after - before).abs() < 0.02);
+    assert_small(work, "rows were added below");
+}

@@ -53,6 +53,8 @@ struct Inner {
     items: SumTree<Item>,
     /// `None` follows the end.
     anchor: Option<Anchor>,
+    /// The list begins at the top and never follows its end.
+    from_top: bool,
     overdraw: Pixels,
     layout: Option<RowLayout>,
     /// Counts layouts. Only a row with the current stamp has a true height.
@@ -80,7 +82,7 @@ pub(super) struct Work {
     pub searched: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Anchor {
     position: ListOffset,
     pending: Option<Pending>,
@@ -179,6 +181,7 @@ impl ListState {
             bounds: None,
             items: SumTree::new(()),
             anchor: None,
+            from_top: false,
             overdraw,
             layout: None,
             stamp: 0,
@@ -193,6 +196,19 @@ impl ListState {
         })));
         state.splice(0..0, count);
         state
+    }
+
+    /// For a list that isn't a conversation, such as a column of a board. It begins at the
+    /// top, also while it is shorter than its view, and stays where it is when rows are added
+    /// at its end.
+    #[must_use]
+    pub fn from_top(self) -> Self {
+        {
+            let state = &mut *self.0.borrow_mut();
+            state.from_top = true;
+            state.anchor = Some(Anchor::default());
+        }
+        self
     }
 
     pub fn item_count(&self) -> usize {
@@ -660,11 +676,19 @@ impl Inner {
                 }
                 laid.push_front(row);
             }
+            let short = filled < view.height;
             top = ListOffset {
                 item_ix: cursor.start().0,
-                offset_in_item: filled - view.height,
+                offset_in_item: if self.from_top && short {
+                    px(0.)
+                } else {
+                    filled - view.height
+                },
             };
-            self.anchor = None;
+            self.anchor = self.from_top.then_some(Anchor {
+                position: top,
+                pending: None,
+            });
         }
 
         // Measure a little above the view.
