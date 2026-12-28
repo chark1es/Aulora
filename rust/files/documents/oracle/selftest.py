@@ -126,6 +126,59 @@ class Judgments(unittest.TestCase):
         fault = TypeError("a fault of the script's")
         self.assertFalse(judging.same_failure(fault, fault))
 
+    def test_an_office_that_goes_away_is_asked_once_more(self):
+        def ended(name):
+            return type(name, (Exception,), {})("Binary URP bridge disposed during call")
+
+        def outcome(*answers):
+            """What comes of these answers, how many were taken, and how often
+            LibreOffice was started afresh."""
+            left, fresh = list(answers), []
+
+            def read():
+                answer = left.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            try:
+                found = judging.read_twice(read, lambda: fresh.append(1))
+            except Exception as error:
+                found = error
+            return found, len(answers) - len(left), len(fresh)
+
+        gone = ended("com.sun.star.lang.DisposedException")
+        fine = {"missing": []}
+        self.assertEqual(outcome(fine), ((fine, None), 1, 0))
+        # By chance: the same file is read the second time, and it is said.
+        (found, said), taken, fresh = outcome(gone, fine)
+        self.assertEqual((found, taken, fresh), (fine, 2, 1))
+        self.assertIn("DisposedException", said)
+        # By the file: it stays a failure, and nobody asks a third time.
+        other = ended("com.sun.star.connection.NoConnectException")
+        self.assertEqual(outcome(gone, other, fine), (other, 2, 1))
+        # What says something of the file at once isn't asked again.
+        for error in (
+            judging.CannotOpen("LibreOffice can't open it"),
+            TimeoutError("not read in 300 seconds"),
+            ended("com.sun.star.uno.RuntimeException"),
+            TypeError("a fault of the script's"),
+        ):
+            self.assertEqual(outcome(error, fine), (error, 1, 0))
+
+    def test_an_office_that_went_away_once_is_named_and_passes(self):
+        case = {"kind": "pptx", "expect": {"text": "North"}}
+        line = {"case": "deck-move", "missing": [], "went_away": "it ended"}
+        self.assertIsNone(verdict.judge(case, line))
+        self.assertRegex(verdict.once_gone(line), "^::warning .*deck-move.*it ended$")
+        # The second reading is judged like any other.
+        wrong = dict(line, missing=["North"])
+        self.assertIsNotNone(verdict.judge(case, wrong))
+        # Twice is a failure, and has nothing to excuse it.
+        twice = {"case": "deck-move", "error": "it ended again"}
+        self.assertIsNotNone(verdict.judge(case, twice))
+        self.assertIsNone(verdict.once_gone(twice))
+
     def test_a_control_that_was_not_judged_fails_the_run(self):
         excused = {"error": "TimeoutError", "before_too": True}
         for case in (

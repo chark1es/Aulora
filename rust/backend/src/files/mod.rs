@@ -130,6 +130,7 @@ pub fn module() -> Module {
         .query::<api::GetTerms>()
         .query::<api::PreviewDisconnect>()
         .query::<api::GetNotices>()
+        .query::<api::Readable>()
         .stream::<stream::OneFile>()
         .stream::<stream::Shelf>()
         .job::<keep::Keep>()

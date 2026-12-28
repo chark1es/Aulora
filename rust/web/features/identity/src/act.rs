@@ -11,7 +11,7 @@ use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
 use serde_json::Value;
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 /// The page's one dialog for a proof.
 #[derive(Clone, Copy)]
@@ -76,12 +76,38 @@ where
 
 const UNREADABLE: &str = "The answer couldn't be read. Try again.";
 
+/// A stream brings what came of a command right after its answer.
+const ARRIVED: Duration = Duration::from_secs(1);
+
+thread_local! {
+    /// How many commands wait for their answer.
+    static UNDER_WAY: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The browser has changed a box or a choice with the click. If somebody else has set it back
+/// before this page heard of it, all is as before the click, and nothing else would draw it.
+/// The last of several commands does this, or a box would jump back while its own is under way.
+fn redraw_soon() {
+    let redraw = || {
+        if UNDER_WAY.get() == 0 {
+            set_back();
+        }
+    };
+    set_timeout(redraw, ARRIVED);
+}
+
 /// Every command goes through here, whatever its type is, so that the client
 /// has this code once.
 async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> {
     let live = shell.live();
-    match with_proof(|| live.send(new_id(), name, args.clone())).await {
-        Ok(output) => Some(output),
+    UNDER_WAY.set(UNDER_WAY.get() + 1);
+    let answer = with_proof(|| live.send(new_id(), name, args.clone())).await;
+    UNDER_WAY.set(UNDER_WAY.get() - 1);
+    match answer {
+        Ok(output) => {
+            redraw_soon();
+            Some(output)
+        }
         Err(failure) => {
             set_back();
             // The page says by itself that nobody is signed in any more.
@@ -126,6 +152,18 @@ pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 
         }
     };
     run_as(shell, C::NAME, args, Box::new(done));
+}
+
+/// Deletes the account. Whatever comes of it, the shell clears this browser if the account is
+/// or may be gone.
+pub(crate) fn delete_account(shell: Shell) {
+    spawn_local(async move {
+        if let Err(failure) = with_proof(|| shell.delete_account()).await
+            && failure.code != Code::SignInRequired
+        {
+            shell.tell(failure.message);
+        }
+    });
 }
 
 #[component]

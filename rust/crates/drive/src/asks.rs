@@ -7,8 +7,8 @@ use aulora_api::{
         Action, AddGoogle, Conflicts, Content, CopyClean, CopyGoogle, Create, Decide, Delete, Edit,
         EditGoogle, GetDriveHistory, GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTells,
         GetTerms, History, Import, Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect,
-        ReadGoogle, RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share,
-        Undelete, View, ViewGoogle,
+        ReadGoogle, Readable, RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search,
+        Share, Undelete, View, ViewGoogle,
     },
 };
 use aulora_api_client::sign_in::Request;
@@ -55,12 +55,12 @@ macro_rules! through {
 kinds! {
     Question:
     Conflicts, Connections, Content, GetGoogleFiles, GetNotices, GetProgress, GetTerms, History,
-    List, Open, PreviewDisconnect, Search,
+    List, Open, PreviewDisconnect, Readable, Search,
 }
 through! {
     Question, Asker, ask:
     Conflicts, Connections, Content, GetGoogleFiles, GetNotices, GetProgress, GetTerms, History,
-    List, Open, PreviewDisconnect, Search,
+    List, Open, PreviewDisconnect, Readable, Search,
 }
 
 kinds! {

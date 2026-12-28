@@ -1075,9 +1075,8 @@ impl Works for Browser {
     }
 
     fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let words = self.search.value(cx);
-        let all = 0..words.len();
-        self.search.set_value_at(words, all, cx);
+        let all = 0..self.search.value(cx).len();
+        self.search.select(all, w, cx);
         w.focus(&self.search.focus_handle(cx), cx);
         true
     }

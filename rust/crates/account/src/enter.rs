@@ -4,7 +4,7 @@
 use aulora_api::identity::{Device, Removed, Return};
 use aulora_api_client::{
     Gate, OLD_SERVER, Origin, Reply,
-    sign_in::{Effect, PendingVisit, Session, SignIn, Step, Ticket},
+    sign_in::{Effect, NewOwner, PendingVisit, Session, SignIn, Step, Ticket},
 };
 
 use crate::{Ask, Asked, Do, Refusal, Tickets};
@@ -20,6 +20,8 @@ const NO_BROWSER: &str = "No browser could open the sign-in page.";
 pub enum Problem {
     /// Nothing was sent, because of the server's certificate.
     Refused(Refusal),
+    /// The server wants a newer app.
+    OldApp,
     Said(String),
 }
 
@@ -27,6 +29,7 @@ impl Problem {
     pub fn message(&self) -> &str {
         match self {
             Self::Refused(refusal) => refusal.message(),
+            Self::OldApp => OLD_CLIENT,
             Self::Said(text) => text,
         }
     }
@@ -52,6 +55,8 @@ pub enum Act<'a> {
         email: &'a str,
         password: &'a str,
     },
+    /// Take a server that nobody owns yet, with the token from its installer.
+    Claim(NewOwner<'a>),
     /// The mailed code, or the one of the second step.
     Code(&'a str),
     /// Ask for a link to choose a new password.
@@ -214,6 +219,7 @@ impl Enter {
                 email,
                 password,
             } => rules.register(name, email, password),
+            Act::Claim(owner) => rules.claim(&owner),
             Act::Code(code) => rules.code(code),
             Act::Forgot(email) => rules.forgot(email),
             Act::Provider(id) => rules.provider(id, now, random?),
@@ -268,8 +274,11 @@ impl Enter {
                 self.problem = Some(Problem::Refused(refused));
                 return Outcome::Nothing;
             }
+            (Gate::OldClient { .. }, _) => {
+                self.problem = Some(Problem::OldApp);
+                return Outcome::Nothing;
+            }
             (Gate::OldServer, _) => OLD_SERVER,
-            (Gate::OldClient { .. }, _) => OLD_CLIENT,
             (Gate::Offline, _) => UNREACHABLE,
             (Gate::Unknown, _) => UNKNOWN,
         };

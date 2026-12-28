@@ -1,6 +1,7 @@
 //! The smallest app that uses the real keychain code. It shows that an app which is only
-//! signed ad hoc has a keychain in the simulator, and gives the checks a window to look at.
-//! See `prove.sh`.
+//! signed ad hoc has a keychain in the simulator, and gives the checks a window to look at. Two
+//! things in that nobody can use, and no text grows with the letters that someone has chosen.
+//! So an audit has something to find, and `prove.sh` knows what.
 
 #[cfg(target_os = "ios")]
 fn main() {
@@ -21,10 +22,10 @@ mod ios {
     use objc2::{
         ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     };
-    use objc2_foundation::{NSString, ns_string};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
     use objc2_ui_kit::{
-        UIApplication, UIApplicationDelegate, UIColor, UIKeyboardType, UILabel, UIResponder,
-        UITextField, UITextView, UIViewController, UIWindow,
+        UIApplication, UIApplicationDelegate, UIButton, UIColor, UIKeyboardType, UILabel,
+        UIResponder, UITextField, UITextView, UIView, UIViewController, UIWindow,
     };
 
     /// What an earlier start wrote, and whether this one could write.
@@ -96,9 +97,26 @@ mod ios {
                 let mtm = self.mtm();
                 let label = UILabel::new(mtm);
                 label.setText(Some(fields(mtm)));
-                label.setBackgroundColor(Some(&UIColor::whiteColor()));
+                // Nearly as light as what is behind it.
+                let faint = UILabel::new(mtm);
+                faint.setText(Some(ns_string!("Hardly to be seen")));
+                let light = UIColor::colorWithWhite_alpha(0.9, 1.);
+                // SAFETY: the property accepts any color.
+                unsafe { faint.setTextColor(Some(&light)) };
+                // Without a name.
+                let button = UIButton::new(mtm);
+                button.setBackgroundColor(Some(&UIColor::blueColor()));
+                let root = UIView::new(mtm);
+                root.setBackgroundColor(Some(&UIColor::whiteColor()));
+                let parts: [(&UIView, f64, f64); 3] =
+                    [(&label, 200., 300.), (&faint, 300., 300.), (&button, 400., 20.)];
+                for (part, top, width) in parts {
+                    let size = NSSize::new(width, width.min(60.));
+                    part.setFrame(NSRect::new(NSPoint::new(40., top), size));
+                    root.addSubview(part);
+                }
                 let controller = UIViewController::new(mtm);
-                controller.setView(Some(&label));
+                controller.setView(Some(&root));
                 let window = UIWindow::new(mtm);
                 window.setRootViewController(Some(&controller));
                 window.makeKeyAndVisible();

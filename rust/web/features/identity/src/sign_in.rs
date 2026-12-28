@@ -297,6 +297,7 @@ fn Ways(shell: Shell) -> impl IntoView {
         match step.get() {
             Step::Asking => asking(flow, busy),
             Step::Ways => ways(flow, methods),
+            Step::Claim => view! { <ClaimForm shell /> }.into_any(),
             Step::Register => register(flow),
             Step::Verify { email } => verify(flow, email),
             Step::Factor => factor(flow),
@@ -331,10 +332,20 @@ fn Ways(shell: Shell) -> impl IntoView {
                 <p class="problem" role="alert">
                     {move || problem.get()}
                 </p>
+                <p class="hint">{licences()}</p>
             </div>
         </main>
     }
     .into_any()
+}
+
+/// To the page with the licences of what is in the client, which stands by itself.
+pub(crate) fn licences() -> impl IntoView {
+    view! {
+        <a href="/licences.html" target="_blank">
+            "Licences"
+        </a>
+    }
 }
 
 /// Which workspace this is. It stands above every step.

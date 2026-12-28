@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use aulora_client_notes::Kind;
-use aulora_notebook::{Compared, Row};
+use aulora_notebook::{Compared, Row, words};
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{features::Host, kit};
 use gpui::{
@@ -35,8 +35,7 @@ pub(crate) fn spoken(row: &Row) -> String {
                 Kind::Added => format!("Added: {text}"),
             }
         }
-        Row::Skipped(1) => "One line is the same".into(),
-        Row::Skipped(many) => format!("{many} lines are the same"),
+        Row::Skipped(many) => words::skipped(*many),
     }
 }
 

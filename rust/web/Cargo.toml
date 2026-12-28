@@ -15,14 +15,18 @@ aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
 aulora-client-board = { path = "../crates/client-board" }
 aulora-client-calls = { path = "../crates/client-calls" }
+aulora-client-clean = { path = "../crates/client-clean" }
+aulora-client-files = { path = "../crates/client-files" }
 aulora-client-notes = { path = "../crates/client-notes" }
 aulora-client-chat = { path = "../crates/client-chat" }
+aulora-client-emoji = { path = "../crates/client-emoji" }
 aulora-client-settings = { path = "../crates/client-settings" }
 aulora-person = { path = "../crates/person" }
 aulora-chat = { path = "../crates/chat" }
 # With the browser's own tables of letters: see `BrowserUnicode`.
 aulora-storage = { path = "../crates/storage", default-features = false }
 aulora-tokens = { path = "../crates/tokens" }
+aulora-web-attachments = { path = "features/attachments" }
 aulora-web-board = { path = "features/board" }
 aulora-web-calls = { path = "features/calls" }
 aulora-web-bots = { path = "features/bots" }
@@ -30,6 +34,7 @@ aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }
 aulora-web-chat = { path = "features/chat" }
 aulora-web-client = { path = "crates/client" }
+aulora-web-files = { path = "features/files" }
 aulora-web-identity = { path = "features/identity" }
 aulora-web-server = { path = "features/server" }
 aulora-web-shell = { path = "crates/shell" }

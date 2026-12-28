@@ -8,6 +8,7 @@ const IMAGE_INFO: Type = Type("android.graphics.ImageDecoder$ImageInfo", "ImageI
 const IMAGE_SOURCE: Type = Type("android.graphics.ImageDecoder$Source", "");
 const NETWORK: Type = Type("android.net.Network", "");
 const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
+const HOLDER: Type = Type("android.view.SurfaceHolder", "SurfaceHolder");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
@@ -208,6 +209,22 @@ const STUBS: &[Stub] = &[
             ],
         )],
         module: "pictures",
+        ..LISTENER
+    },
+    // A window into which the pictures of others in a call are drawn. Instead of a session it has
+    // the number of the tile, and instead of a screen that of its view.
+    Stub {
+        class: "WindowListener",
+        parent: Type(
+            "android.view.SurfaceHolder$Callback",
+            "SurfaceHolderCallback",
+        ),
+        methods: &[
+            event("surfaceCreated", &[pass(HOLDER, "holder")]),
+            event("surfaceDestroyed", &[skip(HOLDER, "holder")]),
+        ],
+        fixed: "    @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}\n",
+        module: "windows",
         ..LISTENER
     },
     // Google wakes the app with this. It runs beside the main thread.

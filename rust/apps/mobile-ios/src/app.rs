@@ -9,17 +9,24 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
-use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_api::{
+    Id, attachments::Variant, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device,
+};
+use aulora_from_1x_phone::Store as OldStore;
+use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
-    Client, Place,
+    Client, Place, TURN,
+    arriving::Disk,
+    board::{Source, Wall, Walled},
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
-    paper::{At, Page, Paper, Typing},
+    input::Change,
+    paper::{At, Format, Page, Paper, Typing},
     pictures::Key,
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
-    view::{Action, Face, Kind, Open, Typed},
+    view::{Action, Face, Kind, Open, Row, Typed},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, theme, turn};
@@ -28,18 +35,20 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
+    NSArray, NSBundle, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
     NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
     NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
     UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
-    UIWindowScene,
+    UISelectionFeedbackGenerator, UIWindowScene,
 };
 
 use crate::scene::{self, Window};
 use crate::{
+    call::CallScreen,
+    camera,
     emojis::Grid,
     face,
     files::{Done, Files, Purpose},
@@ -47,7 +56,7 @@ use crate::{
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
     notices::{self, Notices},
-    pick::{self, Sheet},
+    pick::{self, Goal, Sheet},
     shared::{self, CHANCE, now, random, ticks},
     sound::{self, Interruptions},
     trust::AppleTrust,
@@ -61,6 +70,9 @@ pub const VERSION: &str = match option_env!("AULORA_VERSION") {
     Some(version) => version,
     None => "2.0.0",
 };
+
+/// Where people get a newer version, as in 1.x.
+const STORE: &str = "https://testflight.apple.com/join/YUp4ugyv";
 
 const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
     was sent. If your organization has its own certificate authority, install its profile in \
@@ -78,6 +90,8 @@ pub struct App {
     stores: RefCell<Stores<VaultKeys<StoreSecrets>>>,
     /// The same, for files in messages.
     files: Files,
+    /// The same, for what 1.x has left on this phone.
+    past: Disk,
     /// The sheet in which someone picks files holds what hears from it only weakly.
     picking: RefCell<Option<Sheet>>,
     /// Somebody will look soon how far photos are, or load pictures.
@@ -96,6 +110,8 @@ pub struct App {
     /// Where someone is, for the next run, and what the file has of it.
     file: File,
     written: RefCell<Option<Place>>,
+    /// What someone chose for calls.
+    tuning: File,
     notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
@@ -188,13 +204,28 @@ pub fn main() {
 
 /// iOS deletes this folder with the app, which the vault relies on.
 fn own_folder() -> PathBuf {
-    let folders = NSSearchPathForDirectoriesInDomains(
-        NSSearchPathDirectory::ApplicationSupportDirectory,
-        NSSearchPathDomainMask::UserDomainMask,
-        true,
-    );
+    folder_of(NSSearchPathDirectory::ApplicationSupportDirectory)
+}
+
+fn folder_of(kind: NSSearchPathDirectory) -> PathBuf {
+    let folders =
+        NSSearchPathForDirectoriesInDomains(kind, NSSearchPathDomainMask::UserDomainMask, true);
     let folder = folders.firstObject().map(|path| path.to_string());
     folder.map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// Looks for what 1.x has left. This app took its place, so it has the same folders.
+fn past(folder: &Path) -> Disk {
+    let id = NSBundle::mainBundle().bundleIdentifier();
+    let id = id.map_or_else(String::new, |id| id.to_string());
+    let store = OldStore::of_iphone(&folder.join(id));
+    let documents = folder_of(NSSearchPathDirectory::DocumentDirectory);
+    // It has a copy of unsent messages for a while.
+    without_backup(&folder.join("from-1x"));
+    Disk::start(store, documents, folder, || {
+        turn::wake(news);
+        true
+    })
 }
 
 /// Messages can be loaded again, and their keys never leave this phone. So a backup has no use
@@ -258,8 +289,15 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     if let Some(place) = file.read() {
         client.resume(place);
     }
+    let tuning = File::new(folder.join("calls"));
+    // One that can't be read isn't the same as none.
+    let kept = tuning.path().exists().then(|| tuning.read::<String>());
+    client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
+        if cfg!(feature = "calls") {
+            client.with_camera();
+        }
     }
     sound::prepare();
     let app = Rc::new(App {
@@ -267,6 +305,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         net,
         stores: RefCell::new(stores),
         files,
+        past: past(&folder),
         picking: RefCell::new(None),
         watches: Cell::new(false),
         fetches: Cell::new(false),
@@ -282,6 +321,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         visits: Cell::new(0),
         file,
         written: RefCell::new(None),
+        tuning,
         notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
@@ -294,22 +334,35 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     app
 }
 
+/// The rest of what a server has sent, after the main thread had a moment for everything else.
+fn more_news(_: u64) {
+    news();
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    let stored = app.stores.borrow().events();
     let files = app.files.events(&app.client.borrow(), random);
+    let left = app.past.found();
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
+    let mut has_more = false;
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
-        let mut todo = Vec::new();
-        for event in events {
-            todo.extend(client.handle(event, now));
-        }
+        let (mut todo, more) = client.hear_some(|most| app.net.some_events(most), now);
+        has_more = more;
         for event in stored {
             todo.extend(client.stored(event, now));
+        }
+        if let Some(left) = left {
+            todo.extend(client.found_past(left.past, now));
+            let (more, is_done) = client.choices_from_1x(left.choices.as_deref(), now);
+            todo.extend(more);
+            if is_done {
+                app.past.took_choices();
+            }
         }
         for done in files {
             todo.extend(match done {
@@ -336,6 +389,9 @@ fn news() {
         todo.extend(client.tick(now));
         todo
     });
+    if has_more {
+        turn::pause(TURN, 0, more_news);
+    }
     for done in after {
         match done {
             Done::Large(look, picture) => {
@@ -346,6 +402,13 @@ fn news() {
             Done::Ready(path, name) => app.share(path, &name),
             _ => {}
         }
+    }
+}
+
+/// iOS opened the app with this address.
+pub fn opened(address: String) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.returned(address, now));
     }
 }
 
@@ -379,10 +442,7 @@ pub fn draw() {
 /// UIKit went back by itself.
 pub fn settled(workspace: u64, screens: usize) {
     if let Some(app) = running() {
-        app.run(|client, _| {
-            client.settle(workspace, screens);
-            Vec::new()
-        });
+        app.run(|client, now| client.settle(workspace, screens, now));
     }
 }
 
@@ -486,6 +546,51 @@ fn is_open(open: &Open, hint: &Hint) -> bool {
     screens.any(|view| view.shape.room.as_ref() == Some(room))
 }
 
+// What a board asks and says.
+
+pub fn wall(account: u64, board: &Id) -> Option<Wall> {
+    let app = running()?;
+    let wall = app.client.borrow_mut().wall(account, board);
+    wall
+}
+
+/// One card of a board.
+pub fn walled(account: u64, board: &Id, column: &str, at: usize) -> Option<Walled> {
+    running()?
+        .client
+        .borrow()
+        .walled(account, board, column, at)
+}
+
+/// What someone can do with a card.
+pub fn card_menu(account: u64, card: &Id) -> Vec<Row> {
+    let app = running();
+    app.map_or_else(Vec::new, |app| {
+        app.client.borrow_mut().card_menu(account, card)
+    })
+}
+
+pub fn show_column(account: u64, board: &Id, column: &str) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.show_column(account, board, column);
+            vec![]
+        });
+    }
+}
+
+pub fn drop_card(account: u64, board: &Id, card: &Id, column: &str, before: usize) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.drop_card(account, board, card, (column, before), now));
+    }
+}
+
+pub fn choose_day(day: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.choose_day(day, now));
+    }
+}
+
 // What a conversation asks and says.
 
 /// Where the list of this room has to go now.
@@ -523,6 +628,16 @@ pub fn wrote(room: &Room, text: String) {
     if let Some(app) = running() {
         let todo = app.client.borrow_mut().write(room, text, now());
         app.carry_out(todo);
+    }
+}
+
+/// Whether the next reply goes to the channel too.
+pub fn also(room: &Room, on: bool) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.also(room, on);
+            vec![]
+        });
     }
 }
 
@@ -723,7 +838,21 @@ fn probe() {
 /// can't make calls.
 #[cfg(feature = "calls")]
 fn engine() -> Option<aulora_calls::MakeHosts> {
-    Some(Box::new(aulora_media::phone::hosts))
+    use aulora_media::phone::{Devices, hosts_with};
+
+    // LiveKit's own way looks for certificate authorities in files, which iOS doesn't have. iOS
+    // judges its certificate instead, like the server's. A refusal there isn't one of the
+    // server, so it has a judge of its own.
+    if !aulora_media::livekit::trust::trust(AppleTrust::new) {
+        return None;
+    }
+    Some(Box::new(|control| {
+        let devices = Devices {
+            camera: Some(camera::cameras()),
+            share: None,
+        };
+        hosts_with(control, devices)
+    }))
 }
 #[cfg(not(feature = "calls"))]
 fn engine() -> Option<aulora_calls::MakeHosts> {
@@ -756,6 +885,19 @@ pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
 
+/// The screen of that call, if it is in front.
+pub fn call_screen() -> Option<Retained<CallScreen>> {
+    let window = running()?.window.borrow().clone();
+    window?.call()
+}
+
+/// These pictures of the call are on the screen now, in these sizes in pixels.
+pub fn see(wanted: &[(TileKey, (u32, u32))], sink: impl FnMut(&TileKey) -> PlaneSink) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().see(wanted, sink);
+    }
+}
+
 /// Something else has the phone's sound, or doesn't any more.
 pub fn sound(sound: Sound) {
     if let Some(app) = running() {
@@ -774,6 +916,12 @@ pub fn notice_shown(shown: bool) {
 fn microphone(allowed: bool) {
     if let Some(app) = running() {
         app.run(|client, now| client.microphone(allowed, now));
+    }
+}
+
+fn filming(allowed: bool) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.camera(allowed, now));
     }
 }
 
@@ -807,6 +955,11 @@ pub fn filled_page(at: At<'_>, typing: Typing) {
     }
 }
 
+/// What a button for Markdown changes in the field.
+pub fn mark(at: At<'_>, format: Format) -> Option<Change> {
+    running()?.client.borrow_mut().mark(at, format)
+}
+
 /// Nothing is drawn, because that can be going on.
 pub fn chose(at: At<'_>, chosen: Range<usize>) {
     if let Some(app) = running() {
@@ -823,18 +976,21 @@ pub fn take_offer(at: At<'_>, name: &str) {
 // Files in messages.
 
 /// Someone wants to add files to what they write here. `has` is how many it has already.
-pub fn choose(room: &Room, from: pick::Origin, has: usize) {
+pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
     if from == pick::Origin::Camera && pick::is_camera_off() {
         app.inform("Aulora may not use the camera. You can allow it in Settings.");
         return;
     }
-    app.run(|client, now| client.choosing(room.account, now));
+    app.run(|client, now| client.choosing(goal.account(), now));
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
-    let most = MAX_ATTACHMENTS.saturating_sub(has);
-    let goal = pick::Goal::Message(room.clone());
-    app.pick(&window, from, goal, most);
+    let most = match goal {
+        Goal::Message(_) => MAX_ATTACHMENTS,
+        Goal::Card(..) => MAX_FILES,
+        Goal::Portrait(_) => 1,
+    };
+    app.pick(&window, from, goal.clone(), most.saturating_sub(has));
 }
 
 /// Someone picked this for their profile.
@@ -845,39 +1001,39 @@ pub fn portrait(account: u64, photo: &NSItemProvider) {
 }
 
 /// Someone took this photo.
-pub fn shot(room: &Room, shot: Retained<UIImage>) {
+pub fn shot(goal: &Goal, shot: Retained<UIImage>) {
     let Some(app) = running() else { return };
     let name = "Photo";
-    if let Some(file) = app.attach(room, name) {
+    if let Some(file) = app.attach(goal, name) {
         app.files
-            .take_shot((room.account, file), name.to_owned(), shot);
+            .take_shot((goal.account(), file), name.to_owned(), shot);
     }
 }
 
 /// Someone picked or pasted these.
-pub fn photos(room: &Room, photos: Vec<Retained<NSItemProvider>>) {
+pub fn photos(goal: &Goal, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {
         let name = pick::name(&photo);
-        let Some(file) = app.attach(room, &name) else {
+        let Some(file) = app.attach(goal, &name) else {
             break;
         };
-        app.files.take_photo((room.account, file), name, &photo);
+        app.files.take_photo((goal.account(), file), name, &photo);
     }
     app.watch();
 }
 
-pub fn documents(room: &Room, paths: Vec<PathBuf>) {
+pub fn documents(goal: &Goal, paths: Vec<PathBuf>) {
     let Some(app) = running() else { return };
     let mut paths = paths.into_iter();
     for path in paths.by_ref() {
         let name = path.file_name().map(|name| name.to_string_lossy());
         let name = name.map_or_else(|| "File".into(), |name| name.into_owned());
-        let Some(file) = app.attach(room, &name) else {
+        let Some(file) = app.attach(goal, &name) else {
             let _ = fs::remove_file(path);
             break;
         };
-        app.files.take_document((room.account, file), name, path);
+        app.files.take_document((goal.account(), file), name, path);
     }
     // There is no place for the rest, which only these copies are of.
     for path in paths {
@@ -1072,10 +1228,18 @@ impl App {
     }
 
     /// Shows a file above the field. Nothing if there is no place for it, which is said.
-    fn attach(&self, room: &Room, name: &str) -> Option<u64> {
+    fn attach(&self, goal: &Goal, name: &str) -> Option<u64> {
         let mut file = None;
         self.run(|client, now| {
-            let (number, todo) = client.attach(room, name.to_owned(), now);
+            let (number, todo) = match goal {
+                Goal::Message(room) => client.attach(room, name.to_owned(), now),
+                Goal::Card(account, card) => {
+                    let number = client.attach_to_card(*account, card, name.to_owned());
+                    (number, vec![])
+                }
+                // The picture of a profile never stands above a field.
+                Goal::Portrait(_) => (None, vec![]),
+            };
             file = number;
             todo
         });
@@ -1247,11 +1411,19 @@ impl App {
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
                 | Hint::Open(_)
+                | Hint::Choose(..)
                 | Hint::Save { .. } => {
                     after.push(hint);
                 }
+                Hint::KeepCalls(text) => {
+                    // Without any room left, it counts until the app ends.
+                    let _ = self.tuning.write(&text);
+                }
                 Hint::Rested => self.rest.end(),
-                Hint::Microphone => after.push(hint),
+                Hint::Microphone | Hint::Camera | Hint::Cue(..) | Hint::Tick | Hint::Store => {
+                    after.push(hint);
+                }
+                Hint::Leave1x { messages } => self.past.leave(messages),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -1259,8 +1431,12 @@ impl App {
         self.moves.borrow_mut().retain(|hint| is_open(&open, hint));
         window.draw(open, |account| self.client.borrow().has(account));
         let call = self.client.borrow().call();
+        let films = call.as_ref().and_then(|call| call.camera);
+        camera::follow(films.is_some_and(|own| own.is_on), window.window().mtm());
         let line = call.map(|call| (call.account, call.line()));
-        window.show_line(line.filter(|_| !window.shows_call()));
+        window.show_line(line.filter(|_| window.call().is_none()));
+        let ringing = self.client.borrow().ringing();
+        window.show_ringing(ringing.as_ref());
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1288,8 +1464,33 @@ impl App {
                     open_page(&address, window.window().mtm());
                     continue;
                 }
+                Hint::Choose(account, card, source) => {
+                    let from = match source {
+                        Source::Photos => pick::Origin::Photos,
+                        Source::Files => pick::Origin::Documents,
+                    };
+                    choose(&Goal::Card(account, card), from, 0);
+                    continue;
+                }
                 Hint::Microphone => {
                     sound::ask(microphone);
+                    continue;
+                }
+                Hint::Camera => {
+                    camera::ask(filming);
+                    continue;
+                }
+                Hint::Cue(cue, volume) => {
+                    sound::play(cue, volume);
+                    continue;
+                }
+                Hint::Tick => {
+                    let mtm = window.window().mtm();
+                    UISelectionFeedbackGenerator::new(mtm).selectionChanged();
+                    continue;
+                }
+                Hint::Store => {
+                    open_page(STORE, window.window().mtm());
                     continue;
                 }
                 Hint::Save {
@@ -1332,6 +1533,7 @@ impl App {
         }
         self.run(|client, now| client.shown(shown, now));
         if shown {
+            self.past.look();
             // All of these can be others since someone last looked.
             self.notices.comes();
             self.run(|client, now| {

@@ -48,7 +48,8 @@ SYSTEMS = {
     "windows": ("aulora-desktop", ["x86_64-pc-windows-msvc"]),
 }
 # What people get has calls. The usual build leaves them out.
-FEATURES = {"aulora-desktop": ["--features", "calls"]}
+FEATURES = {package: ["--features", "calls"]
+            for package in ("aulora-desktop", "aulora-mobile-android", "aulora-mobile-ios")}
 PHONES, DESKTOP = {"android", "ios"}, {"linux", "macos", "windows"}
 EVERYWHERE = PHONES | DESKTOP
 
@@ -61,6 +62,7 @@ COMPONENTS = {
     "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
     "Blobatar": ("crates/client-avatars/LICENSE-blobatar.txt", EVERYWHERE),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
+    "Selfie Segmenter weights": ("crates/person/licenses/SELFIE_SEGMENTER.txt", DESKTOP),
 }
 BROUGHT_BY = {
     "ring native crypto": "ring",
@@ -68,10 +70,8 @@ BROUGHT_BY = {
     "FreeType": "freetype-sys",
     "Wayland logging shim": "wayland-backend",
 }
-# These are ours, only build an app, are in maven.json, or are only in the server's image. No
-# app has crates/person yet: the first one that does gives its weights a line above.
+# These are ours, only build an app, are in maven.json, or are only in the server's image.
 ELSEWHERE = {
-    "Selfie Segmenter weights",
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",

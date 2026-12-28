@@ -1,0 +1,420 @@
+//! Drawing attachments: pictures, sound and films in place, and everything else
+//! by its name.
+use crate::{Found, Known, Shown, known, save, size_text};
+use aulora_api::{
+    Id,
+    attachments::{Attachment, Get as GetAttachments, MAX_IDS},
+};
+use aulora_web_shell::{Shell, pause};
+use aulora_web_ui::{Dialog, For, Show};
+use leptos::{html, prelude::*, task::spawn_local};
+use std::time::Duration;
+
+/// The ones of a whole screen are asked for together.
+const GATHER: Duration = Duration::from_millis(30);
+const AGAIN: Duration = Duration::from_secs(5);
+/// An address ends after five minutes.
+const FRESH_MS: u64 = 4 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Picture,
+    Sound,
+    Film,
+    Other,
+}
+
+/// What every browser shows, and the server sends as what it is.
+fn kind(file: &Attachment) -> Kind {
+    match file.mime.as_deref().unwrap_or_default() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" => Kind::Picture,
+        mime if mime.starts_with("audio/") => Kind::Sound,
+        mime if mime.starts_with("video/") => Kind::Film,
+        _ => Kind::Other,
+    }
+}
+
+fn name(file: &Attachment) -> String {
+    file.name
+        .clone()
+        .unwrap_or_else(|| "A file without a name".into())
+}
+
+/// `1280x720`.
+fn dimensions(file: &Attachment) -> Option<(String, String)> {
+    let (width, height) = file.dimensions.as_deref()?.split_once('x')?;
+    let whole = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    (whole(width) && whole(height)).then(|| (width.to_owned(), height.to_owned()))
+}
+
+impl Known {
+    fn want(self, id: &Id) {
+        if self.found.with_untracked(|found| found.contains_key(id)) {
+            return;
+        }
+        self.wanted.update_value(|wanted| {
+            wanted.insert(id.clone());
+        });
+        if !self.asking.get_value() {
+            self.asking.set_value(true);
+            set_timeout(move || spawn_local(self.ask_all()), GATHER);
+        }
+    }
+
+    async fn ask_all(self) {
+        loop {
+            let ids: Vec<Id> = self
+                .wanted
+                .with_value(|wanted| wanted.iter().take(MAX_IDS).cloned().collect());
+            if ids.is_empty() {
+                break;
+            }
+            if self.ask(ids.clone()).await {
+                self.wanted
+                    .update_value(|wanted| wanted.retain(|id| !ids.contains(id)));
+            } else {
+                pause(AGAIN).await;
+            }
+        }
+        self.asking.set_value(false);
+    }
+
+    /// False if the server can't say it now.
+    async fn ask(self, ids: Vec<Id>) -> bool {
+        let user = self.shell.user();
+        let own = user.get_untracked();
+        let answer = self
+            .shell
+            .http()
+            .ask(&GetAttachments { ids: ids.clone() })
+            .await;
+        if user.with_untracked(|now| *now != own) {
+            // Whoever is here now asks for themselves.
+            return true;
+        }
+        let Ok(files) = answer else {
+            return false;
+        };
+        let at = self.shell.live().clock();
+        self.found.update(|found| {
+            for id in ids {
+                let file = files.iter().find(|file| file.id == id).cloned();
+                found.insert(id, Found { at, file });
+            }
+        });
+        true
+    }
+
+    /// The attachment with an address that still works.
+    async fn fresh(self, id: &Id) -> Option<Attachment> {
+        let held = |known: Self| {
+            known
+                .found
+                .with_untracked(|found| found.get(id).cloned())
+                .filter(|found| known.shell.live().clock() < found.at + FRESH_MS)
+        };
+        if held(self).is_none() {
+            self.ask(vec![id.clone()]).await;
+        }
+        held(self)?.file
+    }
+
+    fn save(self, id: Id) {
+        spawn_local(async move {
+            let Some(file) = self.fresh(&id).await else {
+                self.shell
+                    .tell("This file can't be loaded now, or it isn't there any more.");
+                return;
+            };
+            save(&file.url, &name(&file));
+        });
+    }
+}
+
+/// Draws the attachments that are in the context.
+pub fn draw(_: Shell) -> AnyView {
+    let Some(Shown { ids, remove }) = use_context::<Shown>() else {
+        return ().into_any();
+    };
+    let known = known();
+    Effect::new(move |_| {
+        for id in ids.get() {
+            known.want(&id);
+        }
+    });
+    let opened = RwSignal::new(None::<Id>);
+    view! {
+        <ul role="list" class="attachments" aria-label="Files">
+            <For
+                each=move || ids.get()
+                key=Clone::clone
+                children=move |id: Id| {
+                    let found = {
+                        let id = id.clone();
+                        Memo::new(move |_| {
+                            known.found.with(|all| all.get(&id).map(|one| one.file.is_some()))
+                        })
+                    };
+                    let id = StoredValue::new(id);
+                    // It isn't drawn again when it only gets a new address: a film
+                    // would begin anew.
+                    let shown = move || match found.get() {
+                        None => view! { <span class="hint">"Loading…"</span> }.into_any(),
+                        Some(false) => {
+                            view! {
+                                <span class="gone">"This file isn't there any more."</span>
+                                {removal(id.get_value(), "this file", remove)}
+                            }
+                                .into_any()
+                        }
+                        Some(true) => {
+                            let file = known
+                                .found
+                                .with_untracked(|all| all.get(&id.get_value())?.file.clone());
+                            file.map(|file| one(known, file, opened, remove)).into_any()
+                        }
+                    };
+                    view! { <li>{shown}</li> }
+                }
+            />
+        </ul>
+        <Large known opened />
+    }
+    .into_any()
+}
+
+fn removal(id: Id, name: &str, remove: Option<Callback<Id>>) -> Option<AnyView> {
+    let remove = remove?;
+    let label = format!("Remove {name}");
+    let button = view! {
+        <button
+            class="link"
+            type="button"
+            aria-label=label
+            on:click=move |_| remove.run(id.clone())
+        >
+            "Remove"
+        </button>
+    };
+    Some(button.into_any())
+}
+
+fn one(
+    known: Known,
+    file: Attachment,
+    opened: RwSignal<Option<Id>>,
+    remove: Option<Callback<Id>>,
+) -> AnyView {
+    let id = StoredValue::new(file.id.clone());
+    let kind = kind(&file);
+    let title = StoredValue::new(name(&file));
+    let size = size_text(file.size);
+    let sides = StoredValue::new(dimensions(&file));
+    let small = file.thumbnail_url.filter(|_| kind == Kind::Picture);
+    let has_small = small.is_some();
+    let source = RwSignal::new(small.unwrap_or(file.url));
+    // Its address has ended, or this browser can't show it. One more try tells.
+    let tries = StoredValue::new(0_u8);
+    let broken = RwSignal::new(false);
+    let renew = move |then: Callback<()>| {
+        tries.update_value(|tries| *tries += 1);
+        if tries.get_value() > 3 {
+            broken.set(true);
+            return;
+        }
+        let id = id.get_value();
+        spawn_local(async move {
+            known.ask(vec![id.clone()]).await;
+            let now = known.found.with_untracked(|all| all.get(&id)?.file.clone());
+            if source.is_disposed() {
+                return;
+            }
+            let address = now.and_then(|now| {
+                if has_small {
+                    now.thumbnail_url
+                } else {
+                    Some(now.url)
+                }
+            });
+            match address {
+                Some(address) => {
+                    source.set(address);
+                    then.run(());
+                }
+                None => broken.set(true),
+            }
+        });
+    };
+    let nothing = Callback::new(|()| {});
+    let picture = move || {
+        let (width, height) = sides.get_value().unzip();
+        view! {
+            <button
+                class="picture"
+                type="button"
+                aria-haspopup="dialog"
+                aria-label=title.with_value(|title| format!("Open {title}"))
+                on:click=move |_| opened.set(Some(id.get_value()))
+            >
+                <img
+                    src=move || source.get()
+                    alt=""
+                    width=width
+                    height=height
+                    loading="lazy"
+                    on:error=move |_| renew(nothing)
+                />
+            </button>
+        }
+        .into_any()
+    };
+    // Goes on where it was, with the new address.
+    let sound = move || {
+        let node = NodeRef::<html::Audio>::new();
+        let again = move |_| {
+            let at = node
+                .get_untracked()
+                .map_or(0., |player| player.current_time());
+            renew(Callback::new(move |()| {
+                if let Some(player) = node.get_untracked() {
+                    player.set_current_time(at);
+                }
+            }));
+        };
+        view! {
+            <audio
+                controls=true
+                preload="metadata"
+                aria-label=title.get_value()
+                node_ref=node
+                src=move || source.get()
+                on:error=again
+            ></audio>
+        }
+        .into_any()
+    };
+    let film = move || {
+        let node = NodeRef::<html::Video>::new();
+        let again = move |_| {
+            let at = node
+                .get_untracked()
+                .map_or(0., |player| player.current_time());
+            renew(Callback::new(move |()| {
+                if let Some(player) = node.get_untracked() {
+                    player.set_current_time(at);
+                }
+            }));
+        };
+        view! {
+            <video
+                controls=true
+                playsinline=true
+                preload="metadata"
+                aria-label=title.get_value()
+                node_ref=node
+                src=move || source.get()
+                on:error=again
+            ></video>
+        }
+        .into_any()
+    };
+    let named = title.get_value();
+    view! {
+        <Show when=move || kind != Kind::Other && !broken.get()>
+            {move || match kind {
+                Kind::Picture => picture(),
+                Kind::Sound => sound(),
+                Kind::Film => film(),
+                Kind::Other => ().into_any(),
+            }}
+        </Show>
+        <div class="file">
+            <span class="file-name">{named.clone()}</span>
+            <span class="hint">{size}</span>
+            <button
+                class="link"
+                type="button"
+                aria-label=format!("Save {named}")
+                on:click=move |_| known.save(id.get_value())
+            >
+                "Save"
+            </button>
+            {removal(id.get_value(), &named, remove)}
+        </div>
+    }
+    .into_any()
+}
+
+/// One picture in the size of the page, or in its own.
+#[component]
+fn Large(known: Known, opened: RwSignal<Option<Id>>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let shown = RwSignal::new(None::<Attachment>);
+    let whole = RwSignal::new(false);
+    let problem = RwSignal::new(false);
+    Effect::new(move |_| {
+        let Some(id) = opened.get() else { return };
+        shown.set(None);
+        whole.set(false);
+        problem.set(false);
+        open.set(true);
+        spawn_local(async move {
+            let found = known.fresh(&id).await;
+            // Another one can be open by now.
+            if opened.try_get_untracked().flatten().as_ref() == Some(&id) {
+                problem.set(found.is_none());
+                shown.set(found);
+            }
+        });
+    });
+    Effect::new(move |_| {
+        if !open.get() {
+            opened.set(None);
+        }
+    });
+    let title = Signal::derive(move || {
+        shown.with(|shown| shown.as_ref().map_or_else(|| "Picture".into(), name))
+    });
+    let picture = move || {
+        let file = shown.get()?;
+        let id = StoredValue::new(file.id.clone());
+        let alt = name(&file);
+        Some(view! {
+            <div class="large" class:whole=move || whole.get() tabindex="0" role="group" aria-label="Picture">
+                <img src=file.url alt=alt on:error=move |_| problem.set(true) />
+            </div>
+            <div class="actions">
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || whole.get().to_string()
+                    on:click=move |_| whole.update(|whole| *whole = !*whole)
+                >
+                    "Full size"
+                </button>
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| known.save(id.get_value())
+                >
+                    "Save"
+                </button>
+            </div>
+        })
+    };
+    view! {
+        <Dialog open title>
+            <Show when=move || shown.with(Option::is_none) && !problem.get()>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </Show>
+            <Show when=move || problem.get()>
+                <p class="problem" role="alert">
+                    "This picture can't be loaded now, or it isn't there any more."
+                </p>
+            </Show>
+            {picture}
+        </Dialog>
+    }
+}

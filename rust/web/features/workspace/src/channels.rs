@@ -1,5 +1,5 @@
 //! Making and changing channels, and who is in them.
-use crate::{PeoplePicker, blocked::Blocked, permissions::OverrideEditor, workspace};
+use crate::{blocked::Blocked, permissions::OverrideEditor, picker::PeoplePicker, workspace};
 use aulora_api::{
     Id,
     access::{
@@ -34,8 +34,12 @@ fn categories() -> Signal<Vec<(String, String)>> {
     })
 }
 
+/// `within` is the category that is chosen when it opens.
 #[component]
-pub fn NewChannel(open: RwSignal<bool>) -> impl IntoView {
+pub fn NewChannel(
+    open: RwSignal<bool>,
+    #[prop(optional, into)] within: Signal<Option<Id>>,
+) -> impl IntoView {
     let shell = workspace().shell();
     let (name, topic) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let (kind, category) = (
@@ -44,6 +48,12 @@ pub fn NewChannel(open: RwSignal<bool>) -> impl IntoView {
     );
     let private = RwSignal::new(false);
     let members = RwSignal::new(BTreeSet::<Id>::new());
+    Effect::new(move |_| {
+        if open.get() {
+            let within = within.get_untracked();
+            category.set(within.map(String::from).unwrap_or_default());
+        }
+    });
     let kinds = Signal::derive(|| {
         [
             ("text", "Text"),
@@ -294,28 +304,8 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
         };
         run(shell, command, |()| {});
     };
-    // The neighbours in the same category, to move without dragging.
     let step = move |down: bool| {
-        let own = id.get_value();
-        let groups = workspace().arranged();
-        let Some((group, list, at)) = groups.iter().find_map(|(group, list)| {
-            let at = list.iter().position(|c| c.id == own)?;
-            Some((group, list, at))
-        }) else {
-            return;
-        };
-        let before = if down {
-            if at + 1 >= list.len() {
-                return;
-            }
-            list.get(at + 2)
-        } else if at == 0 {
-            return;
-        } else {
-            list.get(at - 1)
-        };
-        let category = group.as_ref().map(|c| c.id.clone());
-        move_to(category, before.map(|c| c.id.clone()));
+        id.with_value(|id| workspace().step_channel(id, down));
     };
     view! {
         <Dialog open title="Channel settings">

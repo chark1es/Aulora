@@ -147,7 +147,8 @@ mod tests {
         assert_eq!(phrase("aa").in_text("aaaaa"), [0..2, 2..4]);
         // This letter becomes two small ones, and is still one in the text.
         let dotted = "x\u{130}y";
-        assert_eq!(phrase("\u{130}y").in_text(dotted), [1..4]);
+        let found = phrase("\u{130}y").in_text(dotted);
+        assert_eq!((found.len(), found[0].clone()), (1, 1..4));
     }
 
     #[test]

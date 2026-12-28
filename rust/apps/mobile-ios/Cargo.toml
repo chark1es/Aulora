@@ -37,6 +37,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-api = { path = "../../crates/api" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
+aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
 aulora-client-notices = { path = "../../crates/notices" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-screens = { path = "../../crates/screens" }
@@ -58,6 +59,7 @@ features = [
     "std",
     "CFArray",
     "CFBase",
+    "CFCGTypes",
     "CFData",
     "CFDictionary",
     "CFError",
@@ -65,6 +67,59 @@ features = [
     "CFString",
     "CFURL",
 ]
+
+# For the pictures of others in a call.
+[target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "block2",
+    "dispatch2",
+    "AVAnimation",
+    "AVCaptureDevice",
+    "AVCaptureInput",
+    "AVCaptureOutputBase",
+    "AVCaptureSession",
+    "AVCaptureSessionPreset",
+    "AVCaptureVideoDataOutput",
+    "AVMediaFormat",
+    "AVQueuedSampleBufferRendering",
+    "AVSampleBufferDisplayLayer",
+    "AVSampleBufferVideoRenderer",
+    "objc2-core-media",
+    "objc2-quartz-core",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-media]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMSync",
+    "CMTime",
+    "objc2-core-video",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-video]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-quartz-core]
+version = "0.3.2"
+default-features = false
+features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-graphics]
 version = "0.3.2"
@@ -100,10 +155,12 @@ features = [
     "block2",
     "NSArray",
     "NSAttributedString",
+    "NSBundle",
     "NSData",
     "NSDate",
     "NSDateFormatter",
     "NSDictionary",
+    "NSData",
     "NSError",
     "NSFileManager",
     "NSFormatter",
@@ -118,9 +175,11 @@ features = [
     "NSProcessInfo",
     "NSProgress",
     "NSRange",
+    "NSSet",
     "NSString",
     "NSTimeZone",
     "NSURL",
+    "NSTimeZone",
     "NSValue",
     "objc2-core-foundation",
 ]
@@ -151,6 +210,7 @@ features = [
     "block2",
     "objc2-core-foundation",
     "objc2-core-graphics",
+    "objc2-quartz-core",
     "objc2-uniform-type-identifiers",
     "NSAttributedString",
     "NSIndexPath_UIKitAdditions",
@@ -178,9 +238,13 @@ features = [
     "UIContentSizeCategoryAdjusting",
     "UIContextMenuConfiguration",
     "UIControl",
+    "UIDatePicker",
     "UIDeferredMenuElement",
     "UIDevice",
     "UIDocumentPickerViewController",
+    "UIDragItem",
+    "UIDragSession",
+    "UIFeedbackGenerator",
     "UIFont",
     "UIFontDescriptor",
     "UIGeometry",
@@ -205,6 +269,8 @@ features = [
     "UINavigationBarAppearance",
     "UINavigationController",
     "UINavigationItem",
+    "UIOpenURLContext",
+    "UIOrientation",
     "UIPasteboard",
     "UIPopoverPresentationController",
     "UIPopoverSupport",
@@ -217,7 +283,9 @@ features = [
     "UISearchBar",
     "UISearchController",
     "UISearchTextField",
+    "UISelectionFeedbackGenerator",
     "UIStackView",
+    "UISwipeGestureRecognizer",
     "UISwitch",
     "UITableView",
     "UITableViewCell",

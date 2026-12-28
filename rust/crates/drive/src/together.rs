@@ -1,15 +1,15 @@
 //! From a view to the server and back, through real accounts and their connection.
 
-use aulora_account::{Accounts, Chance, Do, Event, Kept, Now as Clock, Saved};
+use aulora_account::{Accounts, Chance, Do, Event, Kept, Now as Clock, Saved, Told};
 use aulora_api::{Server, files::Shelf, identity::Device};
-use aulora_api_client::{Origin, Reply, Secret};
+use aulora_api_client::{Link, News, Origin, Reply, Secret};
 use aulora_client_files::viewer::{Can, Pdf};
 use aulora_storage::Store;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::{
-    tests::{file, id, store},
+    tests::{file, id, opened, part, store},
     *,
 };
 
@@ -51,6 +51,7 @@ impl App {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![mira],
@@ -197,4 +198,51 @@ fn a_request_beside_the_connection_finds_its_way_back() {
         refused: None,
     });
     assert_eq!(app.runner.drive().google().picks(), Some(&[][..]));
+}
+
+#[test]
+fn an_answer_for_another_account_takes_no_kept_file_away() {
+    let mut app = App::new();
+    let own = app.accounts.all()[0].number;
+    let told = |app: &mut App, told: Told| {
+        let step = app.runner.told(&mut app.accounts, &told, NOW);
+        app.take(step);
+    };
+    let answer = |app: &mut App, number: u64, question: &str, answer: Value| {
+        let of = |(_, path): &(u64, String)| path.ends_with(question);
+        let at = app.asked.iter().position(of);
+        let at = at.unwrap_or_else(|| panic!("no {question} in {:?}", app.asked));
+        let ticket = app.asked[at].0;
+        let answer = Ok(answer.to_string());
+        told(
+            app,
+            Told::Answer {
+                number,
+                ticket,
+                answer,
+            },
+        );
+        if number == own {
+            app.asked.remove(at);
+        }
+    };
+    let step = app.runner.call(&mut app.accounts, NOW, |drive, now| {
+        drive.open_file(&id("a"), now)
+    });
+    app.take(step);
+    answer(&mut app, own, "files.open", opened(file("a", 1)));
+    answer(&mut app, own, "files.conflicts", json!([]));
+    answer(&mut app, own, "files/view", part(1, 1, "tiles"));
+    let kept = |app: &App| app.runner.drive().kept(&id("a"));
+    assert_eq!(kept(&app), Some(false));
+    let (number, user) = (own, id("mira"));
+    let news = News::Link(Link::Offline);
+    told(&mut app, Told::News { number, news });
+    let news = News::Welcome { epoch: 2, user };
+    told(&mut app, Told::News { number, news });
+    // The same ticket, and somebody else's account.
+    answer(&mut app, own + 1, "files.readable", json!([]));
+    assert_eq!(kept(&app), Some(false));
+    answer(&mut app, own, "files.readable", json!([]));
+    assert_eq!(kept(&app), None);
 }
