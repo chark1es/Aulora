@@ -243,7 +243,9 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
         let command = CreateCategory {
             name: name.get_untracked(),
         };
-        run(shell, command, move |_| drop(name.try_set(String::new())));
+        run(shell, command, move |_| {
+            let _ = name.try_set(String::new());
+        });
     };
     let editing = RwSignal::new(None::<Category>);
     let open = RwSignal::new(false);
@@ -335,7 +337,7 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
             action="Delete"
             on_yes=Callback::new(move |()| {
                 if let Some(category) = own() {
-                    run(shell, DeleteCategory { category }, move |()| drop(open.try_set(false)));
+                    run(shell, DeleteCategory { category }, move |()| { let _ = open.try_set(false); });
                 }
             })
         />

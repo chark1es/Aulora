@@ -94,8 +94,12 @@ pub(crate) fn Prove(shell: Shell) -> impl IntoView {
         problem.set(None);
         spawn_local(async move {
             match shell.http().ask(&GetMe {}).await {
-                Ok(found) => drop(me.try_set(Some(found))),
-                Err(failure) => drop(problem.try_set(Some(failure.message))),
+                Ok(found) => {
+                    let _ = me.try_set(Some(found));
+                }
+                Err(failure) => {
+                    let _ = problem.try_set(Some(failure.message));
+                }
             }
         });
     });

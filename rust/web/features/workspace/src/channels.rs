@@ -278,7 +278,9 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
             name: Some(name.get_untracked()),
             topic: Some(topic.get_untracked()),
         };
-        run(shell, command, move |()| drop(open.try_set(false)));
+        run(shell, command, move |()| {
+            let _ = open.try_set(false);
+        });
     };
     let move_to = move |category: Option<Id>, before: Option<Id>| {
         let channel = id.get_value();
@@ -382,8 +384,12 @@ pub fn Overrides(scope: Scope) -> impl IntoView {
             scope: scope.get_value(),
         };
         match shell.http().ask(&question).await {
-            Ok(found) => drop(list.try_set(Some(found))),
-            Err(failure) => drop(problem.try_set(Some(failure.message))),
+            Ok(found) => {
+                let _ = list.try_set(Some(found));
+            }
+            Err(failure) => {
+                let _ = problem.try_set(Some(failure.message));
+            }
         }
     });
     let name = |target: &Target| match target {

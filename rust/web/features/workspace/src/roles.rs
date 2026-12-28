@@ -27,7 +27,9 @@ pub(crate) fn Roles(shell: Shell) -> impl IntoView {
             mentionable: false,
             position: None,
         };
-        run(shell, command, move |_| drop(name.try_set(String::new())));
+        run(shell, command, move |_| {
+            let _ = name.try_set(String::new());
+        });
     };
     // Only roles below one's own can move, and the server knows which.
     let raise = move |role: &Role| {
@@ -216,7 +218,7 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
             action="Delete"
             on_yes=Callback::new(move |()| {
                 let command = DeleteRole { role: id.get_value() };
-                run(shell, command, move |()| drop(open.try_set(false)));
+                run(shell, command, move |()| { let _ = open.try_set(false); });
             })
         />
     }

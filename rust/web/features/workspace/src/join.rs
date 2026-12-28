@@ -18,8 +18,12 @@ pub(crate) fn join(shell: Shell) -> AnyView {
     let problem = RwSignal::new(None::<String>);
     spawn_local(async move {
         match shell.http().ask(&GetJoining {}).await {
-            Ok(found) => drop(joining.try_set(Some(found))),
-            Err(failure) => drop(problem.try_set(Some(failure.message))),
+            Ok(found) => {
+                let _ = joining.try_set(Some(found));
+            }
+            Err(failure) => {
+                let _ = problem.try_set(Some(failure.message));
+            }
         }
     });
     let code = RwSignal::new(String::new());
@@ -145,8 +149,12 @@ impl View for Invitation {
         spawn_local(async move {
             let code = code.with_value(ToString::to_string);
             match shell.http().ask(&InspectInvite { code }).await {
-                Ok(found) => drop(preview.try_set(Some(found))),
-                Err(failure) => drop(problem.try_set(Some(failure.message))),
+                Ok(found) => {
+                    let _ = preview.try_set(Some(found));
+                }
+                Err(failure) => {
+                    let _ = problem.try_set(Some(failure.message));
+                }
             }
         });
         let accept = move |_| {

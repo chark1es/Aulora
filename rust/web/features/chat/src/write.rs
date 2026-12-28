@@ -120,7 +120,9 @@ pub fn Writer(
             // Browsers can't wait longer than this. It then looks again.
             let left = Duration::from_millis(left.min(1 << 30));
             set_timeout(
-                move || drop(later.try_update(|n| *n = n.wrapping_add(1))),
+                move || {
+                    let _ = later.try_update(|n| *n = n.wrapping_add(1));
+                },
                 left,
             );
         }
@@ -421,9 +423,10 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
     });
     let row = move |unsent: Unsent| {
         let failed = unsent.failed.clone();
+        let is_failed = failed.is_some();
         let (again, gone) = (unsent.clone(), unsent.id.clone());
         view! {
-            <li class="unsent" class:failed=failed.is_some()>
+            <li class="unsent" class:failed=is_failed>
                 <p dir="auto">{unsent.message.body}</p>
                 {match failed {
                     None => view! { <p class="hint">"Sending…"</p> }.into_any(),
