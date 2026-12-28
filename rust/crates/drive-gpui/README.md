@@ -14,6 +14,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`browser/google`](src/browser/google.rs) | What was picked in Google Drive: linking it after its terms, copying it, Google documents, and what the sync tells |
 | [`managing`](src/managing.rs) | Another name, place or reader for a file, deleting it, and the question before others can read a picture. The list and an open file share it |
 | [`names`](src/names.rs) | `Names`: what a file is called, for another feature that leads to it, such as a card |
+| [`open/both`](src/open/both.rs) | Two versions that wait for a decision, side by side, and one version made of both |
 | [`open`](src/open.rs), [`open/link`](src/open/link.rs) | An open file: saving, versions, conflicts, its content, and how it stands with Google Drive |
 | [`doc`](src/doc.rs) | An open Google Doc, Sheet or presentation, all of it at once to look at, and copies of it |
 | [`find`](src/find.rs) | Mod+F in what is open: the field, the count, the next and the previous place. Each view says where the words are |
@@ -58,6 +59,10 @@ keyboard that is a moment after the last key, so that ten presses are one step.
 **A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they
 say so, and nobody can type over them.
 
+**If others were faster in a Google document,** what was typed stands beside how it reads now, with marks. Arrow keys or
+buttons take or leave each change. What nobody else has touched is chosen already, and nothing is saved over somebody
+else's words unless that was chosen.
+
 **Connecting to Google, picking files and disconnecting** are on the page `connections` of `aulora-ui-connections`. Drive
 only leads there, and looks at the picks when somebody comes back.
 
@@ -85,5 +90,4 @@ done
 
 - Formats for a part of a line. A whole line or cell can be bold, a heading, a list and so on.
 
-Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
-side by side.
+Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc.
