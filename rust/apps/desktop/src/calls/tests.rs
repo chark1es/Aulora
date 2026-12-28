@@ -554,7 +554,7 @@ fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContex
     cx.update(|cx| {
         let left = r#"{"format": "aulora-choices-handoff", "version": 1,
             "voice": {"backgroundEffect": "image", "joinWithCamera": true}}"#;
-        let left = Settings::from_1x(left).unwrap();
+        let left = Settings::from_1x(left);
         stage
             .calling
             .update(cx, |calling, cx| calling.set(|all| *all = left, cx));

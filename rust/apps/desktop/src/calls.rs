@@ -164,8 +164,15 @@ impl Calling {
                 above: None,
                 file,
             };
-            if let Some(Ok(kept)) = kept {
-                this.apply(Settings::from_json(&kept), cx);
+            match kept {
+                Some(Ok(kept)) => this.apply(Settings::from_json(&kept), cx),
+                // Nobody has chosen anything here yet.
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Some(Err(error)) => {
+                    record(Level::Warning, "calls", format!("settings: {error}"));
+                    this.apply(Settings::unreadable(), cx);
+                }
+                None => {}
             }
             this
         })

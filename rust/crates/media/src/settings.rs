@@ -130,27 +130,48 @@ impl Stored<'_> {
 }
 
 impl Settings {
+    /// For a file that is there and can't be read. It can have said that the person hides
+    /// their room, so the camera asks first. One question too many is fine.
+    #[must_use]
+    pub fn unreadable() -> Self {
+        Self {
+            background_effect: BackgroundEffect::Blur,
+            ..Self::default()
+        }
+    }
+
     /// What 1.9.2 leaves for this version in `migration/v1/choices.json`. Devices aren't in
-    /// it, because their names meant something only there. `None` if it isn't such a file.
-    pub fn from_1x(choices: &str) -> Option<Self> {
-        let file: Value = serde_json::from_str(choices).ok()?;
+    /// it, because their names meant something only there. Don't call it without that file.
+    #[must_use]
+    pub fn from_1x(choices: &str) -> Self {
+        let file: Value = serde_json::from_str(choices).unwrap_or_default();
         let is_known = file["format"] == "aulora-choices-handoff" && file["version"] == 1;
-        let voice = file["voice"].as_object().filter(|_| is_known)?;
-        Some(Self {
+        let voice = match file.get("voice").filter(|_| is_known) {
+            // Nobody has changed anything about calls.
+            Some(Value::Null) => return Self::default(),
+            Some(Value::Object(voice)) => voice,
+            _ => return Self::unreadable(),
+        };
+        let mut settings = Self {
             input_device_id: None,
             output_device_id: None,
             camera_device_id: None,
             // Only this version can have asked.
             background_shown: false,
             ..Self::from_json(&Value::Object(voice.clone()).to_string())
-        })
+        };
+        // 1.9.2 always says it.
+        if !voice.contains_key("backgroundEffect") {
+            settings.background_effect = BackgroundEffect::Blur;
+        }
+        settings
     }
 
     /// Reads stored settings. Anything missing or damaged takes its default, one
     /// field at a time, so one bad value never resets the rest.
     pub fn from_json(text: &str) -> Self {
         let Ok(Value::Object(map)) = serde_json::from_str(text) else {
-            return Self::default();
+            return Self::unreadable();
         };
         let stored = Stored(&map);
         let base = Self::default();
@@ -266,7 +287,7 @@ mod tests {
         assert_eq!(settings.input_device_id, None);
         assert_eq!(settings.background_image, "dusk");
         assert!(settings.join_muted);
-        assert_eq!(Settings::from_json("not json"), Settings::default());
+        assert_eq!(Settings::from_json("not json"), Settings::unreadable());
     }
 
     #[test]
@@ -321,7 +342,7 @@ mod tests {
             "autoGainControl": false, "inputVolume": 1.4, "echoCancellation": null,
             "inputDeviceId": "web", "backgroundEffect": "blur", "backgroundShown": true,
             "joinMuted": true, "joinWithCamera": null}, "sounds": null}"#;
-        let settings = Settings::from_1x(file).unwrap();
+        let settings = Settings::from_1x(file);
         assert_eq!(settings.suppression(), Suppression::Enhanced);
         assert!(!settings.auto_gain_control && settings.join_muted);
         assert!((settings.input_volume - 1.4).abs() < 1e-6);
@@ -332,12 +353,31 @@ mod tests {
         // They hid their room, and nobody has asked them yet.
         assert_eq!(settings.background_effect, BackgroundEffect::Blur);
         assert!(!settings.background_shown);
-        for other in [
-            "",
-            "{}",
-            r#"{"format": "aulora-choices-handoff", "version": 2}"#,
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_may_have_hidden_the_room() {
+        let known =
+            |rest: &str| format!(r#"{{"format": "aulora-choices-handoff", "version": 1{rest}}}"#);
+        let effect = |file: &str| Settings::from_1x(file).background_effect;
+        for file in [
+            String::new(),
+            "{".into(),
+            "{}".into(),
+            r#"{"format": "aulora-choices-handoff", "version": 2, "voice": null}"#.into(),
+            known(""),
+            known(r#", "voice": "loud""#),
+            known(r#", "voice": {"joinMuted": true}"#),
+            known(r#", "voice": {"backgroundEffect": ["blur"]}"#),
         ] {
-            assert_eq!(Settings::from_1x(other), None, "{other}");
+            assert_eq!(effect(&file), BackgroundEffect::Blur, "{file}");
+        }
+        // These say clearly that nothing was hidden.
+        for file in [
+            known(r#", "voice": null"#),
+            known(r#", "voice": {"backgroundEffect": "none"}"#),
+        ] {
+            assert_eq!(effect(&file), BackgroundEffect::None, "{file}");
         }
     }
 }
