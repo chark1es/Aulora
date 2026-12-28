@@ -89,7 +89,7 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | --- | --- |
 | Import, interruption, comparison, rehearsal | Proved: stack `import`; the crate's `tests/import` |
 | Millions of messages | Measured: `rust-import-scale.yml` |
-| A published 1.9.2 and a published 2.0 | **Nothing.** [The first real move](first-move.md) says who does what |
+| A real move, between published versions | Not planned. 1.9.2 won't be published, and 2.0 begins empty |
 
 ## What is left, and for whom
 

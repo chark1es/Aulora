@@ -662,8 +662,7 @@ impl Installer<'_> {
     fn choose_images(&self, env: &mut EnvFile) -> anyhow::Result<()> {
         if let Some(tag) = &self.options.local_images {
             for name in release::IMAGES {
-                let variable = format!("AULORA_{}_IMAGE", name.to_uppercase());
-                env.set(&variable, &format!("aulora-{name}:{tag}"));
+                env.set(&release::variable(name), &format!("aulora-{name}:{tag}"));
             }
             env.set("AULORA_VERSION", tag);
             return Ok(());
@@ -672,10 +671,7 @@ impl Installer<'_> {
         if env.get("AULORA_SERVER_IMAGE").is_some() {
             return Ok(());
         }
-        let release = self.release(env)?;
-        for (name, value) in release.variables() {
-            env.set(&name, &value);
-        }
+        self.release(env)?.select(env);
         Ok(())
     }
 

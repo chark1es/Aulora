@@ -1,5 +1,9 @@
 # Moving your server from Aulora 1 to 2.0
 
+> **Nobody can do this today, and 2.0 doesn't wait for it.** A real move needs an export that only release 1.9.2 can make,
+> and 1.9.2 won't be published (decided on 28 December 2026). 2.0 is a new product, and a server begins empty. This page
+> stays for the code that is there and for rehearsals.
+
 For whoever runs an Aulora server. Do the steps in this order. Everything before step 8 can be thrown
 away, and until then the old server is the real one.
 

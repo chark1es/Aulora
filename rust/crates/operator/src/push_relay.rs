@@ -1,15 +1,14 @@
 //! The push relay: an optional program that wakes phones through Apple and Google. It
 //! needs keys of whoever published the apps, so most servers use one that runs elsewhere.
 //!
-//! It is the program of 1.9.1. That one sends a wake for UnifiedPush to any address that a
-//! member's app names, also into this network. So here it gets only the keys of Apple and
-//! Google, whose addresses are fixed. Phones with UnifiedPush are woken by the server itself.
+//! It gets only the keys of Apple and Google, whose addresses are fixed. Phones with
+//! UnifiedPush are woken by the server itself, which checks each address.
 use crate::{
     check::has_profile,
     env_file::EnvFile,
-    host::{Folder, Machine, download},
+    host::{Folder, Machine},
     install,
-    transcriber::ready,
+    transcriber::{fetch, ready},
     vault::{add_profile, remove_profile},
 };
 use anyhow::{bail, ensure};
@@ -122,8 +121,7 @@ pub fn on(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
         bail!("{}", problems.join("\n"));
     }
     machine.say("Downloading the push relay");
-    let pull = ["compose", "--profile", PROFILE, "pull", "--quiet", PROFILE];
-    download(machine, &pull)?;
+    fetch(machine, &env, "push", PROFILE)?;
     env.save(&folder.env())?;
     // The server starts again too, because it gets the address and the token.
     let started = machine.show(&["compose", "up", "-d"]);

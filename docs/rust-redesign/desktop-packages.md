@@ -8,9 +8,13 @@ yet.**
 [Where the apps look](releasing-2.md#where-servers-and-apps-look) and [the files that a release
 expects](../../rust/deploy/release/parts.json) are fixed already. `release.py` writes the feed.
 
-The job `packages` of the release checks what is marked with ✓, against the newest published 1.x.
+The job `packages` of the release first installs them where Aulora never was, starts the app and waits whether it stays:
+the `.deb` in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12, the AppImage, the installer for Windows and the
+app for Macs with an Apple chip. **Nothing goes out if that fails.**
+
+It then checks what is marked with ✓, against the newest published 1.x. That only warns, because 2.0 doesn't wait for 1.x.
 [The same checks](../../.github/workflows/rust-release-packages.yml) go from 1.9.0 to 1.9.1 whenever somebody changes
-them, so that they are known to pass for packages that work. No check starts the new app and looks at it. That is
+them, so that they are known to pass for packages that work. No check looks at what the app shows. That is
 [for a person](#try-before-the-release).
 
 ## How they are built
@@ -44,8 +48,7 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       accepted. Otherwise the notarization is refused
 - [ ] `release-signing` allows the tags `aulora-*` beside `main`, and has a reviewer
 - [ ] The Windows installer stays without a signature, as in 1.x. Windows then warns people who install it by hand
-- [ ] The oldest systems. Up to 1.9.1 the updater asks nobody, and 1.9.2 holds 2.0 back where it can't run. Nobody
-      has started 2.0 on one of them yet:
+- [ ] The oldest systems. Nobody has started 2.0 on one of them yet:
 
       | | 1.x | 2.0, as the packages are made now |
       | --- | --- | --- |
@@ -53,7 +56,8 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       | Mac with an Intel chip | macOS 10.15 | macOS 12 |
       | Mac with an Apple chip | macOS 11 | macOS 12 |
       | Linux | glibc of Ubuntu 22.04 | the same, and a driver for Vulkan or EGL |
-- [ ] One dry run on `main` with `signed`. After that `ready` in `parts.json` can become `true`
+- [ ] `"ready": true` in `parts.json`, and then one dry run on `main` with `signed`. A dry run leaves out what isn't
+      ready, so it can't come first. If it fails, set it back
 
 ## On every system
 
@@ -65,9 +69,9 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
 - **The updater checks nothing else.** Not the system's version, not the processor's features, not whether the
   new app starts. A computer that ran 1.x but can't run 2.0 loses its app. 2.0 needs more than 1.x did: macOS 12
   instead of 10.15, and Windows 10 version 1809. So `needs` in
-  [`parts.json`](../../rust/deploy/release/parts.json) goes into the feed, and **1.9.2 compares it with the
-  system before it offers 2.0.** Apps before 1.9.2 never see this feed. On Windows the installer refuses too,
-  but a Mac takes every bundle.
+  [`parts.json`](../../rust/deploy/release/parts.json) goes into the feed, and 2.0 compares it with the system before it
+  offers a newer version. Apps of 1.x never see this feed. On Windows the installer refuses too, but a Mac takes every
+  bundle.
 - **It doesn't go back.** Once the new package is in place, 1.x is gone.
 - **Data stays**, because no installer touches it. 2.0 keeps its own in `dev.spwnd.aulora/2`, inside of 1.x's folder and
   apart from its files. Whoever goes back finds everything as it was. 2.0 reads `migration/v1` in the folder of `dev.spwnd.aulora`
@@ -106,7 +110,7 @@ version of NSIS and the same values. It changes nothing if the old app doesn't e
 10, version 1809. In that case it starts the old app again.
 
 **What remains:** an update doesn't run the old uninstaller, so ours removes the folder `legal` of 1.x itself. WebView2 belongs to the system and stays. The data of the old
-web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and 2.0 needs it once for people who never started 1.9.2.
+web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and it has what somebody never sent.
 
 1.x's installers have no Windows signature. The updater doesn't ask for one.
 
