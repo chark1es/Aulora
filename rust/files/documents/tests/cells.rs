@@ -401,6 +401,20 @@ fn a_package_whose_names_read_two_ways_is_refused() {
     );
 }
 
+#[test]
+fn a_second_byte_order_mark_is_refused_without_panicking() {
+    let clean = blank();
+    let mut parts = fixtures::unzip(&clean);
+    let (_, sheet) = parts.iter_mut().find(|part| part.0 == SHEET).unwrap();
+    *sheet = ["\u{feff}\u{feff}".as_bytes(), &sheet[..]].concat();
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|p| (p.0.as_str(), &p.1[..])).collect();
+    let edit = set(&clean, "Data", "A1", CellContent::Number(2.0));
+    let file =
+        aulora_documents::Document::open(Format::Xlsx, &fixtures::zip(&parts), Default::default());
+    let why = file.and_then(|file| file.apply(&[edit])).err().map(|r| r.0);
+    assert_eq!(why, Some("a part of the file isn't well-formed XML"));
+}
+
 /// A sheet with `A1` set.
 fn blank() -> Vec<u8> {
     one("", &row(1, &[number("A1", 1.0)]), "").build()
