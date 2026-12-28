@@ -35,7 +35,9 @@ impl Region {
     /// Of a name as systems write it, such as `de_DE.UTF-8`, `en-US` or `zh-Hans-CN`.
     pub fn of(name: &str) -> Self {
         let name = name.split(['.', '@']).next().unwrap_or_default();
-        let mut parts = name.split(['_', '-']);
+        // Behind a single letter are other wishes, such as the first day of the week.
+        let parts = name.split(['_', '-']);
+        let mut parts = parts.take_while(|part| part.len() != 1);
         let language = parts.next().unwrap_or_default().to_ascii_lowercase();
         let is_country = |part: &&str| {
             part.len() == 2 && part.bytes().all(|own| own.is_ascii_alphabetic()) || *part == "419"
@@ -113,6 +115,8 @@ mod tests {
             ("sv-SE", ',', Some(BLANK), None),
             ("zh-Hans-CN", '.', Some(','), None),
             ("es-419", '.', Some(','), day),
+            ("de-u-fw-mon", ',', Some('.'), day),
+            ("en-GB-u-fw-mon-mu-celsius", '.', Some(','), day),
             // Both write numbers with a point, and that is all that is sure.
             ("en", '.', None, None),
             ("C.UTF-8", '.', None, None),

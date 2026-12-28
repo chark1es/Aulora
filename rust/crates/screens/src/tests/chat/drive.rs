@@ -2,7 +2,7 @@
 
 use aulora_account::Bytes;
 use aulora_api::{
-    documents::{Content, Grid, Text, TextKind},
+    documents::{CellContent, Content, Grid, Text, TextKind},
     files::FilePlace,
 };
 use aulora_client_clean::{Kind as Sort, Tells};
@@ -267,6 +267,29 @@ fn a_table_shows_a_few_columns_and_a_whole_row() {
     assert_eq!(phone.title(), "Row 2");
     assert_eq!(titles(&mut phone.client), ["Mera", "12", "May", "40"]);
     assert_eq!(phone.row("40").detail, "Column D");
+}
+
+/// Somebody can choose another region in the settings of the phone while a file is open.
+#[test]
+fn numbers_in_a_table_are_written_as_in_the_region_of_the_phone() {
+    let mut phone = Phone::new();
+    phone.client.use_region("de_DE");
+    phone.open_file(&file("costs.xlsx", "xlsx", "mira"));
+    let book = json!({"kind": "workbook", "holds": {
+        "sheets": [{"name": "Costs", "hidden": false, "cells": true, "columns": [], "rows": [],
+            "merged": [], "frozen": [0, 0]}],
+        "formats": [{}, {"number": "#,##0.00"}],
+        "cells": [{"sheet": 0, "cells": [
+            {"at": "A1", "holds": CellContent::Number(0.5)},
+            {"at": "B1", "holds": CellContent::Number(1234.5), "format": 1},
+        ]}],
+    }});
+    phone.holds(&serde_json::from_value(book).unwrap(), 1);
+    let last = |phone: &mut Phone| phone.spoken().last().unwrap().clone();
+    assert_eq!(last(&mut phone), "Row 1, Column A: 0,5, Column B: 1.234,50");
+    phone.client.use_region("en-US");
+    phone.call(|client, now| client.zone(60, now));
+    assert_eq!(last(&mut phone), "Row 1, Column A: 0.5, Column B: 1,234.50");
 }
 
 #[test]

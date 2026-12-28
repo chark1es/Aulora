@@ -20,6 +20,7 @@ use aulora_api::{
     files::{File, FilePlace, Format, Shelf},
 };
 use aulora_client_connections::day::Offset;
+use aulora_client_edit::region::Region;
 use aulora_client_files::{
     pages::MISSING,
     shelf::{Badge as Mark, Entry, badge},
@@ -1003,6 +1004,13 @@ impl Client {
         }
     }
 
+    /// The region that the phone is set to, as its system calls it, such as `de_DE` or `en-US`:
+    /// numbers in tables are shown as people write them there. Say it at the start, and whenever
+    /// the app comes to the front, before [`Self::zone`]. That shows open files anew.
+    pub fn use_region(&mut self, name: &str) {
+        self.region = Region::of(name);
+    }
+
     /// Opens what the screens of every account need, and closes the rest.
     pub(crate) fn follow_drive(&mut self, now: Now) -> Vec<Do> {
         let mut out = vec![];
@@ -1036,7 +1044,7 @@ impl Client {
             // If its store can't be opened, nobody knows what is needed.
             let is_known = !self.rooms.unopened.contains(&account);
             self.rooms.chores.extend(sweep.filter(|_| is_known));
-            let outcome = desk.follow(&mut self.accounts, wanted, now);
+            let outcome = desk.follow(&mut self.accounts, wanted, self.region, now);
             let people = desk.people();
             out.extend(self.take(outcome));
             // It can have found questions about something that isn't there any more.

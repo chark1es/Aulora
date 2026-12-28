@@ -227,6 +227,13 @@ pub fn zone_name(env: &mut Env) -> Result<String> {
     TimeZone::get_default(env)?.get_id(env)?.try_to_string(env)
 }
 
+/// The region that somebody has chosen, such as `de-DE`, for how they write numbers.
+pub fn region(env: &mut Env) -> Result<String> {
+    Locale::get_default(env)?
+        .to_language_tag(env)?
+        .try_to_string(env)
+}
+
 /// Where a touch leads, if this intent is from a notice. Any app can send one like it. It only
 /// ever opens something that the person can open by themselves.
 pub fn touched(env: &mut Env, intent: &Intent) -> Result<Option<Touch>> {
