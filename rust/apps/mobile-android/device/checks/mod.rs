@@ -78,6 +78,10 @@ const SERVER: &[(&str, Check)] = &[
         boards::makes_and_moves,
     ),
     (
+        "boards: a finger carries a card into the next column",
+        boards::carries,
+    ),
+    (
         "boards: someone decides between two titles",
         boards::two_write,
     ),
@@ -159,6 +163,11 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "nobody is signed out without a yes",
         server::signs_out,
         "sign out",
+    ),
+    (
+        "a card that nobody carries stays",
+        boards::carries,
+        "carry",
     ),
     (
         "nobody else's title is made up",

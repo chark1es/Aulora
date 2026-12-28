@@ -1,6 +1,7 @@
 //! Pieces that screens share. Nothing here knows about any feature.
 
 mod back;
+mod float;
 mod frame;
 mod list;
 mod page;
@@ -9,6 +10,7 @@ mod rows;
 mod style;
 
 pub use back::Back;
+pub use float::Floating;
 pub(crate) use frame::fit;
 pub use frame::{BACK_BUTTON, Frame, Heading, LINE_BUTTON};
 pub use list::{List, Place};

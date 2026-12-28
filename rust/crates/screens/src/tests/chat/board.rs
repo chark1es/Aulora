@@ -202,6 +202,24 @@ impl Phone {
         phone
     }
 
+    /// The rows of a column as a finger sees them, by their numbers.
+    fn stands(&mut self, column: usize) -> Vec<i64> {
+        let wall = self.client.wall(self.account, &id("b")).unwrap();
+        wall.columns[column]
+            .keys
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Someone lets a card go above these rows.
+    fn drops(&mut self, card: &str, column: &str, below: &[i64]) {
+        let account = self.account;
+        self.call(|client, now| {
+            client.drop_card(account, &id("b"), &id(card), (column, below), now)
+        });
+    }
+
     /// The titles of a column, from top to bottom.
     fn column(&mut self, column: usize) -> Vec<String> {
         let wall = self.client.wall(self.account, &id("b")).unwrap();
@@ -318,8 +336,8 @@ fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
 
     // Dragged to the top, and then let go where it is.
     phone.out.clear();
-    let account = phone.account;
-    phone.call(|client, now| client.drop_card(account, &id("b"), &id("c2"), ("todo", 0), now));
+    let first = phone.stands(0)[0];
+    phone.drops("c2", "todo", &[first]);
     assert_eq!(phone.column(0), ["Card c2", "Card c1"]);
     let args = &phone.left("board.move_card")[0]["args"];
     assert_eq!(
@@ -327,8 +345,42 @@ fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
         (&json!("c2"), &json!("c1"))
     );
     phone.out.clear();
-    phone.call(|client, now| client.drop_card(account, &id("b"), &id("c2"), ("todo", 1), now));
+    phone.drops("c2", "todo", &[first]);
     assert!(phone.left("board.move_card").is_empty());
+
+    // Into the next column, which is full.
+    let below = phone.stands(1);
+    phone.drops("c2", "doing", &below);
+    assert!(phone.left("board.move_card").is_empty());
+    assert!(status(&mut phone.client).contains("full"));
+    assert_eq!(phone.column(0), ["Card c2", "Card c1"]);
+}
+
+#[test]
+fn a_card_lands_where_someone_saw_a_gap_whatever_others_have_moved() {
+    let mut phone = Phone::at_board();
+    // The gap is above both cards of the first column. Then somebody archives the upper one.
+    let below = phone.stands(0);
+    let mut gone = summary("c1", "todo");
+    (gone.archived, gone.revision) = (true, 2);
+    let change = json!({"id": "c1", "card": gone});
+    phone.changes("board:b", 2, "card", change);
+    assert_eq!(phone.column(0), ["Card c2"]);
+    phone.drops("c3", "todo", &below);
+    let args = &phone.left("board.move_card")[0]["args"];
+    assert_eq!(
+        (&args["card"], &args["column"], &args["before"]),
+        (&json!("c3"), &json!("todo"), &json!("c2"))
+    );
+    assert_eq!(phone.column(0), ["Card c3", "Card c2"]);
+    // Everything below the gap is gone, so the card goes to the end.
+    phone.out.clear();
+    phone.drops("c2", "doing", &[i64::MAX]);
+    let args = &phone.left("board.move_card")[0]["args"];
+    assert_eq!(
+        (&args["column"], &args["before"]),
+        (&json!("doing"), &Value::Null)
+    );
 }
 
 #[test]

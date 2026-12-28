@@ -70,17 +70,23 @@ const STUBS: &[Stub] = &[
         module: "list",
         ..LISTENER
     },
-    // Sees every touch before the rows do. Once it says yes, the rows get nothing more of it.
+    // Sees every touch before the rows do. Once it says yes, the rows get nothing more of it, and
+    // the rest comes here.
     Stub {
         class: "SwipeListener",
         parent: ON_TOUCH,
-        methods: &[question(
-            BOOLEAN,
-            "onInterceptTouchEvent",
-            &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
-        )],
-        fixed: "    @Override public void onTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {}\n    \
-                @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}\n",
+        methods: &[
+            question(
+                BOOLEAN,
+                "onInterceptTouchEvent",
+                &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
+            ),
+            event(
+                "onTouchEvent",
+                &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
+            ),
+        ],
+        fixed: "    @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}\n",
         module: "list",
         ..LISTENER
     },

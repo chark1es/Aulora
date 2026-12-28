@@ -325,7 +325,11 @@ Most screens of boards are ordinary lists, questions and texts. An app has to dr
 | `wall(account, board)` | The names of the columns with their counts, which one is in view, and the rows of each by ID, with something that differs when a row does |
 | `walled(account, board, column, at)` | One card, when the list of its column asks for it, with what a tap and a long press do |
 | `show_column(account, board, column)` | Someone swiped to this column |
-| `drop_card(account, board, card, (column, before), now)` | Someone dragged a card, and let it go in front of this row or below all of them |
+| `drop_card(account, board, card, (column, below), now)` | Someone dragged a card, and let it go above these rows, as they saw them |
+
+[`board::drag`](src/board/drag.rs) decides what a finger means that carries a card: where the gap goes, and when the next
+column comes into view. While a card is carried, the rows stay as they are, whatever others do. So the place is named by
+the rows below it, and the first one of them that is still there counts.
 
 Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
 a screen reader, and `Head::spoken` the name of a column.

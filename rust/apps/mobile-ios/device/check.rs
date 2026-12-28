@@ -74,6 +74,7 @@ extern "C" fn register() {
         testTalkAudit: talk::everyone_can_use_it,
         testTalkTitle: talk::keeps_the_title,
         testBoardMove: boards::makes_and_moves,
+        testBoardCarry: boards::carries,
         testBoardTwoWrite: boards::two_write,
         testBoardLost: boards::loses_it,
         testMeetingComes: meetings::comes_and_goes,

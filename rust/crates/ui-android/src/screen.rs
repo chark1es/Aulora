@@ -120,6 +120,12 @@ pub trait Screen {
         Ok(Goes::ToRows)
     }
 
+    /// The rest of a touch on a list that the screen has taken with [`Goes::Nowhere`], also where
+    /// the finger is beside the list by now.
+    fn follows(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<()> {
+        Ok(())
+    }
+
     /// Everything on a [`Page`](crate::widgets::Page) is further down now, by this many pixels.
     fn page_scrolled(&self, _: &mut Env, _: jint) -> Result<()> {
         Ok(())

@@ -38,9 +38,10 @@ The measurements above still decide whether it is enough.
 
 ## Phones (M6 and M8)
 
-- **Cards can't be dragged on Android.** A long press or the button on a card opens a menu with the same moves, as
-  in 1.x. Dragging needs `ItemTouchHelper`, and with it more Java of our own. On an iPhone a card can be dragged
-  inside its column.
+- **Only real phones can show** whether carrying a card feels right: how long a finger has to stay at the edge before
+  the next column comes, how fast the cards scroll near the top and the bottom, and, on an iPhone, whether the names of
+  the columns open under a finger that stays on them. The times and sizes are in
+  [`board::drag`](crates/screens/src/board/drag.rs) and [`wall.rs`](apps/mobile-android/src/ui/wall.rs).
 
 ## Desktop shell (M1)
 

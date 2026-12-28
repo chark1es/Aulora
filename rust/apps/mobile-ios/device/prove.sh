@@ -329,6 +329,7 @@ check_server() {
     "${run[@]}" testServerGivesUp 0/1 end || true
   step "a card that goes elsewhere isn't in the next column" \
     "${run[@]}" testBoardMove 0/1 move || true
+  step "a card that nobody carries stays" "${run[@]}" testBoardCarry 0/1 carry || true
   step "nobody else's title is made up" \
     "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
   step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
@@ -373,6 +374,7 @@ check_server() {
 
   "${all[@]}" "signed in" \
     testAccountLook passed "they see where they are signed in, and a question before the end" \
+    testBoardCarry passed "a finger carries a card into the next column" \
     testBoardLost passed "a lost board goes, and the words for it stay" \
     testBoardMove passed "a card is made, moved, and found with a swipe" \
     testBoardTwoWrite passed "someone decides between two titles" \

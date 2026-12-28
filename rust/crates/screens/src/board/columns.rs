@@ -74,6 +74,14 @@ pub fn heads(open: &Open, filter: &Filter) -> Vec<Head> {
     columns.collect()
 }
 
+/// What a row is called, for its number.
+pub fn row_name(key: &Key) -> String {
+    match key {
+        Key::Card(card) => format!("wall {card}"),
+        Key::New(number) => format!("wall new {number}"),
+    }
+}
+
 /// Where a card goes that someone let go in front of the row `before`, or below all of them.
 /// The rows that are only being made take no card, and neither does a place behind them.
 /// `None` if it stays where it was.

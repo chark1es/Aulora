@@ -42,6 +42,7 @@ jni::bind_java_type! {
         fn notify_item_range_changed { sig = (start: jint, count: jint), name = "notifyItemRangeChanged" },
         fn notify_item_range_inserted { sig = (start: jint, count: jint), name = "notifyItemRangeInserted" },
         fn notify_item_range_removed { sig = (start: jint, count: jint), name = "notifyItemRangeRemoved" },
+        fn notify_item_moved { sig = (from: jint, to: jint), name = "notifyItemMoved" },
         fn notify_data_set_changed { sig = (), name = "notifyDataSetChanged" },
     },
 }
@@ -213,6 +214,11 @@ jni::bind_java_type! {
             sig = (session: jlong, screen: jint, touch: MotionEvent) -> jboolean,
             name = "nativeOnInterceptTouchEvent",
             fn = callbacks::list::on_intercept_touch_event,
+        },
+        static extern fn on_touch_event {
+            sig = (session: jlong, screen: jint, touch: MotionEvent),
+            name = "nativeOnTouchEvent",
+            fn = callbacks::list::on_touch_event,
         },
     },
 }

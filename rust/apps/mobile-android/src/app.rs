@@ -889,6 +889,19 @@ impl App {
         })
     }
 
+    /// Somebody let a card go above these rows of a column.
+    pub fn drop_card(
+        self: &Rc<Self>,
+        env: &mut Env,
+        (account, board): (u64, &Id),
+        card: &Id,
+        to: (&str, &[jlong]),
+    ) -> Result<()> {
+        self.run(env, |client, now| {
+            client.drop_card(account, board, card, to, now)
+        })
+    }
+
     pub fn choose_day(self: &Rc<Self>, env: &mut Env, day: &str) -> Result<()> {
         self.run(env, |client, now| client.choose_day(day, now))
     }

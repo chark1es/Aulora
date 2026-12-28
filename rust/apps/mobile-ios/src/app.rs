@@ -621,9 +621,10 @@ pub fn show_column(account: u64, board: &Id, column: &str) {
     }
 }
 
-pub fn drop_card(account: u64, board: &Id, card: &Id, column: &str, before: usize) {
+/// Somebody let a card go above these rows of a column.
+pub fn drop_card(account: u64, board: &Id, card: &Id, to: (&str, &[i64])) {
     if let Some(app) = running() {
-        app.run(|client, now| client.drop_card(account, board, card, (column, before), now));
+        app.run(|client, now| client.drop_card(account, board, card, to, now));
     }
 }
 
