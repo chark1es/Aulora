@@ -12,6 +12,7 @@ mod world;
 use super::{seams::drive_token, *};
 use crate::{
     Error,
+    attachments::tests::bucket,
     calendar::{Meeting, drop_meeting, put_meeting},
     github::{link, shared, waiting},
     support,
