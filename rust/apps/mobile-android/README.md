@@ -43,6 +43,12 @@ account that left this phone. Nothing is ever written in the clear.
 
 When the server ends a session, the account and everything that it showed disappear at once.
 
+## Emojis
+
+[`emoji`](src/ui/emoji.rs) draws all emojis in rows, with as many next to each other as fit the width and the phone's
+text size. A long press, or TalkBack's action for it, offers the skin tones of one, and the hand at the top changes it
+for all. At each start the app asks Android which emojis it can draw, and leaves out the others.
+
 ## Files in messages
 
 What happens to a file is decided in [`aulora-screens`](../../crates/screens/README.md#files-in-messages), and its
