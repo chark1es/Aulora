@@ -26,7 +26,7 @@ const ADDRESS: &str = "Server address";
 const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
-const MESSAGE: &str = "Message";
+pub const MESSAGE: &str = "Message";
 const SEARCH: &str = "Search messages";
 const CHANNEL: &str = "north-ridge";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
@@ -36,14 +36,14 @@ const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
 /// Where the app saves it, and where it can be picked too.
 const SAVED: &str = "/sdcard/Download/aulora-photo.jpg";
 
-fn open(phone: &Phone) -> Outcome {
+pub fn open(phone: &Phone) -> Outcome {
     phone.shell(&format!(
         "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {MAIN}"
     ))?;
     Ok(())
 }
 
-fn field(phone: &Phone, hint: &str) -> Outcome<String> {
+pub fn field(phone: &Phone, hint: &str) -> Outcome<String> {
     let found = phone.until(&format!("field “{hint}”"), 20, || {
         Ok(phone.app()?.into_iter().find(|node| node.hint == hint))
     })?;
@@ -59,7 +59,7 @@ fn begin(phone: &Phone) -> Outcome {
 }
 
 /// A title can have the same words as the button.
-fn press_button(phone: &Phone, label: &str) -> Outcome {
+pub fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
@@ -507,7 +507,7 @@ pub fn reconnects(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-fn signed_in(phone: &Phone) -> Outcome {
+pub fn signed_in(phone: &Phone) -> Outcome {
     authority(phone, "install")?;
     begin(phone)?;
     choose(phone, SERVER)?;

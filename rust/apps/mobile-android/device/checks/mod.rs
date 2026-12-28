@@ -1,7 +1,9 @@
-//! One file for each part of the M7 trial, and [`server`] for the app with a real server.
+//! One file for each part of the M7 trial, [`server`] for the app with a real server, and [`call`]
+//! for calls, which only a build with LiveKit has.
 
 mod accessibility;
 mod audio;
+mod call;
 mod lifecycle;
 mod reopen;
 mod server;
@@ -56,6 +58,15 @@ const SERVER: &[(&str, Check)] = &[
     ),
     ("server: signing out leaves nothing", server::signs_out),
     ("server: someone joins with an invite", server::joins),
+];
+
+/// With LiveKit and someone on the other side.
+const CALL: &[(&str, Check)] = &[
+    (
+        "call: two people hear each other, also in the background",
+        call::calls,
+    ),
+    ("call: one that comes in is answered", call::answers),
 ];
 
 const TRIAL: &[(&str, Check)] = &[
@@ -162,6 +173,7 @@ pub fn run(
 ) -> Result<()> {
     let checks = match suite {
         "server" => SERVER,
+        "call" => CALL,
         "trial" => TRIAL,
         // Nothing to run counts as a failure below.
         _ => &[],

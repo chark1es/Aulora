@@ -396,7 +396,23 @@ workspace. The [checks](device/checks/server.rs) then do what a person does:
 - Someone outside the workspace pastes an invite, and the channels appear.
 
 Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
-outside the network thread.
+outside the network thread. LiveKit's are counted apart, because the call engine has threads of its own.
+
+### Calls
+
+[rust-android-calls.yml](../../../.github/workflows/rust-android-calls.yml) builds the app with LiveKit and has an
+emulator with Android 16 [call someone](device/checks/call.rs). The other person is
+[a browser with LiveKit's own client](device/server/mira.mjs), so a fault of our engine can't hide behind the same
+fault on the other side. LiveKit is behind TLS with the authority made for that run, as every phone meets it.
+
+- Someone calls from a conversation and allows the microphone. The other person comes into the same call.
+- Sound arrives there, stops being offered when the phone mutes, and comes again. Android plays the call's sound.
+- It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
+- After leaving, the other person is alone, and the app holds neither the sound nor its service.
+- A call that comes in is answered on its card.
+
+Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
+can really be heard is only noted: the emulator's microphone has never heard anything, so that needs two phones.
 
 **Not covered yet:** signing in with a provider in the browser, the code from an authenticator, a new account,
 and a session that is ended from another device while the app is open. Host tests cover their rules.

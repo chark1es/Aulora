@@ -2,8 +2,11 @@
 // it, and someone who isn't yet. Everyone and everything here is made up.
 // checks/server.rs uses the same names.
 //
+// With a file's name, it says there where the two of them write and call each other.
+//
 // Needs NODE_EXTRA_CA_CERTS with the authority of the stage's certificate.
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 
 const SITE = "https://localhost:38443";
 const PASSWORD = "a-long-Fixture-passphrase-1";
@@ -69,7 +72,9 @@ const ridge = await run(owner, "access.create_channel", {
   category,
 });
 await run(owner, "access.create_channel", { kind: "text", name: "owners-only", private: true });
-await run(owner, "access.open_direct", { users: [theo.user] });
+const channel = await run(owner, "access.open_direct", { users: [theo.user] });
+const [file] = process.argv.slice(2);
+if (file) writeFileSync(file, JSON.stringify({ channel }));
 
 await run(owner, "chat.send", { channel: ridge, body: "The hut is open until October." });
 
