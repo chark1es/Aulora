@@ -115,6 +115,9 @@ pub enum Command {
     StopSharing,
     /// Goes back to full video and stops reducing it for the rest of the call.
     UndoReduction,
+    /// Whether the engine may reduce the camera by itself, as the workspace has it. What it has
+    /// reduced already stays until [`Self::UndoReduction`]. It may until this says otherwise.
+    ReduceVideo(bool),
     /// How large a tile is drawn, or `None` when it isn't.
     Show(TileKey, Option<(u32, u32)>),
     /// 0 to 2, for one person.
@@ -558,6 +561,7 @@ struct Driver {
 
     meter: LinkMeter,
     governor: Governor,
+    may_reduce: bool,
     quality: Option<Quality>,
     next_sample: u64,
     suppression: Option<Suppression>,
@@ -626,6 +630,7 @@ impl Driver {
             volumes: BTreeMap::new(),
             meter: LinkMeter::default(),
             governor: Governor::default(),
+            may_reduce: true,
             quality: None,
             next_sample: 0,
             suppression: None,
@@ -822,6 +827,10 @@ impl Driver {
                     Stage::Reduced => self.publish_camera(),
                     Stage::AudioOnly => self.set_camera(true),
                 }
+                vec![]
+            }
+            Command::ReduceVideo(may) => {
+                self.may_reduce = may;
                 vec![]
             }
             Command::Show(tile, size) => {
@@ -1373,7 +1382,8 @@ impl Driver {
 
     fn judge(&mut self, sample: &LinkSample) {
         self.quality = self.meter.measure(sample);
-        match self.governor.sample(self.quality, self.media.camera) {
+        let camera = self.media.camera && self.may_reduce;
+        match self.governor.sample(self.quality, camera) {
             Some(Stage::Reduced) => self.publish_camera(),
             Some(Stage::AudioOnly) => self.set_camera(false),
             _ => {}

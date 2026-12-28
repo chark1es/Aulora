@@ -109,7 +109,9 @@ async fn the_stored_rows_say_what_1x_said() {
         "workspace WHERE id = 'server1' AND settings->>'auditDays' = '90'
             AND settings->'addons' = '[\"kanban\", \"github\"]' AND settings->>'maxCallParticipants' = '12'
             AND settings->'allowedEmailDomains' = '[\"example.com\"]'
-            AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'",
+            AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'
+            AND settings->>'pipVideoEnabled' = 'false'
+            AND settings->>'videoReductionEnabled' = 'true'",
         "sign_in_methods WHERE method = 'google' AND NOT enabled",
         "mail_settings WHERE host = 'mail.example.com' AND port = 465 AND tls = 'implicit'
             AND password_sealed IS NOT NULL",

@@ -1496,6 +1496,7 @@ async fn each_reader_follows_their_own_view_of_the_workspace() {
         assert_eq!(view.workspace.owners, ids(&["owner"]));
         assert_eq!(view.access.channels.len(), 1);
         assert_eq!(view.access.me.unwrap().user, id(user));
+        assert!(view.workspace.pip_video_enabled && view.workspace.video_reduction_enabled);
         sockets.push(socket);
     }
     let [mira, owner] = &mut sockets[..] else {
@@ -1798,6 +1799,7 @@ async fn a_section_says_whether_it_is_off_or_closed_to_you() {
 
     let update = UpdateSettings {
         max_call_participants: Some(500),
+        video_reduction_enabled: Some(false),
         allowed_email_domains: Some(vec!["@Example.com".into(), "example.com".into()]),
         ..settings()
     };
@@ -1809,9 +1811,27 @@ async fn a_section_says_whether_it_is_off_or_closed_to_you() {
     assert_eq!(code(run(&server, "boss", bad).await), Code::Invalid);
     let stored = ask(&server, "boss", GetSettings {}).await.unwrap();
     assert_eq!(stored.max_call_participants, 50);
+    // An app hears of it at once, and the other emergency switch stays as it was.
+    let (_, token) = server.sign_in("mira").await;
+    let mut socket = server.connect(&token).await;
+    let view: WorkspaceSnapshot = snapshot(&mut socket, "workspace").await;
+    assert!(view.workspace.pip_video_enabled && !view.workspace.video_reduction_enabled);
+    let faulty = UpdateSettings {
+        pip_video_enabled: Some(false),
+        ..settings()
+    };
+    assert_eq!(
+        code(run(&server, "mira", faulty.clone()).await),
+        Code::Denied
+    );
+    run(&server, "boss", faulty).await.unwrap();
+    let (kind, data) = event(&mut socket).await;
+    assert_eq!(kind, "workspace");
+    assert_eq!(data.unwrap()["pipVideoEnabled"], false);
     assert_eq!(stored.allowed_email_domains, ["example.com"]);
     assert!(stored.addons.contains(&Addon::Notes) && stored.invite_only);
-    let logged = "SELECT metadata FROM audit_log WHERE action = 'server.updateSettings'";
+    let logged = "SELECT metadata FROM audit_log WHERE action = 'server.updateSettings'
+        AND metadata ? 'maxCallParticipants'";
     let logged: Value = sqlx::query_scalar(logged)
         .fetch_one(server.state.pool())
         .await

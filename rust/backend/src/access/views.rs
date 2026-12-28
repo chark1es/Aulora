@@ -76,6 +76,8 @@ pub(super) async fn workspace(db: &mut PgConnection) -> Result<Workspace> {
         voice_enabled: settings.voice_enabled,
         video_enabled: settings.video_enabled,
         screen_share_enabled: settings.screen_share_enabled,
+        pip_video_enabled: settings.pip_video_enabled,
+        video_reduction_enabled: settings.video_reduction_enabled,
         max_call_participants: settings.max_call_participants,
         addons: settings.addons,
     })

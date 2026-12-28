@@ -189,6 +189,8 @@ async fn an_open_workspace_admits_new_accounts_with_their_mapped_roles() {
         voice_enabled: None,
         video_enabled: None,
         screen_share_enabled: None,
+        pip_video_enabled: None,
+        video_reduction_enabled: None,
         max_call_participants: None,
         audit_days: None,
     };

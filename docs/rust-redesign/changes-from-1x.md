@@ -75,6 +75,7 @@ These were checked because they may look like changes.
 | --- | --- | --- | --- |
 | The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
 | Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
+| `disablePipVideo` and `disableAutoDegrade` could only be set through the API. | The workspace settings have a switch for each: pictures in the small call window, and lowering video on a poor connection. The import takes both along. `disableNewCallTransport` is gone with direct calls. | Whoever manages the workspace | Turn one off only if that part has a fault. The apps follow at once |
 | Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
@@ -188,6 +189,7 @@ Google Calendar is new in 2.0, so nothing changes there.
 | --- | --- | --- | --- |
 | Setup finished without mail. | It finishes once a relay has accepted a test mail. | Operators without a relay. | Set up any SMTP relay, or Resend. |
 | An update kept the server running, and only the web page could go back. | The server is away while it is backed up and updated. If the new version doesn't start, the old one and its data come back. | Everyone, for a few minutes. | Update at a quiet time. |
+| The beta channel took previews from the tags of the repository. | `AULORA_UPDATE_CHANNEL=beta` reads a signed page of its own. `import --old-env` offers to take the setting along. | Operators on the beta channel. | Nothing. |
 | Backups ran only with the `backups` profile, and a request from the app did nothing but leave a note. | They run by default, and the runner answers requests. | Operators, who need disk space for them. | `BACKUP_ENABLED=false`, or fewer with `BACKUP_RETENTION`. |
 | A restored server went on sending mail, notifications and webhooks. | It sends nothing until `aulora go-live`, and everyone signs in again. The same goes for a server whose public address changed. | Operators who restore or move a server. | Run `auloractl go-live` after checking it. |
 | A restore overwrote the database. | The old one is kept as the way back. As long as it is there, **deleted files stay in the storage, also after 30 days**. | Whoever deletes something after a restore. Owners get a mail after 14 days. | `auloractl restore --undo`, or `--forget` once nobody needs it. |
