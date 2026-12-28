@@ -16,7 +16,9 @@ use aulora_client_files::{
     session::{State, Stop},
     viewer::{Can, Pdf},
 };
-use aulora_storage::{Account, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store};
+use aulora_storage::{
+    Account, DataKey, DraftSave, KeyError, KeyProvider, MemoryBackend, Options, Store,
+};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -1978,12 +1980,12 @@ fn what_the_server_does_not_have_is_found_without_opening_anything() {
 #[test]
 fn what_cannot_be_read_is_not_taken_for_nothing() {
     let mut damaged = store();
-    damaged.save_draft("drive:work", "7", 0, "{").unwrap();
+    let kept = damaged.save_draft("drive:work", "7", 0, "{").unwrap();
+    assert!(matches!(kept, DraftSave::Saved(_)));
     assert!(has_unsaved(&damaged).is_err());
     let mut damaged = store();
-    damaged
-        .save_draft("user:mira", "drive/waiting", 0, "{")
-        .unwrap();
+    let kept = damaged.save_draft("user:mira", "drive/waiting", 0, "{");
+    assert!(matches!(kept.unwrap(), DraftSave::Saved(_)));
     assert!(has_unsaved(&damaged).is_err());
 }
 
