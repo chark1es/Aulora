@@ -52,10 +52,16 @@ thread_local! {
 }
 
 /// What Android holds while a call rings.
+#[derive(Default)]
 struct Rings {
+    /// Nothing if Android couldn't be asked for the sound.
+    focus: Option<Focus>,
+    is_over: Arc<AtomicBool>,
+}
+
+struct Focus {
     manager: Global<AudioManager<'static>>,
     request: Global<AudioFocusRequest<'static>>,
-    is_over: Arc<AtomicBool>,
 }
 
 /// Rings for as long as `wanted` says so. Call it after everything that happened.
@@ -63,7 +69,9 @@ pub fn ring(env: &mut Env, context: Option<&Context>, wanted: bool) -> Result<()
     let rings = RINGS.with_borrow(Option::is_some);
     match (context, wanted) {
         (Some(context), true) if !rings => {
-            // Once, for whoever has the sound off.
+            // First, so that nothing of this comes twice for one call, whatever fails.
+            RINGS.set(Some(Rings::default()));
+            // For whoever has the sound off.
             if vibrate(env, context).is_err() {
                 env.exception_clear();
             }
@@ -97,14 +105,16 @@ fn start(env: &mut Env, context: &Context) -> Result<()> {
     let request = AudioFocusRequestBuilder::new(env, voice::AUDIOFOCUS_GAIN_TRANSIENT)?
         .set_audio_attributes(env, &attributes)?
         .build(env)?;
-    let answer = manager.request_audio_focus(env, &request)?;
-    let is_over = Arc::<AtomicBool>::default();
-    let rings = Rings {
+    let focus = Focus {
         manager: env.new_global_ref(&manager)?,
         request: env.new_global_ref(&request)?,
-        is_over: is_over.clone(),
     };
-    RINGS.set(Some(rings));
+    let answer = manager.request_audio_focus(env, &request)?;
+    let is_over = RINGS.with_borrow_mut(|rings| {
+        let rings = rings.get_or_insert_default();
+        rings.focus = Some(focus);
+        rings.is_over.clone()
+    });
     // Whoever is on the phone doesn't get a ringtone into their ear.
     if answer == voice::AUDIOFOCUS_REQUEST_GRANTED {
         let sample = |at| Some(ringtone(at, RATE));
@@ -116,11 +126,13 @@ fn start(env: &mut Env, context: &Context) -> Result<()> {
 fn stop(env: &mut Env) {
     let Some(rings) = RINGS.take() else { return };
     rings.is_over.store(true, Relaxed);
-    tidy(env, |env| {
-        rings
-            .manager
-            .abandon_audio_focus_request(env, &rings.request)
-    });
+    if let Some(focus) = rings.focus {
+        tidy(env, |env| {
+            focus
+                .manager
+                .abandon_audio_focus_request(env, &focus.request)
+        });
+    }
 }
 
 /// Somebody came or went. `volume` is from 0 to 100.
