@@ -58,9 +58,9 @@ libwebrtc of 110 to 270 MB. The job `with-calls` in
 Linux, two link arguments, and `LK_CUSTOM_WEBRTC` from [webrtc.py](../media/webrtc.py).
 
 Its 141 packages are in [the engine's inventory](../media/licenses/inventory.toml) and not in the desktop's, and
-`cargo xtask license-drift` reads both. The licences that the app shows have them. **Still missing there** are the
-texts for the parts of libwebrtc, which are in the archive's `LICENSE.md`. They come once it is decided which
-libwebrtc is distributed.
+`cargo xtask license-drift` reads both. The licences that the app shows have them, and also those of the libraries
+in libwebrtc: see [the notices](../../licenses/notices/README.md). They are those of the build without H.264. The
+one that the jobs link has FFmpeg in it and may not be given to anyone.
 
 The library compiles the engine without its features, so it needs neither libwebrtc nor devices, and neither do its
 tests.
