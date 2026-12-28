@@ -12,7 +12,7 @@ use super::{
     host::access,
     live::ANSWER,
     log,
-    picked::{done, name_of},
+    picked::done,
     rights::{self, Hold},
     to_format,
 };
@@ -539,7 +539,7 @@ impl Act for api::CopyGoogle {
             file: self.file.to_string(),
             save: save.clone(),
             epoch: self.once.epoch,
-            name: name_of(&format!("{}.{}", native.name, format.as_str())),
+            name: aulora_files::fitting_name(&format!("{}.{}", native.name, format.as_str())),
             format,
             access: access(&caller.user, &self.place, &self.people),
         };

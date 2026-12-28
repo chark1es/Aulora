@@ -264,7 +264,7 @@ files first, and says where the next one goes on. Nothing opened is kept.
 
 ## Decisions
 
-- **The engine's tables are the server's**, in migrations 1300 and 1301, with the prefixes `file_` and
+- **The engine's tables are the server's**, in migrations 1300, 1301 and 1315, with the prefixes `file_` and
   `drive_`. Access is checked, the version written and the event sent in one transaction, foreign keys
   hold between them, and the serving role, backups and the installer need no special case.
 - **Digests are keyed.** Nobody can confirm from a copy of the database that a file is a certain known

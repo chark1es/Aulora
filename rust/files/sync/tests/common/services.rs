@@ -178,23 +178,39 @@ impl Base {
 
     /// Open a database and bucket that exist, as a restarted process does.
     pub async fn open(database: String, bucket: String, keys: Arc<Keys>) -> Self {
-        Self::open_as(database, bucket, keys, "main").await
+        Self::open_as(database, bucket, keys, "main", None).await
     }
 
     /// The same database and bucket through connections of their own, which
     /// Postgres reports under `name`.
     pub async fn named(&self, name: &str) -> Self {
         let (database, bucket) = (self.database.clone(), self.bucket.clone());
-        let opened = Self::open_as(database, bucket, self.keys.clone(), name).await;
+        let opened = Self::open_as(database, bucket, self.keys.clone(), name, None).await;
         Self {
             inboxes: self.inboxes.clone(),
             ..opened
         }
     }
 
-    async fn open_as(database: String, bucket: String, keys: Arc<Keys>, name: &str) -> Self {
+    /// The same, where no version may have more than so many bytes.
+    pub async fn at_most(&self, bytes: usize) -> Self {
+        let (database, bucket) = (self.database.clone(), self.bucket.clone());
+        Self::open_as(database, bucket, self.keys.clone(), "small", Some(bytes)).await
+    }
+
+    async fn open_as(
+        database: String,
+        bucket: String,
+        keys: Arc<Keys>,
+        name: &str,
+        most: Option<usize>,
+    ) -> Self {
         let pool = pool(&database, name).await;
         let policy = Policy::new(None, Duration::from_secs(7 * 24 * 60 * 60)).unwrap();
+        let policy = match most {
+            Some(bytes) => policy.max_bytes(bytes),
+            None => policy,
+        };
         let store = Arc::new(s3(&bucket));
         let files = Files::open(pool.clone(), store, keys.clone(), Arc::new(Steady), policy)
             .await

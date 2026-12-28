@@ -240,4 +240,9 @@ impl Host for Standalone {
     ) -> Step<'a, bool> {
         Box::pin(granted(db, file, member, true))
     }
+
+    /// A file is in no place here: only its list of people counts.
+    fn agrees<'a>(&'a self, _: &'a mut PgConnection, _: &'a str, _: &'a str) -> Step<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
 }

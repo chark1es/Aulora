@@ -1421,6 +1421,34 @@ fn what_the_sync_tells_somebody_changes_an_open_file() {
     assert_eq!(app.has("GetLink"), 1);
 }
 
+#[test]
+fn a_link_is_looked_at_again_before_it_ends_and_then_it_is_gone() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    let changed = |app: &mut App, links: Value| {
+        app.event("user:mira", "file_notice", json!({"id": "n1", "file": "a"}));
+        let mut answer = opened(file("a", 1));
+        answer["links"] = links;
+        app.answer("Open", Ok(answer));
+    };
+    changed(&mut app, json!(["l1"]));
+    let link = |unsent: bool| {
+        json!({"state": "active", "reasons": [], "notices": [], "audience": null, "revision": 1,
+            "gaps": [], "copy": null, "ending": {"unsent": unsent}})
+    };
+    app.answer("GetLink", Ok(link(false)));
+    let unsent = |app: &App| {
+        let (_, link) = app.sheet("a").links().next().unwrap();
+        link.unwrap().ending.unwrap().unsent
+    };
+    assert!(!unsent(&app));
+    app.call(|drive, now| drive.look_at_link(&id("a"), &id("l1"), now));
+    app.answer("GetLink", Ok(link(true)));
+    assert!(unsent(&app));
+    changed(&mut app, json!([]));
+    assert_eq!(app.sheet("a").links().count(), 0);
+}
+
 // Google documents.
 
 fn opened_google(kind: &str, modified: i64) -> Value {

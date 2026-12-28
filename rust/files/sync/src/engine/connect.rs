@@ -4,7 +4,7 @@
 
 use super::{
     Engine,
-    access::{DISCONNECTED, MOVED, PICK_AGAIN, RESUMABLE},
+    access::{DISCONNECTED, GOOGLE_NOW, MOVED, PICK_AGAIN, REFUSED, RESUMABLE},
     call::{Budget, Held, point},
     drain::Log,
 };
@@ -53,7 +53,7 @@ const AFFECTED: &str = "SELECT l.id, l.file_id, l.drive_file_id, g.member,
       EXISTS (SELECT FROM drive_sessions s WHERE s.link_id=l.id
         AND s.state IN ('active','outstanding')) AS uncertain, l.copy_of IS NOT NULL AS copy
     FROM drive_links l JOIN drive_grants g ON g.id=l.grant_id JOIN file_heads h USING (file_id)
-    WHERE l.grant_id=$1 ORDER BY l.id";
+    WHERE l.grant_id=$1 AND l.ended_at IS NULL ORDER BY l.id";
 
 type Row = (String, String, String, String, bool, bool, bool);
 
@@ -288,7 +288,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let waiting = sqlx::query_scalar::<_, String>(
                 "SELECT l.id FROM drive_links l JOIN drive_halts h ON h.link_id=l.id
                  WHERE l.grant_id=$1 AND l.drive_file_id=$2 AND h.closed_at IS NULL
-                 AND h.reason=$3 ORDER BY 1",
+                 AND h.reason=$3 AND l.ended_at IS NULL ORDER BY 1",
             )
             .bind(grant)
             .bind(file)
@@ -318,7 +318,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let found = self.editable(&mut db, actor, link).await?;
         let away = store::has_halt(&mut db, &found.id, PICK_AGAIN).await?;
         drop(db);
-        if away || found.grant_revoked {
+        if away || found.cut_off {
             return Err(Error::Invalid("pick the file again first"));
         }
         let own = found.holder == actor.member;
@@ -369,7 +369,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut db = self.begin().await?;
         store::lock_ledger(&mut db, &link.id).await?;
         let now = store::load_link(&mut db, &link.id).await?;
-        if now.grant_revoked || now.reference != link.reference {
+        if now.cut_off || now.reference != link.reference {
             db.rollback().await?;
             return Ok(Err("the grant was disconnected again".into()));
         }
@@ -387,6 +387,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         for why in RESUMABLE.into_iter().chain([DISCONNECTED, PICK_AGAIN]) {
             store::lift(&mut db, &link.id, why, at).await?;
         }
+        store::lift_those(&mut db, &link.id, REFUSED, at).await?;
         // What paused over it is due again.
         sqlx::query("UPDATE drive_jobs SET state='done' WHERE link_id=$1 AND state='paused'")
             .bind(&link.id)
@@ -405,7 +406,7 @@ fn refuses(link: &Link, found: &Metadata, moved: bool) -> Option<&'static str> {
     if found.trashed {
         Some("the Drive file is in the trash")
     } else if found.google_native {
-        Some("the Drive file is a Google document")
+        Some(GOOGLE_NOW)
     } else if found.drive_id != link.drive_id && !moved {
         Some(MOVED)
     } else {

@@ -218,6 +218,7 @@ pub(crate) async fn to_inspect(db: &mut PgConnection) -> Result<Vec<(String, i64
         "SELECT DISTINCT o.link_id FROM drive_owed o JOIN drive_links l ON l.id=o.link_id
            JOIN drive_grants g ON g.id=l.grant_id
          WHERE o.closed_at IS NULL AND o.kind<>'delivery' AND NOT g.revoked
+         AND l.ended_at IS NULL
          AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=o.link_id AND j.kind='inspect'
            AND j.state='queued') ORDER BY 1",
     )

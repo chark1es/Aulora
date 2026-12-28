@@ -74,7 +74,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut db = self.pool.acquire().await?;
         // Whether the holder may still edit in Aulora changes nothing about who may
         // see the copy: access that ended has to end there too.
-        let away = link.grant_revoked || store::has_halt(&mut db, &link.id, PICK_AGAIN).await?;
+        let away = link.cut_off || store::has_halt(&mut db, &link.id, PICK_AGAIN).await?;
         drop(db);
         if link.copy_of.is_none() || away {
             return Ok(Outcome::Done);
@@ -305,7 +305,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let file = &claim.link.drive_file;
         let journal = serde_json::to_string(access).map_err(|_| Error::Invalid("access"))?;
         let (mut db, link) = self.fenced(claim).await?;
-        if store::look_of(&mut db, &link.id).await?.0 != stirred {
+        if link.cut_off || store::look_of(&mut db, &link.id).await?.0 != stirred {
             db.rollback().await?;
             return Ok(Repaired::Stirred);
         }
