@@ -279,6 +279,11 @@ fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyho
         let site = check::site_url(site)?;
         env.set("AULORA_SITE_URL", &site);
     }
+    // What can't be read is named with all other problems.
+    let codecs = env.get("LIVEKIT_VIDEO_CODECS").map(check::video_codecs);
+    if let Some(Ok(form)) = codecs {
+        env.set("LIVEKIT_VIDEO_CODECS", &form);
+    }
     Ok(())
 }
 
@@ -457,6 +462,9 @@ impl Installer<'_> {
         }
         self.choose_images(&mut env)?;
         self.ports(&env, &old)?;
+        if let Some(why) = check::private_address(machine, &env) {
+            machine.say(&format!("warning: {why}"));
+        }
         if options.dry_run {
             return self.plan(&env, &old);
         }
@@ -783,7 +791,7 @@ mod tests {
         let given: Vec<_> = names
             .into_iter()
             .zip(values.iter().map(String::as_str))
-            .chain([("SMTP_USER", "mira")])
+            .chain([("SMTP_USER", "mira"), ("LIVEKIT_VIDEO_CODECS", "vp8,av1")])
             .collect();
         let options = Options {
             calls: true,
@@ -797,6 +805,8 @@ mod tests {
         for name in names.iter().filter(|name| **name != "OWNER_PASSWORD") {
             assert_eq!(env.exact(name), Some(secret(name).as_str()));
         }
+        let codecs = Some("mime: video/vp8, mime: video/av1");
+        assert_eq!(env.get("LIVEKIT_VIDEO_CODECS"), codecs);
         // Again, because then Postgres is told its password.
         run(&fake, &place.0, &options).unwrap();
         for text in fake.calls.borrow().iter().chain(fake.said.borrow().iter()) {

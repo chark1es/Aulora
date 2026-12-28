@@ -64,6 +64,14 @@ webhook:
   urls: ["http://server:38200/v2/calls/livekit"]
 ```
 
+`rust/deploy` sets both, and this too:
+
+- **`room.enabled_codecs`** without H.264 and H.265, because not every app can show them. VP8 and
+  `video/rtx` have to be there. `LIVEKIT_VIDEO_CODECS` is the part that an operator may change.
+- **The relay is coturn.** LiveKit's own stays off, so its `turn.allow_restricted_peer_cidrs` changes
+  nothing there. If the server's address is private, `NODE_IP` opens coturn for that one address. A
+  LiveKit of your own with its own relay needs that option, with exactly its address and `/32`.
+
 - **Without webhooks** everything still works, but crashes and old tokens are noticed only by the
   sweep, up to 30 seconds later.
 - **Without revocation** someone who was put out can come back with their last token. The server

@@ -9,7 +9,11 @@ use crate::{
 };
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr},
+    path::Path,
+};
 use url::Url;
 
 /// Docker is there, runs, and its Compose plugin is new enough.
@@ -102,6 +106,61 @@ fn host(address: &str) -> Option<String> {
 pub fn same_host(one: &str, other: &str) -> bool {
     let plain = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
     plain(one) == plain(other)
+}
+
+fn has_profile(env: &EnvFile, name: &str) -> bool {
+    let profiles = env.get("COMPOSE_PROFILES").unwrap_or_default();
+    profiles.split(',').any(|profile| profile.trim() == name)
+}
+
+/// `LIVEKIT_VIDEO_CODECS` as Compose puts it into LiveKit's list, from that form or
+/// from short names. LiveKit doesn't start with a list that it can't read.
+pub fn video_codecs(text: &str) -> Result<String, &'static str> {
+    let mut names: Vec<String> = Vec::new();
+    for part in text.split(',') {
+        let name = part.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("mime:").unwrap_or(&name).trim();
+        let name = name.strip_prefix("video/").unwrap_or(name);
+        if !["vp8", "vp9", "av1", "h264"].contains(&name) {
+            return Err("may only name vp8, vp9, av1 and h264, with commas between them");
+        }
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    if names.first().is_none_or(|name| name != "vp8") {
+        return Err("must begin with vp8, because every camera uses it");
+    }
+    let names: Vec<_> = names.iter().map(|n| format!("mime: video/{n}")).collect();
+    Ok(names.join(", "))
+}
+
+/// LiveKit asks the Internet for its address. In a private network that is the one of
+/// the router, and then calls connect and stay silent.
+pub fn private_address(machine: &dyn Machine, env: &EnvFile) -> Option<String> {
+    if !has_profile(env, "calls") || env.get("NODE_IP").is_some() {
+        return None;
+    }
+    let site = env.get("AULORA_SITE_URL").and_then(host)?;
+    let found: Vec<Ipv4Addr> = machine
+        .addresses(&site)
+        .into_iter()
+        .filter_map(|address| match address {
+            IpAddr::V4(address) => Some(address),
+            IpAddr::V6(_) => None,
+        })
+        .collect();
+    // As in the relay's command: these, and those that providers and VPNs share.
+    let private = |ip: &Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        ip.is_private() || (a == 100 && (64..128).contains(&b))
+    };
+    let one = found.first().filter(|_| found.iter().all(private))?;
+    Some(format!(
+        "{site} leads to {one}, which is a private address, and NODE_IP isn't set. LiveKit would \
+         tell apps the address of your Internet connection instead, and calls would stay silent. \
+         Set NODE_IP to this machine's own address in that network"
+    ))
 }
 
 /// Every problem of the settings at once, in plain words.
@@ -211,8 +270,14 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
             problems.push(format!("{name} {why}"));
         }
     }
-    let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
-    let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
+    match get("LIVEKIT_VIDEO_CODECS").map(|codecs| (codecs, video_codecs(codecs))) {
+        Some((_, Err(why))) => problems.push(format!("LIVEKIT_VIDEO_CODECS {why}")),
+        Some((codecs, Ok(form))) if form != codecs => problems.push(format!(
+            "LIVEKIT_VIDEO_CODECS has to be written as `{form}`. auloractl install does that"
+        )),
+        _ => {}
+    }
+    let on = |name: &str| has_profile(env, name);
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
         problems.push("calls are on, and LIVEKIT_API_SECRET or LIVEKIT_API_URL is missing".into());
     }
@@ -459,6 +524,9 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
                    auloractl vault unseal";
         tell("vault", Err(anyhow::anyhow!(why)), false);
     }
+    if let Some(why) = private_address(machine, &env) {
+        tell("calls", Err(anyhow::anyhow!(why)), false);
+    }
     tell("backup disk", backups(machine, &env), false);
     let address = reached(machine, &env);
     if let Ok(Some(why)) = &address {
@@ -626,6 +694,75 @@ mod tests {
         ] {
             assert!(email(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn codecs_have_one_form_that_livekit_reads() {
+        for (given, form) in [
+            ("vp8", "mime: video/vp8"),
+            ("VP8, vp9,vp8", "mime: video/vp8, mime: video/vp9"),
+            (
+                "mime: video/vp8, mime:video/AV1",
+                "mime: video/vp8, mime: video/av1",
+            ),
+            ("vp8,h264", "mime: video/vp8, mime: video/h264"),
+        ] {
+            assert_eq!(video_codecs(given).as_deref(), Ok(form));
+            assert_eq!(video_codecs(form).as_deref(), Ok(form));
+        }
+        for bad in [
+            "",
+            "vp9,vp8",
+            "vp8,",
+            "vp8 vp9",
+            "vp8], x: [y",
+            "opus",
+            "--synthetic",
+        ] {
+            assert!(video_codecs(bad).is_err(), "{bad}");
+        }
+        let mut env = EnvFile::default();
+        let count = problems(&env).len();
+        for (value, more) in [("mime: video/vp8", 0), ("vp8", 1), ("h264", 1)] {
+            env.set("LIVEKIT_VIDEO_CODECS", value);
+            assert_eq!(problems(&env).len(), count + more, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_private_server_with_calls_has_to_say_its_address() {
+        use crate::host::fake::Fake;
+        let fake = Fake::new(|_| Ok(String::new()));
+        let mut env = EnvFile::default();
+        env.set("AULORA_SITE_URL", "https://team.example.com:8443");
+        env.set("COMPOSE_PROFILES", "calls,turn");
+        let leads = |to: &[&str]| {
+            let to = to.iter().map(|text| text.parse().unwrap()).collect();
+            fake.names
+                .borrow_mut()
+                .insert("team.example.com".into(), to);
+        };
+        for private in ["192.168.1.20", "10.1.2.3", "172.20.0.1", "100.64.0.9"] {
+            leads(&[private, "fd00::1"]);
+            let why = private_address(&fake, &env).unwrap();
+            assert!(why.contains(private) && why.contains("NODE_IP"), "{why}");
+        }
+        for other in [
+            &["203.0.113.7"][..],
+            &["203.0.113.7", "10.0.0.1"],
+            &["127.0.0.1"],
+            &["fd00::1"],
+            &[],
+        ] {
+            leads(other);
+            assert_eq!(private_address(&fake, &env), None, "{other:?}");
+        }
+        leads(&["192.168.1.20"]);
+        env.set("NODE_IP", "192.168.1.20");
+        assert_eq!(private_address(&fake, &env), None);
+        env.set("NODE_IP", "");
+        env.set("COMPOSE_PROFILES", "vault");
+        assert_eq!(private_address(&fake, &env), None);
     }
 
     #[test]

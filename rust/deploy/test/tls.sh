@@ -189,6 +189,33 @@ python3 -I "$here/turn.py" "$node" "$(setting TURN_SECRET)" "$node" "${others[@]
 grep -qxF "$node 200" "$work/peers"
 [ "$(grep -c ' 403$' "$work/peers")" = "${#others[@]}" ] || fail 'the relay reaches more than LiveKit'
 
+step 'two people whose networks let only the relay through see and hear each other'
+python3 -m venv "$work/venv"
+"$work/venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/call.txt"
+# relayed_call <seconds>
+relayed_call() {
+  local media
+  media=$(inside livekit | grep -m 1 .)
+  LIVEKIT_KEY=$(setting LIVEKIT_API_KEY) LIVEKIT_SECRET=$(setting LIVEKIT_API_SECRET) TURN_SECRET=$(setting TURN_SECRET) \
+    "$work/venv/bin/python" -I "$here/call.py" "ws://$media:7880" "turn:$node:3478?transport=udp" "$1"
+}
+relayed_call 60 | tee "$work/call"
+grep -qxF 'the other hears the tone' "$work/call"
+grep -qxF 'the other sees the picture' "$work/call"
+[ "$(grep -c "^relayed to .*$node" "$work/call")" = 2 ] || fail "LiveKit wasn't at its private address"
+
+step 'LiveKit allows what every app can show, and what an operator adds'
+aulora doctor | has 'call codecs: cameras and shares may use VP8, VP9, AV1$'
+ctl install --yes --set LIVEKIT_VIDEO_CODECS=vp8,h264
+[ "$(setting LIVEKIT_VIDEO_CODECS)" = 'mime: video/vp8, mime: video/h264' ]
+wait_for 60 LiveKit livekit_answers
+aulora doctor | has '^warning .*call codecs: .*H.264'
+if ctl install --yes --set LIVEKIT_VIDEO_CODECS=h264 2> "$work/errors"; then fail 'it took a list without VP8'; fi
+grep -q 'must begin with vp8' "$work/errors"
+ctl install --yes --set LIVEKIT_VIDEO_CODECS=
+wait_for 60 LiveKit livekit_answers
+aulora doctor | has 'call codecs: cameras and shares may use VP8, VP9, AV1$'
+
 step 'a relay that only gives out addresses is called broken, and a range opens nothing'
 cp "$site/compose.override.yaml" "$work/override"
 for wrong in '' '10.0.0.0-10.255.255.255' '0.0.0.0-255.255.255.255'; do
@@ -199,6 +226,11 @@ for wrong in '' '10.0.0.0-10.255.255.255' '0.0.0.0-255.255.255.255'; do
   if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
   grep "^BROKEN" "$work/doctor"
   grep -qF "refuses to pass anything on to LiveKit at $node" "$work/doctor"
+  # And so it is: the call above would have noticed.
+  if [ -z "$wrong" ]; then
+    if relayed_call 25 > "$work/call"; then fail 'a call came through a relay that is closed'; fi
+    if grep -q '^the other' "$work/call"; then fail 'something came through a relay that is closed'; fi
+  fi
 done
 cp "$work/override" "$site/compose.override.yaml"
 compose up -d coturn

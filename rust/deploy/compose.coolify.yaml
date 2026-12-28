@@ -384,14 +384,9 @@ services:
           auto_create: true
           empty_timeout: 60
           # No H.264 or H.265: a client without them couldn't show the picture.
-          # LiveKit gives whoever asks for another codec the first video one.
-          enabled_codecs:
-            - mime: audio/opus
-            - mime: audio/red
-            - mime: video/vp8
-            - mime: video/vp9
-            - mime: video/av1
-            - mime: video/rtx
+          # LiveKit gives whoever asks for another codec VP8. The last one repairs
+          # lost video.
+          enabled_codecs: [mime: audio/opus, mime: audio/red, ${LIVEKIT_VIDEO_CODECS:-mime: video/vp8, mime: video/vp9, mime: video/av1}, mime: video/rtx]
         logging:
           level: info
     ports: ["7881:7881/tcp", "7882:7882/udp"]

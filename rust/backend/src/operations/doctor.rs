@@ -55,7 +55,7 @@ fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Findi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effort {
     /// Someone asked: it signs in to the mail relay and sends data through the
-    /// call relay, for which it joins an empty LiveKit room.
+    /// call relay, for which it joins an empty LiveKit room. It asks for the codecs too.
     Full,
     /// By itself, every now and then. It joins no room, and says nothing about
     /// a call relay that could only be judged by trying it.
@@ -70,13 +70,15 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
         None => state.outbound().clone(),
     };
     let env = environment(state).await;
-    let (stored, documents, pages, relayed, livekit, turn, transcripts) = tokio::join!(
+    let full = effort == Effort::Full;
+    let (stored, documents, pages, relayed, livekit, codecs, turn, transcripts) = tokio::join!(
         storage(state),
         documents(state),
         pages(state),
         push(state, &env, &outbound),
         calls(state, &outbound),
-        relays(state, &env, effort == Effort::Full),
+        codecs(state, &outbound, full),
+        relays(state, &env, full),
         transcripts(state, &outbound),
     );
     let mut findings = vec![version(state)];
@@ -93,6 +95,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.push(smtp(state, sign_in).await);
     findings.extend(letters(state).await);
     findings.extend([relayed, livekit]);
+    findings.extend(codecs);
     findings.extend(turn);
     findings.push(transcripts);
     findings.extend(summaries(state).await);
@@ -521,6 +524,63 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
     }
 }
 
+/// What LiveKit lets people send. It says so only of a room, so this makes an empty
+/// one for a moment. `None` if it says nothing, and then `calls` knows why.
+async fn codecs(state: &State, outbound: &Outbound, try_it: bool) -> Option<Finding> {
+    let LiveKit { url, key, secret } = livekit(state).filter(|_| try_it)?;
+    let room = format!("aulora-doctor-{}", relay::letters(12));
+    let ask = async |method: &str, body: Value| {
+        let url = url.trim_end_matches('/');
+        let url = format!("{url}/twirp/livekit.RoomService/{method}");
+        let may = json!({"roomCreate": true});
+        let token = livekit_token(key, secret, state.now(), "doctor", &may);
+        let request = Request::post(url, "application/json", body.to_string())
+            .header("authorization", format!("Bearer {token}"));
+        outbound.send(request).await.ok().filter(|reply| reply.ok())
+    };
+    let made = ask("CreateRoom", json!({"name": room, "empty_timeout": 10})).await?;
+    // It would go by itself too.
+    ask("DeleteRoom", json!({"room": room})).await;
+    let made: Value = serde_json::from_slice(&made.body).ok()?;
+    let (level, detail) = judge_codecs(&made)?;
+    Some(finding("call codecs", level, detail))
+}
+
+fn judge_codecs(room: &Value) -> Option<(Level, String)> {
+    let list = room.get("enabled_codecs").or(room.get("enabledCodecs"))?;
+    let named: Vec<String> = list
+        .as_array()?
+        .iter()
+        .filter_map(|codec| Some(codec["mime"].as_str()?.to_ascii_lowercase()))
+        .collect();
+    let video = |name: &str| named.iter().any(|mime| mime == &format!("video/{name}"));
+    let shown = ["vp8", "vp9", "av1"].into_iter().filter(|name| video(name));
+    let shown: Vec<_> = shown.map(str::to_uppercase).collect();
+    Some(if !video("vp8") {
+        (
+            Level::Broken,
+            "LiveKit doesn't allow VP8, which every camera uses. Add video/vp8 to its \
+             enabled_codecs"
+                .into(),
+        )
+    } else if video("h264") || video("h265") {
+        (
+            Level::Warning,
+            "LiveKit lets people send H.264 or H.265, and not every app can show that. Leave it out \
+             of LIVEKIT_VIDEO_CODECS, or of enabled_codecs in a LiveKit of your own"
+                .into(),
+        )
+    } else if !video("rtx") {
+        (
+            Level::Warning,
+            "LiveKit doesn't repair lost video. Add video/rtx to its enabled_codecs".into(),
+        )
+    } else {
+        let shown = shown.join(", ");
+        (Level::Ok, format!("cameras and shares may use {shown}"))
+    })
+}
+
 /// The addresses of `TURN_URLS` that can be tried: over UDP, and over TLS,
 /// which gets through where nothing else does.
 fn relay_address(url: &str) -> Option<Address> {
@@ -807,6 +867,32 @@ mod tests {
         assert_eq!(level, Level::Warning);
         assert!(why.contains("http://llm.home"), "{why}");
         server.close().await;
+    }
+
+    #[test]
+    fn every_app_has_to_see_what_livekit_allows() {
+        let judge = |mimes: &[&str]| {
+            let list: Vec<_> = mimes.iter().map(|mime| json!({"mime": mime})).collect();
+            judge_codecs(&json!({"enabled_codecs": list})).unwrap()
+        };
+        let ours = ["audio/opus", "video/VP8", "video/vp9", "video/rtx"];
+        assert_eq!(
+            judge(&ours),
+            (Level::Ok, "cameras and shares may use VP8, VP9".into())
+        );
+        for (mimes, level, word) in [
+            (&["video/h264", "video/rtx"][..], Level::Broken, "VP8"),
+            (
+                &["video/vp8", "video/H264", "video/rtx"],
+                Level::Warning,
+                "H.264",
+            ),
+            (&["video/vp8"], Level::Warning, "video/rtx"),
+        ] {
+            let (found, why) = judge(mimes);
+            assert!(found == level && why.contains(word), "{mimes:?}: {why}");
+        }
+        assert_eq!(judge_codecs(&json!({"name": "a page"})), None);
     }
 
     #[test]
