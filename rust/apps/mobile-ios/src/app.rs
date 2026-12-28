@@ -12,7 +12,7 @@ use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
-    Client, Place,
+    Client, Place, TURN,
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
@@ -303,20 +303,24 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     app
 }
 
+/// The rest of what a server has sent, after the main thread had a moment for everything else.
+fn more_news(_: u64) {
+    news();
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let (events, stored) = (app.net.events(), app.stores.borrow().events());
+    let stored = app.stores.borrow().events();
     let files = app.files.events(&app.client.borrow(), random);
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
+    let mut has_more = false;
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
-        let mut todo = Vec::new();
-        for event in events {
-            todo.extend(client.handle(event, now));
-        }
+        let (mut todo, more) = client.hear_some(|most| app.net.some_events(most), now);
+        has_more = more;
         for event in stored {
             todo.extend(client.stored(event, now));
         }
@@ -345,6 +349,9 @@ fn news() {
         todo.extend(client.tick(now));
         todo
     });
+    if has_more {
+        turn::pause(TURN, 0, more_news);
+    }
     for done in after {
         match done {
             Done::Large(look, picture) => {

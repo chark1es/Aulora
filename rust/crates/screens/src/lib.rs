@@ -93,6 +93,11 @@ const UNOPENED: &str = "This phone can’t open the messages that it kept for th
 const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. It goes when \
     you remove the app.";
 
+/// How many events of the network the main thread takes at once, as on a desktop.
+const AT_ONCE: usize = 32;
+/// How many milliseconds it has for everything else, if there are more.
+pub const TURN: u64 = 5;
+
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Pane {
@@ -635,6 +640,24 @@ impl Client {
         if !self.accounts.say(text) {
             self.notice = Some(text.to_owned());
         }
+    }
+
+    /// Takes a part of what the network has, and says whether there may be more. Then come back
+    /// after [`TURN`], and let the main thread do something else before that. A server that never
+    /// stops sending would otherwise leave no time for a tap, not even for signing out of it.
+    ///
+    /// `take` is [`Net::some_events`](aulora_account::thread::Net::some_events).
+    pub fn hear_some(
+        &mut self,
+        take: impl FnOnce(usize) -> (Vec<Event>, bool),
+        now: Now,
+    ) -> (Vec<Do>, bool) {
+        let (events, more) = take(AT_ONCE);
+        let mut out = vec![];
+        for event in events {
+            out.extend(self.handle(event, now));
+        }
+        (out, more)
     }
 
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
