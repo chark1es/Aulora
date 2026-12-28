@@ -174,8 +174,7 @@ impl Client {
                 goes_back: true,
                 is_list: true,
                 spot: Some(Spot::Sharing),
-                room: None,
-                picture: None,
+                ..Shape::default()
             },
             status: notice.or(status.map(str::to_owned)),
             busy: false,

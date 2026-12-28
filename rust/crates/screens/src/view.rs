@@ -33,6 +33,11 @@ impl Kind {
         }
     }
 
+    /// Whether it stands above a list, which then shows what is found.
+    pub fn is_search(self) -> bool {
+        self == Self::Search
+    }
+
     /// Whether the app may put it back into its field after a rotation.
     fn may_stay(self) -> bool {
         matches!(self, Self::Address | Self::Email | Self::Name)
@@ -130,7 +135,7 @@ impl Spot {
 
 /// What stays the same while a screen is open. Another shape is another screen, which
 /// is built anew and read out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     pub title: String,
     pub text: Option<String>,

@@ -125,6 +125,18 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         }
     }
 
+    /// The same in one workspace. True if there was one.
+    pub fn cut_in(&mut self, workspace: &W, goes: impl Fn(&P) -> bool) -> bool {
+        let own = self.open.iter_mut().find(|(own, _)| own == workspace);
+        let panes = own.map(|(_, panes)| panes);
+        let found = panes.and_then(|panes| Some((panes.iter().position(goes)?, panes)));
+        if let Some((left, panes)) = found {
+            panes.truncate(left);
+            return true;
+        }
+        false
+    }
+
     /// The same with other names for the workspaces, and without those that have none, such
     /// as after someone signed out. A run of the app counts them, and a file needs a name
     /// that lasts.
@@ -206,6 +218,17 @@ mod tests {
         assert!(panes.settle(&1, 9).is_empty());
         assert_eq!(panes.settle(&2, 0), ["account"]);
         assert!(panes.settle(&7, 1).is_empty());
+    }
+
+    #[test]
+    fn a_part_of_one_workspace_goes_with_all_that_lies_on_it() {
+        let mut panes = panes();
+        panes.push(2, "design");
+        assert!(panes.cut_in(&1, |pane| *pane == "design"));
+        assert!(panes.open(&1).is_empty());
+        assert_eq!(panes.open(&2), ["account", "design"]);
+        assert!(!panes.cut_in(&2, |pane| *pane == "thread"));
+        assert!(!panes.cut_in(&7, |_| true));
     }
 
     #[test]

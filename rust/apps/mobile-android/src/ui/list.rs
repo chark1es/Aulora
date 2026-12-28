@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use aulora_screens::view::{self, Action, Kind, Row, Spot, Typed};
+use aulora_screens::view::{self, Action, Row, Spot, Typed};
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
@@ -56,10 +56,11 @@ impl Rows {
         add_buttons(env, host, &frame.header, &frame.click, &shape.buttons)?;
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
-        let field = if shape.fields.contains(&Kind::Search) {
+        let search = shape.fields.iter().find(|kind| kind.is_search());
+        let field = if let Some(search) = search {
             let bar = LinearLayout::new(env, context)?;
             style.pad(env, bar.as_ref(), 2, 1)?;
-            let (label, words) = (Kind::Search.label(), app.searched());
+            let (label, words) = (search.label(), app.searched());
             let field = style.field(env, context, label, &words, SEARCH_INPUT, IME_OPTIONS)?;
             add(env, &bar, &field, MATCH_PARENT, WRAP_CONTENT, 0.)?;
             add(env, &frame.root, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
