@@ -68,7 +68,13 @@ fn switch(
         .stable(host.control_id(&format!("settings.{id}")))
         .role(Role::Switch)
         .aria_toggled(on.into())
-        .when_some(note, |x, note| x.aria_description(note))
+        // It keeps its place in the Tab order, so a reader can hear why.
+        .when_some(note, |x, note| {
+            x.aria_description(note)
+                .a11y_synthetic_children(document::disable)
+                .cursor_default()
+                .text_color(c(colors.text_muted))
+        })
         .w_full()
         .min_h(s(10))
         .px_3()

@@ -252,3 +252,39 @@ fn the_screen_is_reached_and_changed_from_the_keyboard() {
         "Settings"
     );
 }
+
+#[test]
+fn a_switch_that_the_system_decides_is_disabled_and_says_why() {
+    let (mut v, s) = shell();
+    let tab = open_settings(&mut v, &s);
+    let motion = format!("settings.motion.view.{}", tab.0);
+    let look = |v: &mut VisualTestContext, reduce_motion| {
+        v.update(|_, cx| {
+            Settings::set_system(
+                System {
+                    reduce_motion,
+                    tray: true,
+                },
+                cx,
+            )
+        });
+        v.run_until_parked();
+        let page = tree(v);
+        let nodes = crate::tests::manifest::controls(&page);
+        let node = nodes[motion.as_str()].clone();
+        (
+            node["role_description"] == "disabled",
+            node["description"].clone(),
+        )
+    };
+    assert_eq!(look(&mut v, false), (false, serde_json::Value::Null));
+    let (disabled, why) = look(&mut v, true);
+    assert!(disabled && why.as_str().unwrap().contains("Your system"));
+    // Pressing it changes nothing.
+    for _ in 0..10 {
+        press(&mut v, "tab");
+    }
+    assert_eq!(crate::tests::focused(&mut v), motion);
+    press(&mut v, "space");
+    v.update(|_, cx| assert!(!Settings::get(cx).saved().reduce_motion));
+}
