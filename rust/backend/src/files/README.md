@@ -101,6 +101,10 @@ once it has been picked again.
 held, the Drive jobs don't run: the adapter doesn't use `state.outbound()`, so a client that reaches
 nobody wouldn't stop it. `turn` and `sync` in `drive.rs` ask `state.held()` first.
 
+**The switch.** They also ask whether the `drive` addon is on. While it is off, the engine rests, its links
+and its journal stay, and nobody links or decides anything. See
+[Turning a service off](../connections/README.md#turning-a-service-off).
+
 ## After a restore
 
 Restore calls [two functions](restore.rs) on the copy, before it takes the live database's place. They

@@ -35,7 +35,9 @@ pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 #[allow(unused_imports)]
 pub(crate) use codes::CodeKey;
 #[allow(unused_imports)]
-pub(crate) use settings::{for_legacy, load as settings, require_addon, set_logo};
+pub(crate) use settings::{
+    addon_on, for_legacy, load as settings, require_addon, set_logo, switched_off,
+};
 #[allow(unused_imports)]
 pub(crate) use store::{
     Member, allowed, change, effective, enter, hold, look, member, members_among, participant,

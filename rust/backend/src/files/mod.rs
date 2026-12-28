@@ -19,7 +19,9 @@ mod tests;
 
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
-pub(crate) use grants::{Asked, Grants, TokenError, disconnecting, picked, use_grants};
+pub(crate) use grants::{
+    Asked, Grants, TokenError, disconnecting, picked, switched_on, use_grants,
+};
 #[allow(unused_imports)] // For the installer's restore.
 pub(crate) use restore::{Checked, mark_restored, verify_restore};
 

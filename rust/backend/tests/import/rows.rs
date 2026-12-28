@@ -106,7 +106,7 @@ async fn the_stored_rows_say_what_1x_said() {
         "factors WHERE account = 'ada' AND state = 'pending'",
         "setup WHERE owner_id = 'owner' AND claimed_at IS NOT NULL AND token_hash IS NULL",
         "workspace WHERE id = 'server1' AND settings->>'auditDays' = '90'
-            AND settings->'addons' = '[\"kanban\"]' AND settings->>'maxCallParticipants' = '12'
+            AND settings->'addons' = '[\"kanban\", \"github\"]' AND settings->>'maxCallParticipants' = '12'
             AND settings->'allowedEmailDomains' = '[\"example.com\"]'
             AND settings->>'videoEnabled' = 'false' AND settings->>'voiceEnabled' = 'true'",
         "sign_in_methods WHERE method = 'google' AND NOT enabled",

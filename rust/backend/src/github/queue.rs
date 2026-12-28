@@ -10,6 +10,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
+    access::Addon,
     github::{GetQueue, Item, Kind, Queue, Reason, RefreshQueue, Waiting},
 };
 use serde::{Deserialize, Serialize};
@@ -238,6 +239,10 @@ impl Job for Sweep {
     async fn run(self, run: &Run) -> Result<()> {
         let mut ctx = run.begin().await?;
         let now = ctx.now;
+        // What is due stays due.
+        if !access::addon_on(ctx.db(), Addon::Github).await? {
+            return Ok(());
+        }
         let due: Vec<String> = sqlx::query_scalar(
             "UPDATE github_syncs SET due_at = $2 WHERE connection_id = ANY(ARRAY(
                 SELECT s.connection_id FROM github_syncs s
@@ -266,7 +271,7 @@ fn parse(reason: &str) -> Option<Reason> {
 }
 
 /// One entry of someone's queue, for the notification about it. `None` once it
-/// is done, or the connection is gone.
+/// is done, the connection is gone or the addon is off.
 #[allow(dead_code)] // The notifications package calls it.
 pub(crate) async fn waiting(
     state: &State,
@@ -274,6 +279,9 @@ pub(crate) async fn waiting(
     user: &Id,
     key: &str,
 ) -> Result<Option<Waiting>> {
+    if !access::addon_on(db, Addon::Github).await? {
+        return Ok(None);
+    }
     let row = sqlx::query_as::<_, (String, String, String)>(
         "SELECT c.id, q.reason, q.item FROM github_queue q
          JOIN connections c ON c.id = q.connection_id
@@ -294,6 +302,7 @@ impl Answer for GetQueue {
     async fn run(self, view: &mut View) -> Result<Queue> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         access::member(view.db(), &user, false, now).await?;
+        access::require_addon(view.db(), Addon::Github).await?;
         let sync = sqlx::query_as::<_, (String, Option<i64>)>(
             "SELECT c.id, s.synced_at FROM connections c
              JOIN github_syncs s ON s.connection_id = c.id
@@ -335,6 +344,7 @@ impl Answer for GetQueue {
 /// The caller's own connection, which stays until the command commits.
 pub(super) async fn own(ctx: &mut Ctx) -> Result<Id> {
     let user = ctx.user()?;
+    access::require_addon(ctx.db(), Addon::Github).await?;
     let row = sqlx::query_as::<_, (String, bool)>(
         "SELECT id, tokens IS NOT NULL FROM connections
          WHERE user_id = $1 AND service = 'github' FOR SHARE",

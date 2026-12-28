@@ -291,6 +291,8 @@ impl ServerRow {
         domains.dedup();
         let addons = [
             (Addon::Kanban, old.kanban_enabled),
+            // It was a part of the board, without a switch of its own.
+            (Addon::Github, old.kanban_enabled),
             (Addon::Notes, old.notes_enabled),
             (Addon::Transcription, old.transcription_enabled),
             (Addon::ScheduledCalls, old.scheduled_calls_enabled),

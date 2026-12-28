@@ -15,6 +15,7 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
+    access::Addon,
     files::{self as api, FilePlace, LinkStep, Notice, Terms},
 };
 use aulora_drive_sync::{
@@ -135,6 +136,13 @@ fn endpoint(state: &State) -> Endpoint {
     }
 }
 
+/// Whether the workspace has Drive turned on. While it is off, the engine rests, and
+/// its links and journal stay as they are.
+pub(super) async fn on(state: &State) -> Result<bool> {
+    let mut db = state.pool().acquire().await?;
+    policy::addon_on(&mut db, Addon::Drive).await
+}
+
 /// The engine, once somebody keeps tokens for it.
 pub(super) async fn sync(state: &State) -> Result<&Syncing> {
     if state.files().grants.get().is_none() {
@@ -145,6 +153,9 @@ pub(super) async fn sync(state: &State) -> Result<&Syncing> {
         return Err(Error::conflict(
             "This is a restored copy, so it doesn't reach Google Drive until it goes live.",
         ));
+    }
+    if !on(state).await? {
+        return Err(policy::switched_off());
     }
     state
         .files()
@@ -231,7 +242,7 @@ async fn turn(state: &State, poll: bool) -> Result<()> {
         return Ok(());
     }
     // A restored copy leaves Drive to the real server.
-    if state.held().is_some() {
+    if state.held().is_some() || !on(state).await? {
         return Ok(());
     }
     let sync = sync(state).await?;
@@ -239,7 +250,8 @@ async fn turn(state: &State, poll: bool) -> Result<()> {
     if poll {
         sync.poll().await.map_err(from_sync)?;
     }
-    while started.elapsed() < TURN {
+    // Whoever turns it off meanwhile needn't wait for the end of the turn.
+    while started.elapsed() < TURN && on(state).await? {
         sync.schedule().await.map_err(from_sync)?;
         if sync.run_next("server").await.map_err(from_sync)?.is_some() {
             continue;

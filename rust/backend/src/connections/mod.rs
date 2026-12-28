@@ -16,10 +16,11 @@ pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 
 use crate::{
     Answer as Reads, Cleanup, Ctx, Error, Handle, Job, Module, Result, Run, State, View, access,
-    calendar, github, stored_id,
+    calendar, files, github, stored_id,
 };
 use aulora_api::{
     Id,
+    access::Addon,
     connections::{
         Account, Activate, Connection, Connections, Discard, Disconnect, GetSetup, Lost,
         RemoveGithubApp, Service, State as Standing, path,
@@ -80,6 +81,26 @@ fn changed(ctx: &mut Ctx, user: &Id, service: Service) {
     ctx.emit(personal(user), "connection", json!({"service": service}));
 }
 
+/// The switch for a service in the workspace's settings.
+fn addon(service: Service) -> Addon {
+    match service {
+        Service::Github => Addon::Github,
+        Service::GoogleCalendar => Addon::Calendar,
+        Service::GoogleDrive => Addon::Drive,
+    }
+}
+
+/// Somebody has turned an addon on. While it was off, nothing was deleted, and what
+/// people had asked for before waits. Here it goes on. The sweeps find the rest.
+pub(crate) async fn switched_on(ctx: &mut Ctx, addon: Addon) -> Result<()> {
+    match addon {
+        Addon::Github => github::switched_on(ctx).await,
+        Addon::Calendar => calendar::switched_on(ctx).await,
+        Addon::Drive => files::switched_on(ctx).await,
+        _ => Ok(()),
+    }
+}
+
 /// Removes what was read through a grant that is gone.
 async fn forget(ctx: &mut Ctx, service: Service, connection: &Id) -> Result<()> {
     match service {
@@ -113,10 +134,12 @@ impl Reads for Connections {
         .fetch_all(view.db())
         .await?;
         let mut list = Vec::with_capacity(Service::ALL.len());
+        let on = access::settings(view.db()).await?.addons;
         for service in Service::ALL {
-            let set_up = provider::config(&state, view.db(), service)
-                .await?
-                .is_some();
+            let set_up = on.contains(&addon(service))
+                && provider::config(&state, view.db(), service)
+                    .await?
+                    .is_some();
             let row = rows.iter().find(|row| row.0 == service_name(service));
             let Some((_, id, account, name, scopes, lost, created_at, resting)) = row else {
                 list.push(Connection {
@@ -144,7 +167,7 @@ impl Reads for Connections {
             };
             list.push(Connection {
                 service,
-                // Without its settings a grant can still be thrown away.
+                // Switched off or without its settings, a grant can still be thrown away.
                 state: match lost {
                     Some(_) => Standing::Lost,
                     None if set_up => Standing::Active,
@@ -199,6 +222,8 @@ impl Handle for Activate {
         let (user, now) = (ctx.user()?, ctx.now);
         access::participant(ctx.db(), &user, now).await?;
         let (service, gift) = take(ctx, &self.pending).await?;
+        // The gift stays in its visit, and is given back when that ends.
+        access::require_addon(ctx.db(), addon(service)).await?;
         let state = ctx.state.clone();
         let config = provider::config(&state, ctx.db(), service).await?;
         // Another app may have taken over since the person agreed.

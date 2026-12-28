@@ -8,6 +8,7 @@ use super::{
 use crate::{Answer, Error, Result, State, View, access, connections::open, stored_id};
 use aulora_api::{
     Id,
+    access::Addon,
     calendar::{Calendar, Calendars, Event, EventList, Events, MAX_RANGE_MS, Role, When},
 };
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ impl Answer for Calendars {
     async fn run(self, view: &mut View) -> Result<Vec<Calendar>> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         access::member(view.db(), &user, false, now).await?;
+        access::require_addon(view.db(), Addon::Calendar).await?;
         let rows: Vec<CalendarRow> = sqlx::query_as(
             "SELECT c.id, c.details, c.time_zone, c.role, c.is_primary, c.selected, c.synced_at
              FROM calendars c JOIN connections n ON n.id = c.connection_id
@@ -134,6 +136,7 @@ impl Answer for Events {
         }
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         access::member(view.db(), &user, false, now).await?;
+        access::require_addon(view.db(), Addon::Calendar).await?;
         let rows: Vec<(String, String, String, Option<i64>)> = sqlx::query_as(
             "SELECT c.id, c.time_zone, c.role, c.since FROM calendars c
              JOIN connections n ON n.id = c.connection_id

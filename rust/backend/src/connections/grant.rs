@@ -1,7 +1,7 @@
 //! Access tokens for whoever may use them, refreshed by one worker at a time,
 //! and requests that carry them.
 use super::{
-    GRANT, MINUTE_MS, changed, forget, open, personal,
+    GRANT, MINUTE_MS, addon, changed, forget, open, personal,
     provider::{self, Config, Refused, Tokens},
     revoke, seal, seams, service_name,
 };
@@ -45,6 +45,8 @@ pub(crate) struct Token {
 pub(crate) enum Trouble {
     /// The operator hasn't set the service up.
     NotConfigured,
+    /// The addon is off for the workspace. The grant stays, and nobody uses it.
+    SwitchedOff,
     /// The person isn't in the workspace now.
     NotMember,
     NotConnected,
@@ -81,6 +83,7 @@ impl From<Trouble> for Error {
         let denied = |message: &str| Self::new(Code::Denied, message);
         match trouble {
             Trouble::NotConfigured => denied("This server isn't set up for that service."),
+            Trouble::SwitchedOff => access::switched_off(),
             Trouble::NotMember => denied("You're not a member of this workspace."),
             Trouble::NotConnected => denied("Connect your account first."),
             Trouble::Lost => denied("The connection has ended. Connect your account again."),
@@ -110,10 +113,12 @@ impl From<Trouble> for Error {
 
 impl Trouble {
     /// For a job that only follows a connection. If the person has to act or the
-    /// service has said no, trying again helps nobody, and the job is over.
+    /// service has said no, trying again helps nobody, and the job is over. While
+    /// the addon is off it is over as well, and the sweeps start it again after that.
     pub(crate) fn for_job(self) -> Result<()> {
         match self {
             Self::NotConfigured
+            | Self::SwitchedOff
             | Self::NotMember
             | Self::NotConnected
             | Self::Lost
@@ -207,6 +212,10 @@ pub(crate) async fn token(
                 Error::Failure(_) => Trouble::NotMember,
                 other => other.into(),
             })?;
+            // Before anything looks at the grant, so that it stays as it is.
+            if !access::addon_on(&mut db, addon(held.service)).await? {
+                return Err(Trouble::SwitchedOff);
+            }
             provider::config(state, &mut db, held.service).await?
         };
         let config = config.ok_or(Trouble::NotConfigured)?;
