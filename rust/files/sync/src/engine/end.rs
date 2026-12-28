@@ -36,11 +36,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub async fn end_link(&self, actor: &Actor, link: &str, seen: Ending) -> Result<(), Error> {
         let mut db = self.pool.acquire().await?;
         let found = self.readable(&mut db, actor, link).await?;
-        let may = self.may_end(&mut db, &found, &actor.member).await?;
         drop(db);
-        if !may {
-            return Err(aulora_files::Error::Denied.into());
-        }
         if found.copy_of.is_some() {
             return Err(Error::Invalid(
                 "a conflicted copy's link ends with that of its original",
@@ -53,10 +49,21 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let copy = store::find_copy(self.files.host(), &mut db, &found.id).await?;
         let copy = copy.and_then(|copy| copy.link);
         store::lock_links(&mut db, &found.id, copy.as_deref()).await?;
-        // As they are under the lock.
-        let refused = if store::load_link(&mut db, &found.id).await?.ended {
+        // As they are under the lock. The file may be in another place by now, where somebody
+        // else manages it.
+        let member = actor.member.as_str();
+        let may = self
+            .files
+            .host()
+            .reads(&mut db, &found.file, member)
+            .await?
+            && self.may_end(&mut db, &found, member).await?;
+        let open = store::ending(&mut db, &found.id).await?;
+        let refused = if !may {
+            Some(Err(aulora_files::Error::Denied.into()))
+        } else if store::load_link(&mut db, &found.id).await?.ended {
             Some(Ok(()))
-        } else if store::ending(&mut db, &found.id).await?.beyond(seen) {
+        } else if open.beyond(seen) {
             Some(Err(Error::Invalid(
                 "something has changed meanwhile, so look at it again",
             )))
@@ -74,8 +81,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         for link in &links {
             store::halt(&mut db, link, LinkState::Stopped, ENDED, at).await?;
         }
-        store::end_links(&mut db, &links, &actor.member, at).await?;
-        self.tell_of_end(&mut db, &found, &actor.member).await?;
+        store::end_links(&mut db, &links, member, at).await?;
+        self.tell_of_end(&mut db, &found, member, open.copy).await?;
         self.commit(db, "end the link").await
     }
 }

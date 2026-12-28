@@ -68,6 +68,10 @@ impl NewLink<'_> {
         if !live {
             return Err(Error::Invalid("the grant was disconnected"));
         }
+        // The bytes took a while, and by now somebody else may manage the workspace.
+        if self.copy_of.is_none() && !self.host.agrees(db, &self.pick.file, self.owner).await? {
+            return Err(aulora_files::Error::Denied.into());
+        }
         let audience = self.host.audience(db, &self.pick.file).await?;
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,

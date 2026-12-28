@@ -278,3 +278,35 @@ async fn a_link_waits_for_room_before_it_fetches_the_file() {
     assert_eq!(world.read("mira", 1).await, pdf("from Drive"));
     world.server.close().await;
 }
+
+/// The file comes from Google for a while. Whoever manages the workspace no more by then links
+/// nothing into a channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_that_ends_during_the_download_ends_the_link_too() {
+    let google = Google::start().await;
+    put(&google, "plan", "Plan.pdf", &pdf("from Drive"));
+    let Some(world) = world_of(&google).await else {
+        return;
+    };
+    picks(&world, &["plan"]).await;
+    let manages = async |is: bool| {
+        let sql = format!("UPDATE members SET owner = {is} WHERE user_id = 'mira'");
+        world.sql(&sql).await;
+    };
+    manages(true).await;
+    let mut asked = link_of(&world, "plan", 1).await;
+    asked.place = open_channel();
+    let (files, mira) = (world.server.state.files(), id("mira"));
+    let one = files.room(&mira).await.unwrap();
+    let _two = files.room(&mira).await.unwrap();
+    let mut linking = std::pin::pin!(world.act("mira", &asked));
+    let half = std::time::Duration::from_millis(500);
+    let early = tokio::time::timeout(half, &mut linking).await;
+    assert!(early.is_err(), "it waits for room: {early:?}");
+    manages(false).await;
+    drop(one);
+    assert!(linking.await.is_err());
+    assert_eq!(world.count("SELECT count(*) FROM drive_links").await, 0);
+    assert_eq!(code(world.open("mira", 1).await), Code::NotFound);
+    world.server.close().await;
+}

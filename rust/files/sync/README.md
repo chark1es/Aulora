@@ -292,7 +292,8 @@ by then, nothing happens and they look again.
   that shows up under a new one is an ordinary change from Drive there.
 - What the old link held for a push, a conflict or an inspection is never released, so
   retention keeps those few versions.
-- If somebody else ended it, the holder and whoever linked the file get a notice.
+- If somebody else ended it, the holder and whoever linked the file get a notice. It names
+  the conflicted copy if there is one, since only its holder can still end who sees it.
 
 ## Whose turn it is
 
