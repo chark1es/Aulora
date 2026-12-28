@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Kind, Known, Place,
-    account::{One, knock, lost, name, review},
+    account::{One, is_nameless, knock, lost, name, review},
     words,
 };
 
@@ -27,8 +27,9 @@ pub struct Entry {
     pub kind: Kind,
     /// Where it leads.
     pub place: Place,
-    /// For the avatar.
+    /// For the picture, and what they are called.
     pub who: Option<Id>,
+    pub name: Option<String>,
     pub title: String,
     /// What was written, or what it is about. Nothing while it isn't here yet.
     pub text: Option<String>,
@@ -71,6 +72,7 @@ pub(crate) fn entry(id: String, kind: Kind, place: Place, title: String) -> Entr
         kind,
         place,
         who: None,
+        name: None,
         title,
         text: None,
         at: None,
@@ -303,9 +305,13 @@ impl One {
 
     /// New ones first, and then the latest.
     pub(crate) fn live_rows(&self, account: &dyn Known, now: i64) -> Vec<Entry> {
+        let called = |who: &Id| (!is_nameless(account, who)).then(|| name(account, who).to_owned());
         let mut rows = self.messages(account, now);
         rows.extend(self.replies(account, now));
         rows.extend(self.others(account, now));
+        for row in &mut rows {
+            row.name = row.who.as_ref().and_then(called);
+        }
         rows.sort_by_key(|one| (!one.new, Reverse(one.at)));
         rows
     }

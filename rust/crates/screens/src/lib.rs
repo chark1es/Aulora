@@ -752,6 +752,7 @@ impl Client {
             Action::OpenForYou(_)
             | Action::GoTo(..)
             | Action::SeeAll(_)
+            | Action::OlderThreads(_)
             | Action::AllowNotices
             | Action::NoNotices
             | Action::OpenNoticeSettings

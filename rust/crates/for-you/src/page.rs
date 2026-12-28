@@ -274,8 +274,12 @@ impl List {
         let focus = self.rows.entry(entry.id.clone());
         let focus = focus.or_insert_with(|| cx.focus_handle().tab_stop(true));
         let open = entry.clone();
-        let link = kit::entry(colors, id("open"), spoken)
-            .track_focus(focus)
+        // The title has their name, so the picture says nothing by itself.
+        let face = entry.name.as_deref();
+        let face = face.map(|name| kit::face(colors, name, 8).flex_none());
+        let words = div()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .child(
@@ -283,11 +287,16 @@ impl List {
                     .when(entry.new, |x| x.font_weight(gpui::FontWeight::SEMIBOLD)),
             )
             .when(!text.is_empty(), |x| x.child(kit::text(text.clone())))
-            .when(!facts.is_empty(), |x| x.child(kit::muted(colors, facts)))
+            .when(!facts.is_empty(), |x| x.child(kit::muted(colors, facts)));
+        let link = kit::entry(colors, id("open"), spoken)
+            .track_focus(focus)
+            .flex_1()
+            .min_w_0()
+            .child(div().flex().w_full().gap_3().children(face).child(words))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.go(&open, event, w, cx);
             }));
-        let seen = entry.new.then(|| {
+        let seen = (entry.new && entry.can_be_seen).then(|| {
             let own = entry.id.clone();
             kit::button(colors, id("seen"), "Mark as seen", Look::Quiet, true)
                 .aria_label(format!("Mark as seen: {}", entry.title))
@@ -336,7 +345,8 @@ impl Render for List {
         };
         let state = Self::state(&inbox, now);
         let more = inbox.more_threads;
-        let any = inbox.entries.iter().any(|one| one.new);
+        let any = inbox.entries.iter().any(|one| one.new && one.can_be_seen);
+        let (loading, offline) = (inbox.loading_threads, inbox.as_of.is_some());
         let parts = parts(inbox);
         let order: Vec<String> = parts
             .iter()
@@ -396,8 +406,20 @@ impl Render for List {
             column = column.child(kit::section(name, part.name)).child(list);
         }
         if more {
-            let words = "Older threads are in their conversations.";
-            column = column.child(kit::note(colors, id(&self.host, "older"), words));
+            let ready = !loading && !offline;
+            let name = if loading {
+                "Loading…"
+            } else {
+                "Load older threads"
+            };
+            let older = kit::button(colors, id(&self.host, "older"), name, Look::Other, ready)
+                .when(offline, |x| x.aria_description("That needs a connection."))
+                .when(ready, |x| {
+                    x.on_click(cx.listener(move |this, _, _, cx| {
+                        this.model.update(cx, |model, cx| model.older(account, cx));
+                    }))
+                });
+            column = column.child(div().flex().child(older));
         }
         page.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
             this.walk(&order, event, w, cx);

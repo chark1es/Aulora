@@ -5,14 +5,32 @@ use aulora_client_notices::{Entry, Inbox};
 
 use crate::{
     Client,
-    view::{Action, Badge, Button, Row, Shape, Spot, View},
+    view::{Action, Badge, Button, Face, Row, Shape, Spot, View},
 };
 
 const NAME: &str = "For you";
 
-fn status(inbox: &Inbox) -> Option<String> {
-    let words = if inbox.as_of.is_some() {
-        "You’re offline. This is how it was when you last had a connection."
+/// How long ago that was, roughly. The app writes exact times, and this only says how old a list
+/// is.
+fn ago(at: i64, now: i64) -> String {
+    const MINUTE: i64 = 60_000;
+    let minutes = (now - at).max(0) / MINUTE;
+    let (count, unit) = match minutes {
+        0 => return "a moment ago".into(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    let end = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{end} ago")
+}
+
+fn status(inbox: &Inbox, now: i64) -> Option<String> {
+    let words = if let Some(at) = inbox.as_of {
+        return Some(format!(
+            "You’re offline. This is how it was {}.",
+            ago(at, now)
+        ));
     } else if !inbox.entries.is_empty() {
         return None;
     } else if inbox.loading {
@@ -38,7 +56,11 @@ fn row(id: i64, account: u64, entry: Entry) -> Row {
         detail: entry.text.unwrap_or_default(),
         at: entry.when.or(entry.at),
         badge,
-        tap: Some((Action::GoTo(account, entry.place), "Open")),
+        face: entry
+            .who
+            .zip(entry.name)
+            .map(|(who, name)| Face::new(&who, &name)),
+        tap: Some((Action::GoTo(account, entry.place, entry.id), "Open")),
         ..Row::default()
     }
 }
@@ -46,8 +68,10 @@ fn row(id: i64, account: u64, entry: Entry) -> Row {
 impl Client {
     pub(crate) fn for_you(&mut self, number: u64) -> View {
         let inbox = self.inbox(number).unwrap_or_default();
-        let status = self.notice.clone().or_else(|| status(&inbox));
-        let has_new = inbox.entries.iter().any(|entry| entry.new);
+        let now = self.now.unix;
+        let status = self.notice.clone().or_else(|| status(&inbox, now));
+        let mut new = inbox.entries.iter();
+        let has_new = new.any(|entry| entry.new && entry.can_be_seen);
         let mut rows = vec![];
         if let Some(account) = self.accounts.account(number) {
             for entry in inbox.entries {
@@ -55,9 +79,17 @@ impl Client {
                 rows.push(row(self.numbers.of(account, key), number, entry));
             }
             if inbox.more_threads {
+                let online = inbox.as_of.is_none() && !inbox.loading_threads;
+                let older = (Action::OlderThreads(number), "Load");
+                let title = if inbox.loading_threads {
+                    "Loading older threads…"
+                } else {
+                    "Older threads"
+                };
                 rows.push(Row {
                     id: self.numbers.of(account, "older threads".into()),
-                    detail: "Older threads are in their conversations.".into(),
+                    title: title.into(),
+                    tap: online.then_some(older),
                     ..Row::default()
                 });
             }
