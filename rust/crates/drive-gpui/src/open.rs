@@ -34,7 +34,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::{frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
+use self::{drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
     album::Album,
@@ -47,6 +47,7 @@ use crate::{
     section::{age, moment},
 };
 
+mod drawn;
 mod frame;
 mod link;
 mod marks;
@@ -174,6 +175,7 @@ pub struct FileView {
     next: Option<FocusHandle>,
     said: Option<(SharedString, bool)>,
     acts: Vec<u64>,
+    drawn: Drawn,
     zone: TimeZone,
     focus: FocusHandle,
     _follows: [Subscription; 3],
@@ -234,6 +236,7 @@ impl FileView {
             next: None,
             said: None,
             acts: vec![],
+            drawn: Drawn::default(),
             zone: TimeZone::system(),
             focus: cx.focus_handle().tab_stop(true),
             _follows: follows,
@@ -277,6 +280,7 @@ impl FileView {
             return;
         }
         match say {
+            _ if self.hear_drawn(say) => {}
             Say::Acted { act, result } if self.acts.contains(act) => {
                 self.acts.retain(|own| own != act);
                 if let Err(why) = result {
@@ -952,7 +956,10 @@ impl FileView {
         let rows: Vec<Div> = match self.beside? {
             Beside::History => self.history(sheet, account, cx),
             Beside::Conflicts => self.conflicts(sheet, cx),
-            Beside::Comments => self.comments(cx),
+            Beside::Comments => {
+                let copy = self.drawn_copy(cx).into_iter();
+                copy.chain(self.comments(cx)).collect()
+            }
         };
         let id = self.id("side");
         Some(

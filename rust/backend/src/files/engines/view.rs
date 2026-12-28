@@ -151,6 +151,16 @@ fn deck(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     Ok(each.collect())
 }
 
+/// A copy of a PDF with its highlights and drawings as a part of the pages.
+pub(super) fn drawn(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let document = aulora_pdf::Document::open(bytes, aulora_pdf::Limits::default())?;
+    let made = document.flatten(aulora_pdf::Flatten::default())?;
+    if made.drawn == 0 {
+        return Err(Refusal::No("no highlight and no drawing is in it".into()));
+    }
+    Ok(made.bytes)
+}
+
 fn pdf(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     let document = aulora_pdf::Document::open(bytes, aulora_pdf::Limits::default())?;
     let pages = document.pages().iter().map(|page| {

@@ -57,6 +57,10 @@ pub(crate) trait Editor: Send + Sync + 'static {
             "files of this kind have no pictures here".into(),
         ))
     }
+    /// A PDF whose marks are a part of its pages.
+    fn drawn(&self, _bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::No("this server can't draw into pages".into()))
+    }
 }
 
 /// Takes these editors instead of the server's own. Once, before the first request.

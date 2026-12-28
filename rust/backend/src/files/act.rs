@@ -88,6 +88,7 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::GetPageText>(router);
     router = route::<api::GetTells>(router);
     router = route::<api::CopyClean>(router);
+    router = route::<api::CopyDrawn>(router);
     router
         .layer(DefaultBodyLimit::max(MOST_JSON))
         .route(&format!("{}/{{token}}", api::CONTENT), get(download))

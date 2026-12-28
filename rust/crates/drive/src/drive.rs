@@ -9,13 +9,13 @@ use aulora_api::{
     access::Channel,
     documents::Edits,
     files::{
-        Decision, File, FilePlace, Format, LinkStep, New, Opened, Person, Picked, Resolve, Restore,
-        Shelf, Side,
+        CopyDrawn, Decision, File, FilePlace, Format, LinkStep, New, Opened, Person, Picked,
+        Resolve, Restore, Shelf, Side,
     },
 };
 use aulora_api_client::{Link as Connected, News};
 use aulora_client_files::{
-    conflict::Compared,
+    conflict::{Compared, name_beside},
     save::Work,
     shelf::{Entry, entries},
     steps::Go,
@@ -809,6 +809,22 @@ impl Drive {
         now: Now,
     ) -> (u64, Out) {
         let work = google::copy(&self.hub, google, format, place.clone(), people.to_vec());
+        self.save(work, now)
+    }
+
+    /// Makes a file of one's own out of a version of a PDF, with its marks drawn into the pages.
+    /// `mark` is what its name says of that.
+    pub fn draw_copy(&mut self, file: &Id, revision: i64, mark: &str, now: Now) -> (u64, Out) {
+        let known = self.known(file).and_then(|file| file.name.clone());
+        let work = known.ok_or(NOT_KNOWN.to_owned()).and_then(|name| {
+            Ok(Work::CopyDrawn(CopyDrawn {
+                file: file.clone(),
+                revision,
+                copy: self.hub.new_id().ok_or(NO_CHANCE)?,
+                once: google::once(&self.hub)?,
+                name: name_beside(&name, mark),
+            }))
+        });
         self.save(work, now)
     }
 

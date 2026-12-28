@@ -62,6 +62,7 @@ fn file(work: &Work) -> &Id {
         Work::Import(it) => &it.file,
         Work::CopyGoogle(it) => &it.file,
         Work::CopyClean(it) => &it.copy,
+        Work::CopyDrawn(it) => &it.copy,
         Work::RefreshCopy(it) => &it.file,
     }
 }

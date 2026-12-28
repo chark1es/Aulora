@@ -25,6 +25,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`cells`](src/cells.rs) | How the chosen cells look, and changing that: bold and the like, number formats, colours, sizes, and showing them as one |
 | [`open/undo`](src/open/undo.rs) | Taking back one's own last change of an Office file or a table, and making it again |
 | [`open/zoom`](src/open/zoom.rs) | How large a picture is shown, and scrolling it |
+| [`open/drawn`](src/open/drawn.rs) | A copy of a PDF with its highlights and drawings drawn into the pages |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |

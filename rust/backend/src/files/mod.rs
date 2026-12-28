@@ -4,6 +4,7 @@
 //! README.
 mod act;
 mod change;
+mod copying;
 mod drive;
 mod edit;
 mod engines;

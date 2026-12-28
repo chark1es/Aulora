@@ -1772,6 +1772,31 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/pages", &pages, cx);
     stage.answer("files/view", &about(3, json!([])), cx);
     says(&mut stage, "Nobody has marked anything on these pages.", cx);
+    assert!(!stage.page(cx).contains("Make a copy with the marks"));
+
+    // Somebody else has highlighted something, and a copy has that drawn into its pages.
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened(4), cx);
+    stage.answer("files/pages", &pages, cx);
+    let light = json!([{"kind": "Highlight", "rect": null, "author": "Theo", "text": null,
+        "name": "h1", "hidden": false}]);
+    stage.answer("files/view", &about(4, light), cx);
+    press_on(&stage, "Marks and comments", cx);
+    press_on(&stage, "Make a copy with the marks drawn in", cx);
+    stage.wait("the copy", cx, |this, _| {
+        this.question("files/copy-drawn").is_some()
+    });
+    let asked = stage.question("files/copy-drawn").unwrap();
+    assert_eq!(
+        (&asked["file"], &asked["revision"]),
+        (&json!("lake"), &json!(4))
+    );
+    assert_eq!(asked["name"], "walk (with marks).pdf");
+    let saved = json!({"revision": 1, "head": 1, "conflict": null, "fork": null});
+    stage.answer("files/copy-drawn", &saved, cx);
+    says(&mut stage, "The copy is in My files.", cx);
+    assert!(stage.page(cx).contains("Open the copy"));
 }
 
 #[gpui::test]

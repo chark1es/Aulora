@@ -810,6 +810,40 @@ fn a_mark_says_who_and_when_and_joins_others() {
 }
 
 #[test]
+fn marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay() {
+    let base = blank(Format::Pdf).unwrap();
+    let nothing = view::drawn(&base).unwrap_err();
+    assert!(matches!(nothing, Refusal::No(_)), "{nothing:?}");
+    let at = |x: f64, y: f64| Point { x, y };
+    let marks = vec![
+        Mark::Ink {
+            page: 0,
+            strokes: vec![vec![at(10.0, 10.0), at(60.0, 40.0)]],
+            color: [0.0, 0.2, 1.0],
+            width: 2.0,
+            opacity: 1.0,
+            note: None,
+            name: "line".into(),
+        },
+        Mark::Comment {
+            page: 0,
+            at: at(100.0, 100.0),
+            text: "Look".into(),
+            color: [1.0, 0.8, 0.0],
+            name: "a".into(),
+        },
+    ];
+    let marked = made(Format::Pdf, &base, None, Edits::Pdf(marks)).unwrap();
+    let drawn = view::drawn(&marked).unwrap();
+    let Content::Pdf(pdf) = seen(Format::Pdf, TextKind::Text, &drawn) else {
+        panic!("not a PDF");
+    };
+    let left = pdf.pages[0].annotations.iter();
+    let left: Vec<_> = left.map(|own| own.kind.as_str()).collect();
+    assert_eq!(left, ["Text"]);
+}
+
+#[test]
 fn a_mark_is_taken_off_again_unless_somebody_was_faster() {
     let base = blank(Format::Pdf).unwrap();
     let comment = |name: &str| Mark::Comment {
