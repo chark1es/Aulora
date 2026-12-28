@@ -418,6 +418,21 @@ test("a folder goes on by itself, and says what couldn't be added", async ({ own
   }
 });
 
+test("single files wait too while the server takes no more", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  await expect(shelf(page, "My files")).toBeVisible();
+  const files = [text(fresh("One"), "1"), text(fresh("Two"), "2"), text(fresh("Gone"), "3")];
+  await stage(owner.context, "full", { user: owner.user, ms: 6_000 });
+  await pick(page, "Add files", files);
+  const waits = view(page).getByRole("list", { name: "Files to send" });
+  await expect(waits.getByText("Interrupted. It goes on by itself.")).toHaveCount(3);
+  await waits.getByRole("button", { name: `Remove ${files[2].name}` }).click();
+  for (const file of files.slice(0, 2)) await expect(link(page, file.name)).toBeVisible();
+  // Nobody wants the third one any more, so it doesn't come after all.
+  await expect(waits).toHaveCount(0);
+  await expect(link(page, files[2].name)).toHaveCount(0);
+});
+
 test("a folder can be stopped, and what is there stays", async ({ owner }) => {
   const page = await owner.open("/drive");
   const mark = randomUUID().slice(0, 8);

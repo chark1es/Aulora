@@ -477,8 +477,8 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
 }
 
 /// Opens the upload of what is left of a file. From then on [`Job`] goes on with it. One of a
-/// folder comes with it and with what hears how it ended. It also waits by itself
-/// while the server takes no more, because nobody presses a button for each.
+/// folder comes with it and with what hears how it ended. It waits by itself while the server
+/// takes no more, as long as somebody still wants it.
 pub async fn upload(
     desk: Desk,
     row: &Row,
@@ -516,15 +516,19 @@ pub async fn upload(
         };
         let wait = match Trouble::of(Some(&failure)) {
             Trouble::Later(wait) => wait.unwrap_or(LATER),
-            Trouble::Epoch | Trouble::SignIn => LATER,
+            // Nobody presses a button for each file of a folder.
+            Trouble::Epoch | Trouble::SignIn if folder.is_some() => LATER,
             _ => return Err(failure.message),
         };
-        let Some(folder) = folder.as_ref().filter(|_| desk.holds(whose)) else {
-            return Err(failure.message);
-        };
         let wait = wait.max(1_000);
-        (folder.waits)(failure.code == Code::RateLimited, wait);
+        match &folder {
+            Some(folder) => (folder.waits)(failure.code == Code::RateLimited, wait),
+            None => row.stand.set(Stand::Interrupted),
+        }
         pause(Duration::from_millis(wait)).await;
+        if !desk.holds(whose) {
+            return Ok(());
+        }
     };
     let record = Record::new(&start, &started, Some(file.last_modified() as i64));
     let job = Rc::new(Job {
