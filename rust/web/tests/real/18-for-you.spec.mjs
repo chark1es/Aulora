@@ -75,6 +75,9 @@ test("a mention waits until its channel was read", async ({ owner, member, newCh
   await entry(page, "New", words).getByRole("link").click();
   await expect(heading(page)).toHaveText(/^waiting/);
   await expect(row(page, words)).toBeVisible();
+  // It counts as read after half a second on the screen, and not for whoever leaves before that.
+  const counts = () => owner.ask("chat.unread", { channels: [channel] });
+  await expect.poll(async () => (await counts())[0].mentions).toBe(0);
   await rail(page).getByRole("link", { name: /^For you/ }).click();
   await expect(heading(page)).toHaveText("For you");
   await expect(view(page).getByText(words)).toHaveCount(0);
@@ -87,7 +90,9 @@ test("a reply is announced to whoever wants everything of its channel", async ({
 }) => {
   const theo = await member("Theo Park");
   const channel = await newChannel("everything");
-  await theo.run("access.join_channel", { channel });
+  // Nobody is told of ordinary messages where they haven't joined, and whoever makes a public
+  // channel hasn't joined it by that.
+  for (const one of [owner, theo]) await one.run("access.join_channel", { channel });
   const page = await owner.open(`/chat/${channel}`);
   await menu(page, "Notifications");
   const dialog = page.getByRole("dialog");
