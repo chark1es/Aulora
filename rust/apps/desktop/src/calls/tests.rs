@@ -6,7 +6,7 @@ use crate::desktop::{
     tests::{start, windows},
 };
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
-use aulora_api::{Server, access::Permission};
+use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
@@ -333,6 +333,43 @@ fn the_notice_about_a_transcript_counts_once_it_is_drawn(cx: &mut TestAppContext
         stage.view(cx).unwrap().transcriber,
         TranscriberState::Stopped(_)
     ));
+}
+
+#[gpui::test]
+fn whoever_may_starts_a_transcript_and_hears_why_it_did_not(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    assert!(!stage.page(cx).contains("Start a transcript"));
+    let mut voice = fixtures::channel("voice", "voice", 0);
+    let bits = |some: &[Permission]| {
+        let all = some.iter().fold(0_u64, |all, one| all | (1 << *one as u64));
+        json!(all.to_string())
+    };
+    voice["permissions"] = bits(&[Permission::ViewChannel, Permission::Connect]);
+    let mut workspace = fixtures::workspace(&[], &[voice]);
+    workspace["workspace"]["addons"] = json!(["transcription"]);
+    workspace["access"]["me"]["permissions"] = bits(&[Permission::StartTranscription]);
+    stage.snapshot("workspace", workspace, cx);
+    stage.sees("Start a transcript", cx);
+    stage.choose("Start a transcript", cx);
+    let (op, args) = stage.command("transcripts.start", cx);
+    assert_eq!(args, json!({"call": "c1"}));
+    let error = Failure {
+        code: Code::Conflict,
+        message: "Download a speech model first.".into(),
+        retry_after_ms: None,
+    };
+    stage.hear(Server::Failed { op, error }, cx);
+    stage.sees("Download a speech model first.", cx);
+
+    // It begins, and she may stop it.
+    let mut running = call(3, &[("theo", 1), ("mira", 4)]);
+    running["transcript"] = json!("t1");
+    stage.event(3, &running, cx);
+    stage.sees(words::TRANSCRIBED, cx);
+    stage.choose("Stop the transcript", cx);
+    let (_, args) = stage.command("transcripts.stop", cx);
+    assert_eq!(args, json!({"transcript": "t1"}));
 }
 
 #[gpui::test]
