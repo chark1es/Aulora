@@ -24,6 +24,8 @@ offers to join a meeting.
 - **Guests** are in [`GuestsView`](src/guests.rs), which the screen of a call can show as well: `GuestsView::open(host,
   hosted, cx)`.
 - **Drafts are in the account.** Closing a tab or the app loses nothing, so no screen has unsaved work of its own.
+- **After a restart**, tabs of the calendar and of meetings return to their page. Those of GitHub have a repository's name
+  in their address, so they must not ask for that: the file with the open tabs isn't sealed.
 - **Every page says how old it is** and why, with `Age` in [`parts`](src/parts.rs).
 - **The keyboard.** In the calendar, the arrow keys choose a day, Page Up and Page Down turn the page, and Enter opens
   the day. Mod+Enter sends a comment or saves a form. Escape closes a form and keeps it as a draft.

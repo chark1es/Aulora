@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use aulora_api::Id;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register};
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
 };
@@ -148,6 +148,10 @@ impl Feature for Calendar {
             Some(_) => place(route).map(|(day, _)| day.short(day).into()),
         }
     }
+    /// A day, and a mark for the event. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
+    }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let place = place(route);
         Rc::new(Tab(cx.new(|cx| CalendarView::new(host, place, cx))))
@@ -171,6 +175,10 @@ impl Feature for Meetings {
             Some("transcript") => Some("Transcript".into()),
             Some(_) => None,
         }
+    }
+    /// The IDs are the server's. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let id = route.id().and_then(Id::new);
