@@ -229,7 +229,68 @@ test("files are found by their names", async ({ owner }) => {
 });
 
 test.describe("without a service worker", () => {
+  // It would send the requests, and the tests couldn't hold them.
   test.use({ serviceWorkers: "block" });
+
+  /** Holds what comes to an address for as long as `holds` says so. */
+  async function held(owner, path, holds) {
+    const asked = [];
+    let open;
+    const gate = new Promise((done) => (open = done));
+    await owner.context.route(path, async (route) => {
+      const text = route.request().postDataJSON()?.text;
+      asked.push(text);
+      if (holds(text)) await gate;
+      await route.continue();
+    });
+    return { asked, open };
+  }
+
+  test("what was typed before the search was loaded is found", async ({ owner }) => {
+    const word = `e${randomUUID().slice(0, 8)}`;
+    for (const name of ["Autumn", "Winter"]) await made(owner, `${name} ${word}.txt`, "text");
+    const part = await held(owner, /\/assets\/part-hits\./, () => true);
+    const search = await held(owner, "**/v2/query/files.search", () => false);
+    const page = await owner.open("/drive");
+    const field = view(page).getByRole("searchbox", { name: "Find files by name" });
+    await field.fill(`${word} autumn`);
+    await expect.poll(() => part.asked.length).toBeGreaterThan(0);
+    await field.fill(`${word} winter`);
+    part.open();
+    const found = view(page).getByRole("list", { name: "Files that were found" });
+    await expect(found.getByRole("listitem")).toHaveCount(1);
+    await expect(found).toContainText("Winter");
+    // Nobody waits for the first words any more.
+    expect(search.asked).toEqual([`${word} winter`]);
+    // It goes on following the field.
+    await field.fill(word);
+    await expect(found.getByRole("listitem")).toHaveCount(2);
+  });
+
+  test("a late answer about other words isn't shown", async ({ owner }) => {
+    const word = `l${randomUUID().slice(0, 8)}`;
+    for (const name of ["Autumn", "Winter"]) await made(owner, `${name} ${word}.txt`, "text");
+    const search = await held(owner, "**/v2/query/files.search", (text) => text.endsWith("autumn"));
+    const page = await owner.open("/drive");
+    const field = view(page).getByRole("searchbox", { name: "Find files by name" });
+    const found = view(page).getByRole("list", { name: "Files that were found" });
+    await field.fill(word);
+    await expect(found.getByRole("listitem")).toHaveCount(2);
+    // What doesn't fit goes at once, and not only with the answer.
+    const late = page.waitForResponse((answer) =>
+      answer.request().postData()?.includes(`${word} autumn`),
+    );
+    await field.fill(`${word} autumn`);
+    await expect.poll(() => search.asked).toContain(`${word} autumn`);
+    await expect(found.getByRole("listitem")).toHaveCount(1);
+    await expect(found).toContainText("Autumn");
+    await field.fill(`${word} winter`);
+    await expect(found).toContainText("Winter");
+    search.open();
+    await late;
+    await expect(found.getByRole("listitem")).toHaveCount(1);
+    await expect(found).toContainText("Winter");
+  });
 
   test("a viewer that can't be loaded says so, and can be tried again", async ({ owner }) => {
     const steps = [typed(0, "Still here")];

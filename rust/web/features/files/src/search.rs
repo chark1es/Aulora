@@ -58,7 +58,8 @@ impl Search {
     fn follow(self) {
         let words = Memo::new(move |_| self.words());
         Effect::new(move |before: Option<u32>| {
-            words.track();
+            // Read, and not only tracked: a memo that nobody reads never follows its text.
+            words.with(|_| ());
             let anew = self.anew.get();
             let typed = before.is_none_or(|before| before == anew);
             self.start(if typed { TYPING } else { Duration::ZERO });
@@ -104,6 +105,14 @@ impl Search {
             self.files.set(vec![]);
             return;
         }
+        // Those that stay until the answer is here have to fit what was typed, or somebody
+        // opens another file than they are looking for. The server has the same rule.
+        let words = untrack(|| self.words().to_lowercase());
+        let fits = |file: &File| {
+            let name = file.name.as_deref().unwrap_or_default().to_lowercase();
+            words.split_whitespace().all(|word| name.contains(word))
+        };
+        self.files.update(|files| files.retain(fits));
         spawn_local(async move {
             pause(wait).await;
             self.run(own, true).await;
@@ -118,8 +127,8 @@ impl Search {
         spawn_local(self.run(self.round.get_value(), false));
     }
 
-    /// Asks for pages until there is enough to show. The hits before stay until the first page
-    /// of the new ones is here.
+    /// Asks for pages until there is enough to show. The hits before that still fit stay until
+    /// the first page of the new ones is here.
     async fn run(self, own: u32, mut fresh: bool) {
         let is_current = || self.round.try_get_value() == Some(own);
         if !is_current() {

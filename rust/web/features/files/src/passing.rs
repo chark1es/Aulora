@@ -67,7 +67,8 @@ impl Passing {
             open
         });
         Effect::new(move |before: Option<()>| {
-            which.track();
+            // Read, and not only tracked: a memo that nobody reads never follows its file.
+            which.with(|_| ());
             if before.is_some() {
                 passing.drop_it();
             }

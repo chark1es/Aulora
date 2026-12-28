@@ -432,6 +432,10 @@ The usual cause is a value that is read after its view is gone. After an `await`
 its like, and read what you need before it. State that lives as long as the page is a
 [`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.
 
+A quieter fault is an effect that never runs again. `memo.track()` only names the memo as a source. If nobody else
+reads it, it is never worked out, so it follows nothing, and the effect sleeps for good. Read it instead, with
+`memo.with(|_| ())`. A signal can be tracked.
+
 ## An account in memory
 
 IndexedDB answers only later, so [`crates/storage`](crates/storage/src/lib.rs) holds the whole
