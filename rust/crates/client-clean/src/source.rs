@@ -1,6 +1,9 @@
 //! The file, as the parsers see it. They are written as if they could read it at once.
 //! In truth each read that isn't at hand stops them, until somebody hands in the bytes.
-use crate::{Tells, Why};
+use crate::{
+    Tells, Why,
+    edits::{Piece, Plan, cut},
+};
 use std::{
     future::poll_fn,
     ops::Range,
@@ -30,6 +33,8 @@ pub struct Source {
     slot: Arc<Mutex<Slot>>,
     start: u64,
     block: Vec<u8>,
+    /// What is read instead of the file, if this is about the cleaned one.
+    sent: Option<Vec<Piece>>,
 }
 
 impl Source {
@@ -40,17 +45,20 @@ impl Source {
             slot,
             start: 0,
             block: Vec::new(),
+            sent: None,
         }
     }
 
-    /// Makes sure that `at..at + length` is in the block. `length` is at most [`BLOCK`].
-    async fn hold(&mut self, at: u64, length: u64) -> Result<(), Why> {
-        let end = at.checked_add(length).filter(|end| *end <= self.size);
-        let end = end.ok_or(Why::Damaged)?;
-        if at >= self.start && end <= self.start + self.block.len() as u64 {
-            return Ok(());
-        }
-        let wanted = at..self.size.min(at.saturating_add(BLOCK));
+    /// From now on this is the cleaned file.
+    pub fn becomes(&mut self, plan: &Plan) {
+        self.size = plan.size();
+        self.start = 0;
+        self.block = Vec::new();
+        self.sent = Some(plan.pieces().to_vec());
+    }
+
+    /// Exactly these bytes of the file that is there.
+    async fn ask(&self, wanted: Range<u64>) -> Result<Vec<u8>, Why> {
         let length = wanted.end - wanted.start;
         {
             let mut slot = lock(&self.slot);
@@ -62,12 +70,58 @@ impl Source {
             Some(bytes) => Poll::Ready(bytes),
             None => Poll::Pending,
         });
-        self.block = given.await;
-        self.start = at;
-        if self.block.len() as u64 != length {
-            self.block = Vec::new();
-            return Err(Why::Unread);
+        let given = given.await;
+        if given.len() as u64 == length {
+            Ok(given)
+        } else {
+            Err(Why::Unread)
         }
+    }
+
+    /// The same for what these pieces make. The file is asked once if they lie close together.
+    async fn put_together(&self, pieces: Vec<Piece>) -> Result<Vec<u8>, Why> {
+        let (mut from, mut to) = (u64::MAX, 0);
+        for piece in &pieces {
+            if let Piece::Keep(range) = piece {
+                from = from.min(range.start);
+                to = to.max(range.end);
+            }
+        }
+        let near = if from < to && to - from <= BLOCK {
+            Some(self.ask(from..to).await?)
+        } else {
+            None
+        };
+        let mut all = Vec::new();
+        for piece in pieces {
+            match (piece, &near) {
+                (Piece::New(bytes), _) => all.extend(bytes),
+                (Piece::Zeros(count), _) => all.resize(all.len() + count as usize, 0),
+                (Piece::Keep(range), Some(near)) => {
+                    let range = (range.start - from) as usize..(range.end - from) as usize;
+                    all.extend_from_slice(&near[range]);
+                }
+                (Piece::Keep(range), None) => all.extend(self.ask(range).await?),
+            }
+        }
+        Ok(all)
+    }
+
+    /// Makes sure that `at..at + length` is in the block. `length` is at most [`BLOCK`].
+    async fn hold(&mut self, at: u64, length: u64) -> Result<(), Why> {
+        let end = at.checked_add(length).filter(|end| *end <= self.size);
+        let end = end.ok_or(Why::Damaged)?;
+        if at >= self.start && end <= self.start + self.block.len() as u64 {
+            return Ok(());
+        }
+        let wanted = at..self.size.min(at.saturating_add(BLOCK));
+        self.block = Vec::new();
+        self.start = at;
+        let block = match &self.sent {
+            Some(pieces) => self.put_together(cut(pieces, &wanted)).await?,
+            None => self.ask(wanted).await?,
+        };
+        self.block = block;
         Ok(())
     }
 

@@ -119,7 +119,8 @@ impl CameraPath {
         self.path().sink = sink;
     }
 
-    /// Returns false if an effect was asked for and can't run.
+    /// Returns false if an effect was asked for and can't run, unless the person has said
+    /// that their background may be seen.
     pub fn apply(&self, settings: &Settings, effects: &dyn EffectProvider) -> bool {
         let backdrop = match settings.background_effect {
             Wanted::None => None,
@@ -145,7 +146,7 @@ impl CameraPath {
                 *effect = effects
                     .segmenter()
                     .map(|segmenter| BackgroundEffect::new(segmenter, backdrop));
-                effect.is_some()
+                effect.is_some() || settings.background_shown
             }
         }
     }

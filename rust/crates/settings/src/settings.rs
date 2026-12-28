@@ -369,6 +369,8 @@ impl Settings {
     /// Back to what the server has.
     pub fn undo(&mut self, page: &Page, field: &Field) {
         self.drafts.forget(page, field);
+        // It was about the text that is gone.
+        self.problems.remove(page);
     }
 
     pub fn undo_all(&mut self, page: &Page) {

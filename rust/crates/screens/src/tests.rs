@@ -150,7 +150,27 @@ fn status(client: &mut Client) -> String {
 }
 
 fn titles(client: &mut Client) -> Vec<String> {
-    view(client).rows.into_iter().map(|row| row.title).collect()
+    rows(client).into_iter().map(|row| row.title).collect()
+}
+
+/// Without those at the top of a workspace that lead to its people and its channels.
+fn rows(client: &mut Client) -> Vec<Row> {
+    use crate::{channels, people};
+    let mut rows = view(client).rows;
+    rows.retain(|row| {
+        let leads = matches!(
+            &row.tap,
+            Some((
+                Action::People(
+                    _,
+                    people::Act::Open(people::Pane::Members | people::Pane::New)
+                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                _
+            ))
+        );
+        !leads
+    });
+    rows
 }
 
 fn frame(client: &mut Client, socket: u64, frame: Server) -> Vec<Do> {
@@ -276,7 +296,7 @@ fn someone_signs_in_and_sees_their_channels() {
     assert_eq!(view(&mut client).status, None);
 
     // The rows that stay are the same rows.
-    let before = view(&mut client).rows;
+    let before = rows(&mut client);
     let fewer = Server::Event {
         stream: "user:mira".into(),
         seq: 2,
@@ -284,7 +304,7 @@ fn someone_signs_in_and_sees_their_channels() {
         data: Some(access(&[], false)),
     };
     frame(&mut client, socket, fewer);
-    assert_eq!(view(&mut client).rows, before[2..]);
+    assert_eq!(rows(&mut client), before[2..]);
     assert!(client.back());
     assert_eq!(titles(&mut client), ["Ridgeline"]);
     assert!(!client.back());
@@ -821,7 +841,7 @@ fn what_waits_is_on_the_channel_and_on_its_workspace() {
     };
     let counts = json!([count("c1", 120, 2), count("c2", 1, 0)]);
     client.handle(reply(ticket, 200, counts), NOW);
-    let rows = view(&mut client).rows;
+    let rows = rows(&mut client);
     let badge = |at: usize| rows[at].badge.clone().and_then(|badge| badge.count);
     assert_eq!((badge(1), badge(2)), (Some("2".into()), None));
     assert_eq!(rows[1].spoken(), "c1, 2 mentions, 99+ unread messages");

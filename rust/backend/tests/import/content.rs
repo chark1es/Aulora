@@ -286,7 +286,8 @@ fn settings(export: &mut Export, root: &Root) {
         json!({
             "storageQuotaBytes": 5_368_709_120_f64, "maxUploadBytes": 52_428_800.0,
             "pushRelayEnabled": true, "pushRelayUrl": "https://push.example.test",
-            "serverId": "ridgeline", "backupsEnabled": false, "authProviders": {"google": false, "github": true},
+            "serverId": "ridgeline", "backupsEnabled": false,
+            "backupsChangedAt": 4.0, "authProviders": {"google": false, "github": true},
         }),
     );
     for (key, value) in [

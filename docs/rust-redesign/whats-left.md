@@ -27,7 +27,7 @@ Convex. Nothing from the rebuild has shipped.
 | Board and Notes | Add, move and filter cards. Edit itinerary and packing entries, check off items. Changes last for the desktop session |
 | Calendar and Meetings | Inspect and add entries to a shared sample schedule. No invitations or provider sync |
 | For you and GitHub | Inbox links to chats and an expandable sample review queue. No GitHub account connection |
-| Drive | Integration resumed 28 December. The server has it, the app not yet |
+| Drive | Integration resumed 28 December. The server has it, and [`aulora-drive`](../../rust/crates/drive/README.md) is what all native apps share of it. The desktop's screens are being written. Not in 2.0: folders, and pictures and PDFs without a connection |
 | [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, copying and editing local sends. Each device caches drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
 | Web | Not started |
 

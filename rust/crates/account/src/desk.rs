@@ -41,6 +41,10 @@ pub struct Setup<K, V, T> {
     pub vault: V,
 }
 
+/// So many events of the network at once. A server that sends without an end would keep the app
+/// busy for ever.
+const AT_ONCE: usize = 32;
+
 /// Longer than a request takes at most. After that the store goes without the server.
 const REVOKE: Duration = Duration::from_secs(30);
 
@@ -56,6 +60,9 @@ enum What {
     Cleared(bool),
     /// The store is blocked, so now the server can be told, with the request of this ticket.
     Revoke(u64),
+    /// A test plays the network.
+    #[cfg(any(test, feature = "fixtures"))]
+    Brought(Vec<Event>),
 }
 
 /// What went wrong with the data on this computer.
@@ -76,6 +83,9 @@ pub struct Step {
     /// Open this page. If no browser does, call [`Accounts::no_browser`].
     pub browse: Option<String>,
     pub trouble: Vec<Trouble>,
+    /// Very much came at once, and there is more: it comes as another [`Happened`], after
+    /// whatever else waits. Give the windows a moment before that.
+    pub more: bool,
 }
 
 impl Step {
@@ -90,6 +100,7 @@ impl Step {
         self.told.extend(next.told);
         self.browse = next.browse.or(self.browse.take());
         self.trouble.extend(next.trouble);
+        self.more |= next.more;
     }
 }
 
@@ -156,6 +167,12 @@ impl<K: KeyProvider + 'static> Desk<K> {
         }
     }
 
+    /// The network brings these, as fast as a server can send.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn bring(&self, events: Vec<Event>) {
+        (self.tell)(Happened(What::Brought(events)));
+    }
+
     /// What would have been carried out since the last call.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn orders(&self) -> Vec<Do> {
@@ -173,11 +190,13 @@ impl<K: KeyProvider + 'static> Desk<K> {
         match happened.0 {
             What::Told(Source::KeyStore(event)) => self.hear_of(event),
             What::Told(Source::Network) => {
-                let mut step = Step::default();
-                for event in self.hands.events() {
-                    step.join(self.hear_of(event));
-                }
-                step
+                let (events, more) = self.hands.events(AT_ONCE);
+                self.hear_some(events, more.then_some(What::Told(Source::Network)))
+            }
+            #[cfg(any(test, feature = "fixtures"))]
+            What::Brought(mut events) => {
+                let rest = events.split_off(events.len().min(AT_ONCE));
+                self.hear_some(events, (!rest.is_empty()).then_some(What::Brought(rest)))
             }
             What::Opened { number, how } => match how {
                 Ok(_) => Step::default(),
@@ -193,6 +212,21 @@ impl<K: KeyProvider + 'static> Desk<K> {
                 Step::default()
             }
         }
+    }
+
+    /// The `rest` goes behind everything else, such as signing out of the server that sends it.
+    fn hear_some(&mut self, events: Vec<Event>, rest: Option<What>) -> Step {
+        let mut step = Step {
+            more: rest.is_some(),
+            ..Step::default()
+        };
+        if let Some(rest) = rest {
+            (self.tell)(Happened(rest));
+        }
+        for event in events {
+            step.join(self.hear_of(event));
+        }
+        step
     }
 
     /// Only tests call it from outside.

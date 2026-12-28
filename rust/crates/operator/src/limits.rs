@@ -11,7 +11,7 @@ pub const FILES: [&str; 4] = [
 ];
 
 /// Each service, and how the names of its two settings begin.
-pub const SERVICES: [(&str, &str); 12] = [
+pub const SERVICES: [(&str, &str); 13] = [
     ("backup", "BACKUP"),
     ("certificate", "AULORA_PROXY"),
     ("coturn", "TURN"),
@@ -20,6 +20,7 @@ pub const SERVICES: [(&str, &str); 12] = [
     ("operator", "AULORA_OPERATOR"),
     ("postgres", "POSTGRES"),
     ("proxy", "AULORA_PROXY"),
+    ("push-relay", "PUSH_RELAY"),
     ("server", "AULORA_SERVER"),
     ("setup", "AULORA_OPERATOR"),
     ("transcriber", "TRANSCRIBER"),

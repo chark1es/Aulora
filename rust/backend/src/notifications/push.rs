@@ -259,7 +259,8 @@ fn phone(relay: &PushRelay, wake: &Wake) -> Request {
         _ => "message",
     };
     let body = json!({
-        "v": 1,
+        // The app says what it is about. An older relay reads this as 1.
+        "v": 2,
         "kind": kind,
         "serverId": relay.server,
         "channelId": NO_CHANNEL,

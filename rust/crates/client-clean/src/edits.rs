@@ -70,17 +70,7 @@ impl Plan {
     /// The pieces of a part of the cleaned file, for an upload that goes part by part. What
     /// lies behind its end is left out.
     pub fn part(&self, range: Range<u64>) -> Vec<Piece> {
-        let (mut parts, mut at) = (Vec::new(), 0);
-        for piece in &self.pieces {
-            let size = piece.size();
-            let from = range.start.max(at);
-            let to = range.end.min(at + size);
-            if from < to {
-                parts.push(piece.part(from - at..to - at));
-            }
-            at += size;
-        }
-        parts
+        cut(&self.pieces, &range)
     }
 
     /// Reads a part of the cleaned file, with the original at hand.
@@ -105,6 +95,21 @@ impl Plan {
         }
         Ok(all)
     }
+}
+
+/// The pieces of a part of what they make together.
+pub fn cut(pieces: &[Piece], range: &Range<u64>) -> Vec<Piece> {
+    let (mut parts, mut at) = (Vec::new(), 0);
+    for piece in pieces {
+        let size = piece.size();
+        let from = range.start.max(at);
+        let to = range.end.min(at + size);
+        if from < to {
+            parts.push(piece.part(from - at..to - at));
+        }
+        at += size;
+    }
+    parts
 }
 
 /// Adds a piece, and makes one out of two that belong together.

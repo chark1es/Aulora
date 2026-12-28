@@ -815,6 +815,186 @@ fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering::SeqCst};
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let written = Arc::new(AtomicBool::new(false));
+    let slow = written.clone();
+    let work = move |_: &mut aulora_storage::Store| {
+        std::thread::sleep(Duration::from_millis(50));
+        slow.store(true, SeqCst);
+    };
+    cx.update(|cx| access.store(work, cx)).detach();
+    let ended = Rc::new(std::cell::Cell::new(None));
+    let (ends, before) = (ended.clone(), written.clone());
+    cx.update(|cx| {
+        let saved = stage.people.read(cx).saved();
+        cx.spawn(async move |_| {
+            saved.await;
+            ends.set(Some(before.load(SeqCst)));
+        })
+        .detach();
+    });
+    stage.wait("the store", cx, |_, _| ended.get().is_some());
+    assert_eq!(ended.get(), Some(true));
+}
+
+/// Keeps the store busy until the test says something, or is over.
+fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &mut aulora_storage::Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(work, cx)).detach();
+    goes_on
+}
+
+fn later(seconds: u64, cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn quitting_waits_for_a_slow_disk_and_says_so(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    // Quitting twice is no way around it.
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    let page = stage.page(cx);
+    assert!(
+        !page.contains("still saving"),
+        "nobody has to read that yet"
+    );
+    later(1, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Aulora is still saving what you wrote."),
+        "{page}"
+    );
+    assert!(!page.contains(crate::saving::ANYWAY));
+    assert!(!crate::session::has_agreed());
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn a_disk_that_never_answers_can_be_given_up(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let _goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    later(1, cx);
+    later(9, cx);
+    // It says that something can be lost, and waits for somebody who has read that.
+    assert!(stage.page(cx).contains("may not be saved"));
+    later(60, cx);
+    assert!(!crate::session::has_agreed());
+    stage.tab_to(crate::saving::ANYWAY, cx);
+    stage.press("enter", cx);
+    cx.run_until_parked();
+    assert!(crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn the_last_window_stays_until_the_disk_has_everything(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        // The Dock keeps the app there.
+        return;
+    }
+    let mut stage = Stage::new(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    let close = |cx: &mut TestAppContext| {
+        VisualTestContext::from_window(stage.window.into(), cx).simulate_close()
+    };
+    assert!(!close(cx));
+    later(1, cx);
+    assert!(stage.page(cx).contains("still saving"));
+    assert!(!close(cx) && !crate::session::has_agreed());
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+/// A broken server, or one that means harm. It always has more than the app has just taken.
+#[gpui::test]
+fn whoever_is_flooded_can_still_sign_out(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let socket = stage.socket;
+    let flood = move |people: &People| {
+        let noise = |_| Event::Received {
+            socket,
+            frame: Server::Signal {
+                stream: "chat:nowhere".into(),
+                kind: "typing".into(),
+                data: Value::Null,
+            },
+        };
+        people.bring((0..40).map(noise).collect());
+    };
+    let rounds = Rc::new(std::cell::Cell::new(0));
+    let count = rounds.clone();
+    let _floods = cx.update(|cx| {
+        cx.observe(&stage.people, move |people, cx| {
+            count.set(count.get() + 1);
+            assert!(count.get() < 100, "nothing else gets a turn");
+            flood(people.read(cx));
+        })
+    });
+    stage.people.update(cx, |people, _| flood(people));
+    // This comes back, although the server never ends.
+    cx.run_until_parked();
+    let turn = |cx: &mut TestAppContext| {
+        rounds.set(0);
+        cx.executor().advance_clock(crate::people::TURN);
+        cx.run_until_parked();
+    };
+    for _ in 0..3 {
+        turn(cx);
+        assert!(rounds.get() > 0, "it goes on");
+    }
+    assert!(stage.page(cx).contains("general"));
+
+    stage.people.update(cx, |people, cx| {
+        let number = people.accounts().all()[0].number;
+        people.sign_out(number, cx);
+    });
+    cx.run_until_parked();
+    assert!(stage.page(cx).contains("Add a workspace"));
+    // The server hears of it too, although its own noise stands before that.
+    stage.wait("the goodbye", cx, |this, cx| {
+        turn(cx);
+        let path = aulora_api::identity::path::SIGN_OUT;
+        this.asked.iter().any(|(_, to)| to == path)
+    });
+}
+
+#[gpui::test]
+fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let heard = Rc::new(std::cell::Cell::new(0));
+    let count = heard.clone();
+    let people = stage.people.clone();
+    cx.update(|cx| cx.observe(&people, move |_, _| count.set(count.get() + 1)))
+        .detach();
+    cx.update(|cx| access.run(cx, |_, _| ((), vec![])));
+    cx.run_until_parked();
+    assert_eq!(heard.get(), 0);
+    // A question leaves, so something can look different.
+    let limits = aulora_api::attachments::GetLimits {};
+    cx.update(|cx| access.ask(&limits, cx)).detach();
+    cx.run_until_parked();
+    assert!(heard.get() > 0);
+}
+
+#[gpui::test]
 fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
@@ -865,6 +1045,53 @@ fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
     stage.press("enter", cx);
     stage.press("escape", cx);
     assert_eq!(stage.focused(cx), "Message");
+}
+
+#[gpui::test]
+fn the_group_that_is_marked_follows_the_wheel(cx: &mut TestAppContext) {
+    use aulora_client_emoji::Group;
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    let names = Group::ALL.map(Group::name);
+    // Where the marked one stands among all groups.
+    let marked = |stage: &Stage, cx: &mut TestAppContext| {
+        let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+        let nodes = page["nodes"].as_object().unwrap().values();
+        let marked = nodes.filter(|node| node["aria"]["selected"] == true);
+        let marked = marked.filter_map(|node| {
+            let label = node["aria"]["label"].as_str()?;
+            names.iter().position(|name| *name == label)
+        });
+        marked.collect::<Vec<_>>()
+    };
+    // Turns the wheel all over the window, so some of it is over the emojis.
+    let wheel = |stage: &Stage, by: f32, cx: &mut TestAppContext| {
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        for x in (50_u16..1440).step_by(100) {
+            for y in (50_u16..900).step_by(100) {
+                view.simulate_event(ScrollEvent {
+                    position: point(px(x.into()), px(y.into())),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..ScrollEvent::default()
+                });
+            }
+        }
+        view.run_until_parked();
+    };
+    assert_eq!(marked(&stage, cx), [0]);
+    wheel(&stage, -300., cx);
+    let first = marked(&stage, cx);
+    assert!(first.len() == 1 && first[0] > 0, "{first:?}");
+    wheel(&stage, -300., cx);
+    let second = marked(&stage, cx);
+    assert!(second.len() == 1 && second[0] > first[0], "{second:?}");
+    wheel(&stage, 3_000., cx);
+    assert_eq!(marked(&stage, cx), [0]);
 }
 
 #[gpui::test]
@@ -1009,6 +1236,123 @@ fn someone_is_asked_before_a_place_can_leave(cx: &mut TestAppContext) {
     let page = stage.page(cx);
     assert!(page.contains("Not sent yet: At the lake"), "{page}");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut TestAppContext) {
+    use aulora_player::{Frame, Look, Order, State, fixtures};
+    // From here on no player of this computer is asked.
+    assert!(fixtures::played().is_empty());
+    let film = fixtures::samples::film(b"avc1", 1, false);
+    let mut stage = Stage::new(cx);
+    let theirs = Message {
+        attachments: vec![id("f1"), id("f2")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![theirs.clone()], 1, cx);
+    stage.name_everyone(cx);
+    let about = |id: &str, name: &str, size: usize| {
+        json!({"id": id, "uploader": "theo", "size": size, "name": name,
+            "mime": "video/mp4", "dimensions": null, "blurhash": null, "createdAt": 0,
+            "url": format!("/v2/attachments/content/{id}"), "thumbnailUrl": null})
+    };
+    let list = b"#EXTM3U\nhttps://example.org/a.ts\n".to_vec();
+    let all = json!([
+        about("f1", "lake.mp4", film.len()),
+        about("f2", "list.mp4", list.len())
+    ]);
+    stage.answer("attachments.get", &all, cx);
+    stage.page(cx);
+    let arrives = |stage: &mut Stage, bytes: Vec<u8>, cx: &mut TestAppContext| {
+        stage.wait("the download", cx, |this, _| !this.fetches.is_empty());
+        let event = Event::Fetched {
+            ticket: stage.fetches.remove(0),
+            status: 206,
+            bytes: Some(Bytes(bytes)),
+        };
+        stage.happens(event, cx);
+    };
+    stage.tab_to("Message", cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    // The keyboard stays where the button was.
+    assert_eq!(stage.focused(cx), "Stop loading lake.mp4");
+    arrives(&mut stage, film, cx);
+    stage.wait("the player", cx, |_, _| !fixtures::played().is_empty());
+    let player = fixtures::played().remove(0);
+    assert_eq!(player.orders().last(), Some(&Order::Play));
+    // Nothing of the name that somebody sent is on the disk.
+    let copy = player.path();
+    assert!(copy.ends_with("Aulora.mp4") && copy.exists());
+    player.says(Look {
+        state: State::Playing,
+        at: 12.,
+        length: Some(60.),
+        ..Look::default()
+    });
+    player.shows(Frame {
+        wide: 2,
+        high: 2,
+        bytes: vec![9; 16],
+    });
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    let page = stage.page(cx);
+    assert!(page.contains("0:12 of 1:00"), "{page}");
+    assert_eq!(stage.focused(cx), "Pause lake.mp4");
+    stage.press("enter", cx);
+    assert_eq!(player.orders(), [Order::Pause]);
+    stage.tab_to("Position in lake.mp4", cx);
+    stage.press("right", cx);
+    assert_eq!(player.orders(), [Order::Seek(17.)]);
+    stage.tab_to("Volume", cx);
+    stage.press("home", cx);
+    assert_eq!(player.orders(), [Order::Volume(0.)]);
+
+    // A list of addresses with the name of a film never reaches a player.
+    stage.tab_to("Play list.mp4", cx);
+    stage.press("enter", cx);
+    arrives(&mut stage, list, cx);
+    stage.wait("the refusal", cx, |this, cx| {
+        this.page(cx).contains("can’t play this kind of file")
+    });
+    assert_eq!(fixtures::played().len(), 1);
+    assert_eq!(stage.focused(cx), "Try again list.mp4");
+
+    stage.press("shift-tab", cx);
+    stage.tab_to("Play lake.mp4", cx);
+    stage.press("enter", cx);
+    player.orders();
+    let begins = aulora_ui_gpui::CallState {
+        active: true,
+        ..Default::default()
+    };
+    let call = aulora_ui_gpui::Call {
+        state: begins,
+        place: "Tiles".into(),
+        server: "s".into(),
+        route: aulora_workspace::Route::home("chat").unwrap(),
+        elapsed: Duration::ZERO,
+        push_to_talk: false,
+    };
+    let window = stage.window;
+    window
+        .update(cx, |shell, _, cx| shell.show_call(Some(call), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(player.orders(), [Order::Pause]);
+
+    let gone = Message {
+        deleted_at: Some(1_800_000_900_000),
+        body: None,
+        attachments: vec![],
+        ..theirs
+    };
+    stage.event(11, &gone, cx);
+    stage.page(cx);
+    cx.run_until_parked();
+    assert!(!player.is_open() && !copy.exists());
 }
 
 #[gpui::test]

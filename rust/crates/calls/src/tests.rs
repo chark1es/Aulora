@@ -23,7 +23,7 @@ use aulora_media::{
 use serde_json::{Value, json};
 
 use crate::{
-    fixtures::{Room, call, hosts},
+    fixtures::{Limit, Room, call, hosts},
     *,
 };
 
@@ -55,10 +55,12 @@ struct Stage {
     frames: Vec<(u64, Value)>,
     /// Questions that wait for an answer: ticket and path.
     asked: Vec<(u64, String)>,
+    limit: Limit,
 }
 
 impl Stage {
     fn new() -> Self {
+        let limit = Limit::new(Duration::from_secs(180));
         let room = Room::default();
         let device = Device {
             name: "Test".into(),
@@ -76,6 +78,7 @@ impl Stage {
             sockets: vec![],
             frames: vec![],
             asked: vec![],
+            limit,
         };
         let kept = |host: &str| Kept {
             origin: Origin::parse(host).unwrap(),
@@ -165,6 +168,7 @@ impl Stage {
 
     /// Goes on until `find` has something. The engine has threads of its own.
     fn until<T>(&mut self, what: &str, mut find: impl FnMut(&mut Self) -> Option<T>) -> T {
+        self.limit.waits_for(what);
         let end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end {
             let out = self.calls.work(&mut self.accounts, now());
@@ -443,6 +447,67 @@ fn a_call_is_only_heard_as_the_person_wants_it() {
         assert!(!stage.calls.is_loud(number, &id("c3"), at(1_000)));
         let is_loud = stage.calls.is_loud(number, &id("c3"), at(4_000));
         assert_eq!(is_loud, loud, "{choice}, {dnd}, {muted:?}");
+    }
+}
+
+#[test]
+fn a_meeting_asks_before_it_puts_anybody_out() {
+    let mut stage = Stage::new();
+    let number = stage.number(0);
+    let target = JoinTarget::Meeting {
+        meeting: "m1".into(),
+        call: None,
+        claim: None,
+    };
+    let join = Command::Join(target);
+    stage.calls.send(number, join, &stage.accounts).unwrap();
+    let (op, args) = stage.command("meetings.join");
+    assert_eq!(
+        (&args["meeting"], &args["claim"]),
+        (&json!("m1"), &json!(null))
+    );
+    assert_eq!(args["client"], "this-app");
+    let in_use = json!({"type": "inUse", "claim": {"call": "c1", "seen": 7}, "count": 2,
+        "people": ["theo"]});
+    stage.done(&op, in_use);
+    let view = stage.see("the question", |view| view.refusal.is_some());
+    let Some(Refusal::InUse { again, count }) = view.refusal else {
+        panic!("{:?}", view.refusal);
+    };
+    assert!(words::in_use(count).starts_with("2 people"));
+
+    let join = Command::Join(again);
+    stage.calls.send(number, join, &stage.accounts).unwrap();
+    let (op, args) = stage.command("meetings.join");
+    assert_eq!(args["claim"], json!({"call": "c1", "seen": 7}));
+    let entered = call(2, &[("mira", 4)]);
+    let entry = json!({"type": "joined", "call": entered, "generation": 4, "created": true});
+    stage.done(&op, json!({"type": "entered", "entry": entry}));
+    let view = stage.see("the call", |view| view.call.is_some());
+    assert_eq!(view.refusal, None);
+}
+
+#[test]
+fn a_closed_meeting_says_what_to_do() {
+    for (answer, says) in [
+        (json!({"type": "notOpen", "opensAt": 5}), "isn’t open yet"),
+        (json!({"type": "mustAsk"}), "A host has to let you in"),
+        (json!({"type": "occupied"}), "Another meeting"),
+        (json!({"type": "ended"}), "has ended"),
+    ] {
+        let mut stage = Stage::new();
+        let number = stage.number(0);
+        let join = Command::Join(JoinTarget::Meeting {
+            meeting: "m1".into(),
+            call: None,
+            claim: None,
+        });
+        stage.calls.send(number, join, &stage.accounts).unwrap();
+        let (op, _) = stage.command("meetings.join");
+        stage.done(&op, answer);
+        let view = stage.see("the reason", |view| view.refusal.is_some());
+        let words = words::refusal(&view.refusal.unwrap());
+        assert!(words.contains(says), "{words}");
     }
 }
 

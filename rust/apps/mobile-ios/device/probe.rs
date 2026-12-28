@@ -96,8 +96,7 @@ mod ios {
                 let mtm = self.mtm();
                 let label = UILabel::new(mtm);
                 label.setText(Some(fields(mtm)));
-                // SAFETY: the property accepts any color.
-                unsafe { label.setBackgroundColor(Some(&UIColor::whiteColor())) };
+                label.setBackgroundColor(Some(&UIColor::whiteColor()));
                 let controller = UIViewController::new(mtm);
                 controller.setView(Some(&label));
                 let window = UIWindow::new(mtm);

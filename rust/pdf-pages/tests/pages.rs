@@ -5,33 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../src/synthetic.rs"]
-mod synthetic;
+mod common;
+#[path = "../src/damage.rs"]
+mod damage;
+use common::{all, page_with, setup, synthetic};
 use synthetic::{Dice, damaged, hostile, report, simple};
-
-fn setup() -> Option<Setup> {
-    let Some(library) = std::env::var_os("AULORA_PDFIUM") else {
-        // CI always has it, so nothing passes there without having run.
-        assert!(std::env::var_os("CI").is_none(), "AULORA_PDFIUM isn't set");
-        eprintln!("skipped: AULORA_PDFIUM isn't set");
-        return None;
-    };
-    Some(Setup {
-        worker: env!("CARGO_BIN_EXE_aulora-pdf-worker").into(),
-        argument: None,
-        library: library.into(),
-        limits: Limits::default(),
-    })
-}
-
-fn all(size: Size, scale: f32) -> Area {
-    Area {
-        x: 0,
-        y: 0,
-        width: (size.width * scale) as u32,
-        height: (size.height * scale) as u32,
-    }
-}
 
 /// Blue, green and red.
 fn pixel(tile: &Tile, x: u32, y: u32) -> [u8; 3] {
@@ -269,6 +247,8 @@ fn another_program_in_its_place_is_not_believed() {
         worker: worker.into(),
         argument: None,
         library: "/nowhere".into(),
+        fallback: None,
+        letters: None,
         limits: Limits::default(),
     };
     // This one sends every question back.
@@ -276,4 +256,208 @@ fn another_program_in_its_place_is_not_believed() {
     assert!(matches!(found, Err(Fault::Nonsense)), "{found:?}");
     let found = Pages::open(&setup("/nowhere"), b"", None).map(drop);
     assert!(matches!(found, Err(Fault::Io(_))), "{found:?}");
+}
+
+/// The process starts in another folder than the one that this test runs in.
+#[cfg(unix)]
+#[test]
+fn a_relative_path_leads_to_the_process() {
+    let Some(mut setup) = setup() else { return };
+    let here = std::env::current_dir().unwrap();
+    let mut path: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    path.push(setup.worker.strip_prefix("/").unwrap());
+    assert!(path.is_relative());
+    setup.worker = path;
+    let pages = Pages::open(&setup, &simple(""), None).unwrap();
+    assert_eq!(pages.sizes().len(), 1);
+}
+
+/// Damage reaches what is compressed, in every stream, and never a picture.
+#[test]
+fn damage_gets_inside_of_every_stream_but_a_picture() {
+    use damage::{Kind, damaged as deep, parts};
+    use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+    use std::io::{Read, Write};
+    let packed = |text: &[u8]| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(text).unwrap();
+        encoder.finish().unwrap()
+    };
+    let stream = |entries: &str, data: &[u8]| {
+        let head = format!("<< {entries} /Length {} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    let picture = [7u8; 500];
+    let one = b"BT (one) Tj ET 12 34 l".repeat(20);
+    let two = b"q 1 0 0 1 5 5 cm Q".repeat(20);
+    let file = synthetic::pdf(&[
+        stream("/Filter /FlateDecode", &packed(&one)),
+        stream("/Subtype /Image /Filter /DCTDecode", &picture),
+        stream("/Filter /FlateDecode", &packed(&two)),
+    ]);
+    let found = parts(&file);
+    let kinds: Vec<Kind> = found.iter().map(|part| part.1).collect();
+    let (plain, inside) = (Kind::Plain, Kind::Packed);
+    let expected = [plain, inside, plain, Kind::Picture, plain, inside, plain];
+    assert_eq!(kinds, expected);
+    let whole: Vec<u8> = found
+        .iter()
+        .flat_map(|it| &file[it.0.clone()])
+        .copied()
+        .collect();
+    assert_eq!(whole, file, "nothing is left out");
+
+    let mut inner = 0;
+    for number in 1..200 {
+        let bad = deep(&file, &mut Dice(number));
+        assert!(
+            bad.windows(picture.len()).any(|it| it == picture),
+            "the picture is damaged"
+        );
+        for (range, _) in parts(&bad).iter().filter(|part| part.1 == inside) {
+            let mut text = Vec::new();
+            let read = ZlibDecoder::new(&bad[range.clone()]).read_to_end(&mut text);
+            inner += usize::from(read.is_ok() && text != one && text != two);
+        }
+    }
+    assert!(inner > 50, "{inner}");
+}
+
+/// Whoever fills in a form wants others to see it.
+#[test]
+fn a_field_shows_what_was_filled_in() {
+    let Some(setup) = setup() else { return };
+    let look = "1 0 0 rg 0 0 40 40 re f";
+    let field = |flags: u32| {
+        let more = [
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Mira) /F {flags}
+                    /Rect [10 10 50 50] /AP << /N 6 0 R >> /P 3 0 R >>"
+            ),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Length {} >>
+stream
+{look}
+endstream",
+                look.len()
+            ),
+        ];
+        let form = "/AcroForm << /Fields [5 0 R] >>";
+        page_with(form, "/Annots [5 0 R]", "0 0 1 rg 60 60 20 20 re f", &more)
+    };
+    let mut pages = Pages::open(&setup, &field(4), None).unwrap();
+    let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+    assert_eq!(pixel(&tile, 30, 70), [0, 0, 255], "the field, in red");
+    assert_eq!(
+        pixel(&tile, 70, 30),
+        [255, 0, 0],
+        "the page itself, in blue"
+    );
+    // The same place in a tile that begins elsewhere and is twice as large.
+    let area = Area {
+        x: 40,
+        y: 120,
+        width: 50,
+        height: 50,
+    };
+    let tile = pages.tile(0, 2.0, area).unwrap();
+    assert_eq!(pixel(&tile, 20, 20), [0, 0, 255]);
+    // One that is hidden stays so.
+    let mut pages = Pages::open(&setup, &field(2), None).unwrap();
+    let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+    assert_eq!(pixel(&tile, 30, 70), [255; 3]);
+}
+
+/// What other programs show although the file doesn't say how it looks.
+#[test]
+fn fields_and_notes_without_a_look_of_their_own_are_drawn() {
+    let Some(setup) = setup() else { return };
+    let form = "/AcroForm << /Fields [5 0 R] /DR << /Font << /Helv << /Type /Font /Subtype /Type1
+        /BaseFont /Helvetica >> >> >> /DA (/Helv 0 Tf 0 g) >>";
+    let field = "/FT /Tx /T (name) /V (Mira) /DA (/Helv 20 Tf 0 g)";
+    for (what, catalog, entries) in [
+        ("a field", form, field),
+        (
+            "a highlight",
+            "",
+            "/C [1 0 0] /QuadPoints [10 50 90 50 10 10 90 10]",
+        ),
+        ("a circle", "", "/C [1 0 0] /BS << /W 4 >>"),
+        ("a note", "", "/Contents (Look here) /Name /Comment"),
+    ] {
+        let kind = match what {
+            "a field" => "Widget",
+            "a highlight" => "Highlight",
+            "a circle" => "Circle",
+            _ => "Text",
+        };
+        let more = [format!(
+            "<< /Type /Annot /Subtype /{kind} /F 4 /Rect [10 10 90 50] /P 3 0 R {entries} >>"
+        )];
+        let file = page_with(catalog, "/Annots [5 0 R]", "", &more);
+        let mut pages = Pages::open(&setup, &file, None).unwrap();
+        let tile = pages.tile(0, 1.0, all(pages.sizes()[0], 1.0)).unwrap();
+        let (pixels, _) = tile.pixels.as_chunks::<4>();
+        let marked = pixels.iter().filter(|it| **it != [255; 4]).count();
+        assert!(marked > 20, "{what}: {marked}");
+    }
+}
+
+/// Whoever searches, copies or listens gets what the fields say, where they stand.
+#[test]
+fn the_text_of_a_page_has_what_its_fields_say() {
+    let Some(setup) = setup() else { return };
+    let widget = |entries: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /P 3 0 R /DA (/F1 10 Tf 0 g) {entries} >>")
+    };
+    let tick = |name: &str, state: &str, place: &str| {
+        widget(&format!(
+            "/FT /Btn /T ({name}) /V /{state} /AS /{state} /F 4 /Rect [{place}]
+                /AP << /N << /On 11 0 R /Off 11 0 R >> >>"
+        ))
+    };
+    let more = [
+        widget("/FT /Tx /T (name) /V (Mira) /F 4 /Rect [40 76 95 92]"),
+        tick("yes", "On", "5 48 17 60"),
+        tick("no", "Off", "60 48 72 60"),
+        // A list to choose from, whose value isn't what it shows.
+        widget(
+            "/FT /Ch /Ff 131072 /T (land) /V (DE) /F 4 /Rect [5 20 60 35]
+                /Opt [[(FR) (France)] [(DE) (Germany)]]",
+        ),
+        widget("/FT /Tx /T (hidden) /V (unseen) /F 2 /Rect [5 62 95 74]"),
+        widget("/FT /Tx /Ff 8192 /T (code) /V (dots) /F 4 /Rect [5 62 95 74]"),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length 0 >>
+stream
+
+endstream"
+            .into(),
+        // Typed on the page without a form.
+        "<< /Type /Annot /Subtype /FreeText /P 3 0 R /F 4 /Rect [5 2 60 15] /Contents (Paid)
+            /DA (/F1 10 Tf 0 g) >>"
+            .into(),
+    ];
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let file = page_with(
+        "/AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>",
+        &format!(
+            "/Resources << /Font << /F1 {font} >> >>
+                /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 12 0 R]"
+        ),
+        "BT /F1 10 Tf 5 80 Td (Name) Tj 20 -30 Td (Yes) Tj ET",
+        &more,
+    );
+    let mut pages = Pages::open(&setup, &file, None).unwrap();
+    let text = pages.text(0).unwrap();
+    let words: Vec<&str> = text.text.split_whitespace().collect();
+    assert_eq!(
+        words.join(" "),
+        "Name Mira \u{2611} Yes \u{2610} Germany Paid"
+    );
+    assert!(text.complete);
+    let first = text.text.chars().position(|letter| letter == 'M').unwrap();
+    // From the top, and a quarter of the field.
+    for (is, should) in text.boxes[first].iter().zip([40.0, 8.0, 53.75, 24.0]) {
+        assert!((is - should).abs() < 0.1, "{:?}", text.boxes[first]);
+    }
 }

@@ -2,7 +2,7 @@
 //! request goes there as an [`Order`], and its answer comes back from there.
 
 use aulora_account::{Accounts, Do, Now};
-use aulora_api::{Code, Command, Failure, Id, Query, calls as api, transcripts};
+use aulora_api::{Code, Command, Failure, Id, Query, calls as api, meetings, transcripts};
 use aulora_media::control::{
     AudioTicket, CallControl, CallId, Generation, Grant, JoinTarget, Joined, MediaFlags, Refusal,
     ServerEvent, TranscriptId, VideoCodec,
@@ -166,6 +166,25 @@ impl CallControl for Control {
                     decodes,
                 });
                 self.change(command, convert::joined)
+            }
+            JoinTarget::Meeting {
+                meeting,
+                call,
+                claim,
+            } => {
+                let command = id(&meeting.0).map(|meeting| meetings::JoinMeeting {
+                    meeting,
+                    client,
+                    takeover,
+                    decodes,
+                    claim: claim.and_then(|claim| {
+                        Some(meetings::Claim {
+                            call: id(&claim.call.0)?,
+                            seen: claim.seen,
+                        })
+                    }),
+                });
+                self.change(command, move |answer| convert::met(answer, meeting, call))
             }
         }
     }

@@ -3,7 +3,6 @@
 mod emoji;
 mod find;
 mod lane;
-mod naming;
 #[cfg(test)]
 pub(crate) mod tests;
 mod viewer;

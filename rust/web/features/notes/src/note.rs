@@ -22,7 +22,7 @@ pub struct Page {
     pub shelf: Shelf,
     pub id: StoredValue<Id>,
     pub note: RwSignal<Option<Note>>,
-    /// Deleted, or not for this person any more.
+    /// Deleted, or not for this person any more. Set it with `set_gone`.
     pub gone: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
     /// Changes when the text has to be drawn again as it is.
@@ -44,7 +44,7 @@ impl Page {
         let link = shell.link();
         Effect::new(move |_| {
             if page.shelf.closed.get() {
-                page.gone.set(true);
+                page.set_gone(true);
                 page.note.set(None);
                 return;
             }
@@ -52,12 +52,12 @@ impl Page {
             let whole = page.shelf.read(|shelves| shelves.next().is_none()) == Some(true);
             let listed = page.id.with_value(|id| page.shelf.note(id));
             if whole && listed.is_none() {
-                page.gone.set(true);
+                page.set_gone(true);
                 page.note.set(None);
                 return;
             }
             if listed.is_some() {
-                page.gone.set(false);
+                page.set_gone(false);
             }
             let newest = listed.map(|summary| summary.revision);
             let held = page
@@ -68,6 +68,14 @@ impl Page {
             }
         });
         page
+    }
+
+    /// Tells only of a change, because the page is drawn again after it: the text field
+    /// loses the focus, and a button that is being pressed does nothing.
+    fn set_gone(&self, gone: bool) {
+        if self.gone.get_untracked() != gone {
+            self.gone.set(gone);
+        }
     }
 
     /// Asks for the note, unless that is happening already.
@@ -87,7 +95,7 @@ impl Page {
                     self.problem.set(None);
                     self.received(note);
                 }
-                Err(failure) if failure.code == Code::NotFound => self.gone.set(true),
+                Err(failure) if failure.code == Code::NotFound => self.set_gone(true),
                 Err(failure) => self.problem.set(Some(failure.message)),
             }
         });

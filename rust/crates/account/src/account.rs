@@ -284,10 +284,10 @@ impl Account {
         self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
-    /// No window is shown. The account's own stream goes on, and so do its calls, for an app
-    /// that follows them: they ring, and one can be running. With `hears` everything else goes
-    /// on too. Nobody is at this device either way, which the server has to know: it decides
-    /// about presence, and about whether the person's phone rings.
+    /// No window is shown. The account's own stream goes on, and so do its calls, for an app that
+    /// follows them: they ring, and one can be running. With `hears` everything else does too.
+    /// Nobody is at this device either way, which the server has to know: it decides about
+    /// presence, and about whether the person's phone rings.
     pub(crate) fn background(&mut self, hears: bool, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.awake = hears;
         if hears {

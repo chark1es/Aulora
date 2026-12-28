@@ -4,6 +4,13 @@ use super::ensure;
 use crate::phone::{ACTION_CLICK, ACTION_LONG_CLICK, ACTION_SET_TEXT, Node, Outcome, Phone};
 
 pub const BUTTON: &str = "android.widget.Button";
+/// What a screen reader can say of something that takes a tap.
+const ROLES: [&str; 4] = [
+    BUTTON,
+    "android.widget.CheckBox",
+    "android.widget.RadioButton",
+    "android.widget.Switch",
+];
 const FIELD: &str = "android.widget.EditText";
 /// Android's minimum touch target, in dp.
 const TARGET: f32 = 48.;
@@ -55,7 +62,7 @@ pub fn audit(phone: &Phone, screen: &str, expected: &[(&str, &str)]) -> Outcome 
             problem("disabled");
         }
         if node.clickable {
-            if node.class != BUTTON && node.class != FIELD {
+            if node.class != FIELD && !ROLES.contains(&node.class.as_str()) {
                 problem("no role");
             }
             if !node.can(ACTION_CLICK) {

@@ -3,14 +3,17 @@
 
 use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
+use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
 
 use crate::{
     account,
     asking::{Ask, Pick},
     calling::Act,
+    channels,
     chat::{Does, Room},
     paper::Paper,
+    people,
     pictures::Key,
     prose::Prose,
     reacting::in_words,
@@ -34,6 +37,8 @@ pub enum Kind {
     Invite,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for people. The keyboard waits for a tap, because the list is there without it.
+    Find,
 }
 
 impl Kind {
@@ -48,12 +53,18 @@ impl Kind {
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
             Self::Search => "Search messages",
+            Self::Find => "Find by name",
         }
     }
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        self == Self::Search
+        matches!(self, Self::Search | Self::Find)
+    }
+
+    /// Whether the keyboard opens with the screen.
+    pub fn opens_keyboard(self) -> bool {
+        self != Self::Find
     }
 
     /// Whether nobody may read it over someone's shoulder.
@@ -113,6 +124,9 @@ pub enum Action {
     Setting(u64, setting::Act),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
+    /// Something about people, or about channels beside what is said in them.
+    People(u64, people::Act),
+    Channels(u64, channels::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
     /// Where an entry of that leads.
@@ -180,6 +194,7 @@ pub enum Spot {
     Notices(u64),
     Licences(u64),
     Search(u64),
+    Members(u64),
     ForYou(u64),
     /// Where something from another app goes.
     Sharing,
@@ -196,6 +211,7 @@ impl Spot {
             | Self::Notices(number)
             | Self::Licences(number)
             | Self::Search(number)
+            | Self::Members(number)
             | Self::ForYou(number) => Some(number),
         }
     }
@@ -354,6 +370,15 @@ impl Face {
             letters: ends.flat_map(char::to_uppercase).take(2).collect(),
             color: Self::COLORS[sum % Self::COLORS.len()].into(),
             ..Self::default()
+        }
+    }
+
+    /// The generated picture, on `surface-3`. Draw it as long as there is no uploaded one.
+    pub fn drawing(&self) -> Drawing {
+        if self.is_square {
+            avatars::drawing(&self.seed)
+        } else {
+            avatars::drawing(&avatars::person(&self.seed))
         }
     }
 

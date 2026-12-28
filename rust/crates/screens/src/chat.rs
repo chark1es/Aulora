@@ -98,6 +98,8 @@ pub enum Hint {
     /// The same with something that nobody else may see, such as a key. Tell the system so, and
     /// keep it off other devices.
     CopySecret(Secret),
+    /// Hand this to the system, for another app that someone chooses.
+    Share(Secret),
     /// Open an authenticator app with this address. It has a key in it. If there is no such app,
     /// say that the key can be typed.
     Authenticator(Secret),
@@ -481,6 +483,8 @@ impl Client {
             out.extend(self.follow_panes(now));
         }
         out.extend(self.follow_settings(now));
+        out.extend(self.follow_people(now));
+        self.follow_making(now);
         out.extend(self.name_readers());
         self.check_picker();
         let panes = &self.panes;

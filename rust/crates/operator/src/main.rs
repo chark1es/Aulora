@@ -5,7 +5,7 @@ use aulora_operator::{
     host::{Folder, Host, Machine, ask, ask_secret},
     import::{self, Step},
     install::{self, Options, Unfinished},
-    key, old_env, push, release, service, settings, transcriber,
+    key, old_env, push, push_relay, release, service, settings, transcriber,
     update::{self, Updater},
     vault,
     watch::Watcher,
@@ -64,6 +64,7 @@ The installation is in ./aulora unless --dir says otherwise.
   go-live                  let a restored server send mail again
 
   transcriber on|off       the program that writes transcripts of calls
+  push-relay on|off        the program that wakes phones, with your own keys of Apple and Google
 
   key status               every version of the root key, and what needs an older one
   key remove <version>     take one out of the settings that nothing needs any more
@@ -329,6 +330,14 @@ fn run() -> anyhow::Result<()> {
         ["transcriber", "off"] => {
             let _lock = folder.lock()?;
             transcriber::off(&host, &folder)
+        }
+        ["push-relay", "on"] => {
+            let _lock = folder.lock()?;
+            push_relay::on(&host, &folder)
+        }
+        ["push-relay", "off"] => {
+            let _lock = folder.lock()?;
+            push_relay::off(&host, &folder)
         }
         ["key", "status"] => key::status(&host, &folder),
         ["key", "remove", version] => {

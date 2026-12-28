@@ -590,3 +590,38 @@ fn another_account_changes_nothing_here() {
     app.call(|settings, accounts, now| settings.told(accounts, &told, now));
     assert!(app.settings.is_busy(&Page::Roles));
 }
+
+#[test]
+fn a_part_of_a_page_saves_only_its_own_fields() {
+    let mut app = App::owner();
+    app.event(
+        "workspace",
+        "channel",
+        fixtures::channel("general", "text", 0),
+    );
+    let mut access = app.workspace["access"].clone();
+    let mut general = fixtures::channel("general", "text", 0);
+    general["permissions"] = serde_json::to_value(Permissions::ALL).unwrap();
+    access["channels"] = json!([general]);
+    app.event("workspace", "access", access);
+    app.server.insert("access.overrides", json!([]));
+    let page = Page::Channel(id("general"));
+    app.open(&page);
+    let allows = Grants {
+        allow: Permissions::of(&[Permission::SendMessages]),
+        ..Grants::default()
+    };
+    app.write(&page, Field::ForRole(id("guest")), &allows.text());
+    app.write(&page, Field::Name, "plans");
+    app.call(|settings, accounts, now| {
+        settings.save_some(accounts, &page, &[Field::Name, Field::About], now)
+    });
+    assert_eq!(app.count("access.update_channel"), 1);
+    assert_eq!(app.count("access.set_overrides"), 0);
+    // The half-made rights are still there, for whoever goes back to them.
+    assert!(
+        app.settings
+            .changed(&page)
+            .contains(&Field::ForRole(id("guest")))
+    );
+}

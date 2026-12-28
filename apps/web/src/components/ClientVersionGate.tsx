@@ -9,7 +9,7 @@ import {
 } from "@aulora/core";
 import { Button, Card, Icon, Text } from "@aulora/ui-web";
 import { useQuery } from "convex/react";
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { api } from "../../../../packages/convex/convex/_generated/api";
 import { CLIENT_VERSION } from "../lib/client-version";
 import {
@@ -60,10 +60,25 @@ export function useOutdatedServer(): { readonly version: string } | null {
   return { version: config.version };
 }
 
-/** Runs the platform’s update path: the signed desktop updater or a reload. */
+/**
+ * Runs the platform’s update path: the signed desktop updater or a reload.
+ * `needs` names the system that the next major version asks for if this
+ * computer’s is older. It is known before anybody presses a button.
+ */
 function useClientUpdateAction(nextMajor = false) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needs, setNeeds] = useState<string | null>(null);
+  useEffect(() => {
+    if (!nextMajor || !isDesktop()) return undefined;
+    let shown = true;
+    void checkDesktopUpdate(nextMajor).then((status) => {
+      if (shown) setNeeds(status?.needs ?? null);
+    });
+    return () => {
+      shown = false;
+    };
+  }, [nextMajor]);
   const run = useCallback(async () => {
     setError(null);
     if (!isDesktop()) {
@@ -73,6 +88,10 @@ function useClientUpdateAction(nextMajor = false) {
     setBusy(true);
     try {
       const status = await checkDesktopUpdate(nextMajor);
+      if (status?.needs !== undefined) {
+        setNeeds(status.needs);
+        return;
+      }
       if (status?.updateAvailable !== true) {
         setError(nextMajor ? NEXT_MAJOR_FAILED : unavailableReason(status));
         return;
@@ -85,7 +104,7 @@ function useClientUpdateAction(nextMajor = false) {
       setBusy(false);
     }
   }, [nextMajor]);
-  return { busy, error, run, desktop: isDesktop() };
+  return { busy, error, needs, run, desktop: isDesktop() };
 }
 
 const NEXT_MAJOR_FAILED = "This app couldn’t update itself. Get Aulora 2 from its page instead.";
@@ -112,14 +131,19 @@ const RUNNING_VERSION =
  *
  * A server that moves to the next major version asks for its app before it has
  * moved. Until then there is nothing to update to, and the operator may go back.
+ *
+ * A computer that is too old for that app keeps this one. `address` is the
+ * workspace’s, for opening it in a browser instead.
  */
 export function ClientVersionRequired({
   policy,
   serverVersion,
+  address,
   onSwitchServer,
 }: {
   readonly policy: ClientVersionPolicy;
   readonly serverVersion?: string | undefined;
+  readonly address?: string | undefined;
   readonly onSwitchServer?: (() => void) | undefined;
 }) {
   const move = majorMove(CLIENT_VERSION, policy, serverVersion);
@@ -149,6 +173,13 @@ export function ClientVersionRequired({
           <RecoveryButton />
         </Card>
       </div>
+    );
+  }
+  if (action.needs !== null) {
+    return (
+      <NextAppTooNew needs={action.needs} address={address}>
+        {switchServer}
+      </NextAppTooNew>
     );
   }
   return (
@@ -198,6 +229,48 @@ export function ClientVersionRequired({
           </Button>
         )}
         {switchServer}
+        <RecoveryButton />
+      </Card>
+    </div>
+  );
+}
+
+/** Shown when the server has moved and its app doesn’t run on this computer. */
+function NextAppTooNew({
+  needs,
+  address,
+  children,
+}: {
+  readonly needs: string;
+  readonly address: string | undefined;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="pane flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+      <Card className="flex w-full max-w-md flex-col gap-4 p-6" data-testid="next-app-too-new">
+        <div className="flex flex-col gap-1.5">
+          <Text size="lg" className="font-semibold">
+            This computer is too old for Aulora 2
+          </Text>
+          <Text tone="muted" size="sm">
+            This workspace has moved to Aulora 2. The app for it needs {needs} or newer, so this one
+            stays as it is. Open the workspace in an up-to-date browser instead.
+          </Text>
+          <Text tone="muted" size="sm">
+            Workspaces that haven’t moved still open here. Drafts and unsent messages stay on this
+            device. You can export them.
+          </Text>
+        </div>
+        {address !== undefined && (
+          <Button
+            onClick={() => {
+              openExternal(address);
+            }}
+          >
+            Open in browser
+          </Button>
+        )}
+        {children}
         <RecoveryButton />
       </Card>
     </div>

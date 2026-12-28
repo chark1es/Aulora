@@ -1,0 +1,13 @@
+[package]
+name = "aulora-client-avatars"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["unicode"]
+# Its own tables of letters. A browser has them already: see `svg`.
+unicode = ["dep:unicode-normalization"]
+
+[dependencies]
+unicode-normalization = { version = "0.1", optional = true }

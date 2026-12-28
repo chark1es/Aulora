@@ -37,7 +37,7 @@ mod preview;
 pub mod profile;
 mod replay;
 mod restore;
-pub use restore::{MAX_LAYOUT, MoveToWindow};
+pub use restore::{MAX_LAYOUT, MoveToWindow, without_servers};
 pub mod rows;
 use rows::{ListState, list};
 mod scale;

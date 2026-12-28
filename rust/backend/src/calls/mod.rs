@@ -72,9 +72,11 @@ pub fn module() -> Module {
         .command::<api::StayInCall>()
         .command::<api::ReportConnected>()
         .command::<api::SetMedia>()
+        .command::<api::SetDecodes>()
         .command::<api::Silence>()
         .command::<api::RemoveFromCall>()
         .query::<api::GetCall>()
+        .query::<api::GetRemoved>()
         .query::<api::GetGrant>()
         .query::<api::GetRelay>()
         .routes(

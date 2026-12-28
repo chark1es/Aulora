@@ -30,6 +30,7 @@ use crate::{
     chat::Hint,
     log::Log,
     paper::Paper,
+    people,
     rows::List,
     sections::Fits,
     signing_out, state,
@@ -388,6 +389,9 @@ impl<'a> Seen<'a> {
         let user = self.account.kept.user.clone();
         let profile = self.settings.answer(&GetProfile { user });
         let mut list = self.list(numbers, "profile");
+        let status = people::Act::Open(people::Pane::Status);
+        let status = Action::People(self.account.number, status);
+        list.tap("status", "Status", "What others see", status, "Open");
         list.heading("Your picture");
         let formats = "PNG, JPEG, GIF, WebP or AVIF. Where it was taken is removed from it.";
         let choose = self.act(Act::ChoosePicture);
@@ -504,9 +508,11 @@ impl Client {
         // A long list comes in pages, and none is kept on the phone. A channel that is missing
         // can have something too.
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
+        let unsaved =
+            !settings.changed_pages().is_empty() || self.sections.people.has_words(account);
         if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
             Loss::Messages
-        } else if !has_none || !settings.changed_pages().is_empty() {
+        } else if !has_none || unsaved {
             Loss::Perhaps
         } else {
             Loss::Nothing
