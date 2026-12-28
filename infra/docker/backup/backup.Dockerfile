@@ -39,8 +39,10 @@ RUN apt-get update \
 # exists first and everything under /app is created as that user: a recursive
 # `chown -R /app` afterwards rewrites every file of node_modules into a new
 # layer, which dominated the build time of the sibling setup image.
+# /backup exists for its owner: Docker copies it to a new, empty volume mounted
+# there, which would otherwise belong to root and refuse every backup.
 RUN groupadd --system aulora && useradd --system --gid aulora --home-dir /app aulora \
-  && mkdir -p /app && chown aulora:aulora /app
+  && mkdir -p /app /backup && chown aulora:aulora /app /backup
 
 COPY --from=backend --chmod=0755 /convex/generate_key /usr/local/bin/generate_key
 COPY --from=minio-client /usr/bin/mc /usr/local/bin/mc
