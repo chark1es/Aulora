@@ -229,9 +229,10 @@ pub fn insets(phone: &Phone) -> Outcome {
 
 /// The app's whole window, which starts at its first node.
 fn window(phone: &Phone) -> Outcome<Bounds> {
-    let nodes = phone.app()?;
-    let root = nodes.first().ok_or("the app shows nothing")?;
-    Ok(root.bounds)
+    // Right after a rotation, Android has taken the old window away and not shown the new one.
+    phone.until("the app’s window", 10, || {
+        Ok(phone.app()?.first().map(|root| root.bounds))
+    })
 }
 
 /// A keyboard that claims the whole screen must not leave the app without any.
