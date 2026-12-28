@@ -67,14 +67,14 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 
 | What | State |
 | --- | --- |
-| Everything that can be used has a name, one `h1`, no level left out, no ID twice, a title | Proved on 38 pages: `real/19-every-page` ◦ |
+| Everything that can be used has a name, one `h1`, no level left out, no ID twice, a title | Proved on 35 pages: `real/19-every-page` ◦ |
 | Targets of 24 pixels and more (WCAG 2.2, 2.5.8) | The same ◦ |
 | The keyboard reaches each page's own content, each stop is on screen and marked | The same ◦, at a desktop's size |
 | Moving channels, cards and folders by keys and by a menu | Proved: `real/15-order`, `real/6-board`. Folders and notes: by a dialog |
 | Dialogs keep the focus and give it back | Proved in many tests, for example `real/2-chat` |
 | New messages are spoken once, and old ones never | Proved: `demo`, `real/2-chat` |
 | A list of 10,000 messages by keys, with position and size | Proved on the component: `trial` |
-| 320 pixels wide, and text at 200%, without scrolling to the side | Proved on the same 38 pages: `real/19-every-page` ◦ |
+| 320 pixels wide, and text at 200%, without scrolling to the side | Proved on the same 35 pages: `real/19-every-page` ◦ |
 | Contrast of text, controls and focus in both themes | Proved on the tokens: `crates/tokens`. Role colours are only a dot beside the name |
 | Less motion | Proved: `real/19-every-page` ◦ |
 | High contrast (`forced-colors`) | By code: the style sheet has rules for it |
