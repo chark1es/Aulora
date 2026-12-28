@@ -67,6 +67,37 @@ fn a_workbook_reads_as_sheets_and_formats() {
     assert_eq!(sent["sheets"][1]["name"], "Summary");
 }
 
+#[test]
+fn dates_that_have_only_a_number_say_what_they_are() {
+    let mut book = Book::new(vec![("Data", sheet("", "", ""))]);
+    let as_usual = model(&book.build());
+    assert!(!as_usual.from_1904);
+    book.workbook = "<workbookPr date1904=\"1\"/>".into();
+    assert!(model(&book.build()).from_1904);
+    for (number, expected) in [
+        ("14", Some("yyyy-mm-dd")),
+        ("22", Some("yyyy-mm-dd h:mm")),
+        ("46", Some("[h]:mm:ss")),
+        ("2", Some("0.00")),
+        // A currency, which every system writes in its own way.
+        ("44", None),
+    ] {
+        let mut entries = fixtures::unzip(&budget());
+        let styles = entries.iter_mut().find(|(name, _)| name == "xl/styles.xml");
+        let styles = &mut styles.unwrap().1;
+        let named = format!("<xf numFmtId=\"{number}\" fontId=\"1\"");
+        let text = String::from_utf8(styles.clone()).unwrap();
+        assert!(text.contains("<xf fontId=\"1\""));
+        *styles = text.replacen("<xf fontId=\"1\"", &named, 1).into_bytes();
+        let entries: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_slice()))
+            .collect();
+        let found = model(&fixtures::zip(&entries)).formats;
+        assert_eq!(found[1].number.as_deref(), expected, "{number}");
+    }
+}
+
 fn format(range: &str, format: CellFormat) -> SheetEdit {
     SheetEdit::FormatCells {
         sheet: "Costs".into(),

@@ -4,7 +4,7 @@
 use crate::{
     Refusal,
     parts::Parts,
-    sheet::{address::Rect, book::Book},
+    sheet::{address::Rect, book::Book, calc::from_1904},
     xml::{Ns, Xml},
 };
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,8 @@ pub struct BookModel {
     pub sheets: Vec<SheetModel>,
     /// By the number a cell's `style` gives.
     pub formats: Vec<CellFormat>,
+    /// Days are counted from 1 January 1904.
+    pub from_1904: bool,
 }
 
 pub(crate) fn number<T: std::str::FromStr>(xml: &Xml, node: usize, name: &str) -> Option<T> {
@@ -112,6 +114,24 @@ pub(crate) const BUILT_IN: [(u32, &str); 11] = [
     (49, "@"),
 ];
 
+/// Dates and times that are known by number too. For 14 and 22 each system has an order of its
+/// own, so these have the one that nobody can misread. They are only read: whoever asks for
+/// such a format gets it as it is written.
+const DATES: [(u32, &str); 12] = [
+    (14, "yyyy-mm-dd"),
+    (15, "d-mmm-yy"),
+    (16, "d-mmm"),
+    (17, "mmm-yy"),
+    (18, "h:mm AM/PM"),
+    (19, "h:mm:ss AM/PM"),
+    (20, "h:mm"),
+    (21, "h:mm:ss"),
+    (22, "yyyy-mm-dd h:mm"),
+    (45, "mm:ss"),
+    (46, "[h]:mm:ss"),
+    (47, "mm:ss.0"),
+];
+
 /// What the `cellXfs` of the styles part look like.
 pub(crate) fn formats(xml: &Xml) -> Vec<CellFormat> {
     let fonts = listed(xml, "fonts", "font");
@@ -130,7 +150,7 @@ pub(crate) fn formats(xml: &Xml) -> Vec<CellFormat> {
             .filter(|&&n| number(xml, n, "numFmtId") == Some(code))
             .find_map(|&n| xml.attribute(n, "formatCode").map(str::to_owned))
             .or_else(|| {
-                let known = BUILT_IN.iter().find(|b| b.0 == code);
+                let known = BUILT_IN.iter().chain(&DATES).find(|b| b.0 == code);
                 known.map(|b| b.1.to_owned())
             });
         format.fill = fill.and_then(|&f| filled(xml, f));
@@ -296,5 +316,9 @@ pub(crate) fn read(parts: &Parts, main: usize) -> Result<BookModel, Refusal> {
         }
         None => Vec::new(),
     };
-    Ok(BookModel { sheets, formats })
+    Ok(BookModel {
+        sheets,
+        formats,
+        from_1904: from_1904(parts, main)?,
+    })
 }
