@@ -106,7 +106,7 @@ builds. No criterion needs the fallback. The milestone still needs two phones, f
 [listed below](#what-the-two-phones-still-have-to-show).
 
 CI runs the checks on two emulators whenever this code changes: Android 10, the
-[oldest version](#the-oldest-android) that the app runs on, and Android 17, the newest. They drive
+[oldest version](#the-oldest-android) that the app runs on, on Android 16, which it targets, and on Android 17. They drive
 the app from an APK of their own, in another process. One thing in the app is built differently
 for them: it can fill a conversation with synthetic messages. The phones' APK can't.
 
@@ -125,7 +125,7 @@ for them: it can fill a conversation with synthetic messages. The phones' APK ca
 ### What the two phones still have to show
 
 Use a Pixel 8 and a second phone from another maker, if possible with one of the versions between
-the two that CI runs.
+those that CI runs.
 
 - TalkBack, by ear: reading order, announcements and its gestures.
 - Real keyboards, such as Gboard in Japanese and a floating or one-handed one.
@@ -255,7 +255,7 @@ doesn't have yet, include it.
 
 ## With the real server
 
-CI also starts the app itself, on the same two versions of Android, with the server that this repository
+CI also starts the app itself, on the same versions of Android, with the server that this repository
 builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
 certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
 workspace. The [checks](device/checks/server.rs) then do what a person does:
