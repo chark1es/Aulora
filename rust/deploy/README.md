@@ -15,7 +15,7 @@ there gets the owner's account at once. Without one, the installer prints a toke
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
 letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
-settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
+settings and the version that are there, and takes `compose.yaml` from that version's image. [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
 one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
@@ -229,11 +229,16 @@ auloractl go-live
   file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
   and restoring the newest backup puts it back.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
-  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
+  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else. Each backup compares the sizes there and reads
+  a thirtieth of the files back, so that damage is found within a month and repaired. Some providers
+  charge for that.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
   and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
+- **A restore brings back what was taken away since:** members who were removed or banned, roles, and the
+  tokens of bots and webhooks, also those that were replaced because somebody else knew them. The report
+  and `go-live` name them. The tokens of AI clients (MCP) are deleted.
 - **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so

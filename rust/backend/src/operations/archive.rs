@@ -221,9 +221,10 @@ impl Archive {
     pub fn manifest(&self, name: &str) -> anyhow::Result<Manifest> {
         ensure!(is_name(name), "a backup is named like 20261228T030000Z");
         let path = self.run(name).join("manifest.json");
-        let text = std::fs::read(&path).with_context(|| format!("there is no backup {name}"))?;
-        let manifest: Manifest =
-            serde_json::from_slice(&text).with_context(|| format!("backup {name} is damaged"))?;
+        let file =
+            std::fs::File::open(&path).with_context(|| format!("there is no backup {name}"))?;
+        let manifest: Manifest = serde_json::from_reader(std::io::BufReader::new(file))
+            .with_context(|| format!("backup {name} is damaged"))?;
         ensure!(
             manifest.format == FORMAT,
             "backup {name} was written by a newer version"
@@ -352,6 +353,14 @@ pub(super) fn object_path(sha256: &str) -> String {
     format!("objects/{}/{sha256}", &sha256[..2])
 }
 
+/// Whether today is the day on which the second copy of this file is read back. Each has one
+/// in thirty, so that damage there is found within a month without paying for all of it each
+/// night.
+pub(super) fn looks_at(now: i64, sha256: &str) -> bool {
+    let part = i64::from_str_radix(&sha256[..2], 16).unwrap_or(0);
+    part % 30 == now.div_euclid(DAY_MS) % 30
+}
+
 pub(super) fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -419,6 +428,15 @@ mod tests {
             "20261228T025959Z.partial",
         ] {
             assert!(!is_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_second_copy_is_read_once_in_thirty_days() {
+        for part in 0..=255 {
+            let digest = format!("{part:02x}{:062}", 0);
+            let days = (20_000..20_030).filter(|day| looks_at(day * DAY_MS, &digest));
+            assert_eq!(days.count(), 1, "{digest}");
         }
     }
 

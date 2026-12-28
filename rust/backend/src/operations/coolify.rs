@@ -126,6 +126,53 @@ impl Config {
     }
 }
 
+/// In `host_updates.deployment` before Coolify was asked, so that after an interruption nobody
+/// forgets that it may have been. It is no ID.
+const ASKED: &str = "?";
+
+impl Config {
+    /// A deployment of this release that waits or runs.
+    async fn under_way(&self, outbound: &Outbound, release: &Release) -> Result<Option<String>> {
+        let path = format!("/deployments/applications/{}", self.application);
+        let answer = self.ask(outbound, Method::GET, &path, None).await?;
+        let list = answer["deployments"].as_array().or(answer.as_array());
+        let list = list.ok_or_else(|| Error::conflict("Coolify sent an unreadable answer."))?;
+        Ok(list
+            .iter()
+            .filter(|item| item["commit"] == release.commit.as_str())
+            .filter(|item| {
+                matches!(
+                    item["status"].as_str(),
+                    Some("queued" | "in_progress" | "finished")
+                )
+            })
+            .find_map(|item| item["deployment_uuid"].as_str())
+            .filter(|id| is_token(id))
+            .map(str::to_owned))
+    }
+
+    /// Deploys, unless an earlier attempt did. `again` if one was interrupted.
+    async fn deploy_once(
+        &self,
+        outbound: &Outbound,
+        release: &Release,
+        again: bool,
+    ) -> Result<String> {
+        if again {
+            let found = self.under_way(outbound, release).await.map_err(|_| {
+                Error::conflict(
+                    "The update was interrupted while Coolify was asked to deploy, and Coolify \
+                     doesn't say whether it does. Look there before you try again.",
+                )
+            })?;
+            if let Some(id) = found {
+                return Ok(id);
+            }
+        }
+        self.deploy(outbound, release).await
+    }
+}
+
 /// Follows the redirects of a release page. What arrives is signed, so the
 /// addresses need no trust beyond TLS.
 async fn download(outbound: &Outbound, url: &str) -> Result<Vec<u8>> {
@@ -271,6 +318,10 @@ impl Step {
         }
         match self {
             Self::Check => Ok(Next::Found(newest(env, outbound).await?)),
+            // This is the new server already, and the old one couldn't say that it asked.
+            Self::Install { version, .. } if state.settings().version == *version => {
+                Ok(Next::Installed)
+            }
             Self::Install { backup, version } => {
                 match backed_up(state.pool(), backup).await?.as_deref() {
                     Some("requested" | "running") => {
@@ -299,7 +350,12 @@ impl Step {
                         "Another version was published in the meantime. Check again.",
                     ));
                 }
-                let id = config.deploy(outbound, &release).await?;
+                let again = row.deployment.as_deref() == Some(ASKED);
+                sqlx::query("UPDATE host_updates SET deployment = $1")
+                    .bind(ASKED)
+                    .execute(state.pool())
+                    .await?;
+                let id = config.deploy_once(outbound, &release, again).await?;
                 Ok(Next::Deployed {
                     id,
                     version: version.clone(),
@@ -406,10 +462,11 @@ mod tests {
     }
 
     type Log = Arc<Mutex<Vec<(String, String, String)>>>;
-    struct Coolify(Log);
+    struct Coolify(Log, Value);
     impl HttpClient for Coolify {
         fn send(&self, request: Request) -> Sending<'_> {
             let deploy = request.url.contains("/deploy?");
+            let request_is_list = request.url.contains("/deployments/applications/");
             self.0.lock().unwrap().push((
                 request.method.to_string(),
                 request.url,
@@ -420,6 +477,8 @@ mod tests {
                     {"resource_uuid": "other", "deployment_uuid": "no"},
                     {"resource_uuid": "app-1", "deployment_uuid": "dep-9"},
                 ]})
+            } else if request_is_list {
+                self.1.clone()
             } else {
                 json!({})
             };
@@ -436,7 +495,7 @@ mod tests {
     #[tokio::test]
     async fn a_deployment_pins_the_commit_and_every_image() {
         let log = Log::default();
-        let outbound = Outbound::new(Arc::new(Coolify(log.clone())));
+        let outbound = Outbound::new(Arc::new(Coolify(log.clone(), Value::Null)));
         let config = Config::from_env(&env("https://c.example"));
         let config = config.unwrap().ok().unwrap();
         let release = release::example("2.1.0");
@@ -450,5 +509,37 @@ mod tests {
         assert!(log[1].2.contains("AULORA_SERVER_IMAGE"));
         assert!(log[1].2.contains("@sha256:"));
         assert_eq!(log[2].0, "POST");
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_attempt_deploys_only_once() {
+        let release = release::example("2.1.0");
+        let run = |status: &str, commit: &str| {
+            json!({"count": 1, "deployments": [
+                {"deployment_uuid": "dep-1", "status": status, "commit": commit},
+            ]})
+        };
+        let commit = release.commit.as_str();
+        for (again, list, id, deploys) in [
+            (false, Value::Null, Some("dep-9"), 1),
+            (true, run("in_progress", commit), Some("dep-1"), 0),
+            (true, run("finished", commit), Some("dep-1"), 0),
+            (true, run("failed", commit), Some("dep-9"), 1),
+            (true, run("in_progress", "another"), Some("dep-9"), 1),
+            (true, json!([]), Some("dep-9"), 1),
+            // Nobody knows, so an owner has to look.
+            (true, json!({}), None, 0),
+        ] {
+            let log = Log::default();
+            let shown = format!("{again} {list}");
+            let outbound = Outbound::new(Arc::new(Coolify(log.clone(), list)));
+            let config = Config::from_env(&env("https://c.example"));
+            let config = config.unwrap().ok().unwrap();
+            let done = config.deploy_once(&outbound, &release, again).await;
+            assert_eq!(done.ok().as_deref(), id, "{shown}");
+            let log = log.lock().unwrap();
+            let asked = log.iter().filter(|call| call.1.contains("/deploy?"));
+            assert_eq!(asked.count(), deploys, "{shown}");
+        }
     }
 }

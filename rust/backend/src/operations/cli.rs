@@ -278,6 +278,10 @@ async fn go_live(state: &State) -> anyhow::Result<()> {
          its data and import the final export without --rehearsal"
     );
     if installation::go_live(state.pool(), &state.settings().origin).await? {
+        println!("After a restore:");
+        for line in restore::returned(state.pool()).await? {
+            println!("- {line}");
+        }
         println!("this is the real server now. Restart it so that it sends again");
     } else {
         println!("nothing was held back");

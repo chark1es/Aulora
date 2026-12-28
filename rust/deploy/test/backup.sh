@@ -107,7 +107,8 @@ proxy_ready
 step 'the real restore'
 sql "UPDATE workspace SET name = 'after the backup'"
 sql "INSERT INTO jobs (id, kind, payload, run_at, created_at) VALUES ('since', 'mail.send', '{}', 9e15, 0)"
-ctl restore "$good" --replace
+ctl restore "$good" --replace > "$work/output"
+grep -q 'has their place back' "$work/output" || { cat "$work/output"; fail 'it hides what came back'; }
 proxy_ready
 [ "$(sql "SELECT name FROM workspace")" != 'after the backup' ]
 [ "$(sql "SELECT count(*) FROM jobs WHERE id = 'since'")" = 0 ]
@@ -241,6 +242,23 @@ name=$(newest)
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = f ]
 ctl backup list | has "$name (off site)"
 [ "$(ctl backup list | grep -vc 'off site')" -le 2 ] || fail 'old backups stay'
+
+step 'damage in the second copy is repaired'
+elsewhere() {
+  local at secret
+  secret=$(setting BACKUP_S3_SECRET_KEY)
+  at=$(docker inspect -f '{{(index .NetworkSettings.Networks "aulora_out").IPAddress}}' aulora-test-store)
+  curl -sS -f --aws-sigv4 'aws:amz:us-east-1:s3' --user "elsewhere:$secret" \
+    "$@" "http://$at:9000/aulora-backups/objects/${digest:0:2}/$digest"
+}
+digest=$(sha256sum "$work/one" | cut -d' ' -f1)
+elsewhere | cmp - "$work/one"
+printf 'half' > "$work/half"
+elsewhere -T "$work/half"
+sleep 1
+ctl backup
+name=$(newest)
+elsewhere | cmp - "$work/one" || fail 'the damage stays'
 
 step "a copy leaves the real server's store alone"
 sql "UPDATE installation SET held_since = 1, held_reason = 'it is a test'"

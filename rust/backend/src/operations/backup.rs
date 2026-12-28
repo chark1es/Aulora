@@ -9,6 +9,7 @@ use anyhow::{Context, bail, ensure};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Write,
     path::Path,
     sync::Mutex,
     time::Duration,
@@ -228,7 +229,8 @@ impl Runner {
     async fn bury_silent(&self) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE backup_runs SET state = 'failed', finished_at = $1,
-                message = 'The backup runner stopped before it was done.'
+                message = 'The backup runner stopped before it was done. If that happens again, '
+                    || 'it may need more memory: BACKUP_MEMORY_LIMIT.'
              WHERE state = 'running' AND coalesce(beat_at, 0) < $2",
         )
         .bind(now())
@@ -380,7 +382,10 @@ impl Runner {
             bail!("the database names stored files, and S3_ENDPOINT_URL isn't set");
         }
         let file = partial.join("manifest.json");
-        tokio::fs::write(&file, serde_json::to_vec_pretty(&manifest)?).await?;
+        // Not as one text in memory, because it names every stored file.
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&file)?);
+        serde_json::to_writer_pretty(&mut out, &manifest)?;
+        out.flush()?;
         for path in [&file, &partial] {
             std::fs::File::open(path)?.sync_all()?;
         }
@@ -628,20 +633,19 @@ impl Runner {
     /// Sends a run off site, the manifest last, and prunes there too.
     async fn upload(&self, to: &Store, manifest: &Manifest) -> anyhow::Result<()> {
         to.create().await?;
-        let there: BTreeSet<String> = to
-            .list("objects/")
-            .await?
-            .into_iter()
-            .map(|(key, _)| key)
+        let there: BTreeMap<String, u64> = to.list("objects/").await?.into_iter().collect();
+        let objects = manifest.objects.values();
+        let objects: BTreeMap<&str, u64> = objects
+            .map(|object| (object.sha256.as_str(), object.bytes))
             .collect();
-        let digests: BTreeSet<&str> = manifest
-            .objects
-            .values()
-            .map(|object| object.sha256.as_str())
-            .collect();
-        for sha256 in digests {
+        for (sha256, bytes) in objects {
             let key = object_path(sha256);
-            if !there.contains(&key) {
+            let mut good = there.get(&key) == Some(&bytes);
+            if good && archive::looks_at(manifest.created_at, sha256) {
+                let read = to.digest(&key).await?;
+                good = read.is_some_and(|read| read.sha256 == sha256);
+            }
+            if !good {
                 to.send(&key, &self.archive.object(sha256)).await?;
             }
         }

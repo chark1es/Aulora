@@ -173,7 +173,7 @@ fn lost(loss: &Loss) -> String {
 /// Makes a copy that can do no harm: it is held, nothing that was waiting runs
 /// by itself, and everyone signs in again, because the backup also brings back
 /// sessions that ended after it was made.
-async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
+pub(super) async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
     let now = Clock::System.now();
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE installation SET held_since = $1, held_reason = $2")
@@ -194,8 +194,56 @@ async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+    // Some of them may have been revoked since. New ones are quickly made.
+    sqlx::query("DELETE FROM mcp_tokens")
+        .execute(&mut *tx)
+        .await?;
+    // The backup before an update has it under way, and the job that would end it is dead.
+    sqlx::query(
+        "UPDATE host_updates SET request = NULL, step = NULL, deployment = NULL, started_at = NULL,
+            error = CASE WHEN phase = 'idle' THEN error
+                ELSE 'The data is from a backup that was made during an update. Check again.' END,
+            phase = 'idle'",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// What a restore brings back although somebody may have taken it away since: programs keep
+/// their tokens, because each would have to be set up again.
+pub(super) async fn returned(pool: &PgPool) -> anyhow::Result<Vec<String>> {
+    let mut said = vec![
+        "whoever was removed, banned or lost a role since the backup has their place back. Look \
+         through the members and roles"
+            .to_owned(),
+    ];
+    for (what, sql) in [
+        (
+            "bots",
+            "SELECT name FROM bots WHERE token_hash IS NOT NULL ORDER BY name",
+        ),
+        (
+            "webhooks",
+            "SELECT name FROM webhooks WHERE token_hash IS NOT NULL AND deleted_at IS NULL
+             ORDER BY name",
+        ),
+    ] {
+        let names: Vec<String> = sqlx::query_scalar(sql).fetch_all(pool).await?;
+        if !names.is_empty() {
+            let more = match names.len().saturating_sub(20) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            said.push(format!(
+                "these {what} have the token that they had then, also if it was replaced since: \
+                 {}{more}. Replace what became known",
+                names[..names.len().min(20)].join(", ")
+            ));
+        }
+    }
+    Ok(said)
 }
 
 /// Makes every client load its streams anew. One that was here while the other database was
@@ -373,6 +421,7 @@ impl<'a> Restore<'a> {
         if mode == Mode::Replace {
             quiet(&pool, &manifest.name).await?;
             renew_streams(&pool).await?;
+            report.notes.extend(returned(&pool).await?);
             report.notes.push(
                 "the restored server sends no mail, push, webhooks or licence reports until you \
                  run `aulora go-live`. Everyone has to sign in again"

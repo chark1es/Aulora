@@ -4,7 +4,7 @@ use super::{
     backup, coolify, database, host, jobs, may_delete_objects,
     replaced::set_aside,
     replaced_since,
-    restore::{exchange, renew_streams, sealed_versions},
+    restore::{exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
 };
 use crate::support::{Fixture, KEY, call, server_with};
@@ -381,6 +381,38 @@ async fn after_a_restore_no_cursor_fits_any_more() {
     assert!(publish("new").await > before);
     renew_streams(pool).await.unwrap();
     assert!(publish("old").await > first + 1);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_server_is_quiet_and_says_what_came_back() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    assert_eq!(returned(pool).await.unwrap().len(), 1);
+    // The backup before an update that Coolify was making.
+    sqlx::raw_sql(
+        "UPDATE host_updates SET phase = 'installing', step = 'Making a backup', started_at = 1;
+         INSERT INTO users VALUES ('hook', 0);
+         INSERT INTO webhooks (id, user_id, channel_id, name, token_hash, token_hint, created_by,
+            created_at) VALUES ('w', 'hook', 'c', 'Synthetic', sha256('x'), 'hint', 'owner', 0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    quiet(pool, "20261228T030000Z").await.unwrap();
+    let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+    assert_eq!((updates.phase, updates.step), (UpdatePhase::Idle, None));
+    assert!(updates.error.unwrap().contains("Check again"));
+    let count = |table: &str| format!("SELECT count(*) FROM {table}");
+    let tokens = sqlx::query_scalar::<_, i64>(&count("mcp_tokens"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 0);
+    let said = returned(pool).await.unwrap();
+    assert!(said.len() == 2 && said[1].contains("Synthetic"), "{said:?}");
     server.close().await;
 }
 
