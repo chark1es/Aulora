@@ -258,6 +258,9 @@ pub(super) async fn access(
     })
 }
 
+/// Name and topic as stored, position and people.
+type Texts = (Option<String>, Option<String>, i32, Vec<String>);
+
 /// Fills in what a reader may know about channels that they see.
 pub(super) async fn channels(
     state: &State,
@@ -268,7 +271,7 @@ pub(super) async fn channels(
         return Ok(Vec::new());
     }
     let wanted: Vec<&str> = seen.iter().map(|(place, _)| place.id.as_str()).collect();
-    let mut rows: HashMap<String, (Option<String>, Option<String>, i32, Vec<String>)> =
+    let mut rows: HashMap<String, Texts> =
         sqlx::query_as::<_, (String, Option<String>, Option<String>, i32, Vec<String>)>(
             "SELECT c.id, c.name, c.topic, c.position,
                 CASE WHEN c.dm_key IS NULL THEN '{}'

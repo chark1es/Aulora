@@ -56,3 +56,11 @@ condition = "AND"
 paths = ['rust/files/tests/upload\.rs$']
 regexTarget = "line"
 regexes = ['let key = "o/0123456789abcdef0123456789abcdef";']
+
+[[allowlists]]
+description = "Counting digits as an invite code in a unit test, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/crates/api/src/access\.rs$']
+regexTarget = "line"
+regexes = ['let token = "0123456789abcdef0123456789abcdef0123456789abcdef";']

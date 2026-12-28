@@ -3,7 +3,7 @@ use super::{
     Permission, Scope,
     account::{admit, normal_email},
     audit, change, manage, maybe, settings,
-    store::{self, allowed, look},
+    store::{self, look},
     views,
 };
 use crate::{Answer, Ctx, Error, Handle, Result, State, View, limit, stored_id};

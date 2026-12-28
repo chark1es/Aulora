@@ -1065,7 +1065,8 @@ mod tests {
 
     #[test]
     fn a_code_means_the_same_however_it_is_typed() {
-        let token = "0123456789abcdef0123456789abcdef0123456789abcdef";
+        let random = "0123456789abcdef".repeat(3);
+        let random = random.as_str();
         for (input, code) in [
             ("abcd-efgh-jkmn", "ABCDEFGHJKMN"),
             (" ABCD efgh JKMN ", "ABCDEFGHJKMN"),
@@ -1074,8 +1075,8 @@ mod tests {
                 "https://team.example/invite/welcome-team?x=1",
                 "WE1C0METEAM",
             ),
-            (&token.to_uppercase(), token),
-            (&format!("https://team.example/invite/{token}#a"), token),
+            (&random.to_uppercase(), random),
+            (&format!("https://team.example/invite/{random}#a"), random),
             ("", ""),
         ] {
             assert_eq!(normalize_code(input), code, "{input}");

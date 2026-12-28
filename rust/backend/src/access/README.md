@@ -1,0 +1,70 @@
+# Access control
+
+Who may do what in the workspace. The rules are those of 1.x
+(`packages/core/src/permissions.ts`), and [`policy.rs`](policy.rs) has them without a database.
+
+## Use it from another feature
+
+| Call | For |
+| --- | --- |
+| `require(db, user, permission, scope, now)` | A command. Call it before you lock rows of your own. The answer stays true until the commit. |
+| `allowed(..)`, with the same arguments | A query or stream, which sees one moment and takes no lock. |
+| `require_owner(db, user, now)` | What only owners may do. |
+| `require_addon(db, addon)` | An optional feature, apart from anyone's roles. |
+| `readers_of(db, channel, now)` | Everyone who sees a channel, for fan-out. |
+| `visible_channels(db, user, now)` | Every channel and conversation that someone sees, with their rights there. |
+| `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
+| `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
+| `change(db)` | A command that changes policy. Call it first, then `allowed`. |
+
+`require` returns a `Member`. Ask `member.has(..)` for a second permission in the same place and
+`member.may_grant(..)` before handing permissions out.
+
+- What someone can't see is `not_found`. What they see and may not do is `denied`.
+- A timeout refuses everything except reading. An archived channel refuses new content.
+- Use `Permissions::has`, not `contains`. Only `has` knows about administrators.
+
+Identity calls `may_register`, `account_created`, `email_changed`, `claim_owner` and
+`account_deleted`. Bots call `save_bot` and `remove_bot`. Attachments call `set_logo` after
+checking the file.
+
+**Events.** `workspace` has a snapshot for each reader and the events `workspace`, `roles`,
+`categories`, `access`, `channel` and `member`. `user:<id>` is for one account and has `access`,
+`direct` and `preference`. Other features may add kinds of their own to `user:<id>`. They are
+passed on as stored, so send only IDs.
+
+## Decisions
+
+- **One lock for all policy.** `require` takes a shared advisory lock and `change` takes it alone.
+  Row locks can't hold a ban or override that doesn't exist yet, and Postgres lets new row readers
+  pass a waiting writer, so a busy channel could delay a ban. Policy changes wait for each other.
+- **Owners in private channels.** As in the 1.x channel list, nobody sees a private channel without
+  being in it. There, `not_found` also stops an owner who knows its ID.
+- **The last owner.** Deleting an account and ending its membership share one transaction. The
+  reservations and the repair job of 1.x aren't needed.
+- **Invite codes** are made by the client. The server stores a hash, also in the receipt, so a
+  database copy has no working code.
+- **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
+  got the same conversation back without being in it.
+
+### Grants from the R16 plan
+
+This is the proposal for question Q7, built as the default. The owner can still change it.
+
+- Every bit and every imported mask stays as it is.
+- `ManageEmoji`, `EmbedLinks`, `DeafenMembers` and `MoveMembers` are retired. Stored bits stay, and
+  nobody can add them.
+- `MuteMembers` and `MoveMembers` still end calls, through `Permissions::ends_calls`.
+- Muting someone needs the new `ModerateAudio`, bit 50. Nobody has it until a role or an override
+  grants it by name, not even owners and administrators. An owner can assign themselves a role with
+  it. To give it to them automatically, remove it from `Permissions::EXPLICIT`.
+
+### Stricter than 1.x
+
+- Overrides of a category, and those of a new channel, follow the same grant ceiling as those of a
+  channel. In 1.x they could hand out any permission.
+- Someone in a timeout can't use moderation rights either.
+- An invite for one address needs that address to be verified.
+- A role made for an identity provider's group starts at the bottom, not at the top.
+- Moving a channel needs `ManageChannels` in the target category too.
+- Only an owner can change how long the audit log is kept.
