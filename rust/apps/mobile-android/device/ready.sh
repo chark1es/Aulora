@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Waits until Android has really started on the emulator that adb sees. It can say that it
 # has before its services answer. On Android 17 they were gone again shortly after they had
-# answered twice. So all of them have to answer, from the same process, for a while.
-# Usage: apps/mobile-android/device/ready.sh [<seconds, 600 by default>]
+# answered twice. So all of them have to answer, from the same process, for a while. If that
+# process dies again and again, waiting doesn't help, and this says why it does.
+# Usage: apps/mobile-android/device/ready.sh <output directory> [<seconds, 600 by default>]
 set -euo pipefail
 
-limit=${1:-600}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+out=$1
+limit=${2:-600}
+# Once can happen during a start.
+most=3
 # How long nothing may change.
 steady=${READY_STEADY:-30}
 
@@ -23,8 +28,20 @@ look() {
 
 last=
 since=0
+process=
+restarts=0
 while ((SECONDS < limit)); do
     now=$(look) || now="adb"
+    if [[ $now =~ process\ ([0-9]+)$ && ${BASH_REMATCH[1]} != "$process" ]]; then
+        [[ -z $process ]] || restarts=$((restarts + 1))
+        process=${BASH_REMATCH[1]}
+        if ((restarts >= most)); then
+            echo "ready.sh: Android's system process started $most times more within" \
+                "$SECONDS seconds. This is why:" >&2
+            "$here/crashes.sh" "$out" not-ready
+            exit 1
+        fi
+    fi
     if [[ ! $now =~ ^process\ [0-9]+$ || $now != "$last" ]]; then
         [[ ! $last =~ ^process\ [0-9]+$ ]] ||
             echo "ready.sh: after $SECONDS seconds, \"$last\" became \"${now//$'\n'/, }\"" >&2
@@ -40,5 +57,6 @@ while ((SECONDS < limit)); do
 done
 missing=$(grep -v '^process' <<<"$last" | paste -sd' ' || true)
 echo "ready.sh: Android didn't start within $limit seconds. Without an answer:" \
-    "${missing:-none, but its system process keeps restarting}" >&2
+    "${missing:-none, but not for long enough}" >&2
+"$here/crashes.sh" "$out" not-ready
 exit 1
