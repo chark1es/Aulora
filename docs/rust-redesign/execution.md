@@ -36,13 +36,15 @@ files and how parallel work lands. When it disagrees with those two on behavior,
 
 ## Server layout
 
-One crate, `rust/server`, with one module per domain. Each domain owns
-`src/<domain>/`, `tests/<domain>*.rs`, `rust/crates/protocol/src/<domain>.rs` and a range of
-migration versions, so that packages don't edit each other's files.
+The 2.0 server is `rust/backend`, and `rust/crates/api` holds the wire types that it shares
+with every client. `rust/server` and `rust/crates/protocol` stay as the M0b benchmark slice.
+Each feature owns `rust/backend/src/<feature>/`, `rust/backend/tests/<feature>*.rs`,
+`rust/crates/api/src/<feature>.rs` and a range of migration versions, and adds one line to
+`modules()`. [The backend guide](../../rust/backend/README.md) shows how.
 
 | Domain | Migrations | Domain | Migrations |
 | --- | --- | --- | --- |
-| Design slice (M0b) | 1–99 | meetings, transcripts | 800–899 |
+| reserved | 1–99 | meetings, transcripts | 800–899 |
 | identity | 100–199 | board | 900–999 |
 | access: roles, members, invites, bans | 200–299 | notes | 1000–1099 |
 | streams, commands, jobs | 300–399 | connections, github, calendar | 1100–1299 |
@@ -57,7 +59,7 @@ migration versions, so that packages don't edit each other's files.
 
 | Package | Owns | Delivers |
 | --- | --- | --- |
-| Foundation | `rust/server` (state, commands, streams, jobs), `rust/crates/protocol` | The base that the M2–M5 server domains use |
+| Foundation | `rust/backend` (state, commands, streams, jobs), `rust/crates/api` | The base that the M2–M5 server domains use |
 | Desktop shell | `rust/crates/{ui-gpui,workspace,tokens,preferences,text-layout}`, `rust/apps/desktop` | The rest of M1 |
 | Client storage | `rust/crates/storage` | Encrypted SQLite store per account: projections, cursors, outbox, drafts, search |
 | Encryption | `rust/crates/crypto` | 1.x envelopes, key derivation, external key providers, version registry |

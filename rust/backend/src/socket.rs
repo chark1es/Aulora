@@ -1,0 +1,456 @@
+//! One socket for each signed-in device. It carries every subscription.
+//!
+//! **Revocation.** Each batch is authorized in the snapshot that it was read
+//! from, and must be written within [`WRITE`] of the moment before that
+//! snapshot was taken. A batch that didn't see a revocation therefore began
+//! before it, and its last byte leaves less than `WRITE` after it. A revoking
+//! command answers only after the longer [`SETTLE`](crate::SETTLE). This
+//! assumes that no process is paused between its deadline check and the write
+//! for longer than the difference.
+use crate::{Caller, Error, Result, State, View, command, hub::Wake, module::Event};
+use aulora_api::{Client, Code, MAX_CLIENT_FRAME, MAX_SERVER_FRAME, Server};
+use axum::{
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    response::Response,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    task::Poll,
+};
+use tokio::{
+    sync::broadcast::{
+        Receiver,
+        error::{RecvError, TryRecvError},
+    },
+    time::{Duration, Instant, MissedTickBehavior, interval_at, timeout_at},
+};
+
+/// How long one batch may take from before its check to its last byte.
+pub const WRITE: Duration = Duration::from_secs(2);
+/// A quiet socket checks its access and looks for missed wakes this often.
+const TICK: Duration = Duration::from_secs(30);
+/// A client that answers no ping for this long is gone.
+const SILENCE: Duration = Duration::from_secs(75);
+const MAX_SUBSCRIPTIONS: usize = 256;
+const BATCH: i64 = 100;
+const SIGNALS_PER_SECOND: u32 = 20;
+
+pub(crate) fn upgrade(ws: WebSocketUpgrade, state: State, caller: Caller) -> Response {
+    ws.max_message_size(MAX_CLIENT_FRAME)
+        .max_frame_size(MAX_CLIENT_FRAME)
+        .write_buffer_size(0)
+        .max_write_buffer_size(MAX_SERVER_FRAME + 1024)
+        .on_upgrade(move |ws| async move {
+            // An error here only means that the socket closed.
+            let _ = Peer::new(ws, state, caller).run().await;
+        })
+}
+
+struct Subscription {
+    cursor: Option<i64>,
+    /// Just before the snapshot that last proved access.
+    proven: Instant,
+}
+
+struct Peer {
+    ws: WebSocket,
+    state: State,
+    caller: Caller,
+    subscriptions: BTreeMap<String, Subscription>,
+    heard: Instant,
+    signals: (Instant, u32),
+}
+
+struct Batch {
+    frames: Vec<Server>,
+    cursor: i64,
+    more: bool,
+}
+
+/// What a round of wakes asks for.
+#[derive(Default)]
+struct Dirty {
+    all: bool,
+    streams: BTreeSet<String>,
+    signals: Vec<Arc<Wake>>,
+}
+
+impl Peer {
+    fn new(ws: WebSocket, state: State, caller: Caller) -> Self {
+        let now = Instant::now();
+        Self {
+            ws,
+            state,
+            caller,
+            subscriptions: BTreeMap::new(),
+            heard: now,
+            signals: (now, 0),
+        }
+    }
+
+    async fn run(mut self) -> anyhow::Result<()> {
+        // Before anything is read, so that no change falls in between.
+        let mut wakes = self.state.hub().subscribe();
+        let welcome = Server::Welcome {
+            epoch: self.state.now(),
+            user: self.caller.user.clone(),
+            session: self.caller.session.clone(),
+        };
+        self.send(&welcome).await?;
+        let mut tick = interval_at(Instant::now() + TICK, TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                input = self.ws.recv() => {
+                    self.heard = Instant::now();
+                    match input {
+                        Some(Ok(Message::Text(text))) => self.input(&text).await?,
+                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                        _ => return Ok(()),
+                    }
+                }
+                wake = wakes.recv() => {
+                    let dirty = self.gather(wake, &mut wakes)?;
+                    self.refresh(dirty).await?;
+                }
+                _ = tick.tick() => {
+                    if self.heard.elapsed() > SILENCE {
+                        return Ok(());
+                    }
+                    self.write(Message::Ping(Vec::new().into()), Instant::now() + WRITE).await?;
+                    self.refresh(Dirty { all: true, ..Dirty::default() }).await?;
+                }
+            }
+        }
+    }
+
+    /// Takes every wake that is waiting, so that a burst becomes one read.
+    fn gather(
+        &self,
+        first: std::result::Result<Arc<Wake>, RecvError>,
+        wakes: &mut Receiver<Arc<Wake>>,
+    ) -> anyhow::Result<Dirty> {
+        let mut dirty = Dirty::default();
+        let mut next = match first {
+            Ok(wake) => Some(wake),
+            Err(RecvError::Lagged(_)) => {
+                dirty.all = true;
+                None
+            }
+            Err(RecvError::Closed) => anyhow::bail!("the server is stopping"),
+        };
+        loop {
+            if let Some(wake) = next.take() {
+                match &*wake {
+                    Wake::Resync => dirty.all = true,
+                    Wake::Access(user) => {
+                        dirty.all |= user.as_ref().is_none_or(|u| *u == self.caller.user);
+                    }
+                    Wake::Stream(name) if self.subscriptions.contains_key(name) => {
+                        dirty.streams.insert(name.clone());
+                    }
+                    Wake::Signal { stream, from, .. }
+                        if *from != self.caller.user && self.subscriptions.contains_key(stream) =>
+                    {
+                        dirty.signals.push(wake.clone());
+                    }
+                    Wake::Stream(_) | Wake::Signal { .. } => {}
+                }
+            }
+            match wakes.try_recv() {
+                Ok(wake) => next = Some(wake),
+                Err(TryRecvError::Lagged(_)) => dirty.all = true,
+                Err(_) => return Ok(dirty),
+            }
+        }
+    }
+
+    async fn refresh(&mut self, dirty: Dirty) -> anyhow::Result<()> {
+        let streams: Vec<String> = if dirty.all {
+            // Also without subscriptions, a revoked session must end.
+            if let Err(e) = View::open(&self.state, &self.caller).await {
+                self.unless_signed_out(e).await?;
+            }
+            self.subscriptions.keys().cloned().collect()
+        } else {
+            dirty.streams.into_iter().collect()
+        };
+        for stream in streams {
+            self.pull(&stream, false).await?;
+        }
+        for wake in dirty.signals {
+            self.pass_on(&wake).await?;
+        }
+        Ok(())
+    }
+
+    async fn input(&mut self, text: &str) -> anyhow::Result<()> {
+        let Ok(frame) = serde_json::from_str::<Client>(text) else {
+            return self.send(&Server::Invalid).await;
+        };
+        match frame {
+            Client::Command(call) => {
+                let reply = match command::execute(&self.state, &self.caller, &call).await {
+                    Ok(output) => Server::Done {
+                        op: call.op,
+                        output,
+                    },
+                    Err(e) => Server::Failed {
+                        op: call.op,
+                        error: self.unless_signed_out(e).await?,
+                    },
+                };
+                self.send(&reply).await
+            }
+            Client::Check(call) => {
+                let reply = match command::check(&self.state, &self.caller, &call).await {
+                    Ok(Some(output)) => Server::Done {
+                        op: call.op,
+                        output,
+                    },
+                    Ok(None) => Server::Absent { op: call.op },
+                    Err(e) => Server::Failed {
+                        op: call.op,
+                        error: self.unless_signed_out(e).await?,
+                    },
+                };
+                self.send(&reply).await
+            }
+            Client::Subscribe { stream, cursor } => {
+                if self.subscriptions.len() >= MAX_SUBSCRIPTIONS
+                    && !self.subscriptions.contains_key(&stream)
+                {
+                    let error = Error::invalid("Too many subscriptions on one connection.");
+                    return self.close(stream, error).await;
+                }
+                let proven = Instant::now();
+                let subscription = Subscription { cursor, proven };
+                self.subscriptions.insert(stream.clone(), subscription);
+                self.pull(&stream, true).await
+            }
+            Client::Unsubscribe { stream } => {
+                self.subscriptions.remove(&stream);
+                Ok(())
+            }
+            Client::Signal { stream, kind, data } => {
+                if !self.subscriptions.contains_key(&stream) || !self.may_signal() {
+                    return Ok(());
+                }
+                if let Err(e) = self.publish(stream.clone(), kind, data).await {
+                    match e.code() {
+                        Code::Denied | Code::NotFound => self.close(stream, e).await?,
+                        // A signal has no answer, and the next one is on its way.
+                        _ => drop(self.unless_signed_out(e).await?),
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn may_signal(&mut self) -> bool {
+        if self.signals.0.elapsed() >= Duration::from_secs(1) {
+            self.signals = (Instant::now(), 0);
+        }
+        self.signals.1 += 1;
+        self.signals.1 <= SIGNALS_PER_SECOND
+    }
+
+    async fn publish(
+        &mut self,
+        stream: String,
+        kind: String,
+        data: serde_json::Value,
+    ) -> Result<()> {
+        let (entry, key) = self.state.registry().stream(&stream)?;
+        let mut view = View::open(&self.state, &self.caller).await?;
+        (entry.authorize)(&mut view, key).await?;
+        let data = (entry.signal)(&mut view, key, &kind, data).await?;
+        drop(view);
+        let wake = Wake::Signal {
+            stream,
+            kind,
+            data,
+            from: self.caller.user.clone(),
+        };
+        let mut db = self.state.pool().acquire().await?;
+        crate::hub::notify(&mut db, &wake).await
+    }
+
+    async fn pass_on(&mut self, wake: &Wake) -> anyhow::Result<()> {
+        let Wake::Signal {
+            stream, kind, data, ..
+        } = wake
+        else {
+            return Ok(());
+        };
+        let Some(subscription) = self.subscriptions.get(stream) else {
+            return Ok(());
+        };
+        // Reuse a recent proof. Typing in a busy channel must not cost every
+        // reader a query for every key.
+        let mut proven = subscription.proven;
+        if proven.elapsed() > WRITE / 2 {
+            proven = Instant::now();
+            if let Err(e) = Self::prove(&self.state, &self.caller, stream).await {
+                return self.close(stream.clone(), e).await;
+            }
+            if let Some(subscription) = self.subscriptions.get_mut(stream) {
+                subscription.proven = proven;
+            }
+        }
+        let frame = Server::Signal {
+            stream: stream.clone(),
+            kind: kind.clone(),
+            data: data.clone(),
+        };
+        self.send_by(&frame, proven + WRITE).await
+    }
+
+    // These two borrow the parts and not the peer, because a socket can't be
+    // shared between threads.
+    async fn prove(state: &State, caller: &Caller, stream: &str) -> Result<()> {
+        let (entry, key) = state.registry().stream(stream)?;
+        let mut view = View::open(state, caller).await?;
+        (entry.authorize)(&mut view, key).await
+    }
+
+    /// Sends everything new on one stream.
+    async fn pull(&mut self, stream: &str, announce: bool) -> anyhow::Result<()> {
+        while let Some(subscription) = self.subscriptions.get(stream) {
+            let proven = Instant::now();
+            let cursor = subscription.cursor;
+            let batch = match Self::read(&self.state, &self.caller, stream, cursor).await {
+                Ok(batch) => batch,
+                Err(e) => return self.close(stream.into(), e).await,
+            };
+            for frame in &batch.frames {
+                self.send_by(frame, proven + WRITE).await?;
+            }
+            let cursor = Some(batch.cursor);
+            self.subscriptions
+                .insert(stream.into(), Subscription { cursor, proven });
+            if !batch.more {
+                if announce {
+                    let ready = Server::Ready {
+                        stream: stream.into(),
+                        cursor: batch.cursor,
+                    };
+                    self.send_by(&ready, proven + WRITE).await?;
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    async fn read(
+        state: &State,
+        caller: &Caller,
+        stream: &str,
+        cursor: Option<i64>,
+    ) -> Result<Batch> {
+        let (entry, key) = state.registry().stream(stream)?;
+        let mut view = View::open(state, caller).await?;
+        (entry.authorize)(&mut view, key).await?;
+        let head = sqlx::query_scalar::<_, i64>("SELECT head FROM stream_heads WHERE stream = $1")
+            .bind(stream)
+            .fetch_optional(view.db())
+            .await?
+            .unwrap_or(0);
+        if let Some(after) = cursor.filter(|c| (0..=head).contains(c)) {
+            let rows = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
+                "SELECT seq, kind, data FROM stream_events WHERE stream = $1 AND seq > $2
+                 ORDER BY seq LIMIT $3",
+            )
+            .bind(stream)
+            .bind(after)
+            .bind(BATCH)
+            .fetch_all(view.db())
+            .await?;
+            let whole = rows.len() as i64 == (head - after).min(BATCH)
+                && rows.iter().zip(after + 1..).all(|(row, seq)| row.0 == seq);
+            if whole {
+                let events: Vec<Event> = rows
+                    .into_iter()
+                    .map(|(seq, kind, data)| Event { seq, kind, data })
+                    .collect();
+                let data = if events.is_empty() {
+                    Vec::new()
+                } else {
+                    (entry.hydrate)(&mut view, key, &events).await?
+                };
+                let cursor = after + events.len() as i64;
+                let frames = events
+                    .into_iter()
+                    .zip(data)
+                    .map(|(event, data)| Server::Event {
+                        stream: stream.into(),
+                        seq: event.seq,
+                        kind: event.kind,
+                        data,
+                    })
+                    .collect();
+                return Ok(Batch {
+                    frames,
+                    cursor,
+                    more: cursor < head,
+                });
+            }
+        }
+        // New here, or part of the history is gone. Start over from now.
+        let data = (entry.snapshot)(&mut view, key).await?;
+        Ok(Batch {
+            frames: vec![Server::Snapshot {
+                stream: stream.into(),
+                head,
+                data,
+            }],
+            cursor: head,
+            more: false,
+        })
+    }
+
+    async fn close(&mut self, stream: String, error: Error) -> anyhow::Result<()> {
+        self.subscriptions.remove(&stream);
+        let error = self.unless_signed_out(error).await?;
+        self.send(&Server::Closed { stream, error }).await
+    }
+
+    /// Ends the connection if the session is over. Otherwise it is a failure
+    /// to report.
+    async fn unless_signed_out(&mut self, error: Error) -> anyhow::Result<aulora_api::Failure> {
+        let failure = error.into_failure();
+        if failure.code == Code::SignInRequired {
+            self.send(&Server::SignInRequired).await?;
+            anyhow::bail!("the session is over");
+        }
+        Ok(failure)
+    }
+
+    async fn send(&mut self, frame: &Server) -> anyhow::Result<()> {
+        self.send_by(frame, Instant::now() + WRITE).await
+    }
+
+    async fn send_by(&mut self, frame: &Server, deadline: Instant) -> anyhow::Result<()> {
+        let text = serde_json::to_string(frame)?;
+        anyhow::ensure!(
+            text.len() <= MAX_SERVER_FRAME,
+            "a frame is too large to send"
+        );
+        self.write(Message::Text(text.into()), deadline).await
+    }
+
+    async fn write(&mut self, message: Message, deadline: Instant) -> anyhow::Result<()> {
+        let mut write = std::pin::pin!(self.ws.send(message));
+        // `timeout_at` alone polls the write once more even after the deadline.
+        let guarded = std::future::poll_fn(|cx| {
+            if Instant::now() >= deadline {
+                return Poll::Ready(Err(anyhow::anyhow!("the write took too long")));
+            }
+            write.as_mut().poll(cx).map_err(anyhow::Error::from)
+        });
+        timeout_at(deadline, guarded).await?
+    }
+}

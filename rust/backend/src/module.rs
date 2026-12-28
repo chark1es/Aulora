@@ -1,0 +1,285 @@
+//! How a feature plugs in. Each feature exports one [`Module`] and lists it in
+//! [`crate::modules`]. Two features never share a file.
+use crate::{Ctx, Error, Result, Run, State, View};
+use axum::Router;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{collections::HashMap, pin::Pin, time::Duration};
+
+type Boxed<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// Runs a command inside its transaction. Return an error to undo everything.
+///
+/// Lock in this order, so that commands can't deadlock: the policy rows, then
+/// the feature's rows by table and key. Streams are locked last, on commit.
+pub trait Handle: aulora_api::Command {
+    /// For a command that takes access away. Its answer waits until nothing
+    /// that was allowed before the change can still be written to a socket.
+    const REVOKES: bool = false;
+
+    fn run(self, ctx: &mut Ctx) -> impl Future<Output = Result<Self::Output>> + Send;
+}
+
+/// Answers a query from one consistent, read-only snapshot.
+pub trait Answer: aulora_api::Query {
+    fn run(self, view: &mut View) -> impl Future<Output = Result<Self::Output>> + Send;
+}
+
+pub struct Event {
+    pub seq: i64,
+    pub kind: String,
+    pub data: Value,
+}
+
+/// A live feed, named `prefix` or `prefix:key`.
+pub trait Stream: Send + Sync + 'static {
+    const PREFIX: &'static str;
+
+    /// Asked again before every batch. Refuse with `not_found` if this account
+    /// shouldn't learn that the stream exists.
+    fn authorize(view: &mut View, key: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Everything a client needs before it follows events. Keep it bounded.
+    fn snapshot(view: &mut View, key: &str) -> impl Future<Output = Result<Value>> + Send;
+
+    /// Fills in the events for this account, in order, one answer for each.
+    /// `None` hides an event. By default they go out as stored.
+    fn hydrate(
+        view: &mut View,
+        key: &str,
+        events: &[Event],
+    ) -> impl Future<Output = Result<Vec<Option<Value>>>> + Send {
+        let _ = (view, key);
+        let data = events.iter().map(|e| Some(e.data.clone())).collect();
+        async move { Ok(data) }
+    }
+
+    /// Checks a signal from a client, such as typing, and returns what the
+    /// others receive. The caller is already authorized for the stream.
+    fn signal(
+        view: &mut View,
+        key: &str,
+        kind: &str,
+        data: Value,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        let _ = (view, key, kind, data);
+        async { Err(Error::invalid("This stream takes no signals.")) }
+    }
+}
+
+/// Work outside a request. It can run more than once, so make its effects
+/// safe to repeat, or write them in [`Run::begin`].
+pub trait Job: Serialize + DeserializeOwned + Send + 'static {
+    const KIND: &'static str;
+    /// After this many tries the job is kept as `dead` for an operator.
+    const ATTEMPTS: i32 = 8;
+    /// Runs this often, forever, with [`Job::periodic`] as its payload.
+    const EVERY: Option<Duration> = None;
+
+    fn periodic() -> Option<Self> {
+        None
+    }
+    fn run(self, run: &Run) -> impl Future<Output = Result<()>> + Send;
+}
+
+type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
+type QueryFn = for<'a> fn(&'a mut View, Value) -> Boxed<'a, Value>;
+type OnStream<T> = for<'a> fn(&'a mut View, &'a str) -> Boxed<'a, T>;
+type HydrateFn = for<'a> fn(&'a mut View, &'a str, &'a [Event]) -> Boxed<'a, Vec<Option<Value>>>;
+type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, Value>;
+type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
+
+fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
+    // Serde's message can quote the input, which may be private.
+    serde_json::from_value(value)
+        .map_err(|_| Error::invalid("The request has missing or malformed fields."))
+}
+
+fn command<C: Handle>(ctx: &mut Ctx, value: Value) -> Boxed<'_, Value> {
+    Box::pin(async move { Ok(serde_json::to_value(args::<C>(value)?.run(ctx).await?)?) })
+}
+fn query<Q: Answer>(view: &mut View, value: Value) -> Boxed<'_, Value> {
+    Box::pin(async move { Ok(serde_json::to_value(args::<Q>(value)?.run(view).await?)?) })
+}
+fn authorize<'a, S: Stream>(view: &'a mut View, key: &'a str) -> Boxed<'a, ()> {
+    Box::pin(S::authorize(view, key))
+}
+fn snapshot<'a, S: Stream>(view: &'a mut View, key: &'a str) -> Boxed<'a, Value> {
+    Box::pin(S::snapshot(view, key))
+}
+fn hydrate<'a, S: Stream>(
+    view: &'a mut View,
+    key: &'a str,
+    events: &'a [Event],
+) -> Boxed<'a, Vec<Option<Value>>> {
+    Box::pin(async move {
+        let data = S::hydrate(view, key, events).await?;
+        if data.len() != events.len() {
+            return Err(anyhow::anyhow!("{} answered for the wrong events", S::PREFIX).into());
+        }
+        Ok(data)
+    })
+}
+fn signal<'a, S: Stream>(
+    view: &'a mut View,
+    key: &'a str,
+    kind: &'a str,
+    data: Value,
+) -> Boxed<'a, Value> {
+    Box::pin(S::signal(view, key, kind, data))
+}
+fn job<J: Job>(run: &Run, payload: Value) -> Boxed<'_, ()> {
+    Box::pin(async move { serde_json::from_value::<J>(payload)?.run(run).await })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CommandEntry {
+    pub run: CommandFn,
+    pub revokes: bool,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct StreamEntry {
+    pub authorize: OnStream<()>,
+    pub snapshot: OnStream<Value>,
+    pub hydrate: HydrateFn,
+    pub signal: SignalFn,
+}
+#[derive(Clone)]
+pub(crate) struct JobEntry {
+    pub run: JobFn,
+    pub attempts: i32,
+    pub every: Option<(Duration, Value)>,
+}
+
+/// One feature: its tables, commands, queries, streams, jobs and extra routes.
+#[derive(Default)]
+pub struct Module {
+    pub(crate) migrations: Vec<(i64, &'static str, &'static str)>,
+    pub(crate) commands: Vec<(&'static str, CommandEntry)>,
+    pub(crate) queries: Vec<(&'static str, QueryFn)>,
+    pub(crate) streams: Vec<(&'static str, StreamEntry)>,
+    pub(crate) jobs: Vec<(&'static str, JobEntry)>,
+    pub(crate) capabilities: Vec<&'static str>,
+    pub(crate) routes: Option<Router<State>>,
+}
+
+impl Module {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Use a version from the feature's range in the execution plan. Never
+    /// change a migration that has been merged.
+    pub fn migration(mut self, version: i64, name: &'static str, sql: &'static str) -> Self {
+        self.migrations.push((version, name, sql));
+        self
+    }
+    pub fn command<C: Handle>(mut self) -> Self {
+        let entry = CommandEntry {
+            run: command::<C>,
+            revokes: C::REVOKES,
+        };
+        self.commands.push((C::NAME, entry));
+        self
+    }
+    pub fn query<Q: Answer>(mut self) -> Self {
+        self.queries.push((Q::NAME, query::<Q>));
+        self
+    }
+    pub fn stream<S: Stream>(mut self) -> Self {
+        let entry = StreamEntry {
+            authorize: authorize::<S>,
+            snapshot: snapshot::<S>,
+            hydrate: hydrate::<S>,
+            signal: signal::<S>,
+        };
+        self.streams.push((S::PREFIX, entry));
+        self
+    }
+    pub fn job<J: Job>(mut self) -> Self {
+        let every = J::EVERY.map(|every| {
+            let payload = J::periodic().expect("a periodic job needs a payload");
+            (
+                every,
+                serde_json::to_value(payload).expect("a payload is JSON"),
+            )
+        });
+        let entry = JobEntry {
+            run: job::<J>,
+            attempts: J::ATTEMPTS,
+            every,
+        };
+        self.jobs.push((J::KIND, entry));
+        self
+    }
+    /// Announced in the public configuration, so that clients can show the feature.
+    pub fn capability(mut self, name: &'static str) -> Self {
+        self.capabilities.push(name);
+        self
+    }
+    /// Plain HTTP, for what can't be a command: sign-in, uploads, callbacks.
+    /// Each route checks access itself.
+    pub fn routes(mut self, routes: Router<State>) -> Self {
+        self.routes = Some(match self.routes.take() {
+            Some(old) => old.merge(routes),
+            None => routes,
+        });
+        self
+    }
+}
+
+pub(crate) struct Registry {
+    pub commands: HashMap<&'static str, CommandEntry>,
+    pub queries: HashMap<&'static str, QueryFn>,
+    pub streams: HashMap<&'static str, StreamEntry>,
+    pub jobs: HashMap<&'static str, JobEntry>,
+    pub capabilities: Vec<String>,
+}
+
+fn index<T>(
+    kind: &str,
+    entries: impl Iterator<Item = (&'static str, T)>,
+) -> HashMap<&'static str, T> {
+    let mut map = HashMap::new();
+    for (name, entry) in entries {
+        assert!(
+            map.insert(name, entry).is_none(),
+            "two features define the {kind} {name}"
+        );
+    }
+    map
+}
+
+impl Registry {
+    /// Panics if two features claim one name. That is a mistake in the code,
+    /// and every start and every test finds it.
+    pub fn new(modules: &mut [Module]) -> Self {
+        let mut capabilities: Vec<String> = modules
+            .iter()
+            .flat_map(|m| m.capabilities.iter().map(|c| c.to_string()))
+            .collect();
+        capabilities.sort();
+        Self {
+            commands: index(
+                "command",
+                modules.iter_mut().flat_map(|m| m.commands.drain(..)),
+            ),
+            queries: index(
+                "query",
+                modules.iter_mut().flat_map(|m| m.queries.drain(..)),
+            ),
+            streams: index(
+                "stream",
+                modules.iter_mut().flat_map(|m| m.streams.drain(..)),
+            ),
+            jobs: index("job", modules.iter_mut().flat_map(|m| m.jobs.drain(..))),
+            capabilities,
+        }
+    }
+
+    /// Splits `prefix:key` and finds the feature that serves it.
+    pub fn stream<'a>(&self, name: &'a str) -> Result<(StreamEntry, &'a str)> {
+        let (prefix, key) = name.split_once(':').unwrap_or((name, ""));
+        let entry = self.streams.get(prefix).ok_or_else(Error::not_found)?;
+        Ok((*entry, key))
+    }
+}

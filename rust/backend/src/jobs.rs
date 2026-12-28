@@ -1,0 +1,287 @@
+//! Durable background work with leases, retries and a visible end.
+use crate::{Ctx, Error, Job, Result, State, new_id};
+use serde_json::Value;
+use sqlx::PgConnection;
+use std::time::Duration;
+
+const LEASE_MS: i64 = 60_000;
+const RENEW: Duration = Duration::from_secs(20);
+const MAX_BACKOFF_MS: i64 = 60 * 60 * 1000;
+const PERIODIC: &str = "periodic";
+
+/// One try of one job.
+pub struct Run {
+    pub state: State,
+    pub attempt: i32,
+    id: String,
+    lease: String,
+}
+
+impl Run {
+    /// Opens a transaction that only the current holder of the job can commit.
+    /// Finish it with `Ctx::commit`.
+    pub async fn begin(&self) -> Result<Ctx> {
+        let mut ctx = Ctx::begin(&self.state, None).await?;
+        // The lock also keeps other workers from taking the job over meanwhile.
+        sqlx::query("SELECT 1 FROM jobs WHERE id = $1 AND lease = $2 FOR UPDATE")
+            .bind(&self.id)
+            .bind(&self.lease)
+            .fetch_optional(ctx.db())
+            .await?
+            .ok_or_else(|| Error::Internal(anyhow::anyhow!("the job belongs to another worker")))?;
+        Ok(ctx)
+    }
+
+    /// Returns once the lease is lost.
+    async fn renew(&self) {
+        loop {
+            tokio::time::sleep(RENEW).await;
+            let renewed =
+                sqlx::query("UPDATE jobs SET lease_until = $3 WHERE id = $1 AND lease = $2")
+                    .bind(&self.id)
+                    .bind(&self.lease)
+                    .bind(self.state.now() + LEASE_MS)
+                    .execute(self.state.pool())
+                    .await;
+            // A failed request may be a passing fault. There is time for two more.
+            if renewed.is_ok_and(|done| done.rows_affected() == 0) {
+                return;
+            }
+        }
+    }
+}
+
+pub async fn enqueue<J: Job>(
+    db: &mut PgConnection,
+    now: i64,
+    job: &J,
+    key: Option<&str>,
+    run_at: i64,
+) -> Result<()> {
+    if key == Some(PERIODIC) {
+        return Err(anyhow::anyhow!("the key {PERIODIC} is reserved").into());
+    }
+    insert(db, now, J::KIND, key, &serde_json::to_value(job)?, run_at).await
+}
+
+async fn insert(
+    db: &mut PgConnection,
+    now: i64,
+    kind: &str,
+    key: Option<&str>,
+    payload: &Value,
+    run_at: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO jobs AS j (id, kind, key, payload, run_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (kind, key) WHERE key IS NOT NULL DO UPDATE SET
+            payload = excluded.payload,
+            again = j.state = 'running',
+            run_at = CASE WHEN j.state = 'queued' OR j.again
+                     THEN least(j.run_at, excluded.run_at) ELSE excluded.run_at END,
+            attempts = CASE WHEN j.state = 'dead' THEN 0 ELSE j.attempts END,
+            state = CASE WHEN j.state = 'dead' THEN 'queued' ELSE j.state END",
+    )
+    .bind(new_id(now).as_str())
+    .bind(kind)
+    .bind(key)
+    .bind(payload)
+    .bind(run_at)
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Makes sure that every periodic job is waiting for its turn.
+pub(crate) async fn schedule(state: &State) -> Result<()> {
+    let now = state.now();
+    for (kind, entry) in &state.registry().jobs {
+        let Some((_, payload)) = &entry.every else {
+            continue;
+        };
+        // A dead one comes back with the next start of the server.
+        sqlx::query(
+            "INSERT INTO jobs AS j (id, kind, key, payload, run_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $5)
+             ON CONFLICT (kind, key) WHERE key IS NOT NULL DO UPDATE SET
+                state = 'queued', attempts = 0, run_at = excluded.run_at
+             WHERE j.state = 'dead'",
+        )
+        .bind(new_id(now).as_str())
+        .bind(*kind)
+        .bind(PERIODIC)
+        .bind(payload)
+        .bind(now)
+        .execute(state.pool())
+        .await?;
+    }
+    Ok(())
+}
+
+/// Runs jobs until the process ends.
+pub fn spawn_workers(state: &State, count: usize) {
+    for _ in 0..count {
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                match run_next(&state).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => drop(e.into_failure()),
+                }
+                if state.pool().is_closed() {
+                    return;
+                }
+                let pause = rand::random_range(750..1250);
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+            }
+        });
+    }
+}
+
+/// Runs the next job that is due, if there is one. Tests call this directly.
+pub async fn run_next(state: &State) -> Result<bool> {
+    let now = state.now();
+    let kinds: Vec<String> = state
+        .registry()
+        .jobs
+        .keys()
+        .map(|k| k.to_string())
+        .collect();
+    let lease = new_id(now).to_string();
+    let claimed = sqlx::query_as::<_, (String, String, Value, i32)>(
+        "UPDATE jobs SET state = 'running', attempts = attempts + 1, lease = $2, lease_until = $3
+         WHERE id = (
+            SELECT id FROM jobs WHERE kind = ANY($4)
+            AND ((state = 'queued' AND run_at <= $1) OR (state = 'running' AND lease_until <= $1))
+            ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED
+         ) RETURNING id, kind, payload, attempts",
+    )
+    .bind(now)
+    .bind(&lease)
+    .bind(now + LEASE_MS)
+    .bind(kinds)
+    .fetch_optional(state.pool())
+    .await?;
+    let Some((id, kind, payload, attempt)) = claimed else {
+        return Ok(false);
+    };
+    let entry = state.registry().jobs[kind.as_str()].clone();
+    if attempt > entry.attempts {
+        // Every earlier try ended without an answer, so the job may be what
+        // stops the server.
+        bury(state, &id, &lease, "The job never finished.").await?;
+        return Ok(true);
+    }
+    let run = std::sync::Arc::new(Run {
+        state: state.clone(),
+        attempt,
+        id,
+        lease,
+    });
+    // A task of its own, so that a panic ends the try and not the worker.
+    let mut task = tokio::spawn({
+        let run = run.clone();
+        async move { (entry.run)(&run, payload).await }
+    });
+    let result = tokio::select! {
+        result = &mut task => result.unwrap_or_else(|_| {
+            Err(Error::Internal(anyhow::anyhow!("a {kind} job panicked")))
+        }),
+        () = run.renew() => {
+            task.abort();
+            return Ok(true);
+        }
+    };
+    match result {
+        Ok(()) => finish(state, &run, entry.every.map(|(every, _)| every)).await?,
+        Err(e) => {
+            let failure = e.into_failure();
+            if attempt >= entry.attempts {
+                bury(state, &run.id, &run.lease, &failure.message).await?;
+            } else {
+                let after = failure
+                    .retry_after_ms
+                    .unwrap_or(0)
+                    .try_into()
+                    .unwrap_or(i64::MAX);
+                retry(state, &run, &failure.message, after).await?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+async fn finish(state: &State, run: &Run, every: Option<Duration>) -> Result<()> {
+    if let Some(every) = every {
+        sqlx::query(
+            "UPDATE jobs SET state = 'queued', lease = NULL, lease_until = NULL, attempts = 0,
+                error = NULL, run_at = $3 WHERE id = $1 AND lease = $2",
+        )
+        .bind(&run.id)
+        .bind(&run.lease)
+        .bind(state.now() + every.as_millis() as i64)
+        .execute(state.pool())
+        .await?;
+        return Ok(());
+    }
+    let done = sqlx::query("DELETE FROM jobs WHERE id = $1 AND lease = $2 AND NOT again")
+        .bind(&run.id)
+        .bind(&run.lease)
+        .execute(state.pool())
+        .await?;
+    if done.rows_affected() == 0 {
+        sqlx::query(
+            "UPDATE jobs SET state = 'queued', lease = NULL, lease_until = NULL, attempts = 0,
+                error = NULL, again = false WHERE id = $1 AND lease = $2",
+        )
+        .bind(&run.id)
+        .bind(&run.lease)
+        .execute(state.pool())
+        .await?;
+    }
+    Ok(())
+}
+
+/// Two seconds, then twice as long each time, up to an hour, and up to half
+/// as much again so that jobs that failed together don't return together.
+fn backoff(attempt: i32) -> i64 {
+    let base = (1000_i64 << attempt.clamp(1, 20)).min(MAX_BACKOFF_MS);
+    base + rand::random_range(0..=base / 2)
+}
+
+async fn retry(state: &State, run: &Run, error: &str, at_least: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = 'queued', lease = NULL, lease_until = NULL, again = false,
+            error = $3, run_at = $4 WHERE id = $1 AND lease = $2",
+    )
+    .bind(&run.id)
+    .bind(&run.lease)
+    .bind(error)
+    .bind(
+        state
+            .now()
+            .saturating_add(backoff(run.attempt).max(at_least)),
+    )
+    .execute(state.pool())
+    .await?;
+    Ok(())
+}
+
+/// Keeps a job that gave up, for an operator to see. If it was asked for again
+/// while it ran, that request is newer than the failure and still gets its turn.
+async fn bury(state: &State, id: &str, lease: &str, error: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = CASE WHEN again THEN 'queued' ELSE 'dead' END,
+            attempts = CASE WHEN again THEN 0 ELSE attempts END, again = false,
+            lease = NULL, lease_until = NULL, error = $3 WHERE id = $1 AND lease = $2",
+    )
+    .bind(id)
+    .bind(lease)
+    .bind(error)
+    .execute(state.pool())
+    .await?;
+    Ok(())
+}

@@ -1,0 +1,604 @@
+//! The rules that every feature relies on, shown with a small feature.
+mod support;
+
+use aulora_api::{Client, Code, Command, EPOCH_MS, Id, Query, Server};
+use aulora_backend::{
+    Answer, Ctx, Error, Event, Handle, Job, Module, Result, Run, Stream, View, check, execute,
+    limit, query, run_next,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+use support::{Fixture, call, server};
+
+const TABLES: &str = "
+    CREATE TABLE readers (list text, user_id text, PRIMARY KEY (list, user_id));
+    CREATE TABLE items (id text PRIMARY KEY, list text NOT NULL, body text NOT NULL);
+    CREATE TABLE runs (name text PRIMARY KEY, count integer NOT NULL);
+";
+
+#[derive(Serialize, Deserialize)]
+struct Add {
+    lists: Vec<String>,
+    body: String,
+}
+impl Command for Add {
+    const NAME: &'static str = "test.add";
+    type Output = Vec<Id>;
+}
+impl Handle for Add {
+    async fn run(self, ctx: &mut Ctx) -> Result<Vec<Id>> {
+        let mut ids = Vec::new();
+        for list in &self.lists {
+            let user = ctx.user()?;
+            may_read(ctx.db(), list, &user).await?;
+            let id = ctx.new_id();
+            sqlx::query("INSERT INTO items VALUES ($1, $2, $3)")
+                .bind(id.as_str())
+                .bind(list)
+                .bind(&self.body)
+                .execute(ctx.db())
+                .await?;
+            ctx.emit(format!("list:{list}"), "added", json!({"id": id}));
+            ids.push(id);
+        }
+        if self.body == "refuse" {
+            return Err(Error::conflict("Refused after writing."));
+        }
+        Ok(ids)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Remove {
+    list: String,
+    user: Id,
+}
+impl Command for Remove {
+    const NAME: &'static str = "test.remove";
+    type Output = ();
+}
+impl Handle for Remove {
+    const REVOKES: bool = true;
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        sqlx::query("DELETE FROM readers WHERE list = $1 AND user_id = $2")
+            .bind(&self.list)
+            .bind(self.user.as_str())
+            .execute(ctx.db())
+            .await?;
+        ctx.access_changed(Some(&self.user));
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CountItems {}
+impl Query for CountItems {
+    const NAME: &'static str = "test.count";
+    type Output = i64;
+}
+impl Answer for CountItems {
+    async fn run(self, view: &mut View) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT count(*) FROM items")
+            .fetch_one(view.db())
+            .await?)
+    }
+}
+
+async fn may_read(db: &mut sqlx::PgConnection, list: &str, user: &Id) -> Result<()> {
+    sqlx::query("SELECT 1 FROM readers WHERE list = $1 AND user_id = $2")
+        .bind(list)
+        .bind(user.as_str())
+        .fetch_optional(db)
+        .await?
+        .map(|_| ())
+        .ok_or_else(Error::not_found)
+}
+
+struct List;
+impl Stream for List {
+    const PREFIX: &'static str = "list";
+    async fn authorize(view: &mut View, key: &str) -> Result<()> {
+        let user = view.caller.user.clone();
+        may_read(view.db(), key, &user).await
+    }
+    async fn snapshot(view: &mut View, key: &str) -> Result<Value> {
+        let bodies: Vec<String> =
+            sqlx::query_scalar("SELECT body FROM items WHERE list = $1 ORDER BY id")
+                .bind(key)
+                .fetch_all(view.db())
+                .await?;
+        Ok(json!(bodies))
+    }
+    async fn hydrate(view: &mut View, _: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {
+        let mut data = Vec::new();
+        for event in events {
+            let body: Option<String> = sqlx::query_scalar("SELECT body FROM items WHERE id = $1")
+                .bind(event.data["id"].as_str())
+                .fetch_optional(view.db())
+                .await?;
+            data.push(body.filter(|b| b != "hidden").map(Value::from));
+        }
+        Ok(data)
+    }
+    async fn signal(_: &mut View, _: &str, kind: &str, _: Value) -> Result<Value> {
+        match kind {
+            "typing" => Ok(json!({"typing": true})),
+            _ => Err(Error::invalid("Unknown signal.")),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Tally {
+    name: String,
+}
+impl Job for Tally {
+    const KIND: &'static str = "test.tally";
+    const ATTEMPTS: i32 = 3;
+    async fn run(self, run: &Run) -> Result<()> {
+        let mut ctx = run.begin().await?;
+        let count: i32 = sqlx::query_scalar(
+            "INSERT INTO runs AS r VALUES ($1, 1)
+             ON CONFLICT (name) DO UPDATE SET count = r.count + 1 RETURNING count",
+        )
+        .bind(&self.name)
+        .fetch_one(ctx.db())
+        .await?;
+        match self.name.as_str() {
+            "fails" => return Err(Error::conflict("It never works.")),
+            "panics" => panic!("a planted panic"),
+            // Asked for again while it runs.
+            "again" if count == 1 => {
+                let now = ctx.now;
+                ctx.enqueue(&self, Some("again"), now).await?;
+            }
+            _ => {}
+        }
+        ctx.commit().await
+    }
+}
+
+fn feature() -> Module {
+    Module::new()
+        .migration(90_001, "test tables", TABLES)
+        .command::<Add>()
+        .command::<Remove>()
+        .query::<CountItems>()
+        .stream::<List>()
+        .job::<Tally>()
+}
+
+async fn allow(server: &Fixture, list: &str, user: &str) {
+    sqlx::query("INSERT INTO readers VALUES ($1, $2)")
+        .bind(list)
+        .bind(user)
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+}
+
+fn add(lists: &[&str], body: &str) -> Add {
+    Add {
+        lists: lists.iter().map(|l| l.to_string()).collect(),
+        body: body.into(),
+    }
+}
+
+async fn items(server: &Fixture) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM items")
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_commits_once_whatever_its_epoch() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    allow(&server, "a", "mira").await;
+    let (mira, _) = server.sign_in("mira").await;
+    let state = &server.state;
+    let first = call("op", server.now(), &add(&["a"], "hello"));
+    // Two copies at once.
+    let (one, two) = tokio::join!(execute(state, &mira, &first), execute(state, &mira, &first));
+    let output = one.unwrap();
+    assert_eq!(output, two.unwrap());
+    server.advance(60_000);
+    let later = call("op", server.now(), &add(&["a"], "hello"));
+    assert_eq!(output, execute(state, &mira, &later).await.unwrap());
+    assert_eq!(check(state, &mira, &later).await.unwrap(), Some(output));
+    let changed = call("op", server.now(), &add(&["a"], "goodbye"));
+    for result in [
+        execute(state, &mira, &changed).await.map(drop),
+        check(state, &mira, &changed).await.map(drop),
+    ] {
+        assert_eq!(result.unwrap_err().code(), Code::Conflict);
+    }
+    // Another account's operation of the same name is its own.
+    allow(&server, "a", "theo").await;
+    let (theo, _) = server.sign_in("theo").await;
+    execute(state, &theo, &changed).await.unwrap();
+    assert_eq!(items(&server).await, 2);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_command_leaves_nothing_and_can_be_sent_again() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    let (mira, _) = server.sign_in("mira").await;
+    let state = &server.state;
+    let command = call("op", server.now(), &add(&["a"], "hello"));
+    let denied = execute(state, &mira, &command).await.unwrap_err();
+    assert_eq!(denied.code(), Code::NotFound);
+    allow(&server, "a", "mira").await;
+    let refused = call("other", server.now(), &add(&["a"], "refuse"));
+    assert!(execute(state, &mira, &refused).await.is_err());
+    assert_eq!(items(&server).await, 0);
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM stream_events")
+        .fetch_one(state.pool())
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+    execute(state, &mira, &command).await.unwrap();
+    server.close().await;
+}
+
+/// The open M2 decision on late commits: `Absent` must be the last word.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_from_an_older_epoch_commits_after_absent() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    allow(&server, "a", "mira").await;
+    let (mira, _) = server.sign_in("mira").await;
+    let state = &server.state;
+    let old = call("late", server.now(), &add(&["a"], "hello"));
+    server.advance(5_000);
+    let new = call("late", server.now(), &add(&["a"], "hello"));
+    assert_eq!(check(state, &mira, &new).await.unwrap(), None);
+    let late = execute(state, &mira, &old).await.unwrap_err();
+    assert_eq!(late.code(), Code::Expired);
+    assert_eq!(items(&server).await, 0);
+    let output = execute(state, &mira, &new).await.unwrap();
+    // The other order: the old copy is told what happened.
+    assert_eq!(execute(state, &mira, &old).await.unwrap(), output);
+
+    // A copy that is still running makes the check wait for its result.
+    let slow = call("slow", old.epoch, &add(&["a"], "slow"));
+    let mut blocker = state.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE items IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let running = tokio::spawn({
+        let (state, mira, slow) = (state.clone(), mira.clone(), slow.clone());
+        async move { execute(&state, &mira, &slow).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = tokio::spawn({
+        let (state, mira) = (state.clone(), mira.clone());
+        let again = call("slow", new.epoch, &add(&["a"], "slow"));
+        async move { check(&state, &mira, &again).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!asked.is_finished());
+    blocker.rollback().await.unwrap();
+    let output = running.await.unwrap().unwrap();
+    assert_eq!(asked.await.unwrap().unwrap(), Some(output));
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn epochs_and_sessions_end() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    allow(&server, "a", "mira").await;
+    let (mira, token) = server.sign_in("mira").await;
+    let state = &server.state;
+    let old = call("op", server.now(), &add(&["a"], "hello"));
+    server.advance(EPOCH_MS);
+    let ended = execute(state, &mira, &old).await.unwrap_err();
+    assert_eq!(ended.code(), Code::Expired);
+    let fresh = call("op", server.now(), &add(&["a"], "hello"));
+    execute(state, &mira, &fresh).await.unwrap();
+
+    let mut socket = server.connect(&token).await;
+    sqlx::query("UPDATE sessions SET revoked_at = 1")
+        .execute(state.pool())
+        .await
+        .unwrap();
+    let signed_out = execute(state, &mira, &fresh).await.unwrap_err();
+    assert_eq!(signed_out.code(), Code::SignInRequired);
+    let counted = query(state, &mira, "test.count", json!({})).await;
+    assert_eq!(counted.unwrap_err().code(), Code::SignInRequired);
+    socket.send(&Client::Command(fresh)).await;
+    assert_eq!(socket.next().await, Some(Server::SignInRequired));
+    assert_eq!(socket.next().await, None);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_stay_whole_under_commands_that_cross() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    for list in ["a", "b"] {
+        allow(&server, list, "mira").await;
+    }
+    let (mira, _) = server.sign_in("mira").await;
+    let mut tasks = Vec::new();
+    for i in 0..60 {
+        let (state, mira) = (server.state.clone(), mira.clone());
+        let lists = if i % 2 == 0 { ["a", "b"] } else { ["b", "a"] };
+        let command = call(&format!("op-{i}"), server.now(), &add(&lists, "x"));
+        tasks.push(tokio::spawn(async move {
+            execute(&state, &mira, &command).await
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    for stream in ["list:a", "list:b"] {
+        let (count, first, last, head) = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "SELECT count(*), min(seq), max(seq), (SELECT head FROM stream_heads WHERE stream = $1)
+             FROM stream_events WHERE stream = $1",
+        )
+        .bind(stream)
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap();
+        assert_eq!((count, first, last, head), (60, 1, 60, 60));
+    }
+    server.close().await;
+}
+
+fn event(seq: i64, data: Option<&str>) -> Option<Server> {
+    Some(Server::Event {
+        stream: "list:a".into(),
+        seq,
+        kind: "added".into(),
+        data: data.map(Value::from),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_follows_resumes_and_starts_over_after_a_gap() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    allow(&server, "a", "mira").await;
+    let (mira, token) = server.sign_in("mira").await;
+    let state = &server.state;
+    let mut socket = server.connect(&token).await;
+    socket.subscribe("list:a", None).await;
+    let stream = || "list:a".to_string();
+    let snapshot = |head, data| {
+        Some(Server::Snapshot {
+            stream: stream(),
+            head,
+            data,
+        })
+    };
+    let ready = |cursor| {
+        Some(Server::Ready {
+            stream: stream(),
+            cursor,
+        })
+    };
+    assert_eq!(socket.next().await, snapshot(0, json!([])));
+    assert_eq!(socket.next().await, ready(0));
+
+    let send = call("one", socket.epoch, &add(&["a"], "one"));
+    socket.send(&Client::Command(send)).await;
+    assert!(matches!(socket.next().await, Some(Server::Done { .. })));
+    assert_eq!(socket.next().await, event(1, Some("one")));
+    // Hidden from this reader, and still counted.
+    server.advance(1);
+    let hidden = call("two", server.now(), &add(&["a"], "hidden"));
+    execute(state, &mira, &hidden).await.unwrap();
+    assert_eq!(socket.next().await, event(2, None));
+
+    let mut other = server.connect(&token).await;
+    other.subscribe("list:a", Some(1)).await;
+    assert_eq!(other.next().await, event(2, None));
+    assert_eq!(other.next().await, ready(2));
+
+    sqlx::query("DELETE FROM stream_events WHERE seq = 1")
+        .execute(state.pool())
+        .await
+        .unwrap();
+    // From before the gap, from the future, and from a position that is current.
+    for (cursor, first) in [
+        (Some(0), snapshot(2, json!(["one", "hidden"]))),
+        (Some(9), snapshot(2, json!(["one", "hidden"]))),
+        (Some(2), ready(2)),
+    ] {
+        let mut socket = server.connect(&token).await;
+        socket.subscribe("list:a", cursor).await;
+        assert_eq!(socket.next().await, first, "{cursor:?}");
+    }
+    socket.subscribe("nothing:a", None).await;
+    let Some(Server::Closed { error, .. }) = socket.next().await else {
+        panic!()
+    };
+    assert_eq!(error.code, Code::NotFound);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_arrives_once_a_revocation_has_answered() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    for user in ["mira", "theo"] {
+        allow(&server, "a", user).await;
+    }
+    let (mira, _) = server.sign_in("mira").await;
+    let (_, token) = server.sign_in("theo").await;
+    let state = &server.state;
+    let mut theo = server.connect(&token).await;
+    theo.subscribe("list:a", None).await;
+    theo.next().await;
+    theo.next().await;
+    let remove = Remove {
+        list: "a".into(),
+        user: Id::new("theo").unwrap(),
+    };
+    let started = std::time::Instant::now();
+    execute(state, &mira, &call("remove", server.now(), &remove))
+        .await
+        .unwrap();
+    assert!(started.elapsed() >= aulora_backend::SETTLE);
+    let after = call("after", server.now(), &add(&["a"], "secret"));
+    execute(state, &mira, &after).await.unwrap();
+    let Some(Server::Closed { error, .. }) = theo.next().await else {
+        panic!()
+    };
+    assert_eq!(error.code, Code::NotFound);
+    assert!(theo.quiet(Duration::from_secs(1)).await);
+    theo.subscribe("list:a", Some(0)).await;
+    assert!(matches!(theo.next().await, Some(Server::Closed { .. })));
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signals_reach_the_others_and_only_readers() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    let mut sockets = Vec::new();
+    for user in ["mira", "theo"] {
+        allow(&server, "a", user).await;
+        let (_, token) = server.sign_in(user).await;
+        let mut socket = server.connect(&token).await;
+        socket.subscribe("list:a", None).await;
+        socket.next().await;
+        socket.next().await;
+        sockets.push(socket);
+    }
+    let (_, token) = server.sign_in("eve").await;
+    let mut eve = server.connect(&token).await;
+    let typing = |kind: &str| Client::Signal {
+        stream: "list:a".into(),
+        kind: kind.into(),
+        data: json!({"forged": true}),
+    };
+    eve.send(&typing("typing")).await;
+    assert!(sockets[1].quiet(Duration::from_millis(500)).await);
+    sockets[0].send(&typing("unknown")).await;
+    sockets[0].send(&typing("typing")).await;
+    let expected = Server::Signal {
+        stream: "list:a".into(),
+        kind: "typing".into(),
+        data: json!({"typing": true}),
+    };
+    assert_eq!(sockets[1].next().await, Some(expected));
+    assert!(sockets[0].quiet(Duration::from_millis(500)).await);
+    server.close().await;
+}
+
+async fn enqueue(server: &Fixture, name: &str, key: Option<&str>) {
+    sqlx::query(
+        "INSERT INTO jobs (id, kind, key, payload, run_at, created_at)
+         VALUES ($1, 'test.tally', $2, $3, $4, $4)",
+    )
+    .bind(aulora_backend::new_id(server.now()).as_str())
+    .bind(key)
+    .bind(json!({"name": name}))
+    .bind(server.now())
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+}
+
+async fn runs(server: &Fixture, name: &str) -> i32 {
+    sqlx::query_scalar("SELECT coalesce((SELECT count FROM runs WHERE name = $1), 0)")
+        .bind(name)
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap()
+}
+
+async fn drain(server: &Fixture) {
+    while run_next(&server.state).await.unwrap() {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jobs_finish_repeat_retry_and_end_visibly() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    drain(&server).await;
+    enqueue(&server, "works", None).await;
+    enqueue(&server, "again", Some("again")).await;
+    for name in ["fails", "panics"] {
+        enqueue(&server, name, None).await;
+    }
+    // Two workers never run one job together.
+    tokio::join!(drain(&server), drain(&server));
+    assert_eq!(runs(&server, "works").await, 1);
+    assert_eq!(runs(&server, "again").await, 2);
+    for _ in 0..5 {
+        server.advance(60_000);
+        drain(&server).await;
+    }
+    // A try that fails takes its writes back.
+    assert_eq!(runs(&server, "fails").await, 0);
+    let left: Vec<(String, i32, String)> = sqlx::query_as(
+        "SELECT payload->>'name', attempts, state FROM jobs WHERE kind = 'test.tally' ORDER BY 1",
+    )
+    .fetch_all(server.state.pool())
+    .await
+    .unwrap();
+    let dead = |name: &str| (name.to_string(), 3, "dead".to_string());
+    assert_eq!(left, [dead("fails"), dead("panics")]);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_moves_on_when_its_worker_dies() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    drain(&server).await;
+    enqueue(&server, "works", None).await;
+    // A worker that took the job and stopped.
+    sqlx::query(
+        "UPDATE jobs SET state = 'running', lease = 'gone', lease_until = $1, attempts = 1
+         WHERE kind = 'test.tally'",
+    )
+    .bind(server.now() + 60_000)
+    .execute(server.state.pool())
+    .await
+    .unwrap();
+    drain(&server).await;
+    assert_eq!(runs(&server, "works").await, 0);
+    server.advance(60_000);
+    drain(&server).await;
+    assert_eq!(runs(&server, "works").await, 1);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_refills_with_time() {
+    let Some(server) = server(vec![]).await else {
+        return;
+    };
+    let mut db = server.state.pool().acquire().await.unwrap();
+    let now = server.now();
+    for _ in 0..3 {
+        limit::take(&mut db, now, "k", 3, 60).await.unwrap();
+    }
+    let refused = limit::take(&mut db, now, "k", 3, 60).await.unwrap_err();
+    assert_eq!(refused.code(), Code::RateLimited);
+    limit::take(&mut db, now, "other", 3, 60).await.unwrap();
+    limit::take(&mut db, now + 1_000, "k", 3, 60).await.unwrap();
+    assert!(limit::take(&mut db, now + 1_000, "k", 3, 60).await.is_err());
+    drop(db);
+    server.close().await;
+}
