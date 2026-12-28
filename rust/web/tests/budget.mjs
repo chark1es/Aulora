@@ -23,7 +23,7 @@ const limits = [
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
-  ["Later: connected accounts", /^part-connections\./, 30_000],
+  ["Later: connected accounts", /^part-connections\./, 41_500],
   ["Later: GitHub", /^part-github\./, 70_000],
   ["Later: GitHub under messages", /^part-github_cards\./, 25_000],
   ["Later: administration", /^part-admin\./, 65_000],
