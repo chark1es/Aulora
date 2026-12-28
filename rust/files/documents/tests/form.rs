@@ -666,3 +666,147 @@ fn a_format_keeps_its_alignment_wherever_it_stands() {
         (Some(true), Some(Horizontal::Right))
     );
 }
+
+/// A sheet whose cells have formats of its own, and these lists of them.
+fn formatted(rows: &str, lists: &str) -> Vec<u8> {
+    let mut book = Book::new(vec![("Costs", sheet("", rows, ""))]);
+    book.styles();
+    changed(&book.build(), "xl/styles.xml", |_| {
+        format!(
+            "<styleSheet xmlns=\"{}\">{lists}</styleSheet>",
+            fixtures::workbook::S
+        )
+    })
+}
+
+/// One new item would take the number that is named, and give the format a look.
+#[test]
+fn a_format_that_names_what_is_not_there_does_not_get_it() {
+    let rows = row(
+        1,
+        &["<c r=\"A1\" s=\"1\"><v>1</v></c>".into(), number("B1", 2.0)],
+    );
+    let lists = |xf: &str| {
+        format!(
+            "<fonts count=\"2\"><font/><font><b/></font></fonts><fills count=\"2\"><fill/><fill/>\
+             </fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/>\
+             </cellStyleXfs><cellXfs count=\"2\"><xf xfId=\"0\"/><xf {xf} xfId=\"0\"/></cellXfs>"
+        )
+    };
+    let bold = || CellFormat {
+        bold: Some(true),
+        ..CellFormat::default()
+    };
+    let filled = || CellFormat {
+        fill: Some("00c000".into()),
+        ..CellFormat::default()
+    };
+    let dated = || CellFormat {
+        number: Some("yyyy-mm-dd".into()),
+        ..CellFormat::default()
+    };
+    let why = Err("the workbook's formats name a font or fill that isn't there");
+    let font = formatted(&rows, &lists("fontId=\"2\""));
+    // Whether or not the cell itself is meant.
+    assert_eq!(done(&font, format("A1:B2", bold())), why);
+    assert_eq!(done(&font, format("B1", bold())), why);
+    // No font is added for these.
+    assert!(done(&font, format("A1:B2", filled())).is_ok());
+    assert!(done(&font, format("A1:B2", dated())).is_ok());
+    let fill = formatted(&rows, &lists("fillId=\"2\""));
+    assert_eq!(done(&fill, format("A1:B2", filled())), why);
+    assert!(done(&fill, format("A1:B2", bold())).is_ok());
+    // The looks that cell styles are made of count as well.
+    let style = lists("").replacen("<xf/>", "<xf fontId=\"2\"/>", 1);
+    assert_eq!(done(&formatted(&rows, &style), format("B1", bold())), why);
+    // One that names none has the first, and here there is no first.
+    let none = lists("").replacen("<font/><font><b/></font>", "", 1);
+    assert_eq!(done(&formatted(&rows, &none), format("B1", bold())), why);
+    // A number format's number is free to choose, so another one is taken.
+    let code = formatted(&rows, &lists("numFmtId=\"164\""));
+    let after = done(&code, format("B1", dated())).unwrap();
+    let styles = part(&after, "xl/styles.xml");
+    assert!(styles.contains("numFmtId=\"165\" formatCode=\"yyyy-mm-dd\""));
+    let formats = model(&after).formats;
+    assert_eq!(formats[1].number, None);
+    assert_eq!(formats[2].number.as_deref(), Some("yyyy-mm-dd"));
+}
+
+#[test]
+fn a_cell_that_names_a_format_that_is_not_there_does_not_get_it() {
+    let bold = |range: &str| {
+        let bold = CellFormat {
+            bold: Some(true),
+            ..CellFormat::default()
+        };
+        format(range, bold)
+    };
+    let plain = number("A1", 1.0);
+    let odd = "<c r=\"C1\" s=\"3\"><v>1</v></c>".to_owned();
+    let why = Err("a cell in the workbook names a format that isn't there");
+    let sheets = [
+        ("", row(1, &[plain.clone(), odd])),
+        (
+            "<cols><col min=\"5\" max=\"5\" style=\"3\"/></cols>",
+            row(1, std::slice::from_ref(&plain)),
+        ),
+        (
+            "",
+            format!(
+                "{}<row r=\"2\" s=\"3\" customFormat=\"1\"/>",
+                row(1, std::slice::from_ref(&plain))
+            ),
+        ),
+    ];
+    for (before, rows) in sheets {
+        let mut book = Book::new(vec![("Costs", sheet(before, &rows, ""))]);
+        book.styles();
+        assert_eq!(done(&book.build(), bold("A1")), why, "{before}{rows}");
+    }
+    // Nor does the first format of a workbook that has none.
+    let rows = row(1, &[plain, "<c r=\"C1\" s=\"1\"/>".into()]);
+    let bytes = Book::new(vec![("Costs", sheet("", &rows, ""))]).build();
+    assert_eq!(done(&bytes, bold("A1")), why);
+}
+
+/// Columns turned round or listed twice, and a cell that doesn't say where it is: what
+/// hangs on them is refused for that, and the rest is done.
+#[test]
+fn odd_columns_and_cells_are_refused_only_where_they_matter() {
+    let cols = "<cols><col min=\"2\" max=\"1\" width=\"9\" customWidth=\"1\"/>\
+                <col min=\"2\" max=\"2\" width=\"9\" customWidth=\"1\"/></cols>";
+    let rows = row(3, &[number("A3", 3.0), "<c v=\"C3\"><v>6</v></c>".into()]);
+    let build = |before: &str, rows: &str| {
+        let mut book = Book::new(vec![("Costs", sheet(before, rows, ""))]);
+        book.styles();
+        book.build()
+    };
+    let columns = build(cols, &row(3, &[number("A3", 3.0)]));
+    let width = SheetEdit::SetColumnWidth {
+        sheet: "Costs".into(),
+        columns: "A".into(),
+        width: Some(5.0),
+    };
+    let insert = SheetEdit::InsertColumns {
+        sheet: "Costs".into(),
+        columns: "A".into(),
+    };
+    let unreadable = Err("the sheet's columns are unreadable");
+    assert_eq!(done(&columns, width.clone()), unreadable);
+    assert_eq!(done(&columns, insert.clone()), unreadable);
+    assert!(done(&columns, insert_rows("Costs", "1")).is_ok());
+    let cells = build("", &rows);
+    // It stands after the one before it.
+    assert_eq!(content(&cells, "Costs", "B3"), CellContent::Number(6.0));
+    let nowhere = Err("the sheet's cells don't say where they are");
+    assert_eq!(done(&cells, insert), nowhere);
+    assert_eq!(done(&cells, insert_rows("Costs", "1")), nowhere);
+    assert!(done(&cells, width).is_ok());
+    let bold = CellFormat {
+        bold: Some(true),
+        ..CellFormat::default()
+    };
+    for bytes in [&columns, &cells] {
+        assert!(done(bytes, format("A1:C4", bold.clone())).is_ok());
+    }
+}

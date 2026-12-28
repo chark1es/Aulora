@@ -185,6 +185,18 @@ impl Work<'_, '_, '_> {
         }
     }
 
+    /// The highest style that a cell, a row or a column of any sheet names.
+    fn highest_style(&self) -> u32 {
+        let each = self.grids.iter().flatten().flat_map(|(xml, grid)| {
+            let rows = grid.rows.iter().map(|r| r.node);
+            let rows = rows.filter(move |&n| model::yes(xml, n, "customFormat"));
+            let rows = rows.filter_map(move |n| model::number::<u32>(xml, n, "s"));
+            let cells = grid.cells.iter().map(|c| c.style);
+            cells.chain(grid.columns.iter().map(|c| c.2)).chain(rows)
+        });
+        each.max().unwrap_or(0)
+    }
+
     fn format(
         &mut self,
         sheet: &str,
@@ -209,7 +221,8 @@ impl Work<'_, '_, '_> {
             }
         }
         let used: Vec<u32> = used.into_iter().collect();
-        let new = styles::restyled(&mut self.draft, &self.main, &used, format)?;
+        let highest = self.highest_style();
+        let new = styles::restyled(&mut self.draft, &self.main, &used, highest, format)?;
         let mut made = Vec::new();
         self.draft.change(&part, |xml, out| {
             made = layout::restyle(xml, grid, rect, &had, &new, out)?;

@@ -10,6 +10,10 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const UNREADABLE: Refusal = Refusal("the workbook's formats are unreadable");
+// What names a number that isn't there means nothing yet. A new item would take that
+// number, and change the look of cells nobody asked about.
+const NO_LOOK: Refusal = Refusal("the workbook's formats name a font or fill that isn't there");
+const NO_FORMAT: Refusal = Refusal("a cell in the workbook names a format that isn't there");
 /// Excel holds no more.
 const MOST: usize = 64_000;
 
@@ -212,7 +216,9 @@ impl Codes {
         for (id, code) in own.chain(BUILT_IN.iter().map(|b| (b.0, b.1.to_owned()))) {
             means.entry(id).or_insert(code);
         }
-        let used = means.keys().copied().collect();
+        // A number that a format names without saying what it means isn't free either.
+        let named = (0..xml.nodes.len()).filter_map(|n| number::<u32>(xml, n, "numFmtId"));
+        let used = means.keys().copied().chain(named).collect();
         let known = means.into_iter().map(|(id, code)| (code, id)).collect();
         Self {
             known,
@@ -338,12 +344,23 @@ fn cell(
     format!("<{p}xf{}>{inner}</{p}xf>", attributed(xml, like, &sets))
 }
 
+/// Whether a format names an item of a list by a number past its end. One that names
+/// none has the first.
+fn beyond(xml: &Xml, items: &Growing, name: &str) -> bool {
+    let mut formats = ["cellXfs", "cellStyleXfs"]
+        .into_iter()
+        .flat_map(|list| listed(xml, list, "xf"));
+    formats.any(|xf| number::<usize>(xml, xf, name).unwrap_or(0) >= items.count)
+}
+
 /// Adds the formats that cells of these styles are to have, and gives each
-/// style's new number.
+/// style's new number. `highest` is the highest style that anything in the
+/// workbook names.
 pub(crate) fn restyled(
     draft: &mut Draft,
     main: &str,
     styles: &[u32],
+    highest: u32,
     format: &CellFormat,
 ) -> Result<BTreeMap<u32, u32>, Refusal> {
     sound(format)?;
@@ -359,14 +376,25 @@ pub(crate) fn restyled(
         let mut cells = Growing::new(xml, "cellXfs", "xf");
         let mut codes = Codes::new(xml);
         let now = formats(xml);
+        if own.is_empty() {
+            return Err(UNREADABLE);
+        }
         for &style in styles {
-            let like = *own.get(style as usize).ok_or(UNREADABLE)?;
+            let like = *own.get(style as usize).ok_or(NO_FORMAT)?;
             if merged(&now[style as usize], format) == now[style as usize] {
                 found.insert(style, style);
                 continue;
             }
             let made = cell(xml, like, format, (&mut fonts, &mut fills, &mut codes));
             found.insert(style, cells.add(made) as u32);
+        }
+        if !cells.made.is_empty() && highest as usize >= cells.count {
+            return Err(NO_FORMAT);
+        }
+        for (items, name) in [(&fonts, "fontId"), (&fills, "fillId")] {
+            if !items.made.is_empty() && beyond(xml, items, name) {
+                return Err(NO_LOOK);
+            }
         }
         if cells.count + cells.made.len() > MOST {
             return Err(Refusal("the workbook can't hold more formats"));

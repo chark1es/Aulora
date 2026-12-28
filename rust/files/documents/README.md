@@ -142,6 +142,8 @@ listed in `stale_caches`.
 - A protected sheet, or a workbook with a reservation password.
 - A workbook with two sheets of one name, or widths of a sheet whose columns are
   listed twice.
+- Formats, while a cell names a format that isn't there, or a format a font or
+  fill. The new one would take that number and change how other cells look.
 - Moving rows or columns of a sheet with a table, pivot table, comments, a data
   table, a saved sort, sparklines or newer conditional formats; or that a pivot
   table reads; or where it would cut an array formula or change what one reads.
@@ -149,6 +151,14 @@ listed in `stale_caches`.
 - Merging over a table, or cells of which any but the first holds something.
 - Changing the order of sheets while a formula reads a span of them.
 - Removing a sheet that anything else names, or the only one in sight.
+
+## What names something that isn't there
+
+Files name formats, lists, slides and relationships that are missing, and programs
+show them without. Whatever an edit adds takes a number or a name that nothing names
+yet, so that nothing else changes with it: a list in Word, a number format in Excel, a
+slide's ID and relationships in PowerPoint, and every new part. Only where a format's
+place in its list is its number, there is no choice, and the edit is refused.
 
 ## Checks
 
