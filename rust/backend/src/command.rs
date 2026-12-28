@@ -1,5 +1,7 @@
 //! Commands: at most once for each operation ID, with their events.
-use crate::{Caller, Error, Job, Result, SETTLE, State, hub, jobs, module::CommandEntry, new_id};
+use crate::{
+    Caller, Error, Job, Result, SETTLE, State, hub, jobs, limit, module::CommandEntry, new_id,
+};
 use aulora_api::{Call, Code, EPOCH_MS, Id, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -294,6 +296,7 @@ pub(crate) async fn perform(state: &State, caller: &Caller, call: &Call) -> Resu
         .get(call.name.as_str())
         .ok_or_else(|| Error::invalid("This server doesn't know that command."))?;
     let content = Content::of(state, &caller.user, call)?;
+    limit::guess(state, caller, entry.guesses).await?;
     let mut tries = 1;
     let (output, last) = loop {
         match attempt(state, caller, call, &content, entry).await {
@@ -393,11 +396,14 @@ pub async fn check(state: &State, caller: &Caller, call: &Call) -> Result<Option
     let now = ctx.now;
     check_epoch(call, now)?;
     // Waits for a copy that is still running, then either sees its output or
-    // leaves the fence that stops every later copy.
+    // leaves the fence that stops every later copy. The fence has to outlive every
+    // epoch that it is for, so a receipt without an output is kept from now on.
     let (known, output) = sqlx::query_as::<_, (String, Option<Value>)>(
         "INSERT INTO receipts AS r (user_id, op, digest, fence, created_at)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (user_id, op) DO UPDATE SET fence = greatest(r.fence, $4)
+         ON CONFLICT (user_id, op) DO UPDATE SET fence = greatest(r.fence, $4),
+            created_at = CASE WHEN r.output IS NULL THEN greatest(r.created_at, $5)
+                         ELSE r.created_at END
          RETURNING digest, output",
     )
     .bind(caller.user.as_str())

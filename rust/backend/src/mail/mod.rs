@@ -75,6 +75,7 @@ struct Outgoing {
 
 impl Job for Outgoing {
     const KIND: &'static str = "mail.send";
+    const LANE: crate::Lane = crate::Lane::Letters;
 
     async fn run(self, run: &Run) -> Result<()> {
         let sent = self.send(&run.state).await;

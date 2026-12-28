@@ -1839,3 +1839,32 @@ async fn a_section_says_whether_it_is_off_or_closed_to_you() {
     assert_eq!(logged["maxCallParticipants"], json!({"from": 10, "to": 50}));
     server.close().await;
 }
+
+/// Each query holds a connection, and the fixture's pool has twelve. If counting a guess took
+/// a second one meanwhile, these would all wait for each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_guesses_at_once_dont_stop_the_server() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (caller, _) = server.sign_in("stranger").await;
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..60 {
+        let (state, caller) = (server.state.clone(), caller.clone());
+        let args = json!({"code": "no such invite"});
+        asked.spawn(async move { query(&state, &caller, InspectInvite::NAME, args).await });
+    }
+    let all = tokio::time::timeout(Duration::from_secs(20), asked.join_all());
+    let all = all.await.expect("they wait for each other");
+    let refused = all.into_iter().filter_map(|answer| answer.err());
+    let refused: Vec<Code> = refused.map(|e| e.code()).collect();
+    assert_eq!(refused, [Code::RateLimited; 50]);
+    // Whoever is refused has used up a try, and so has somebody with a command.
+    for _ in 0..10 {
+        let wrong = run(&server, "stranger", redeem("no such invite")).await;
+        assert_eq!(code(wrong), Code::NotFound);
+    }
+    let wrong = run(&server, "stranger", redeem("no such invite")).await;
+    assert_eq!(code(wrong), Code::RateLimited);
+    server.close().await;
+}

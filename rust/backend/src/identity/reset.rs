@@ -27,6 +27,7 @@ pub(super) struct Forgotten {
 
 impl Job for Forgotten {
     const KIND: &'static str = "identity.forgotten";
+    const LANE: crate::Lane = crate::Lane::Letters;
 
     async fn run(self, run: &Run) -> Result<()> {
         let mut ctx = run.begin().await?;

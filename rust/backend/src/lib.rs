@@ -66,7 +66,7 @@ pub use jobs::{Run, run_next, spawn_workers};
 pub use meetings::{
     MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch, TranscriberHealth, transcriber_health,
 };
-pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
+pub use module::{Answer, Cleanup, Event, Guesses, Handle, Job, Lane, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };

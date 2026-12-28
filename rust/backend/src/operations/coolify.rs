@@ -312,6 +312,7 @@ impl Step {
 
 impl Job for Step {
     const KIND: &'static str = "operations.coolify";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         let next = self.take(run).await;

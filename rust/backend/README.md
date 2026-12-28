@@ -46,11 +46,19 @@ with other content is a conflict. A refused command leaves nothing behind.
   read the content in `Stream::hydrate`.
 - After changing what someone may see, call `ctx.access_changed`. If the command takes
   access away, also set `REVOKES`.
-- Count failed attempts with `limit::take` on a connection of its own. Inside a command, a
+- Count failed attempts before the transaction begins: name them in `GUESSES`, or use `limit::take` on a
+  connection that you give back first. Inside a command, a
   refusal puts the token back.
 
 **Streams** are ordered, without gaps, and authorized again before every batch. A client that
 missed too much gets a fresh snapshot, so keep snapshots bounded and page the rest with a query.
+
+**One connection for each request.** A command, a query and a stream hold one of the server's 32 connections until
+they are done. Never take a second one meanwhile, not even through another feature or the log of the files: enough
+requests at once would all wait for each other, and nobody else would get an answer.
+
+**Lanes.** Each job names a `LANE` with workers of its own. One that waits for another server, the storage or a model
+never belongs to `Lane::Usual`. A periodic job is never given up: after its last try it waits for its next turn.
 
 **Jobs** can run more than once. Write their effects in `run.begin()`, which only the job's
 current holder can commit, or make them safe to repeat. After the last try a job stays in the

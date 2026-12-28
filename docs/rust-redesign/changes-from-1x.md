@@ -321,6 +321,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | Nobody was woken about a call that they had missed. | They are, unless they declined it. | People who are called | Nothing |
 | Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
 | A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
+| A browser's push address that never answered was asked for every message. | After three times in a row it gets nothing for 15 minutes. | People whose push service has trouble. They may miss notices for as long. | Nothing |
 | Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
 
 ### For you

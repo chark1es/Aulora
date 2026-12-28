@@ -3,8 +3,8 @@ mod support;
 
 use aulora_api::{Call, Client, Code, Command, EPOCH_MS, Id, Query, Server};
 use aulora_backend::{
-    Answer, Ctx, Error, Event, Handle, Job, Module, Result, Run, SETTLE, Stream, View, check,
-    execute, limit, query, run_next,
+    Answer, Ctx, Error, Event, Handle, Job, Lane, Module, Result, Run, SETTLE, Stream, View, check,
+    execute, limit, query, run_next, spawn_workers,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -722,5 +722,135 @@ async fn a_bucket_refills_with_time() {
     limit::take(&mut db, now + 1_000, "k", 3, 60).await.unwrap();
     assert!(limit::take(&mut db, now + 1_000, "k", 3, 60).await.is_err());
     drop(db);
+    server.close().await;
+}
+
+/// Works only once somebody has written "well".
+#[derive(Serialize, Deserialize)]
+struct Beat {}
+impl Job for Beat {
+    const KIND: &'static str = "test.beat";
+    const ATTEMPTS: i32 = 2;
+    const EVERY: Option<Duration> = Some(Duration::from_secs(60));
+    fn periodic() -> Option<Self> {
+        Some(Self {})
+    }
+    async fn run(self, run: &Run) -> Result<()> {
+        let done = sqlx::query(
+            "INSERT INTO runs AS r SELECT 'beat', 1 FROM runs WHERE name = 'well'
+             ON CONFLICT (name) DO UPDATE SET count = r.count + 1",
+        )
+        .execute(run.state.pool())
+        .await?;
+        match done.rows_affected() {
+            0 => Err(Error::conflict("Not well yet.")),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_periodic_job_gets_its_next_turn_whatever_went_wrong() {
+    let Some(server) = server(vec![feature().job::<Beat>()]).await else {
+        return;
+    };
+    // Far more often than it is tried.
+    for _ in 0..10 {
+        drain(&server).await;
+        server.advance(60_000);
+    }
+    let (state, error) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT state, error FROM jobs WHERE kind = 'test.beat'",
+    )
+    .fetch_one(server.state.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        (state.as_str(), error.as_deref()),
+        ("queued", Some("Not well yet."))
+    );
+    sqlx::query("INSERT INTO runs VALUES ('well', 1)")
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    server.advance(60_000);
+    drain(&server).await;
+    assert_eq!(runs(&server, "beat").await, 1);
+    server.close().await;
+}
+
+/// As a summary with a model that takes its time.
+#[derive(Serialize, Deserialize)]
+struct Slow {}
+impl Job for Slow {
+    const KIND: &'static str = "test.slow";
+    const LANE: Lane = Lane::Models;
+    async fn run(self, _: &Run) -> Result<()> {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_jobs_hold_up_only_their_own_kind() {
+    let Some(server) = server(vec![feature().job::<Slow>()]).await else {
+        return;
+    };
+    for i in 0..20 {
+        sqlx::query(
+            "INSERT INTO jobs (id, kind, payload, run_at, created_at)
+             VALUES ($1, 'test.slow', '{}', 0, 0)",
+        )
+        .bind(format!("slow-{i}"))
+        .execute(server.state.pool())
+        .await
+        .unwrap();
+    }
+    enqueue(&server, "works", None).await;
+    spawn_workers(&server.state);
+    let end = Instant::now() + Duration::from_secs(20);
+    while runs(&server, "works").await == 0 {
+        assert!(Instant::now() < end, "it waits for the slow ones");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let running = "SELECT count(*) FROM jobs WHERE kind = 'test.slow' AND state = 'running'";
+    let running: i64 = sqlx::query_scalar(running)
+        .fetch_one(server.state.pool())
+        .await
+        .unwrap();
+    assert!(running < 5, "{running} at once");
+    server.close().await;
+}
+
+/// `Absent` counts for two weeks of epochs, so the receipt behind it has to stay as long,
+/// also if the first question about it is old.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_outlives_every_epoch_that_it_is_for() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    allow(&server, "a", "mira").await;
+    let (mira, _) = server.sign_in("mira").await;
+    let state = &server.state;
+    let hello = |epoch| call("late", epoch, &add(&["a"], "hello"));
+    assert_eq!(
+        check(state, &mira, &hello(server.now())).await.unwrap(),
+        None
+    );
+    server.advance(29 * DAY);
+    let late = hello(server.now());
+    server.advance(DAY);
+    assert_eq!(
+        check(state, &mira, &hello(server.now())).await.unwrap(),
+        None
+    );
+    // Old receipts are cleaned up meanwhile.
+    server.advance(2 * DAY);
+    drain(&server).await;
+    let refused = execute(state, &mira, &late).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Expired);
+    assert_eq!(items(&server).await, 0);
+    execute(state, &mira, &hello(server.now())).await.unwrap();
     server.close().await;
 }

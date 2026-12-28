@@ -220,6 +220,7 @@ pub(super) struct Now {}
 
 impl Job for Turn {
     const KIND: &'static str = "files.drive";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60));
 
     fn periodic() -> Option<Self> {
@@ -233,6 +234,7 @@ impl Job for Turn {
 
 impl Job for Now {
     const KIND: &'static str = "files.drive.now";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         turn(&run.state, false).await

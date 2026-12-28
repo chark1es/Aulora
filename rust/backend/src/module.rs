@@ -23,14 +23,27 @@ pub trait Handle: aulora_api::Command {
     /// For a command that takes access away. Its answer waits until nothing
     /// that was allowed before the change can still be written to a socket.
     const REVOKES: bool = false;
+    /// For a command with which someone could try out a secret. See [`Guesses`].
+    const GUESSES: Guesses = None;
 
     fn run(self, ctx: &mut Ctx) -> impl Future<Output = Result<Self::Output>> + Send;
 }
 
 /// Answers a query from one consistent, read-only snapshot.
+///
+/// It holds one of the server's few connections until it is done. So don't take a second
+/// one from the pool here, nor in a command or in a stream: enough requests at once would
+/// all wait for each other. What has to survive a refusal is written before it begins.
 pub trait Answer: aulora_api::Query {
+    /// For a query with which someone could try out a secret. See [`Guesses`].
+    const GUESSES: Guesses = None;
+
     fn run(self, view: &mut View) -> impl Future<Output = Result<Self::Output>> + Send;
 }
+
+/// The name under which each account's tries are counted: ten at once, and one more each
+/// minute. They are counted before the transaction begins, so a refusal counts too.
+pub type Guesses = Option<&'static str>;
 
 pub struct Event {
     pub seq: i64,
@@ -74,6 +87,45 @@ pub trait Stream: Send + Sync + 'static {
     }
 }
 
+/// Jobs of one lane share workers of their own. So a server that answers slowly, or a long
+/// piece of work, holds up only jobs of its own kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// Work in our own database.
+    Usual,
+    /// What ends a call or somebody's part in it. Nobody may go on hearing others because
+    /// something else takes its time.
+    Calls,
+    /// Mail. People wait for their codes.
+    Letters,
+    /// Waking devices, at addresses that members have named.
+    Push,
+    /// Other services and the storage.
+    Outside,
+    /// Language and speech models, which take minutes.
+    Models,
+}
+
+impl Lane {
+    pub const ALL: [Self; 6] = [
+        Self::Usual,
+        Self::Calls,
+        Self::Letters,
+        Self::Push,
+        Self::Outside,
+        Self::Models,
+    ];
+
+    /// How many of its jobs run at once in each server.
+    pub(crate) fn workers(self) -> usize {
+        match self {
+            Self::Usual | Self::Push | Self::Outside => 4,
+            Self::Calls => 3,
+            Self::Letters | Self::Models => 2,
+        }
+    }
+}
+
 /// Work outside a request. It can run more than once, so make its effects
 /// safe to repeat, or write them in [`Run::begin`].
 pub trait Job: Serialize + DeserializeOwned + Send + 'static {
@@ -82,6 +134,8 @@ pub trait Job: Serialize + DeserializeOwned + Send + 'static {
     const ATTEMPTS: i32 = 8;
     /// Runs this often, forever, with [`Job::periodic`] as its payload.
     const EVERY: Option<Duration> = None;
+    /// Who runs it. A job that waits for another server never belongs to [`Lane::Usual`].
+    const LANE: Lane = Lane::Usual;
 
     fn periodic() -> Option<Self> {
         None
@@ -188,6 +242,12 @@ pub(crate) struct CommandEntry {
     pub run: CommandFn,
     pub revokes: bool,
     pub large: bool,
+    pub guesses: Guesses,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct QueryEntry {
+    pub run: QueryFn,
+    pub guesses: Guesses,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct StreamEntry {
@@ -200,6 +260,7 @@ pub(crate) struct StreamEntry {
 pub(crate) struct JobEntry {
     pub run: JobFn,
     pub attempts: i32,
+    pub lane: Lane,
     pub every: Option<(Duration, Value)>,
 }
 
@@ -247,7 +308,7 @@ pub(crate) enum Holds {
 pub struct Module {
     pub(crate) migrations: Vec<(i64, &'static str, &'static str)>,
     pub(crate) commands: Vec<(&'static str, CommandEntry)>,
-    pub(crate) queries: Vec<(&'static str, QueryFn)>,
+    pub(crate) queries: Vec<(&'static str, QueryEntry)>,
     pub(crate) streams: Vec<(&'static str, StreamEntry)>,
     pub(crate) jobs: Vec<(&'static str, JobEntry)>,
     pub(crate) cleanups: Vec<CleanupEntry>,
@@ -354,12 +415,17 @@ impl Module {
             run: command::<C>,
             revokes: C::REVOKES,
             large: C::LARGE,
+            guesses: C::GUESSES,
         };
         self.commands.push((C::NAME, entry));
         self
     }
     pub fn query<Q: Answer>(mut self) -> Self {
-        self.queries.push((Q::NAME, query::<Q>));
+        let entry = QueryEntry {
+            run: query::<Q>,
+            guesses: Q::GUESSES,
+        };
+        self.queries.push((Q::NAME, entry));
         self
     }
     pub fn stream<S: Stream>(mut self) -> Self {
@@ -383,6 +449,7 @@ impl Module {
         let entry = JobEntry {
             run: job::<J>,
             attempts: J::ATTEMPTS,
+            lane: J::LANE,
             every,
         };
         self.jobs.push((J::KIND, entry));
@@ -444,7 +511,7 @@ impl Module {
 
 pub(crate) struct Registry {
     pub commands: HashMap<&'static str, CommandEntry>,
-    pub queries: HashMap<&'static str, QueryFn>,
+    pub queries: HashMap<&'static str, QueryEntry>,
     pub streams: HashMap<&'static str, StreamEntry>,
     pub jobs: HashMap<&'static str, JobEntry>,
     pub cleanups: Vec<CleanupEntry>,

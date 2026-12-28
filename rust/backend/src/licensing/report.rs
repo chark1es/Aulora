@@ -160,6 +160,7 @@ async fn forget(state: &State) -> Result<()> {
 pub(super) struct Report {}
 impl Job for Report {
     const KIND: &'static str = "licensing.report";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60 * 60));
 
     fn periodic() -> Option<Self> {

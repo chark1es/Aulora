@@ -963,3 +963,27 @@ async fn a_deleted_account_leaves_shared_files_and_takes_its_own() {
     );
     world.server.close().await;
 }
+
+/// The log must not take a second connection while the query holds one. With twelve in the
+/// pool of the fixture, these would all wait for each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_questions_about_versions_dont_stop_the_server() {
+    let Some(world) = world().await else { return };
+    world.make("mira", 1, open_channel(), vec![]).await;
+    let (caller, _) = world.server.sign_in("mira").await;
+    let args = serde_json::to_value(History {
+        file: file(1),
+        after: 0,
+    });
+    let args = args.unwrap();
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let (state, caller, args) = (world.server.state.clone(), caller.clone(), args.clone());
+        asked.spawn(async move { crate::query(&state, &caller, History::NAME, args).await });
+    }
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), asked.join_all());
+    for versions in all.await.expect("they wait for each other") {
+        assert_eq!(versions.unwrap().as_array().unwrap().len(), 1);
+    }
+    world.server.close().await;
+}

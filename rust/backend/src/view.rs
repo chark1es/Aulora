@@ -1,4 +1,4 @@
-use crate::{Caller, Error, Result, State};
+use crate::{Caller, Error, Result, State, limit};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 
@@ -33,11 +33,12 @@ impl View {
 }
 
 pub async fn query(state: &State, caller: &Caller, name: &str, args: Value) -> Result<Value> {
-    let run = *state
+    let entry = *state
         .registry()
         .queries
         .get(name)
         .ok_or_else(|| Error::invalid("This server doesn't know that query."))?;
+    limit::guess(state, caller, entry.guesses).await?;
     let mut view = View::open(state, caller).await?;
-    run(&mut view, args).await
+    (entry.run)(&mut view, args).await
 }
