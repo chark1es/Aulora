@@ -2,11 +2,15 @@
 //! network that takes noise away. The arithmetic is in `voice.js`, beside the page.
 use crate::{
     js,
+    mail::{Event, Mail},
     sending::Shaper,
+    signal::Source,
     voice::{named, only},
 };
 use aulora_client_calls::devices::Filter;
+use core::cell::Cell;
 use js_sys::{Array, ArrayBuffer, Promise};
+use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
@@ -76,10 +80,12 @@ struct Shaped {
     raw: MediaStreamTrack,
     node: AudioWorkletNode,
     /// It does everything that was asked for.
-    is_whole: bool,
+    is_whole: Rc<Cell<bool>>,
     /// A browser may throw away what nobody holds.
     _source: MediaStreamAudioSourceNode,
     _stalls: Closure<dyn FnMut()>,
+    _loses: Closure<dyn FnMut()>,
+    _fails: Closure<dyn FnMut()>,
 }
 
 impl Shaper for Shaped {
@@ -88,7 +94,7 @@ impl Shaper for Shaped {
     }
 
     fn is_whole(&self) -> bool {
-        self.is_whole
+        self.is_whole.get()
     }
 
     fn set(&self, filter: Filter) {
@@ -101,9 +107,29 @@ impl Shaper for Shaped {
 impl Drop for Shaped {
     fn drop(&mut self) {
         self.context.set_onstatechange(None);
+        self.node.set_onprocessorerror(None);
+        if let Ok(port) = self.node.port() {
+            port.set_onmessage(None);
+        }
         self.raw.stop();
         let _ = self.context.close();
     }
+}
+
+/// Whether the filter has begun with its network. An error if it hasn't begun at all: a
+/// browser goes on with one that failed, and nobody would be heard.
+async fn begun(node: &AudioWorkletNode) -> Result<bool, JsValue> {
+    let port = node.port()?;
+    let says = Promise::new(&mut |done, fail| {
+        port.set_onmessage(Some(&done));
+        node.set_onprocessorerror(Some(&fail));
+    });
+    let late = future_to_promise(async {
+        rest(PATIENCE).await;
+        Err(JsValue::UNDEFINED)
+    });
+    let said = JsFuture::from(Promise::race(&Array::of2(&says, &late))).await?;
+    Ok(js::get(&js::get(&said, "data"), "network").is_truthy())
 }
 
 async fn build(
@@ -138,6 +164,9 @@ async fn build(
         &Array::of1(&JsValue::from(1)),
     );
     let node = AudioWorkletNode::new_with_options(context, "filter", &options)?;
+    if begun(&node).await? != network.is_some() {
+        return Err(JsValue::UNDEFINED);
+    }
     let end = context.create_media_stream_destination()?;
     source.connect_with_audio_node(&node)?;
     node.connect_with_audio_node(&end)?;
@@ -146,11 +175,12 @@ async fn build(
 }
 
 /// The track to send in place of this one. `None` if this browser can't do it: a voice
-/// that is too loud is better than none.
+/// that is too loud is better than none. Hears by `mail` what fails later.
 pub async fn shape(
     raw: &MediaStreamTrack,
     filter: Filter,
     network: Option<&ArrayBuffer>,
+    mail: &Rc<Mail>,
 ) -> Option<(MediaStreamTrack, Box<dyn Shaper>)> {
     let context = if network.is_some() {
         let options = AudioContextOptions::new();
@@ -174,15 +204,36 @@ pub async fn shape(
         }
     });
     context.set_onstatechange(Some(stalls.as_ref().unchecked_ref()));
+    let is_whole = Rc::new(Cell::new(network.is_some() || !filter.network));
+    // It says something again only when it has lost its network.
+    let (whole, inbox) = (Rc::clone(&is_whole), Rc::clone(mail));
+    let loses = Closure::<dyn FnMut()>::new(move || {
+        whole.set(false);
+        inbox.push(Event::Reshaped);
+    });
+    if let Ok(port) = node.port() {
+        port.set_onmessage(Some(loses.as_ref().unchecked_ref()));
+    }
+    // Nothing is heard any more then, as if the microphone were gone.
+    let (id, inbox) = (made.id(), Rc::clone(mail));
+    let fails = Closure::<dyn FnMut()>::new(move || {
+        inbox.push(Event::Ended {
+            source: Source::Microphone,
+            id: id.clone(),
+        });
+    });
+    node.set_onprocessorerror(Some(fails.as_ref().unchecked_ref()));
     let shaped = Shaped {
         context,
         // `raw.clone()` would be the browser's own: a second track, while the first goes on
         // recording and nobody can stop it any more.
         raw: Clone::clone(raw),
         node,
-        is_whole: network.is_some() || !filter.network,
+        is_whole,
         _source: source,
         _stalls: stalls,
+        _loses: loses,
+        _fails: fails,
     };
     Some((made, Box::new(shaped)))
 }

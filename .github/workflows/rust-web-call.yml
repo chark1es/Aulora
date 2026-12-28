@@ -8,6 +8,7 @@ on:
       - "rust/web/crates/call/**"
       - "rust/web/crates/call-trial/**"
       - "rust/web/crates/cover/**"
+      - "rust/web/crates/quiet/**"
       - "rust/crates/person/**"
       - "rust/web/tests/call/**"
       - "rust/web/Cargo.lock"
@@ -90,13 +91,15 @@ jobs:
           build alone
           build call --features cover
       # Beside the engine, so that each browser of the trial can say how fast it is.
-      - name: Build what finds a person, with SIMD and without
+      - name: Build the noise network, and what finds a person, with SIMD and without
         run: |
           build() {
             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$2 cargo build --locked \
               --profile fast --target wasm32-unknown-unknown -p aulora-web-cover
             cp target/wasm32-unknown-unknown/fast/aulora_web_cover.wasm "dist/call/$1.wasm"
           }
+          cargo build --locked --profile web --target wasm32-unknown-unknown -p aulora-web-quiet
+          cp target/wasm32-unknown-unknown/web/aulora_web_quiet.wasm dist/call/quiet.wasm
           build cover "-C target-feature=+simd128"
           build cover_plain "-C target-feature=-simd128"
           ls -l dist/call

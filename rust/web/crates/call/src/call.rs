@@ -258,12 +258,12 @@ impl Call {
             own(false);
         }
         let mut raw = opened(&options).await?;
-        let mut shaped = shape(&raw, filter, network.as_ref()).await;
+        let mut shaped = shape(&raw, filter, network.as_ref(), &self.mail).await;
         if network.is_some() && shaped.is_none() {
             raw.stop();
             own(true);
             raw = opened(&options).await?;
-            shaped = shape(&raw, filter, None).await;
+            shaped = shape(&raw, filter, None, &self.mail).await;
         }
         let (track, shaper) = shaped.map_or((raw, None), |(made, shaper)| (made, Some(shaper)));
         let capture = Capture {

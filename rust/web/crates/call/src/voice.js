@@ -74,20 +74,34 @@ class Quiet {
     // Here it may take its time: nothing is heard yet.
     const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
     this.clean = exports.quiet_clean;
-    this.frame = new Float32Array(exports.memory.buffer, exports.quiet_frame(), 480);
+    this.memory = exports.memory;
+    this.place = exports.quiet_frame();
+    this.heard = new Float32Array(480);
     this.made = new Float32Array(480);
     this.at = 0;
   }
 
+  /** Where it reads and writes. Its memory can grow in every call, and whatever looked into it
+   * before looks at nothing then. */
+  get frame() {
+    if (this.seen?.buffer !== this.memory.buffer) {
+      this.seen = new Float32Array(this.memory.buffer, this.place, this.heard.length);
+    }
+    return this.seen;
+  }
+
   run(sound) {
     for (let at = 0; at < sound.length; at++) {
-      this.frame[this.at] = sound[at];
+      this.heard[this.at] = sound[at];
       sound[at] = this.made[this.at];
       this.at += 1;
-      if (this.at === this.frame.length) {
+      if (this.at === this.heard.length) {
+        this.frame.set(this.heard);
         this.clean();
         this.made.set(this.frame);
         this.at = 0;
+        // What isn't a number stays so for ever.
+        if (Number.isNaN(this.made[0])) throw new Error("the network is lost");
       }
     }
   }
@@ -99,10 +113,22 @@ registerProcessor(
     constructor({ processorOptions }) {
       super();
       this.set(processorOptions);
-      this.quiet = processorOptions.network ? new Quiet(processorOptions.network) : null;
+      this.quiet = null;
+      try {
+        if (processorOptions.network) this.quiet = new Quiet(processorOptions.network);
+      } catch {
+        // The page hears of it below.
+      }
       this.factor = 0;
       this.left = 0;
       this.port.onmessage = ({ data }) => this.set(data);
+      this.tell();
+    }
+
+    /** That it runs, and whether with the network. A browser goes on with one that has failed,
+     * and plays nothing, so the page waits for this. */
+    tell() {
+      this.port.postMessage({ network: Boolean(this.quiet) });
     }
 
     set({ gain, open }) {
@@ -128,7 +154,13 @@ registerProcessor(
         out[at] = sample;
       }
       // Before the gate, which then closes on what is left of the noise.
-      this.quiet?.run(out);
+      try {
+        this.quiet?.run(out);
+      } catch {
+        // Better with its noise than not heard.
+        this.quiet = null;
+        this.tell();
+      }
       let loudest = 0;
       for (const sample of out) loudest = Math.max(loudest, Math.abs(sample));
       const wanted = this.lets(loudest, out.length) ? this.gain : 0;

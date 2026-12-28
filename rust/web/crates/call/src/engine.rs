@@ -296,6 +296,7 @@ impl Engine {
                     self.stop(source, Mine::Lost).await;
                 }
             }
+            Event::Reshaped => self.report(Source::Microphone, Mine::Off),
             Event::Volume { who, volume } => {
                 self.volumes.retain(|(other, _)| *other != who);
                 self.volumes.push((who, volume));

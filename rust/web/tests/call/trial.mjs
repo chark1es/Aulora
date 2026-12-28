@@ -610,6 +610,46 @@ const scenarios = {
     return `${how}, and moved in ${took} ms. ${pace}`;
   },
 
+  /** Whoever chose it has to be heard, whatever becomes of the network. */
+  async "a voice goes through the network that takes noise away"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    const heard = async () => {
+      const all = await room.do("b", "hears");
+      return (all.length === 1 && all[0].level > -55) || all;
+    };
+    const shaped = async (wanted) => {
+      const { shaped } = await room.do("a", "look");
+      return shaped === wanted || `shaped: ${shaped}`;
+    };
+    const notes = [];
+    // The network knows only 48,000 samples a second, and Firefox takes a microphone only at
+    // its own rate.
+    const { agent, rate } = tab.about;
+    const fits = rate === 48_000 || !agent.includes("Firefox/");
+    if (!fits) notes.push(`without the network at ${rate}`);
+    for (const [file, wanted] of [
+      ["/engine/quiet.wasm", fits],
+      ["/engine/missing.wasm", false],
+      // Something that isn't a program, as after a broken download.
+      ["/voice.js", false],
+    ]) {
+      await tab.run("breaks_network", file);
+      equal(`the microphone with ${file}`, await room.do("a", "hums"), true);
+      await until(`a hears whether the network runs, with ${file}`, () => shaped(wanted));
+      await until(`b hears a, with ${file}`, heard);
+      notes.push(`${file}: ${(await room.do("b", "hears"))[0]?.level} dB`);
+      await room.call("a", "stop", "microphone");
+      await devices(tab, []);
+      await until("b hears nobody", async () => {
+        const all = await room.do("b", "hears");
+        return all.length === 0 || all;
+      });
+    }
+    await tab.run("breaks_network", "/engine/quiet.wasm");
+    return notes.join(", ");
+  },
+
   /** The first offer has only the camera, and LiveKit has to know the share's codec all the same. */
   async "a share beside a camera that was there first"(room) {
     await room.enter(["a", "b"]);
@@ -624,9 +664,13 @@ const scenarios = {
     await room.show(viewer, sharer, "share", 1280, 720);
     await room.sees(viewer, sharer, { source: "share", size: (width) => width >= 1280, most: 25_000 });
     const wanted = shows && about(sharer).chromium ? "video/vp9" : "video/vp8";
-    const codec = (source) => room.do(viewer, "codec", room.id(sharer), source);
-    equal("the codec of the share", await codec("share"), wanted);
-    equal("the codec of the camera", await codec("camera"), "video/vp8");
+    // Firefox names a codec some time after the first pictures.
+    for (const [source, kind] of [["share", wanted], ["camera", "video/vp8"]]) {
+      await until(`the ${source} arrives in ${kind}`, async () => {
+        const codec = await room.do(viewer, "codec", room.id(sharer), source);
+        return codec === kind || codec;
+      });
+    }
     await room.sees(viewer, sharer);
     return `the share in ${wanted}`;
   },

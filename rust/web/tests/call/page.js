@@ -13,6 +13,9 @@ let audio;
 let opened = 0;
 /** What the next microphone gives, if not what the computer has. */
 let speaks = null;
+/** Whether that tone has the overtones of a voice, and how high one is. */
+let hums = false;
+const VOICE = 140;
 /** How many of the next cameras give no pictures. */
 let blind = 0;
 const nevers = [];
@@ -180,6 +183,11 @@ class Person {
   mine(source, state) {
     this.note("mine", source, state);
     this.now.mine[source] = state;
+  }
+
+  shaped(is) {
+    this.note("shaped", is);
+    this.now.shaped = is;
   }
 
   sound(sound) {
@@ -484,6 +492,11 @@ function corner(video) {
 
 function tone(hertz) {
   const oscillator = new OscillatorNode(audio, { frequency: hertz });
+  if (hums) {
+    // The overtones of a voice, each quieter than the one below it.
+    const parts = Float32Array.from({ length: 25 }, (_, at) => (at ? 1 / at : 0));
+    oscillator.setPeriodicWave(audio.createPeriodicWave(new Float32Array(25), parts));
+  }
   const volume = new GainNode(audio, { gain: 0.4 });
   const out = audio.createMediaStreamDestination();
   oscillator.connect(volume).connect(out);
@@ -577,6 +590,7 @@ const trial = {
       devices: Boolean(media?.getUserMedia),
       picker: Boolean(media?.getDisplayMedia),
       sound: audio.state,
+      rate: audio.sampleRate,
       inputs: list.filter((device) => device.kind.endsWith("input")).length,
     };
   },
@@ -627,7 +641,23 @@ const trial = {
   /** Speaks this tone into a microphone, with this level and a gate that opens there. */
   async speaks(name, hertz, gain, open) {
     speaks = hertz;
-    return find(name).call.filtered(true, gain, open);
+    return find(name).call.filtered(true, gain, open, false);
+  },
+
+  /** The same with the network that takes noise away, and a voice that it knows for one. */
+  async hums(name) {
+    speaks = VOICE;
+    hums = true;
+    try {
+      return await find(name).call.filtered({}, 1, 0, true);
+    } finally {
+      hums = false;
+    }
+  },
+
+  /** Without the network, as if it couldn't be loaded, or with a file that isn't one. */
+  async breaks_network(file) {
+    document.querySelector("meta[name=quiet]").content = file;
   },
 
   /** Sends what another call already sends. */

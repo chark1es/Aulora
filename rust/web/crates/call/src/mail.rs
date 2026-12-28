@@ -83,6 +83,8 @@ pub enum Event {
     Speaker(String),
     /// What is done to our own voice, if anything is.
     Filter(Filter),
+    /// Not everything is done to it any more.
+    Reshaped,
     /// Whether our camera leaves out its largest picture.
     Lower(bool),
     Listen,

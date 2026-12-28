@@ -31,6 +31,8 @@ extern "C" {
     fn mine(this: &Page, source: &str, state: &str);
     #[wasm_bindgen(method)]
     fn sound(this: &Page, sound: &str);
+    #[wasm_bindgen(method)]
+    fn shaped(this: &Page, is: bool);
 }
 
 struct Listener(Page);
@@ -83,6 +85,9 @@ impl aulora_web_call::Page for Listener {
             Mine::Refused => "refused",
         };
         self.0.mine(source.name(), state);
+    }
+    fn shaped(&self, is: bool) {
+        self.0.shaped(is);
     }
     fn sound(&self, sound: Sound) {
         self.0.sound(match sound {
@@ -146,11 +151,12 @@ impl Call {
         constraints: JsValue,
         gain: f64,
         open: f64,
+        network: bool,
     ) -> Result<bool, JsValue> {
         let filter = Filter {
             gain,
             open,
-            network: false,
+            network,
         };
         self.0.filtered(&constraints, filter).await
     }

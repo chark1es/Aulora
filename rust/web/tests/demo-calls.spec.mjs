@@ -987,7 +987,7 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   await expect.poll(() => last("loudness")).toEqual(["loudness", 0.5]);
   await calls.says(0, "unshaped");
   await expect(dialog.getByText(/^This browser can't do all of that/)).toBeVisible();
-  await dialog.getByRole("combobox", { name: /^Largest picture/ }).selectOption("1080p");
+  await dialog.getByRole("combobox", { name: "Largest picture of my camera" }).selectOption("1080p");
   await dialog.getByRole("checkbox", { name: "Join muted" }).check();
   expect(await chosen(page)).toEqual({
     streamQuality: "saver",
@@ -1101,7 +1101,8 @@ test("a screen is shared in the size and at the rate that was chosen", async ({
   await page.keyboard.press("Escape");
   await button(page, "Share screen").click();
   await expect.poll(() => calls.pictures()).toEqual([["share", 60]]);
-  expect((await calls.heard())[0].at(-1)).toEqual(["share like", 2160, false]);
+  const like = (await calls.heard())[0].filter(([what]) => what === "share like");
+  expect(like).toEqual([["share like", 2160, false]]);
 });
 
 test("on a poor connection the camera gets smaller and goes off, and that can be undone", async ({
@@ -1189,6 +1190,17 @@ const floating = (page) =>
     Object.defineProperty(window, "documentPictureInPicture", { value: { requestWindow } });
   });
 
+/** Clicks a button that closes the window it is in, which can be gone before the click ends. */
+async function closes(small, name) {
+  const closed = small.waitForEvent("close");
+  await button(small, name)
+    .click()
+    .catch((error) => {
+      if (!small.isClosed()) throw error;
+    });
+  await closed;
+}
+
 test("a small window shows whoever spoke last, and can mute and leave", async ({
   page,
   server,
@@ -1220,19 +1232,14 @@ test("a small window shows whoever spoke last, and can mute and leave", async ({
   await button(small, "Mute").click();
   await expect(button(small, "Mute")).toHaveAttribute("aria-pressed", "true");
   await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
-  const closed = small.waitForEvent("close");
-  await button(small, "Back to Aulora").click();
-  await closed;
+  await closes(small, "Back to Aulora");
   await expect(open).toHaveAttribute("aria-pressed", "false");
   await expect.poll(() => calls.size("theo#9")).toBeNull();
 
   // Leaving there ends the call, and the window goes with it.
   const again = page.waitForEvent("popup");
   await open.click();
-  const other = await again;
-  const gone = other.waitForEvent("close");
-  await button(other, "Leave").click();
-  await gone;
+  await closes(await again, "Leave");
   await expect(bar(page)).toHaveCount(0);
 });
 
@@ -1244,15 +1251,21 @@ test("a workspace can turn the small window off, also while it is open", async (
   await floating(page);
   const calls = await arrive(page, server, rust);
   await join(page, calls);
-  const opened = page.waitForEvent("popup");
-  await button(page, "Small window").click();
-  const gone = (await opened).waitForEvent("close");
-  await rust("calls_allowed", false, true);
-  await gone;
-  await expect(button(page, "Small window")).toHaveCount(0);
-  await expect(bar(page)).toBeVisible();
-  await rust("calls_allowed", true, true);
-  await expect(button(page, "Small window")).toHaveAttribute("aria-pressed", "false");
+  const open = button(page, "Small window");
+  // Once while the browser still opens it, and once while somebody looks at it.
+  for (const waits of [false, true]) {
+    const opened = page.waitForEvent("popup");
+    await open.click();
+    const small = await opened;
+    if (waits) await expect(button(small, "Mute")).toBeVisible();
+    const gone = small.waitForEvent("close");
+    await rust("calls_allowed", false, true);
+    await gone;
+    await expect(open).toHaveCount(0);
+    await expect(bar(page)).toBeVisible();
+    await rust("calls_allowed", true, true);
+    await expect(open).toHaveAttribute("aria-pressed", "false");
+  }
 });
 
 test("a browser without small windows offers none", async ({ page, server, rust }) => {
@@ -1267,7 +1280,7 @@ test("a browser without small windows offers none", async ({ page, server, rust 
 });
 
 /** What was put behind this person so far. */
-const behind = async (rust) => JSON.parse(await rust("covered_with"));
+const behind = (rust) => rust("covered_with");
 
 test("a room that was hidden in 1.x is covered from the first picture", async ({
   page,
@@ -1378,10 +1391,12 @@ test("a background is chosen in a call, and also a picture of one's own", async 
 test("the network takes hiss away and leaves a voice, in this browser", async ({ page }) => {
   await start(page, "/chat/porch");
   // The files of the build, on the thread for sound, but with a sound that is made up.
-  const change = (what) =>
-    page.evaluate(async (what) => {
+  const change = (what, broken = false) =>
+    page.evaluate(async ({ what, broken }) => {
       const named = (name) => document.querySelector(`meta[name=${name}]`).content;
-      const network = await (await fetch(named("quiet"))).arrayBuffer();
+      const network = broken
+        ? new ArrayBuffer(8)
+        : await (await fetch(named("quiet"))).arrayBuffer();
       const RATE = 48_000;
       const context = new OfflineAudioContext(1, 3 * RATE, RATE);
       await context.audioWorklet.addModule(named("voice"));
@@ -1414,13 +1429,28 @@ test("the network takes hiss away and leaves a voice, in this browser", async ({
         processorOptions,
         outputChannelCount: [1],
       });
+      const said = new Promise((done) => {
+        filter.port.onmessage = ({ data }) => done(data);
+        filter.onprocessorerror = () => done("it failed");
+        setTimeout(done, 5_000, "nothing");
+      });
       source.connect(filter).connect(context.destination);
       source.start();
-      const out = await context.startRendering();
-      return loud(out.getChannelData(0)) - wanted;
-    }, what);
-  expect(await change("hiss")).toBeLessThan(-20);
-  expect(Math.abs(await change("voice"))).toBeLessThan(1);
+      const out = (await context.startRendering()).getChannelData(0);
+      // A filter that has failed gives nothing at all, which is also without hiss.
+      const silent = out.every((one) => one === 0);
+      return { by: loud(out) - wanted, silent, said: await said };
+    }, { what, broken });
+  const voice = await change("voice");
+  expect(voice).toMatchObject({ silent: false, said: { network: true } });
+  expect(Math.abs(voice.by)).toBeLessThan(1);
+  const hiss = await change("hiss");
+  expect(hiss).toMatchObject({ silent: false, said: { network: true } });
+  expect(hiss.by).toBeLessThan(-20);
+  // Without the network the voice still goes through, and the page hears of it.
+  const without = await change("voice", true);
+  expect(without).toMatchObject({ silent: false, said: { network: false } });
+  expect(Math.abs(without.by)).toBeLessThan(1);
 });
 
 test("the network is offered with its licence, and takes the browser's place", async ({
