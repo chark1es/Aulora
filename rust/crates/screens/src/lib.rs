@@ -45,8 +45,8 @@ const UNTOLD: &str = "You’re signed out on this phone, but the server couldn�
 
 const UNOPENED: &str = "This phone can’t open the messages that it kept for this account. They stay \
     where they are, and new ones last until the app ends.";
-const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. Clear the \
-    app’s storage in the settings.";
+const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. It goes when \
+    you remove the app.";
 
 /// What can be open in a workspace, on top of its channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
