@@ -178,6 +178,24 @@ fn a_switch_answers_the_keyboard_and_says_what_it_is(cx: &mut TestAppContext) {
     assert!(cx.shown_system_notifications().is_empty());
 }
 
+/// GPUI stops a test as soon as two things on a page have the same ID.
+#[gpui::test]
+fn a_screen_reader_finds_every_setting_that_can_be_opened(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    know(&mut stage, cx);
+    go(&stage, "notifications", cx);
+    route(&stage, cx);
+    stage.tab_to("Quiet hours", cx);
+    stage.press("space", cx);
+    assert!(stage.reads("They begin on", cx));
+    let words = "These are only for this device. During quiet times messages still count.";
+    assert!(stage.reads(words, cx));
+    stage.tab_to("general, As the workspace", cx);
+    stage.press("enter", cx);
+    // Now its own answers are there too, beside those of the workspace.
+    stage.tab_to("As the workspace", cx);
+}
+
 #[gpui::test]
 fn signing_out_takes_its_notices_away(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
