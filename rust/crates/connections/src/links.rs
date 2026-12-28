@@ -7,6 +7,7 @@ use aulora_api::{
         Access, Activate, Connection, Connections, Discard, Disconnect, GetSetup, Pending,
         RemoveGithubApp, Service, Setup, Started, State,
     },
+    files::{AffectedLink, PreviewDisconnect},
     identity::Return,
 };
 use aulora_api_client::{Secret, sign_in::PendingVisit};
@@ -74,6 +75,7 @@ pub struct Links {
     back: Return,
     all: Loaded<Vec<Connection>>,
     setup: Loaded<Vec<Setup>>,
+    affected: Loaded<Vec<AffectedLink>>,
     stage: Stage,
     away: Option<Away>,
     /// Whether the device has said which visit it knows.
@@ -91,6 +93,7 @@ impl Links {
             back,
             all: Loaded::default(),
             setup: Loaded::default(),
+            affected: Loaded::default(),
             stage: Stage::Idle,
             away: None,
             recalled: false,
@@ -118,6 +121,13 @@ impl Links {
     /// For owners, after [`Services::open_setup`](crate::Services::open_setup).
     pub fn setup(&self) -> &Loaded<Vec<Setup>> {
         &self.setup
+    }
+
+    /// The files whose link to Google Drive ends with the connection, after
+    /// [`Services::open_affected`](crate::Services::open_affected). Show them before someone
+    /// disconnects, and hand their IDs over then.
+    pub fn affected(&self) -> &Loaded<Vec<AffectedLink>> {
+        &self.affected
     }
 
     pub fn stage(&self) -> &Stage {
@@ -173,6 +183,12 @@ impl Links {
         ctx.changed(Part::Links);
     }
 
+    pub(crate) fn open_affected(&mut self, ctx: &mut Ctx<'_>) {
+        let ticket = ctx.ask(&PreviewDisconnect {});
+        self.affected.asks(ticket);
+        ctx.changed(Part::Links);
+    }
+
     /// Goes to the browser. An older visit is forgotten.
     pub(crate) fn go(&mut self, ctx: &mut Ctx<'_>, goal: Goal, organization: Option<String>) {
         if self.is_busy() {
@@ -181,8 +197,9 @@ impl Links {
         self.problem = None;
         self.forget(ctx);
         let random = ctx.accounts.random();
-        let origin = ctx.accounts.account(ctx.number).map(|one| one.origin());
-        let (Some(random), Some(origin)) = (random, origin.cloned()) else {
+        let origin = ctx.accounts.account(ctx.number);
+        let origin = origin.map(|one| one.kept.origin.clone());
+        let (Some(random), Some(origin)) = (random, origin) else {
             self.says(ctx, NO_CHANCE);
             return;
         };
@@ -315,7 +332,9 @@ impl Links {
             ctx.changed(Part::Links);
             return Some(true);
         }
-        if self.setup.answered(ticket, answer, ctx.server) {
+        if self.setup.answered(ticket, answer, ctx.server)
+            || self.affected.answered(ticket, answer, ctx.server)
+        {
             ctx.changed(Part::Links);
             return Some(false);
         }
@@ -367,6 +386,10 @@ impl Links {
         }
         if let Err(failure) = result {
             self.problem = Some(failure.clone());
+            if matches!(act, Act::Disconnect(Service::GoogleDrive)) {
+                // There can be others by now, and the person has to see those too.
+                self.open_affected(ctx);
+            }
         }
         if matches!(act, Act::RemoveApp) {
             self.open_setup(ctx);

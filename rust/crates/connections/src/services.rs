@@ -379,7 +379,8 @@ impl Services {
         self.act(accounts, now, |this, ctx| this.links.cancel(ctx))
     }
 
-    /// `reviewed` is only for Google Drive: the links that the person was shown before.
+    /// `reviewed` is only for Google Drive: the links of [`Links::affected`] that the person
+    /// was shown before.
     pub fn disconnect(
         &mut self,
         accounts: &mut Accounts,
@@ -390,6 +391,11 @@ impl Services {
         self.act(accounts, now, |this, ctx| {
             this.links.disconnect(ctx, service, reviewed);
         })
+    }
+
+    /// Before someone disconnects Google Drive: which files that ends.
+    pub fn open_affected(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.links.open_affected(ctx))
     }
 
     /// For an owner: how each service is set up.

@@ -123,11 +123,6 @@ impl Account {
         }
     }
 
-    /// The server that it belongs to.
-    pub fn origin(&self) -> &Origin {
-        &self.kept.origin
-    }
-
     /// The server's address without its scheme, which is `https` or this device.
     pub fn host(&self) -> &str {
         let origin = self.kept.origin.as_str();
