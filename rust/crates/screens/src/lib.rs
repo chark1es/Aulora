@@ -6,6 +6,7 @@
 //! screen is made of, and `panes` what is open.
 
 pub mod chat;
+pub mod chores;
 pub mod copies;
 mod enter;
 pub mod files;

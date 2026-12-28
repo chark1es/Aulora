@@ -1,0 +1,576 @@
+//! Does what files in messages need from the disk, away from the main thread: each [`Chore`],
+//! copies of what someone picked, and what is loaded. [`Helper::carry_out`] only passes work
+//! on, and [`Helper::events`] takes what is done.
+
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, ErrorKind, Read as Stream, Write as _},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+};
+
+use aulora_account::Bytes;
+use aulora_api::attachments::Variant;
+use aulora_conversation::{Part, Read};
+
+use crate::{
+    copies::Copies,
+    files::{Chore, Lost},
+    stores::Desk,
+};
+
+/// Of something that is loaded into the memory, such as a small picture.
+const LARGEST: usize = 16 * 1024 * 1024;
+const TOO_LARGE: &str = "This picture is too large.";
+const NO_ROOM: &str = "This phone has no room for it.";
+const CUT: &str = "It didn’t arrive in one piece. Try again.";
+
+/// What someone picked, for [`Helper::take`].
+pub enum Source {
+    /// Another app hands it over. Reading it can take a while.
+    Stream(Box<dyn Stream + Send>),
+    /// A temporary file of this app, which is deleted once it is copied.
+    File(PathBuf),
+}
+
+/// Where something that is loaded goes, for [`Helper::collect`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// Only for something small.
+    Memory,
+    /// A file that the app hands to [`Helper::forget`] once it is done with it.
+    File,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Loaded {
+    Memory(Vec<u8>),
+    File(PathBuf),
+}
+
+/// Something is done.
+#[derive(Debug, PartialEq)]
+pub enum Done {
+    /// Hand it to [`Client::read`](crate::Client::read).
+    Read {
+        account: u64,
+        read: Read,
+        bytes: Option<Bytes>,
+    },
+    /// The name of the copy and its size, for [`Client::picked`](crate::Client::picked), or
+    /// why there is none, for [`Client::lost`](crate::Client::lost).
+    Taken {
+        account: u64,
+        file: u64,
+        copy: Result<(String, u64), Lost>,
+    },
+    /// Call [`Client::wrote`](crate::Client::wrote).
+    Wrote { account: u64, load: u64 },
+    /// All of it is there, or why it isn't. Nothing more comes for this number.
+    Loaded {
+        account: u64,
+        load: u64,
+        what: Result<Loaded, String>,
+    },
+}
+
+enum Order {
+    Chore(Chore),
+    Collect {
+        account: u64,
+        load: u64,
+        owner: String,
+        goal: Goal,
+    },
+    Drop {
+        account: u64,
+        load: u64,
+    },
+    Forget(PathBuf),
+}
+
+pub struct Helper {
+    orders: Sender<Order>,
+    copies: Arc<Copies>,
+    desk: Arc<Desk<Done>>,
+    events: Receiver<Done>,
+}
+
+impl Helper {
+    /// `copies` and `loads` are folders of the app that nobody else uses, left out of backups.
+    /// Whatever an earlier run left in `loads` goes at once, and so do the copies of every
+    /// account without a store, which `has_store` tells by the store's name.
+    ///
+    /// `wake` is called in other threads. It asks the main thread to call [`Helper::events`]
+    /// soon, and returns false if it couldn't. It has to return at once.
+    pub fn start(
+        copies: PathBuf,
+        loads: PathBuf,
+        has_store: impl Fn(&str) -> bool + Send + 'static,
+        wake: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let (orders, received) = channel();
+        let (desk, events) = Desk::new(wake);
+        let copies = Arc::new(Copies::new(copies));
+        let worker = Worker {
+            copies: copies.clone(),
+            loads,
+            writing: HashMap::new(),
+            desk: desk.clone(),
+        };
+        thread::Builder::new().name("files".into()).spawn(move || {
+            let _ = fs::remove_dir_all(&worker.loads);
+            worker.copies.keep_owners(has_store);
+            worker.serve(received);
+        })?;
+        Ok(Self {
+            orders,
+            copies,
+            desk,
+            events,
+        })
+    }
+
+    /// What happened since the last call, in order.
+    pub fn events(&self) -> Vec<Done> {
+        self.desk.taken();
+        self.events.try_iter().collect()
+    }
+
+    fn order(&self, order: Order) {
+        // The thread lives as long as this.
+        let _ = self.orders.send(order);
+    }
+
+    pub fn carry_out(&self, chore: Chore) {
+        self.order(Order::Chore(chore));
+    }
+
+    /// Copies what someone picked, for the file with this number. `owner` is
+    /// [`Client::owner`](crate::Client::owner), and `most` the largest size. Each has a thread
+    /// of its own, because another app can take its time.
+    pub fn take(
+        &self,
+        (account, file): (u64, u64),
+        owner: String,
+        source: Source,
+        most: u64,
+        random: [u8; 16],
+    ) {
+        let (copies, desk) = (self.copies.clone(), self.desk.clone());
+        let started = thread::Builder::new().name("copy".into()).spawn(move || {
+            let copy = match source {
+                Source::Stream(stream) => copies.take(&owner, stream, most, random),
+                Source::File(path) => {
+                    let copy = copies.take_file(&owner, &path, most, random);
+                    let _ = fs::remove_file(path);
+                    copy
+                }
+            };
+            desk.tell(Done::Taken {
+                account,
+                file,
+                copy: copy.map_err(|error| lost(&error)),
+            });
+        });
+        if started.is_err() {
+            self.desk.tell(Done::Taken {
+                account,
+                file,
+                copy: Err(Lost::Unreadable),
+            });
+        }
+    }
+
+    /// Something is being loaded under the number of [`Client::load`](crate::Client::load).
+    /// Say so before the next chores, which can bring its first part.
+    pub fn collect(&self, (account, load): (u64, u64), owner: String, goal: Goal) {
+        self.order(Order::Collect {
+            account,
+            load,
+            owner,
+            goal,
+        });
+    }
+
+    /// Nobody waits for it any more. Call [`Client::stop`](crate::Client::stop) too.
+    pub fn drop_load(&self, account: u64, load: u64) {
+        self.order(Order::Drop { account, load });
+    }
+
+    /// Deletes a file that was loaded.
+    pub fn forget(&self, path: PathBuf) {
+        self.order(Order::Forget(path));
+    }
+}
+
+fn lost(error: &io::Error) -> Lost {
+    match error.kind() {
+        ErrorKind::FileTooLarge => Lost::TooLarge,
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Lost::Full,
+        _ => Lost::Unreadable,
+    }
+}
+
+/// Something of which a part is there.
+struct Writing {
+    owner: String,
+    size: u64,
+    into: Into,
+}
+
+enum Into {
+    Memory(Vec<u8>),
+    File(File, PathBuf),
+}
+
+impl Writing {
+    fn new(loads: &Path, account: u64, load: u64, owner: String, goal: Goal) -> io::Result<Self> {
+        let into = match goal {
+            Goal::Memory => Into::Memory(vec![]),
+            Goal::File => {
+                let folder = loads.join(&owner);
+                fs::create_dir_all(&folder)?;
+                let path = folder.join(format!("{account}-{load}"));
+                Into::File(File::create(&path)?, path)
+            }
+        };
+        Ok(Self {
+            owner,
+            size: 0,
+            into,
+        })
+    }
+
+    fn write(&mut self, from: u64, bytes: &[u8]) -> Result<(), String> {
+        if from != self.size {
+            return Err(CUT.into());
+        }
+        match &mut self.into {
+            Into::Memory(data) if data.len() + bytes.len() > LARGEST => {
+                return Err(TOO_LARGE.into());
+            }
+            Into::Memory(data) => data.extend_from_slice(bytes),
+            Into::File(file, _) => file.write_all(bytes).map_err(|_| NO_ROOM.to_owned())?,
+        }
+        self.size += bytes.len() as u64;
+        Ok(())
+    }
+
+    fn done(self) -> Loaded {
+        match self.into {
+            Into::Memory(data) => Loaded::Memory(data),
+            Into::File(_, path) => Loaded::File(path),
+        }
+    }
+
+    fn give_up(self) {
+        if let Into::File(file, path) = self.into {
+            drop(file);
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+struct Worker {
+    copies: Arc<Copies>,
+    loads: PathBuf,
+    /// By account and number.
+    writing: HashMap<(u64, u64), Writing>,
+    desk: Arc<Desk<Done>>,
+}
+
+impl Worker {
+    fn serve(mut self, orders: Receiver<Order>) {
+        for order in orders {
+            match order {
+                Order::Chore(chore) => self.carry_out(chore),
+                Order::Collect {
+                    account,
+                    load,
+                    owner,
+                    goal,
+                } => match Writing::new(&self.loads, account, load, owner, goal) {
+                    Ok(writing) => {
+                        self.writing.insert((account, load), writing);
+                    }
+                    Err(_) => self.fail(account, load, NO_ROOM.into()),
+                },
+                Order::Drop { account, load } => {
+                    if let Some(writing) = self.writing.remove(&(account, load)) {
+                        writing.give_up();
+                    }
+                }
+                // Only what is in this folder is ours to delete.
+                Order::Forget(path) if path.starts_with(&self.loads) => {
+                    let _ = fs::remove_file(path);
+                }
+                Order::Forget(_) => {}
+            }
+        }
+    }
+
+    fn fail(&self, account: u64, load: u64, why: String) {
+        self.desk.tell(Done::Loaded {
+            account,
+            load,
+            what: Err(why),
+        });
+    }
+
+    fn carry_out(&mut self, chore: Chore) {
+        match chore {
+            Chore::Read {
+                account,
+                owner,
+                read,
+            } => {
+                let is_small = read.variant == Variant::Thumbnail;
+                let bytes = read.bytes.clone();
+                let bytes = self.copies.read(&owner, &read.source, is_small, bytes);
+                self.desk.tell(Done::Read {
+                    account,
+                    read,
+                    bytes: bytes.map(Bytes),
+                });
+            }
+            Chore::Part { account, part } => self.write(account, part),
+            Chore::Free { owner, source } => {
+                self.copies.free(&owner, &source);
+            }
+            Chore::KeepOnly { owner, sources } => self.copies.keep_only(&owner, &sources),
+            Chore::Clear { owner } => {
+                self.copies.clear(&owner);
+                self.writing.retain(|_, writing| writing.owner != owner);
+                // Whatever was loaded is in the clear, and was only meant for a moment.
+                let _ = fs::remove_dir_all(self.loads.join(owner));
+            }
+        }
+    }
+
+    fn write(&mut self, account: u64, part: Part) {
+        let load = part.load;
+        // Nobody waits for it any more.
+        let Some(mut writing) = self.writing.remove(&(account, load)) else {
+            return;
+        };
+        let written = part.bytes.and_then(|b| writing.write(part.from, &b.0));
+        if let Err(why) = written {
+            writing.give_up();
+            self.fail(account, load, why);
+        } else if part.is_last {
+            self.desk.tell(Done::Loaded {
+                account,
+                load,
+                what: Ok(writing.done()),
+            });
+        } else {
+            self.writing.insert((account, load), writing);
+            self.desk.tell(Done::Wrote { account, load });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeSet,
+        time::{Duration, Instant},
+    };
+
+    use super::*;
+
+    const MIRA: &str = "0123456789abcdef";
+    const THEO: &str = "fedcba9876543210";
+
+    struct Phone(PathBuf);
+
+    impl Phone {
+        fn new(name: &str) -> Self {
+            let name = format!("aulora-chores-{name}-{}", std::process::id());
+            let phone = Self(std::env::temp_dir().join(name));
+            fs::create_dir_all(&phone.0).unwrap();
+            phone
+        }
+
+        fn helper(&self) -> Helper {
+            let has_store = |owner: &str| owner == MIRA;
+            Helper::start(
+                self.0.join("copies"),
+                self.0.join("loads"),
+                has_store,
+                || true,
+            )
+            .unwrap()
+        }
+    }
+
+    impl Drop for Phone {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn wait(helper: &Helper) -> Done {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(done) = helper.events().pop() {
+                return done;
+            }
+            assert!(Instant::now() < end, "nothing happened");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn part(from: u64, bytes: &[u8], is_last: bool) -> Chore {
+        let part = Part {
+            load: 5,
+            from,
+            bytes: Ok(Bytes(bytes.to_vec())),
+            is_last,
+        };
+        Chore::Part { account: 1, part }
+    }
+
+    fn loaded(what: Result<Loaded, &str>) -> Done {
+        Done::Loaded {
+            account: 1,
+            load: 5,
+            what: what.map_err(str::to_owned),
+        }
+    }
+
+    const WROTE: Done = Done::Wrote {
+        account: 1,
+        load: 5,
+    };
+
+    #[test]
+    fn a_picked_file_is_copied_and_its_temporary_one_goes() {
+        let phone = Phone::new("take");
+        let helper = phone.helper();
+        let picked = phone.0.join("picked");
+        fs::write(&picked, b"film").unwrap();
+        let file = Source::File(picked.clone());
+        helper.take((1, 2), MIRA.into(), file, 100, [1; 16]);
+        let Done::Taken { copy: Ok(copy), .. } = wait(&helper) else {
+            panic!("no copy")
+        };
+        assert_eq!(copy, ("01".repeat(16), 4));
+        assert!(!picked.exists());
+        // An endless stream ends, and a file that isn't there is said.
+        let endless = Source::Stream(Box::new(io::repeat(0)));
+        for (source, why) in [
+            (endless, Lost::TooLarge),
+            (Source::File(picked), Lost::Unreadable),
+        ] {
+            helper.take((1, 3), MIRA.into(), source, 100, [2; 16]);
+            let copy = Err(why);
+            let taken = Done::Taken {
+                account: 1,
+                file: 3,
+                copy,
+            };
+            assert_eq!(wait(&helper), taken);
+        }
+    }
+
+    #[test]
+    fn what_is_loaded_comes_together_from_its_parts() {
+        let phone = Phone::new("load");
+        let helper = phone.helper();
+        for goal in [Goal::Memory, Goal::File] {
+            helper.collect((1, 5), MIRA.into(), goal);
+            helper.carry_out(part(0, b"one ", false));
+            assert_eq!(wait(&helper), WROTE);
+            helper.carry_out(part(4, b"two", true));
+            match (goal, wait(&helper)) {
+                (Goal::Memory, done) => {
+                    assert_eq!(done, loaded(Ok(Loaded::Memory(b"one two".to_vec()))));
+                }
+                (Goal::File, done) => {
+                    let Done::Loaded {
+                        what: Ok(Loaded::File(path)),
+                        ..
+                    } = done
+                    else {
+                        panic!("{done:?}")
+                    };
+                    assert_eq!(fs::read(&path).unwrap(), b"one two");
+                    helper.forget(path.clone());
+                    // Nothing outside of the folder is deleted.
+                    let other = phone.0.join("other");
+                    fs::write(&other, b"").unwrap();
+                    helper.forget(other.clone());
+                    helper.collect((1, 5), MIRA.into(), Goal::Memory);
+                    helper.carry_out(part(0, b"", true));
+                    wait(&helper);
+                    assert!(!path.exists() && other.exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_in_the_wrong_place_ends_it() {
+        let phone = Phone::new("wrong");
+        let helper = phone.helper();
+        helper.collect((1, 5), MIRA.into(), Goal::File);
+        helper.carry_out(part(4, b"two", true));
+        assert_eq!(wait(&helper), loaded(Err(CUT)));
+        assert_eq!(
+            fs::read_dir(phone.0.join("loads").join(MIRA))
+                .unwrap()
+                .count(),
+            0
+        );
+        // So does the server's own reason, and more than a picture may have.
+        helper.collect((1, 5), MIRA.into(), Goal::Memory);
+        let gone = Part {
+            load: 5,
+            from: 0,
+            bytes: Err("Gone.".into()),
+            is_last: true,
+        };
+        helper.carry_out(Chore::Part {
+            account: 1,
+            part: gone,
+        });
+        assert_eq!(wait(&helper), loaded(Err("Gone.")));
+        helper.collect((1, 5), MIRA.into(), Goal::Memory);
+        helper.carry_out(part(0, &vec![0; LARGEST + 1], true));
+        assert_eq!(wait(&helper), loaded(Err(TOO_LARGE)));
+    }
+
+    #[test]
+    fn signing_out_and_a_start_leave_nothing_in_the_clear() {
+        let phone = Phone::new("clear");
+        let (copies, loads) = (phone.0.join("copies"), phone.0.join("loads"));
+        for owner in [MIRA, THEO] {
+            for folder in [&copies, &loads] {
+                fs::create_dir_all(folder.join(owner)).unwrap();
+            }
+        }
+        let helper = phone.helper();
+        // Orders are done one after the other, so this comes after the start.
+        helper.collect((1, 5), MIRA.into(), Goal::File);
+        helper.carry_out(part(0, b"film", true));
+        wait(&helper);
+        assert!(copies.join(MIRA).exists() && !copies.join(THEO).exists());
+        assert!(loads.join(MIRA).exists() && !loads.join(THEO).exists());
+        helper.carry_out(Chore::KeepOnly {
+            owner: MIRA.into(),
+            sources: BTreeSet::new(),
+        });
+        helper.carry_out(Chore::Clear { owner: MIRA.into() });
+        helper.collect((1, 5), THEO.into(), Goal::Memory);
+        helper.carry_out(part(0, b"", true));
+        wait(&helper);
+        assert!(!copies.join(MIRA).exists() && !loads.join(MIRA).exists());
+    }
+}
