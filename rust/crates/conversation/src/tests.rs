@@ -468,7 +468,7 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
         talk.send(&Slot::Channel, id(own), None, &names, at(0))
     };
     assert_eq!(send(&mut screen.talk, "o1"), Err(Unsendable::Empty));
-    screen.run(|talk| talk.typed(slot.clone(), "hello".into(), at(0)));
+    screen.run(|talk| talk.typed(slot.clone(), "  hello \n".into(), at(0)));
     screen.run(|talk| talk.quote(slot.clone(), Some(&id("m2")), at(0)));
     screen.wants.clear();
     screen.run(|talk| send(talk, "o1").unwrap());
@@ -486,14 +486,16 @@ fn a_message_leaves_its_field_and_comes_back_if_it_cant_be_saved() {
         panic!("{:?}", screen.wants)
     };
     assert!(!typing.typing);
-    assert_eq!(message.body, "hello");
+    // Completing a name leaves a space at the end. Those at the start can mean code.
+    assert_eq!(message.body, "  hello");
     assert_eq!(message.reply_to, Some(id("m2")));
     assert_eq!(screen.talk.draft(&slot), "");
     assert!(screen.talk.quoted(&slot).is_none());
 
     screen.run(|talk| talk.typed(slot.clone(), "and more".into(), at(0)));
     screen.run(|talk| talk.saved(&id("o1"), Err("Too many.".into()), at(0)));
-    assert_eq!(screen.talk.draft(&slot), "hello\nand more");
+    // As they were typed.
+    assert_eq!(screen.talk.draft(&slot), "  hello \n\nand more");
     // With what it replies to.
     assert_eq!(screen.talk.quoted(&slot).unwrap().id, id("m2"));
     assert_eq!(screen.wants.last(), Some(&Want::Tell("Too many.".into())));
@@ -526,12 +528,13 @@ fn an_edit_stays_until_the_server_has_it() {
     let (own, slot) = (id("m2"), Slot::Edit(id("m2")));
     screen.run(|talk| talk.start_edit(&own, at(0)));
     assert_eq!(screen.talk.draft(&slot), "text 2");
-    screen.run(|talk| talk.typed(slot.clone(), "better".into(), at(0)));
+    screen.run(|talk| talk.typed(slot.clone(), "better ".into(), at(0)));
     screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
-    let (act, _) = screen.act();
+    let (act, edit) = screen.act();
+    assert!(matches!(edit, Act::Edit(edit) if edit.body == "better"));
     let refused = Err(failure(Code::Unavailable));
     screen.run(|talk| talk.done(act, refused, at(0)));
-    assert_eq!(screen.talk.draft(&slot), "better");
+    assert_eq!(screen.talk.draft(&slot), "better ");
     screen.run(|talk| talk.save_edit(&own, at(0)).unwrap());
     let (act, _) = screen.act();
     screen.run(|talk| talk.done(act, Ok(()), at(0)));
