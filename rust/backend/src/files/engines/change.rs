@@ -198,9 +198,19 @@ fn date(at: i64) -> Date {
     }
 }
 
-fn mark(mark: Mark, by: &str, at: i64) -> Result<aulora_pdf::Mark, Refusal> {
+/// What is drawn on a page. What is taken off goes to `gone`.
+fn mark(
+    mark: Mark,
+    by: &str,
+    at: i64,
+    gone: &mut Vec<aulora_pdf::Gone>,
+) -> Result<Option<aulora_pdf::Mark>, Refusal> {
     let (author, date) = (by.to_owned(), date(at));
-    Ok(match mark {
+    Ok(Some(match mark {
+        Mark::Remove { page, name, text } => {
+            gone.push(aulora_pdf::Gone { page, name, text });
+            return Ok(None);
+        }
         Mark::Highlight {
             page,
             quads,
@@ -252,7 +262,7 @@ fn mark(mark: Mark, by: &str, at: i64) -> Result<aulora_pdf::Mark, Refusal> {
             date,
             name,
         }),
-    })
+    }))
 }
 
 fn pdf(
@@ -262,7 +272,9 @@ fn pdf(
     by: &str,
     at: i64,
 ) -> Result<Changed, Refusal> {
-    let marks = marks.into_iter().map(|one| mark(one, by, at));
+    let mut gone = Vec::new();
+    let marks = marks.into_iter();
+    let marks = marks.filter_map(|one| mark(one, by, at, &mut gone).transpose());
     let marks = marks.collect::<Result<Vec<_>, _>>()?;
     let limits = aulora_pdf::Limits::default();
     let document = aulora_pdf::Document::open(base, limits)?;
@@ -270,10 +282,10 @@ fn pdf(
         page_count: document.pages().len(),
         pages: document.pages().to_vec(),
     };
-    let mut done = document.annotate(&seen, &marks)?;
+    let mut done = document.change(&seen, &marks, &gone)?;
     if let Some(head) = head {
         let current = aulora_pdf::Document::open(head, limits).map_err(moved)?;
-        done = current.annotate(&seen, &marks).map_err(moved)?;
+        done = current.change(&seen, &marks, &gone).map_err(moved)?;
     }
     Ok(Changed {
         bytes: done.bytes,
