@@ -1,5 +1,6 @@
-//! Who is in the call of each channel, for the list of channels. The list belongs to the
-//! first screen, so this does too: the part fills it in as soon as it is here.
+//! What the rest of the client shows of calls: who is in the call of each channel, and how
+//! this person stands. It belongs to the first screen, so that nobody else has to load the
+//! part for calls to know it. The part fills it in as soon as it is here.
 use crate::desk::Facts;
 use aulora_api::{Id, calls::Participant};
 use aulora_web_ui::{For, Show};
@@ -39,6 +40,20 @@ struct Rooms {
     seats: RwSignal<Seats>,
     /// Who speaks in the call that this person is in. Of the others nobody knows it.
     voices: RwSignal<BTreeSet<String>>,
+    own: Own,
+}
+
+/// How this person stands with calls.
+#[derive(Clone, Copy)]
+pub(crate) struct Own {
+    /// The call that they are in.
+    pub present: RwSignal<Option<Id>>,
+    /// They are about to be in one.
+    pub joining: RwSignal<bool>,
+    /// Why nobody can join a call, once that is certain.
+    pub off: RwSignal<Option<&'static str>>,
+    /// The planned meeting that they want to join, and its call. The part takes it.
+    pub wish: RwSignal<Option<(Id, Option<Id>)>>,
 }
 
 thread_local! {
@@ -50,6 +65,12 @@ pub(crate) fn begin(facts: Facts) {
         facts,
         seats: RwSignal::new(Seats::new()),
         voices: RwSignal::new(BTreeSet::new()),
+        own: Own {
+            present: RwSignal::new(None),
+            joining: RwSignal::new(false),
+            off: RwSignal::new(None),
+            wish: RwSignal::new(None),
+        },
     }));
 }
 
@@ -57,18 +78,30 @@ fn rooms() -> Rooms {
     ROOMS.get().expect("begin ran first")
 }
 
-pub(crate) fn fill(seats: Seats) {
-    let shown = rooms().seats;
-    if shown.with_untracked(|shown| *shown != seats) {
-        shown.set(seats);
+pub(crate) fn own() -> Own {
+    rooms().own
+}
+
+/// Nobody hears of the same again.
+fn put<T: PartialEq + Send + Sync + 'static>(shown: RwSignal<T>, now: T) {
+    if shown.with_untracked(|shown| *shown != now) {
+        shown.set(now);
     }
 }
 
+pub(crate) fn fill(seats: Seats) {
+    put(rooms().seats, seats);
+}
+
+pub(crate) fn stand(present: Option<Id>, joining: bool, off: Option<&'static str>) {
+    let own = own();
+    put(own.present, present);
+    put(own.joining, joining);
+    put(own.off, off);
+}
+
 pub(crate) fn speak(voices: BTreeSet<String>) {
-    let shown = rooms().voices;
-    if shown.with_untracked(|shown| *shown != voices) {
-        shown.set(voices);
-    }
+    put(rooms().voices, voices);
 }
 
 /// Below a channel in the list: who is in its call. Nothing if nobody is.

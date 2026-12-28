@@ -464,7 +464,7 @@ pub fn notice(desk: Desk) -> AnyView {
             </Show>
             <Show when=move || desk.missing.get()>
                 <p class="notice">
-                    "The part of Aulora for calls couldn't be loaded. Check your connection and try again."
+                    {crate::MISSING}
                 </p>
             </Show>
         </div>

@@ -235,6 +235,9 @@ what someone waits for who opens a page first: the first screen, its part, and w
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
+What a feature tells the others belongs to the first screen, and its part fills it in: see
+[`rooms.rs`](features/calls/src/rooms.rs). Otherwise whoever asks it one thing downloads all of it.
+
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
 administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a

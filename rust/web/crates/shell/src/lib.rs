@@ -28,7 +28,7 @@ mod worker;
 pub use {
     draft::Draft,
     frame::{Options, run},
-    part::{Draw, Later, Loading, Part, later, overhead, piece},
+    part::{Draw, Later, Loading, Part, later, overhead, overhead_when, piece},
     session::pause,
     shared::Shared,
     shell::{Phase, Shell, Storage},
