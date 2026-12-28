@@ -353,8 +353,8 @@ mod tests {
         // Without a call there is nothing to load.
         assert!(seen.follow(None, &[(own.clone(), (10, 10))]).is_empty());
         let first = [(own.clone(), (300, 200))];
-        let begins = Change::Begins(own.clone(), (320, 224));
-        assert_eq!(seen.follow(call.clone(), &first), [begins.clone()]);
+        let begins = [Change::Begins(own.clone(), (320, 224))];
+        assert_eq!(seen.follow(call.clone(), &first), begins);
         // A few pixels more aren't worth it.
         let same = [(own.clone(), (310, 210))];
         assert!(seen.follow(call.clone(), &same).is_empty());
@@ -367,10 +367,10 @@ mod tests {
         let ends = [Change::Ends(share), Change::Ends(own)];
         assert_eq!(seen.follow(call.clone(), &[]), ends);
         // The next call has none of the old tiles, so everything begins again.
-        assert_eq!(seen.follow(call, &first), [begins.clone()]);
-        assert_eq!(seen.follow(seat("c2", "mira-1"), &first), [begins.clone()]);
+        assert_eq!(seen.follow(call, &first), begins);
+        assert_eq!(seen.follow(seat("c2", "mira-1"), &first), begins);
         // So does the same one, for whoever left it and came back before anyone looked.
-        assert_eq!(seen.follow(seat("c2", "mira-2"), &first), [begins]);
+        assert_eq!(seen.follow(seat("c2", "mira-2"), &first), begins);
     }
 
     fn pose(degrees: i32) -> Pose {
