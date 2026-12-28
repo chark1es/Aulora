@@ -18,7 +18,7 @@ release as the server.
 bridge() { docker compose --profile backups run --rm --no-deps backup bridge "$@"; }
 
 bridge status        # phase, backfills and scheduled jobs
-bridge prepare       # finish the counters and wait for every backfill
+bridge prepare       # finish every backfill, and say how long it takes. People can go on working
 bridge drain         # stop new calls and announce the move; messages still work
 bridge freeze        # end calls, let running work finish, then refuse every write
 docker compose stop bot-runner transcriber livekit

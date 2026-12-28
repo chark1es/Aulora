@@ -419,26 +419,26 @@ jobs:
     name: Secret history scan
     runs-on: ubuntu-22.04
     timeout-minutes: 10
-    env:
-      PR_COMMITS: ${{ github.event_name == 'pull_request' && github.event.pull_request.commits || 0 }}
     steps:
       - uses: actions/checkout@v7
         with:
           # A pull request checks out its merge commit: scan only what the PR
-          # adds (HEAD^1..HEAD^2) and fetch just that much history. Every other
-          # event scans the full history.
+          # adds (HEAD^1..HEAD^2). Every other event scans the full history.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
-      - name: Fetch the pull request's commits
+      # All of the history, but of this commit alone. Where history is cut off, Git
+      # takes commits of the base for the PR's own, and a cut commit for one that
+      # adds every file. Then the scan finds what has long been reviewed.
+      - name: Fetch the history of the pull request
         if: github.event_name == 'pull_request'
-        run: git fetch --no-tags --deepen="$PR_COMMITS" origin
+        run: git fetch --no-tags --unshallow origin "$GITHUB_SHA"
       - name: Scan Git history with reviewed fixture exceptions
         run: |
           set -euo pipefail
           # Without a range the scanner also reads every other branch, whose
           # reviewed exceptions aren't here yet. Each is scanned in its own PR.
           range=(--log-opts="--full-history HEAD")
-          if [ "$PR_COMMITS" != 0 ]; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             range=(--log-opts="HEAD^1..HEAD^2")
           fi
           # Not --verbose: it also prints up to 20 characters on each side of a

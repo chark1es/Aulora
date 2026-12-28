@@ -1252,3 +1252,80 @@ async fn a_file_of_a_board_lives_as_long_as_a_card_shows_it() {
     assert_eq!(world.count(left).await, 0);
     world.server.close().await;
 }
+
+/// Whoever may not read a file learns nothing about it, not even that it exists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_someone_may_not_read_is_like_one_that_is_not_there() {
+    use aulora_api::board::CreateBoard;
+    let Some(world) = world().await else { return };
+    let addons = |on: &str| format!("UPDATE workspace SET settings = '{{\"addons\":[{on}]}}'");
+    world.sql(&addons("\"kanban\"")).await;
+    let new = CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: Vec::new(),
+    };
+    let board = world.run("owner", new).await.unwrap();
+    // Asks for its pages, which says why not. No picture has any, but only whoever may read it
+    // hears that.
+    let ask = async |user: &str, file: &Id| {
+        let (caller, _) = world.server.sign_in(user).await;
+        let (state, session) = (&world.server.state, &caller.session);
+        let answer = pdf::check(state, &caller.user, session, file, u64::MAX).await;
+        answer.unwrap_err().into_failure()
+    };
+    let hidden = async |user: &str, file: &Id, what: &str| {
+        let unknown = ask(user, &id("nowhere")).await;
+        assert_eq!(unknown.code, Code::NotFound);
+        assert_eq!(ask(user, file).await, unknown, "{user}: {what}");
+    };
+    let mut files = Vec::new();
+    // Where it is, who uploads it, who else may read it, and who may not. Nobody but the owner
+    // may see boards.
+    let cases: [(&str, Place, &str, &str, &[&str]); 6] = [
+        ("own", Place::Own, "mira", "mira", &["theo", "owner"]),
+        (
+            "secret",
+            channel("secret"),
+            "mira",
+            "theo",
+            &["vera", "owner"],
+        ),
+        ("open", channel("open"), "mira", "vera", &[]),
+        (
+            "board",
+            Place::Board(board),
+            "owner",
+            "owner",
+            &["mira", "vera"],
+        ),
+        ("profile", Place::Profile, "mira", "vera", &[]),
+        ("logo", Place::Workspace, "owner", "vera", &[]),
+    ];
+    for (what, place, uploader, reader, others) in cases {
+        let file = if matches!(place, Place::Channel(_)) {
+            let file = world.upload(uploader, Place::Own, "image/png", PNG).await;
+            let sent = std::slice::from_ref(&file);
+            world.attach(uploader, what, place, sent).await.unwrap();
+            file
+        } else {
+            world.upload(uploader, place, "image/png", PNG).await
+        };
+        assert_eq!(ask(reader, &file).await.code, Code::Invalid, "{what}");
+        for user in others.iter().copied().chain(["stranger"]) {
+            hidden(user, &file, what).await;
+        }
+        files.push(file);
+    }
+    let [_, secret, open, card, profile, _] = &files[..] else {
+        unreachable!("six places");
+    };
+    // Theo stays in the private channel, but none of its files is for him any more.
+    world.sql("UPDATE roles SET permissions = 0").await;
+    hidden("theo", secret, "without a right in a channel").await;
+    hidden("vera", open, "without any right").await;
+    assert_eq!(ask("vera", profile).await.code, Code::Invalid);
+    world.sql(&addons("")).await;
+    hidden("owner", card, "while boards are off").await;
+    world.server.close().await;
+}

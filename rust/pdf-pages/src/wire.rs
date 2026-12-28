@@ -25,15 +25,20 @@ pub struct Area {
     pub height: u32,
 }
 
-/// The letters of a page in the order in which it draws them.
+/// The letters of a page in the order in which it draws them, and between them what is written
+/// in its fields and text boxes. A box to tick is `\u{2611}` or `\u{2610}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Text {
     pub text: String,
     /// For each `char`: left, top, right and bottom in points from the top left corner of
-    /// the page as it is shown. All 0 for a space or line end that PDFium added.
+    /// the page as it is shown. All 0 for a space or line end that was added. In a field each
+    /// letter has the same part of it, since PDFium doesn't say where they are.
     pub boxes: Vec<[f32; 4]>,
     /// False if the page has more letters than are given.
     pub complete: bool,
+    /// Some letters can't be drawn, because their font isn't in the file. Say so beside the
+    /// page, or somebody takes the holes for what is in it.
+    pub missing: bool,
 }
 
 /// Something that the process must not be able to do. Only to find out whether it is.
@@ -76,6 +81,8 @@ pub(crate) enum Ask {
     /// First, and once. `memory` is in MiB.
     Start {
         library: PathBuf,
+        fallback: Option<PathBuf>,
+        letters: Option<PathBuf>,
         memory: u64,
     },
     /// The file is the body.
