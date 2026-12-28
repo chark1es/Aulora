@@ -352,3 +352,50 @@ fn a_damaged_file_is_no_danger() {
         }
     }
 }
+
+fn told(file: &[u8]) -> (bool, bool) {
+    let Outcome::Cleaned(plan) = look(file) else {
+        panic!("{:?}", look(file));
+    };
+    (plan.tells().place, plan.tells().camera)
+}
+
+#[test]
+fn the_notes_of_a_camera_are_told_apart() {
+    for wanted in [(false, false), (false, true), (true, false), (true, true)] {
+        let notes = telling(wanted.0, wanted.1);
+        assert_eq!(told(&jpeg(&[&exif_segment(&notes)])), wanted);
+        assert_eq!(told(&png(&[&chunk(b"eXIf", &notes)])), wanted);
+        let parts = [riff(b"VP8L", b"pixels"), riff(b"EXIF", &notes)];
+        assert_eq!(told(&webp(&[&parts.concat()])), wanted);
+    }
+}
+
+#[test]
+fn a_place_in_words_is_found() {
+    // The city, as Photoshop writes it.
+    assert_eq!(told(&jpeg(&[&words_segment("")])), (true, false));
+    let agency = segment(0xed, b"Photoshop 3.0\0 8BIM \x1c\x02\x5a\0\x06Venlo ");
+    assert_eq!(told(&jpeg(&[&agency])), (true, false));
+    let made = chunk(b"tEXt", b"Creation Time\0some day");
+    assert_eq!(told(&png(&[&made])), (false, true));
+    // Nobody can read what is packed there, so it counts.
+    let packed = chunk(b"zTXt", b"Raw profile type exif\0\0packed");
+    assert_eq!(told(&png(&[&packed])), (true, true));
+}
+
+#[test]
+fn films_and_voices_say_when_and_where() {
+    assert_eq!(told(&all()[6]), (true, true));
+    assert_eq!(told(&sound(b"3gp4", b"")), (true, true));
+    assert_eq!(told(&webm(false)), (false, true));
+    assert_eq!(told(&heic(b"heic", b"hvc1")), (true, true));
+    assert_eq!(told(&mp3(SECRET)), (true, false));
+}
+
+#[test]
+fn a_comment_alone_is_nothing_to_ask_about() {
+    assert_eq!(told(&all()[5]), (false, false));
+    let saved = png(&[&chunk(b"tIME", &[7; 7]), &chunk(b"tEXt", b"Software\0GIMP")]);
+    assert_eq!(told(&saved), (false, false));
+}

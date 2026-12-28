@@ -176,6 +176,31 @@ the message that quotes it.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
 
+## Administration
+
+[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
+workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
+works and what is on it. It asks again after every event of the stream `administration`, and says from when it
+is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
+changed in the desktop app so far.
+
+## Notices
+
+[`aulora-client-notices`](../crates/notices/README.md) decides for every client what is announced.
+[`features/notices`](features/notices/src/lib.rs) adds what a browser needs:
+
+- **The rules.** They are a part that is loaded two seconds after the first screen. [`page.rs`](features/notices/src/page.rs)
+  shows them this page's connection and lists, and [`engine.rs`](features/notices/src/engine.rs) carries out
+  what they decide. The chat's number then leaves out what someone doesn't want to hear of.
+- **Several tabs.** Each decides for itself, but [one of them](features/notices/src/stage.rs) shows and plays
+  for all. A notice is a card in the page that has the focus, and otherwise the system shows it.
+- **Closed pages.** [`device.rs`](features/notices/src/device.rs) turns push on after a click, and registers this
+  browser again at every visit. A push is empty. The service worker asks the server for its kind and says only
+  that there is something, or that someone calls. A page that is open decides instead, with words.
+- **Quiet times.** The service worker gets the times for four weeks ahead, and not the rule for them. A browser
+  can insist on showing something for a push, and then it comes without a sound.
+- **One channel.** `<ChannelNotices shell channel />` has the choices of a channel, for any dialog.
+
 ## Budget
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
@@ -190,7 +215,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 65 kB (now 50 kB) |
+| Later: administration | 73 kB (now 69 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
@@ -263,6 +288,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`features/identity`](features/identity/src/lib.rs) | Signing in, the account's settings, and the server's mail and sign-in settings |
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
+| [`features/notices`](features/notices/src/lib.rs) | What someone is told about, sounds, push and devices |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |

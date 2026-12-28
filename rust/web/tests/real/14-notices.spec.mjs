@@ -21,6 +21,9 @@ const rail = (page) => page.getByRole("navigation", { name: "Aulora" });
 const cards = (page) => page.getByRole("list", { name: "Notifications" }).getByRole("listitem");
 const section = (page, name) => page.getByRole("region", { name });
 const dialog = (page) => page.getByRole("dialog");
+/** A message that names someone, as the composer sends it. */
+const name = (from, channel, to, words) =>
+  from.say(channel, `@${OWNER.name} ${words}`, { mentions: { users: [to.user] } });
 test("a mention shows a notice, and a message that isn't wanted doesn't count", async ({
   owner,
   member,
@@ -42,7 +45,7 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   const channels = section(page, "Channels and conversations");
   await expect(channels.getByText("Only mentions")).toBeVisible();
   await theo.say(quiet, "Nobody has to hear this");
-  await theo.say(quiet, `<@${owner.user}> please look at the map`);
+  await name(theo, quiet, owner, "please look at the map");
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page)).toContainText("Theo Park in #levels");
   await expect(cards(page)).toContainText("please look at the map");
@@ -53,10 +56,10 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(cards(page)).toHaveCount(0);
 
   // What is in front of someone needs no notice, and another channel does.
-  await theo.say(quiet, `<@${owner.user}> thank you`);
+  await name(theo, quiet, owner, "thank you");
   await expect(row(page, "thank you")).toBeVisible();
   await theo.run("access.join_channel", { channel: other });
-  await theo.say(other, `<@${owner.user}> and over here`);
+  await name(theo, other, owner, "and over here");
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page)).toContainText("and over here");
   await cards(page).getByRole("button", { name: "Dismiss" }).click();
@@ -104,14 +107,14 @@ test("choices for this browser stay, and only what they allow is shown", async (
   await expect(quiet.getByLabel("From")).toHaveValue("22:00");
   await quiet.getByLabel("Quiet hours").uncheck();
 
-  await theo.say(id, `<@${owner.user}> the code is 7391`);
+  await name(theo, id, owner, "the code is 7391");
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page)).toContainText("Mentioned you");
   await expect(cards(page)).not.toContainText("7391");
   await cards(page).getByRole("button", { name: "Dismiss" }).click();
   await quiet.getByRole("button", { name: "Pause for an hour" }).click();
   await expect(quiet.getByText(/^Quiet until /)).toBeVisible();
-  await theo.say(id, `<@${owner.user}> are you there?`);
+  await name(theo, id, owner, "are you there?");
   // It counts, and nobody is told.
   await expect(rail(page).getByRole("link", { name: /^Chat, \d+ for you$/ })).toBeVisible();
   await expect(cards(page)).toHaveCount(0);
@@ -169,7 +172,7 @@ test("a push wakes the browser while no page is open, and says nothing of what i
     const push = await pusher(page, SITE);
 
     await page.goto(`${SITE}/call/guest`);
-    const said = await theo.say(id, `<@${owner.user}> the private words`);
+    const said = await name(theo, id, owner, "the private words");
     await expect.poll(async () => (await stage(owner.context, "pushed")).count).toBeGreaterThan(0);
     await push();
     const shown = () =>

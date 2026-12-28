@@ -11,6 +11,7 @@ use aulora_client_chat::{
     Unsent,
     outbox::{Answer, Next as Leaving, Posted, Posting},
 };
+use aulora_client_emoji::recent::SETTING;
 use aulora_storage::{Hit, Store};
 use serde_json::Value;
 
@@ -66,6 +67,9 @@ pub(crate) enum Work {
     Discard(Id),
     /// Any other command, for the outbox.
     Post(Box<Posting>),
+    /// The emojis that someone used last, and their skin tone.
+    Recent,
+    KeepRecent(String),
     /// Reads the files and messages that wait, from the person's own stream.
     Files(String),
     KeepFiles {
@@ -116,6 +120,8 @@ pub(crate) enum Came {
         result: Result<(), &'static str>,
     },
     Retried(Result<(), &'static str>),
+    /// As it is stored, if there is any.
+    Recent(Option<String>),
     Files(Box<Waiting>),
     KeptFiles {
         messages: Vec<Fresh>,
@@ -238,6 +244,12 @@ impl Drawer {
                 let result = post.post(store, &posting);
                 let id = posting.id;
                 vec![Came::Posted { id, result }, waiting(post)]
+            }
+            Work::Recent => vec![Came::Recent(store.setting(SETTING).ok().flatten())],
+            Work::KeepRecent(text) => {
+                // Without the disk they are only forgotten with the next start.
+                let _ = store.save_setting(SETTING, &text);
+                vec![]
             }
             Work::Files(own) => {
                 let waiting = shelf.files(store, &own);

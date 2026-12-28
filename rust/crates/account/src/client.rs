@@ -738,10 +738,11 @@ impl Accounts {
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
         let args = serde_json::to_value(command).ok()?;
-        self.change_by_name(number, C::NAME, args, now)
+        self.put_change(number, C::NAME, args, C::LARGE, now)
     }
 
-    /// The same for a caller that has the command only as its name and its JSON.
+    /// The same for a caller that has the command only as its name and its JSON. Not for a large
+    /// one, see [`Command::LARGE`].
     pub fn change_by_name(
         &mut self,
         number: u64,
@@ -749,10 +750,27 @@ impl Accounts {
         args: serde_json::Value,
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
+        self.put_change(number, name, args, false, now)
+    }
+
+    fn put_change(
+        &mut self,
+        number: u64,
+        name: &str,
+        args: serde_json::Value,
+        large: bool,
+        now: Now,
+    ) -> Option<(Id, Vec<Do>)> {
         self.account(number)?;
         let op = self.new_id()?;
         let own = op.clone();
-        let out = self.live(number, now, |live, now| live.command(own, name, args, now));
+        let out = self.live(number, now, |live, now| {
+            if large {
+                live.large_command(own, name, args, now)
+            } else {
+                live.command(own, name, args, now)
+            }
+        });
         Some((op, out))
     }
 
