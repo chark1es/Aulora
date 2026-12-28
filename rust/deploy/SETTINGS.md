@@ -240,7 +240,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber`, `push-relay` and `vault`, with commas between them. |
 | `AULORA_AUTO_UPDATE` | false | `true` downloads new versions by itself. Installing one always waits for an owner. |
 | `AULORA_UPDATE_INTERVAL_SECONDS` | 21600 | How often `auloractl watch` looks for a new version. |
-| `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced. The signature is at the same address with `.sig`. |
+| `AULORA_UPDATE_CHANNEL` | stable | `beta` offers previews of the next version too. They can have faults. After going back to `stable`, the server stays on its preview until a finished version is newer. |
+| `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced, whatever the channel. The signature is at the same address with `.sig`. |
 | `AULORA_RELEASE_PUBLIC_KEY` | built in | Trusts your own releases and no others. |
 | `AULORA_MIN_CLIENT_VERSION` | 2.0.0 | Older apps must update before they can enter. |
 | `AULORA_RECOMMENDED_CLIENT_VERSION` |  | Older apps are asked to update. |

@@ -10,7 +10,7 @@ use crate::{
     files::{self, Files},
     host::{Folder, Machine, download},
     import,
-    release::{self, MANIFEST_URL, Release},
+    release::{self, Release},
     vault,
 };
 use anyhow::{Context, bail, ensure};
@@ -152,10 +152,10 @@ impl Updater<'_> {
     /// The newest release, if its signature is good.
     pub fn check(&self) -> anyhow::Result<Release> {
         let env = self.folder.load()?;
-        let url = env.get("AULORA_UPDATE_MANIFEST_URL");
+        let own = env.get("AULORA_UPDATE_MANIFEST_URL");
         fetch(
             self.machine,
-            url.unwrap_or(MANIFEST_URL),
+            release::address(own, env.get("AULORA_UPDATE_CHANNEL")),
             env.get("AULORA_RELEASE_PUBLIC_KEY"),
         )
     }
@@ -966,6 +966,23 @@ mod tests {
         changed[at] = b'3';
         page("a.json", changed);
         assert!(updater.check().is_err(), "changed bytes");
+
+        // The other channel has a page of its own.
+        let mut env = place.0.load().unwrap();
+        env.set("AULORA_UPDATE_MANIFEST_URL", "");
+        env.save(&place.0.env()).unwrap();
+        let bytes = serde_json::to_vec(&release::example("2.2.0-rc.1")).unwrap();
+        let signature = release::sign(&bytes, &private).unwrap();
+        for (url, bytes) in [
+            (release::BETA_URL.to_owned(), bytes),
+            (format!("{}.sig", release::BETA_URL), signature.into_bytes()),
+        ] {
+            fake.pages.borrow_mut().insert(url, bytes);
+        }
+        assert!(updater.check().is_err(), "nothing finished is out");
+        env.set("AULORA_UPDATE_CHANNEL", "beta");
+        env.save(&place.0.env()).unwrap();
+        assert_eq!(updater.check().unwrap().version, "2.2.0-rc.1");
         assert_eq!(fake.calls.borrow().len(), 0);
     }
 }
