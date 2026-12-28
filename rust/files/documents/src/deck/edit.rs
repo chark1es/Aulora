@@ -1,7 +1,9 @@
 //! Works out a structural edit twice: as changes to the package, and as what
 //! the model must then be.
 
-use super::model::{self, DeckModel, Line, Paint, ShapeModel, SlideModel, SlideParagraph};
+use super::model::{
+    self, DeckModel, Line, Paint, ShapeKind, ShapeModel, SlideModel, SlideParagraph,
+};
 use super::text::{self, Look};
 use super::{SlideEdit, order, props, shapes};
 use crate::{Expected, ListKind, Plan, Refusal, draft::Draft, parts::Parts, shown::Shown, slides};
