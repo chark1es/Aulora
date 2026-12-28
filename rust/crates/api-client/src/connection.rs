@@ -24,6 +24,10 @@ const PATIENCE: u64 = 30_000;
 /// The server drops a client that it hasn't heard for this long. A device that
 /// slept so long has no connection left, whatever its system says.
 const GONE: u64 = 75_000;
+/// A connection is replaced after this long, although it works. The server
+/// refuses new operations under an epoch of two weeks, and only a new
+/// connection brings a new one.
+const REFRESH: u64 = 12 * 60 * 60 * 1000;
 /// How long a stream stays open after its last reader, for a quick return.
 const GRACE: u64 = 20_000;
 /// How often an operation is sent again while the server says `Unavailable` or
@@ -500,7 +504,7 @@ impl Connection {
                             .flat_map(|s| [s.after, s.leave])
                             .flatten(),
                     )
-                    .chain([silence])
+                    .chain([silence, self.welcomed + REFRESH])
                     .min()
             }
         };
@@ -525,6 +529,12 @@ impl Connection {
                     return out;
                 }
                 if self.link == Link::Online {
+                    if now >= self.welcomed + REFRESH {
+                        out.push(Effect::Close);
+                        out.extend(self.closed(now));
+                        out.extend(self.open(now));
+                        return out;
+                    }
                     if self.asked.is_none() && now >= self.heard + QUIET {
                         self.ask(now, &mut out);
                     }
@@ -1626,6 +1636,29 @@ mod tests {
         let out = busy(&mut c, 60_000, 60_000);
         assert_eq!(commands(&out), ["op-1"]);
         assert!(sent(&out).contains(&asks(Some(4))));
+    }
+
+    #[test]
+    fn a_connection_that_lasts_for_weeks_still_sends() {
+        let mut c = online();
+        let weeks = EPOCH_MS as u64 + 60_000;
+        let (mut now, mut epoch) = (0, 1000);
+        while now < weeks {
+            now += 20_000;
+            let mut out = c.received(Server::Pong, now);
+            out.extend(c.tick(now));
+            if out.contains(&Effect::Open) {
+                epoch = 1000 + now as i64;
+                c.received(welcome(epoch), now);
+            }
+        }
+        let out = sent(&c.command(id("op-1"), "a.b", json!({}), now));
+        let [Client::Command(call)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(call.epoch, epoch);
+        // What the server compares it with.
+        assert!(1000 + now as i64 - call.epoch < EPOCH_MS);
     }
 
     #[test]
