@@ -45,12 +45,64 @@ sed -n "s/^  Class descriptor  : 'L\(.*\);'/\1/p" "$work/dex" | tr / . | sort >"
 count=$(wc -l <"$work/classes")
 [[ $count -gt 0 ]] || fail "dexdump listed no classes, so its output has another form now"
 
-sed -n 's/^-keep class \([^ ]*\) .*/\1/p' "$rules" >"$work/kept"
-[[ -s $work/kept ]] || fail "no class was found in $rules, so the rules have another form now"
-missing=$(sort "$work/kept" | comm -23 - "$work/classes")
-[[ -z $missing ]] || fail "Rust names these, and the shrinker removed them: ${missing//$'\n'/, }"
+# Every class, method, constructor and field that Rust looks up by name.
+python3 - "$rules" "$work/dex" <<'PYTHON' || fail "Rust names something that isn't in the APK"
+import pathlib, re, sys
 
-echo "$count classes left, all $(wc -l <"$work/kept") that Rust names among them, $(stat -c %s "$apk") bytes"
+rules, dex = map(pathlib.Path, sys.argv[1:])
+short = dict(void="V", boolean="Z", byte="B", char="C", short="S", int="I", long="J",
+             float="F", double="D")
+
+
+def descriptor(java):
+    arrays = java.count("[]")
+    java = java.replace("[]", "")
+    return "[" * arrays + short.get(java, f"L{java.replace('.', '/')};")
+
+
+# What the APK has.
+found, owner, name = set(), None, None
+for line in dex.read_text(errors="replace").splitlines():
+    if match := re.match(r"  Class descriptor  : 'L(.*);'", line):
+        owner = match[1].replace("/", ".")
+        found.add(owner)
+    elif match := re.match(r"      name          : '(.*)'", line):
+        name = match[1]
+    elif match := re.match(r"      type          : '(.*)'", line):
+        found.add((owner, name, match[1]))
+
+# What the rules keep for Rust.
+wanted, owner = set(), None
+for line in rules.read_text().splitlines():
+    if match := re.match(r"-keep class (\S+) \{", line):
+        owner = match[1]
+        wanted.add(owner)
+    elif match := re.match(r"    (?:(\S+) )?([\w<>]+)\((.*)\);", line):
+        takes = "".join(descriptor(part.strip()) for part in match[3].split(",") if part.strip())
+        wanted.add((owner, match[2], f"({takes}){descriptor(match[1] or 'void')}"))
+    elif match := re.match(r"    (\S+) (\w+);", line):
+        wanted.add((owner, match[2], descriptor(match[1])))
+
+# The callbacks that Rust gives to our own classes. Their types are Rust's there, so only
+# the names are compared.
+names = {(entry[0], entry[1]) for entry in found if isinstance(entry, tuple)}
+callbacks = set()
+for source in rules.parent.glob("*.rs"):
+    for block in source.read_text().split("jni::bind_java_type!")[1:]:
+        owner = re.search(r'pub \w+ => "([^"]+)"', block)[1]
+        for native in re.findall(r'name = "(native\w+)"', block):
+            callbacks.add((owner, native))
+
+members = {entry for entry in wanted if isinstance(entry, tuple)}
+if not members or not callbacks:
+    sys.exit("check-apk: no members were found, so the generated files have another form now")
+missing = sorted(map(str, (wanted - found) | (callbacks - names)))
+if missing:
+    sys.exit("check-apk: missing: " + ", ".join(missing))
+print(f"Rust names {len(wanted) - len(members)} classes, {len(members)} members and "
+      f"{len(callbacks)} callbacks, and all are there")
+PYTHON
+echo "$count classes left, $(stat -c %s "$apk") bytes"
 # RecyclerView brings layouts that the app never uses.
 if grep -qx 'androidx.recyclerview.widget.StaggeredGridLayoutManager' "$work/classes"; then
     fail "an unused layout is still there, so nothing was shrunk"

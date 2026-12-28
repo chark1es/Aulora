@@ -1,0 +1,640 @@
+//! Everyone who is signed in on this device, and someone who is adding a workspace.
+
+use aulora_api::{
+    Call, Code, Command, Failure, Id, Query,
+    access::{Join, RedeemInvite, normalize_code},
+    identity::{Device, RevokeSession, path},
+};
+use aulora_api_client::{
+    Connection, Effect, Reader, Reply, Secret,
+    sign_in::{Method, PendingVisit, Session},
+};
+
+use crate::{
+    Account, Act, Ask, Asked, Chance, Do, Enter, Event, Kept, Now, Refusal, Saved, Tickets, Timer,
+    Told, Unopened,
+    account::{Work, query},
+    enter::Outcome,
+};
+
+const NO_INVITE: &str = "Enter the invite as you got it.";
+const UNANSWERED: &str = "The server didn’t answer. Try again.";
+
+/// Decides what to do about what happens. Each call returns that, in order, and
+/// [`Accounts::told`] says what an app may want to show because of it.
+pub struct Accounts {
+    device: Device,
+    chance: Chance,
+    tickets: Tickets,
+    accounts: Vec<Account>,
+    /// Someone is adding a workspace.
+    enter: Option<Enter>,
+    /// Whether the saved sign-ins are here.
+    ready: bool,
+    /// They are there and can't be opened now.
+    stuck: bool,
+    /// Whether a window is shown.
+    visible: bool,
+    /// The way back from the browser, if it came before they were.
+    arrived: Option<(String, i64)>,
+    told: Vec<Told>,
+}
+
+impl Accounts {
+    /// `device` is what the person sees in the list of sessions.
+    pub fn new(device: Device, chance: Chance) -> (Self, Vec<Do>) {
+        let this = Self {
+            device,
+            chance,
+            tickets: Tickets::default(),
+            accounts: vec![],
+            enter: None,
+            ready: false,
+            stuck: false,
+            visible: false,
+            arrived: None,
+            told: vec![],
+        };
+        (this, vec![Do::Recall])
+    }
+
+    /// In the order in which they were added.
+    pub fn all(&self) -> &[Account] {
+        &self.accounts
+    }
+
+    pub fn account(&self, number: u64) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.number == number)
+    }
+
+    /// Someone is adding a workspace.
+    pub fn enter(&self) -> Option<&Enter> {
+        self.enter.as_ref()
+    }
+
+    /// Whether the saved sign-ins are here, which takes an instant.
+    pub fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    /// The saved sign-ins are there and can't be opened now. Offer
+    /// [`Accounts::recall_again`] and [`Accounts::start_over`].
+    pub fn is_stuck(&self) -> bool {
+        self.stuck
+    }
+
+    /// How many requests and saves wait for an answer.
+    pub fn waiting(&self) -> usize {
+        self.tickets.waiting.len()
+    }
+
+    /// What there is to say since the last call, in order. Take it after each other one.
+    pub fn told(&mut self) -> Vec<Told> {
+        std::mem::take(&mut self.told)
+    }
+
+    /// Runs `act` for one account, and then removes every account that is over.
+    fn with(
+        &mut self,
+        find: impl Fn(&Account) -> bool,
+        act: impl FnOnce(&mut Account, &mut Tickets) -> Vec<Do>,
+    ) -> Vec<Do> {
+        let mut out = match self.accounts.iter_mut().find(|account| find(account)) {
+            Some(account) => act(account, &mut self.tickets),
+            None => vec![],
+        };
+        self.pass_on();
+        while let Some(at) = self.accounts.iter().position(|account| account.over) {
+            let mut gone = self.accounts.remove(at);
+            out.extend(gone.close());
+            out.push(self.left(&gone, true));
+        }
+        out
+    }
+
+    /// Hands the app what the connections said.
+    fn pass_on(&mut self) {
+        for account in &mut self.accounts {
+            let number = account.number;
+            let news = account.news.drain(..);
+            self.told
+                .extend(news.map(|news| Told::News { number, news }));
+        }
+    }
+
+    /// After an account is gone from the list. Nothing of it stays, here or on disk.
+    fn left(&mut self, gone: &Account, by_server: bool) -> Do {
+        self.told.push(Told::Left {
+            number: gone.number,
+            name: gone.name().to_owned(),
+            by_server,
+        });
+        self.keep(None, Asked::Nothing)
+    }
+
+    fn keep(&mut self, visit: Option<PendingVisit>, then: Asked) -> Do {
+        let accounts = self.accounts.iter().map(|a| a.kept.clone()).collect();
+        Do::Keep {
+            ticket: self.tickets.ask(then),
+            saved: Saved { accounts, visit },
+        }
+    }
+
+    pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
+        match event {
+            Event::Recalled(saved) => self.recalled(saved, now),
+            Event::Saved { ticket, kept } => match self.tickets.waiting.remove(&ticket) {
+                // Without the file it still works, unless the system ends the app meanwhile.
+                Some(Asked::Browse(page)) => vec![Do::Browse(page)],
+                _ => {
+                    if !kept && !self.accounts.is_empty() {
+                        self.told.push(Told::Unsaved);
+                    }
+                    vec![]
+                }
+            },
+            Event::Checked {
+                ticket,
+                gate,
+                refused,
+            } => {
+                self.tickets.waiting.remove(&ticket);
+                self.entering(now, |enter, tickets| {
+                    enter.checked(ticket, gate, refused, tickets)
+                })
+            }
+            Event::Replied {
+                ticket,
+                reply,
+                refused,
+            } => self.replied(ticket, reply, refused, now),
+            Event::Received { socket, frame } => self.with(
+                |account| account.has_socket(socket),
+                |account, tickets| account.received(frame, now.ticks, tickets),
+            ),
+            Event::Closed { socket, refused } => self.with(
+                |account| account.has_socket(socket),
+                |account, tickets| account.closed(refused, now.ticks, tickets),
+            ),
+            Event::Unauthorized { socket } => self.with(
+                |account| account.has_socket(socket),
+                |account, tickets| account.act(now.ticks, tickets, |live, _| live.refused()),
+            ),
+            Event::Woke(Timer::Live(number)) => self.with(
+                |account| account.number == number,
+                |account, tickets| account.act(now.ticks, tickets, Connection::tick),
+            ),
+            Event::Woke(Timer::Again(number)) => self.with(
+                |account| account.number == number,
+                |account, tickets| account.retry(tickets),
+            ),
+        }
+    }
+
+    /// Tries again to open the saved sign-ins.
+    pub fn recall_again(&mut self) -> Vec<Do> {
+        if !std::mem::take(&mut self.stuck) {
+            return vec![];
+        }
+        vec![Do::Recall]
+    }
+
+    /// Someone would rather sign in again than wait for the saved sign-ins. The next
+    /// sign-in replaces them.
+    pub fn start_over(&mut self, now: Now) -> Vec<Do> {
+        if !self.stuck {
+            return vec![];
+        }
+        self.recalled(Err(Unopened::Lost), now)
+    }
+
+    fn recalled(&mut self, saved: Result<Saved, Unopened>, now: Now) -> Vec<Do> {
+        self.stuck = saved == Err(Unopened::Busy);
+        if self.stuck {
+            return vec![];
+        }
+        self.ready = true;
+        self.told.push(Told::Ready {
+            lost: saved.is_err(),
+        });
+        let saved = saved.unwrap_or_default();
+        let mut out = vec![];
+        for kept in saved.accounts {
+            let (_, more) = self.add(kept, now);
+            out.extend(more);
+        }
+        let visit = saved.visit.filter(|visit| !visit.is_over(now.unix));
+        if let Some(visit) = visit {
+            let device = self.device.clone();
+            let (enter, first) = Enter::resume(device, visit, &mut self.tickets);
+            self.enter = Some(enter);
+            out.push(first);
+        }
+        if let Some((address, unix)) = self.arrived.take() {
+            out.extend(self.returned(&address, Now { unix, ..now }));
+        }
+        out
+    }
+
+    fn add(&mut self, kept: Kept, now: Now) -> (u64, Vec<Do>) {
+        let number = self.tickets.next();
+        let mut account = Account::new(number, kept, self.chance.unit);
+        let mut out = account.start(now.ticks, &mut self.tickets);
+        if !self.visible {
+            // The app was left before the sign-ins were here.
+            out.extend(account.background(now.ticks, &mut self.tickets));
+        }
+        self.accounts.push(account);
+        self.pass_on();
+        (number, out)
+    }
+
+    /// Runs a step of adding a workspace, if someone is still doing that.
+    fn entering(
+        &mut self,
+        now: Now,
+        step: impl FnOnce(&mut Enter, &mut Tickets) -> Outcome,
+    ) -> Vec<Do> {
+        let Some(enter) = &mut self.enter else {
+            return vec![];
+        };
+        match step(enter, &mut self.tickets) {
+            Outcome::Nothing => vec![],
+            Outcome::Do(one) => vec![one],
+            Outcome::Visit(page, visit) => vec![self.keep(Some(visit), Asked::Browse(page))],
+            Outcome::Done(session) => self.signed_in(*session, now),
+        }
+    }
+
+    fn signed_in(&mut self, session: Session, now: Now) -> Vec<Do> {
+        self.enter = None;
+        let removed = session.removed.clone();
+        let kept = Kept::from(session);
+        let mut out = vec![];
+        let same = |account: &Account| {
+            account.kept.origin == kept.origin && account.kept.user == kept.user
+        };
+        // The same account again. Its older session would only lie around.
+        if let Some(at) = self.accounts.iter().position(same) {
+            let mut old = self.accounts.remove(at);
+            out.extend(old.leave(now.ticks, &mut self.tickets));
+            out.push(old.send(sign_out(), Asked::Nothing, &mut self.tickets));
+        }
+        let (number, more) = self.add(kept, now);
+        self.told.push(Told::SignedIn { number, removed });
+        // Before anything else, in case the app ends now.
+        out.insert(0, self.keep(None, Asked::Nothing));
+        out.extend(more);
+        out
+    }
+
+    fn replied(
+        &mut self,
+        ticket: u64,
+        reply: Option<Reply>,
+        refused: Option<Refusal>,
+        now: Now,
+    ) -> Vec<Do> {
+        let Some(asked) = self.tickets.waiting.remove(&ticket) else {
+            return vec![];
+        };
+        match asked {
+            Asked::SignIn(ticket) => self.entering(now, |enter, tickets| {
+                enter.replied(ticket, reply, refused, tickets)
+            }),
+            Asked::Need(number, need) => self.with(
+                |account| account.number == number,
+                |account, tickets| account.answered(need, answer(reply), now.ticks, tickets),
+            ),
+            Asked::Sessions(number) => self.with(
+                |account| account.number == number,
+                |account, tickets| match answer(reply) {
+                    Ok(text) => {
+                        account.sessions = serde_json::from_str(&text).ok();
+                        if account.sessions.is_none() {
+                            account.problem = Some(UNANSWERED.into());
+                        }
+                        vec![]
+                    }
+                    Err(failure) if failure.code == Code::SignInRequired => {
+                        account.unauthorized(now.ticks, tickets)
+                    }
+                    Err(failure) => {
+                        account.problem = Some(failure.message);
+                        vec![]
+                    }
+                },
+            ),
+            Asked::SignOut => {
+                let told = match answer(reply) {
+                    Ok(_) => true,
+                    // It was over already.
+                    Err(failure) => failure.code == Code::SignInRequired,
+                };
+                if !told {
+                    self.told.push(Told::Untold);
+                }
+                vec![]
+            }
+            Asked::App(number) => {
+                if self.account(number).is_none() {
+                    // It left meanwhile, which was told.
+                    return vec![];
+                }
+                let answer = answer(reply);
+                let ended = matches!(&answer, Err(why) if why.code == Code::SignInRequired);
+                self.told.push(Told::Answer {
+                    number,
+                    ticket,
+                    answer,
+                });
+                self.with(
+                    |account| ended && account.number == number,
+                    |account, tickets| account.unauthorized(now.ticks, tickets),
+                )
+            }
+            Asked::Check | Asked::Nothing | Asked::Browse(_) => vec![],
+        }
+    }
+
+    /// Someone starts to add a workspace, from the first step.
+    pub fn begin(&mut self) {
+        self.enter = Some(Enter::new(self.device.clone()));
+    }
+
+    /// Someone would rather not add a workspace.
+    pub fn cancel(&mut self) {
+        self.enter = None;
+    }
+
+    /// One step back while adding a workspace. False from the first step, and without
+    /// one.
+    pub fn back(&mut self) -> bool {
+        self.enter.as_mut().is_some_and(Enter::back)
+    }
+
+    pub fn act(&mut self, act: Act<'_>, now: Now) -> Vec<Do> {
+        let random = (self.chance.bytes)();
+        self.entering(now, |enter, tickets| {
+            enter.act(act, now.unix, random, tickets)
+        })
+    }
+
+    /// Says something where the problems of adding a workspace are, until the next step.
+    /// False if nobody is adding one.
+    pub fn say(&mut self, text: &str) -> bool {
+        let Some(enter) = &mut self.enter else {
+            return false;
+        };
+        enter.say(text);
+        true
+    }
+
+    /// The system opened the app with this address. It isn't from this app, so it can
+    /// be anything.
+    pub fn returned(&mut self, address: &str, now: Now) -> Vec<Do> {
+        if !self.ready {
+            self.arrived = Some((address.to_owned(), now.unix));
+            return vec![];
+        }
+        self.entering(now, |enter, tickets| {
+            enter.returned(address, now.unix, tickets)
+        })
+    }
+
+    /// No browser opened the page of [`Do::Browse`].
+    pub fn no_browser(&mut self) {
+        if let Some(enter) = &mut self.enter {
+            enter.stuck();
+        }
+    }
+
+    fn everyone(&mut self, mut act: impl FnMut(&mut Account, &mut Tickets) -> Vec<Do>) -> Vec<Do> {
+        let mut out = vec![];
+        for account in &mut self.accounts {
+            out.extend(act(account, &mut self.tickets));
+        }
+        self.pass_on();
+        out
+    }
+
+    /// A window is shown, or none is any more.
+    pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
+        self.visible = shown;
+        self.everyone(|account, tickets| {
+            if shown {
+                account.foreground(now.ticks, tickets)
+            } else {
+                account.background(now.ticks, tickets)
+            }
+        })
+    }
+
+    /// The network came, or went.
+    pub fn network(&mut self, there: bool, now: Now) -> Vec<Do> {
+        self.everyone(|account, tickets| {
+            let decide = if there {
+                Connection::nudge
+            } else {
+                Connection::offline
+            };
+            account.act(now.ticks, tickets, decide)
+        })
+    }
+
+    /// Asks which devices are signed in to an account. They come in
+    /// [`Account::sessions`].
+    pub fn ask_sessions(&mut self, number: u64) -> Vec<Do> {
+        self.with(
+            |account| account.number == number,
+            |account, tickets| vec![account.ask_sessions(tickets)],
+        )
+    }
+
+    /// Ends the session of another device.
+    pub fn end_session(&mut self, number: u64, session: Id, now: Now) -> Vec<Do> {
+        let command = RevokeSession {
+            session: session.clone(),
+        };
+        self.work(number, Work::End(session), &command, now)
+    }
+
+    fn work<C: Command>(&mut self, number: u64, work: Work, command: &C, now: Now) -> Vec<Do> {
+        let op = self.new_id();
+        self.with(
+            |account| account.number == number,
+            |account, tickets| match op {
+                Some(op) => account.change(op, work, command, now.ticks, tickets),
+                None => {
+                    account.problem = Some(UNANSWERED.into());
+                    vec![]
+                }
+            },
+        )
+    }
+
+    fn new_id(&self) -> Option<Id> {
+        let bytes = (self.chance.bytes)()?;
+        Id::new(hex(&bytes[..16]))
+    }
+
+    /// Follows a stream of an account's connection. What it says comes in [`Told::News`].
+    /// `from` is the last event that the app has, or nothing for a fresh snapshot. Several
+    /// readers can follow one stream, and share it. Give the reader back to
+    /// [`Accounts::unfollow`]. Nothing without the account.
+    pub fn follow(
+        &mut self,
+        number: u64,
+        stream: &str,
+        from: Option<i64>,
+        now: Now,
+    ) -> Option<(Reader, Vec<Do>)> {
+        let mut reader = None;
+        let out = self.with(
+            |account| account.number == number,
+            |account, tickets| {
+                let (own, out) = account.follow(stream, from, now.ticks, tickets);
+                reader = Some(own);
+                out
+            },
+        );
+        Some((reader?, out))
+    }
+
+    /// The view that followed a stream is gone.
+    pub fn unfollow(&mut self, number: u64, reader: Reader, now: Now) -> Vec<Do> {
+        self.live(number, now, |live, now| live.unsubscribe(reader, now))
+    }
+
+    /// Tells the others on a stream something that nobody keeps, such as that someone types.
+    pub fn signal(
+        &mut self,
+        number: u64,
+        stream: &str,
+        kind: &str,
+        data: serde_json::Value,
+        now: Now,
+    ) -> Vec<Do> {
+        self.live(number, now, |live, _| live.signal(stream, kind, data))
+    }
+
+    /// Asks a question for an account. [`Told::Answer`] brings the answer, with this
+    /// ticket. Nobody asks it again: a failure with [`Code::Unavailable`] may pass.
+    pub fn ask<Q: Query>(&mut self, number: u64, question: &Q) -> Option<(u64, Vec<Do>)> {
+        let at = self.accounts.iter().position(|a| a.number == number)?;
+        let asked = Asked::App(number);
+        let send = self.accounts[at].send(query(question), asked, &mut self.tickets);
+        let Do::Send { ticket, .. } = send else {
+            return None;
+        };
+        Some((ticket, vec![send]))
+    }
+
+    /// Changes something, under an operation of its own. It is sent again until there is an
+    /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. It is lost if the
+    /// app ends. For what has to survive that, see [`Accounts::transmit`]. Nothing without
+    /// the account, or if the system has no chance to give.
+    ///
+    /// [`News::Done`]: aulora_api_client::News::Done
+    /// [`News::Failed`]: aulora_api_client::News::Failed
+    pub fn change<C: Command>(
+        &mut self,
+        number: u64,
+        command: &C,
+        now: Now,
+    ) -> Option<(Id, Vec<Do>)> {
+        self.account(number)?;
+        let op = self.new_id()?;
+        let args = serde_json::to_value(command).ok()?;
+        let own = op.clone();
+        let out = self.live(number, now, |live, now| {
+            live.command(own, C::NAME, args, now)
+        });
+        Some((op, out))
+    }
+
+    /// Sends an operation that the app keeps itself, such as in an outbox, once. It left if
+    /// this returns anything.
+    pub fn transmit(&mut self, number: u64, call: Call, now: Now) -> Vec<Do> {
+        self.live(number, now, |live, now| live.transmit(call, now))
+    }
+
+    /// Asks what became of such an operation. The same as for [`Accounts::transmit`]
+    /// holds, and the answer can also be [`News::Absent`].
+    ///
+    /// [`News::Absent`]: aulora_api_client::News::Absent
+    pub fn check(&mut self, number: u64, call: Call, now: Now) -> Vec<Do> {
+        self.live(number, now, |live, now| live.check(call, now))
+    }
+
+    fn live(
+        &mut self,
+        number: u64,
+        now: Now,
+        decide: impl FnOnce(&mut Connection, u64) -> Vec<Effect>,
+    ) -> Vec<Do> {
+        self.with(
+            |account| account.number == number,
+            |account, tickets| account.act(now.ticks, tickets, decide),
+        )
+    }
+
+    /// Joins the workspace. `invite` is a link or a code as someone got it, or nothing if
+    /// the workspace takes this account without one.
+    pub fn join(&mut self, number: u64, invite: Option<&str>, now: Now) -> Vec<Do> {
+        let Some(invite) = invite else {
+            return self.work(number, Work::Join, &Join {}, now);
+        };
+        let code = normalize_code(invite);
+        if code.is_empty() {
+            let mut accounts = self.accounts.iter_mut();
+            if let Some(account) = accounts.find(|a| a.number == number) {
+                account.problem = Some(NO_INVITE.into());
+            }
+            return vec![];
+        }
+        self.work(number, Work::Join, &RedeemInvite { code }, now)
+    }
+
+    pub fn sign_out(&mut self, number: u64, now: Now) -> Vec<Do> {
+        let Some(at) = self.accounts.iter().position(|a| a.number == number) else {
+            return vec![];
+        };
+        // From this device first, whether or not the server can be told.
+        let mut gone = self.accounts.remove(at);
+        let mut out = gone.leave(now.ticks, &mut self.tickets);
+        out.push(gone.send(sign_out(), Asked::SignOut, &mut self.tickets));
+        out.push(self.left(&gone, false));
+        out
+    }
+}
+
+fn sign_out() -> Ask {
+    Ask {
+        method: Method::Post,
+        path: path::SIGN_OUT.into(),
+        body: Some(Secret::new("{}")),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The text of a good answer, or why there is none.
+fn answer(reply: Option<Reply>) -> Result<String, Failure> {
+    let unavailable = || Failure {
+        code: Code::Unavailable,
+        message: UNANSWERED.into(),
+        retry_after_ms: None,
+    };
+    match reply {
+        Some(reply) if reply.status == 200 => Ok(reply.body),
+        // A proxy in front of the server answers with a page of its own.
+        Some(reply) => Err(serde_json::from_str(&reply.body).unwrap_or_else(|_| unavailable())),
+        None => Err(unavailable()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

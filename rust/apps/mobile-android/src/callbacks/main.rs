@@ -1,0 +1,116 @@
+//! The life of the app's activity. What it shows is in [`crate::app`], which outlives it.
+
+use std::rc::Rc;
+
+use aulora_ui_android::Host;
+use jni::{Env, errors::Result, objects::JClass, refs::Reference as _, sys::jlong};
+
+use crate::{
+    android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
+    app::{self, App},
+};
+
+pub fn on_create<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    activity: MainActivity<'local>,
+    state: Bundle<'local>,
+) -> Result<()> {
+    let activity = env.cast_local::<Activity>(activity)?;
+    let app = app::start(env, &activity)?;
+    let host = Host::open(env, id, &activity)?;
+    app.open(env, host)?;
+    // Android gives a recreated activity the address that it first began with.
+    if state.is_null() {
+        let intent = activity.get_intent(env)?;
+        arrive(env, &app, &intent)?;
+    }
+    Ok(())
+}
+
+pub fn on_new_intent<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    _: jlong,
+    _: MainActivity<'local>,
+    intent: Intent<'local>,
+) -> Result<()> {
+    match app::running() {
+        Some(app) => arrive(env, &app, &intent),
+        None => Ok(()),
+    }
+}
+
+/// Any app can send any address here. The client believes only the one that it waits for.
+fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
+    if intent.is_null() {
+        return Ok(());
+    }
+    let address = intent.get_data_string(env)?;
+    if address.is_null() {
+        return Ok(());
+    }
+    let address = address.try_to_string(env)?;
+    app.returned(env, address)
+}
+
+pub fn on_start<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    _: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    match app::running() {
+        Some(app) => app.shown(env, true),
+        None => Ok(()),
+    }
+}
+
+pub fn on_stop<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    let Some(app) = app::running() else {
+        return Ok(());
+    };
+    let Some(host) = app.host(id) else {
+        return Ok(());
+    };
+    host.collect(env)?;
+    // The next activity follows at once.
+    if host.activity.is_changing_configurations(env)? || !host.is_newest() {
+        return Ok(());
+    }
+    app.shown(env, false)
+}
+
+pub fn on_destroy<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    match app::running() {
+        Some(app) => app.close(env, id),
+        None => Ok(()),
+    }
+}
+
+/// `adb shell dumpsys activity`, which only the shell and the system can ask for.
+pub fn dump<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+    writer: PrintWriter<'local>,
+) -> Result<()> {
+    let Some((app, host)) = app::running().and_then(|app| Some((app.clone(), app.host(id)?)))
+    else {
+        return Ok(());
+    };
+    let line = env.new_string(host.report(app.report()))?;
+    writer.println(env, &line)
+}

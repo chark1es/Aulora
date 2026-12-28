@@ -2,7 +2,7 @@
 
 use std::{env, error::Error, fs, path::PathBuf};
 
-use aulora_bridge_generator::Bridge;
+use aulora_bridge_generator::Apk;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
@@ -10,14 +10,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: aulora-bridge-generator <native library> <output directory>".into());
     };
     let library = library.to_str().ok_or("the library name must be UTF-8")?;
-    let bridge = Bridge::for_library(library).ok_or("no bridge has that library")?;
+    let apk = Apk::for_library(library).ok_or("no APK has that library")?;
     let out = PathBuf::from(out);
-    for source in bridge.java() {
+    for source in apk.files() {
         let file = out.join(source.path);
-        fs::create_dir_all(file.parent().ok_or("a class needs a directory")?)?;
+        fs::create_dir_all(file.parent().ok_or("a file needs a directory")?)?;
         fs::write(file, source.text)?;
     }
-    fs::write(out.join("bridge.rs"), bridge.rust())?;
-    fs::write(out.join("keep.pro"), bridge.keep_rules())?;
     Ok(())
 }

@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fmt::Write};
 
-use super::ensure;
+use super::{audio, ensure};
 use crate::{
     heap,
     phone::{APP, Outcome, Phone},
@@ -79,10 +79,10 @@ fn leaks(
     open_all(times)?;
     let after = held(phone, process)?;
     let grew = after.values().sum::<u64>() >= before.values().sum::<u64>() + MOST;
-    // The app's own classes have no excuse at all.
+    // Our own classes have no excuse at all, whichever crate they come from.
     let own = after
         .iter()
-        .any(|(class, &now)| class.starts_with(APP) && now > count(&before, class));
+        .any(|(class, &now)| class.starts_with("dev.spwnd.") && now > count(&before, class));
     Ok((grew || own, before, after))
 }
 
@@ -90,13 +90,26 @@ fn cycle(phone: &Phone, turn: u64) -> Outcome {
     phone.reopen("")?;
     phone.open_conversation("#general")?;
     // Different things are open when the activity ends.
-    match turn % 4 {
+    match turn % 5 {
         0 => phone.set_text("Message", "draft"),
         1 => {
             let message = phone.find_start("Nina Vale: ")?;
             phone.press(message.label())
         }
-        2 => phone.press("Back").and_then(|()| phone.press("Audio")),
+        // Audio starts in one activity, runs while that ends, and stops in another.
+        2 => {
+            phone.press("Back")?;
+            phone.press("Audio")?;
+            phone.press("Start")?;
+            phone.until_counter("audio", |now| now == audio::LIVE)?;
+            Ok(())
+        }
+        3 => {
+            phone.press("Back")?;
+            phone.press("Audio")?;
+            phone.press("Stop")?;
+            audio::off(phone)
+        }
         _ => Ok(()),
     }
 }
@@ -114,6 +127,9 @@ fn activities(phone: &Phone) -> Outcome<u64> {
 pub fn hundred(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.fresh("")?;
+    for permission in ["RECORD_AUDIO", "POST_NOTIFICATIONS"] {
+        phone.shell(&format!("pm grant {APP} android.permission.{permission}"))?;
+    }
     let pid = phone.pid(APP)?.ok_or("the app isn’t running")?;
     let sessions = phone.counter("sessions")?;
     let (leaks, before, after) = leaks(
@@ -139,6 +155,17 @@ pub fn hundred(phone: &Phone) -> Outcome {
         counters["late"] == 0,
         "{} callbacks came after their screen ended",
         counters["late"]
+    );
+    // `closing` came while a screen was being taken down, which is when Android tells a
+    // list that its rows go. They do nothing, so they are only written down.
+    phone.note(&format!(
+        "callbacks while closing {}, late ones of the audio service {}",
+        counters["closing"], counters["audio_late"]
+    ))?;
+    ensure!(
+        counters["audio_late"] == 0,
+        "{} callbacks of the audio service came after it ended",
+        counters["audio_late"]
     );
     // An activity can take a second collection to go.
     let mut left = 0;

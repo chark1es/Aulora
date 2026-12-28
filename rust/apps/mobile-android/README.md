@@ -1,6 +1,60 @@
-# Android spike (M7)
+# The Android app
 
-This app uses Rust and native Android views. The directory shows each
+Rust and native Android views. The app is being built in milestone M8, on what the [trial of
+M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+
+| Part | State |
+| --- | --- |
+| Adding a workspace: the server's address, password, second factor, registering, a provider in the system browser, a link for a new password | Written, with host tests for what it decides. Not checked on a device or against a real server yet |
+| Workspaces, and the channels and conversations of each | The same. Names, topics and order, without unread counts |
+| Signed-in devices, and signing them out | The same |
+| Chat, drafts and the outbox | Next |
+| Joining a workspace with an invite link or code, or without one where that is allowed | The same |
+
+## Servers and certificates
+
+A typed address means HTTPS, except on the phone itself. Before anything else goes to a server, the
+app asks which version it runs.
+
+Android decides whom to trust, by the same rules as for every other app. In addition the app trusts
+certificate authorities that a person installed on the phone, because many teams run their own server
+with their own authority. Android apps don't do that unless [they say so](res/xml/network.xml). When
+Android refuses a certificate, the screen says why and that nothing was sent: it has expired, isn't
+valid yet, was withdrawn, is for another address, or comes from an authority that the phone doesn't
+know.
+
+## Where sign-ins are kept
+
+In `accounts` in `getNoBackupFilesDir()`, sealed with AES-256-GCM under a key that Android's key store
+made and never gives out. After the last sign-out both the file and its key are gone.
+
+The key store is a service of its own and can fail for a moment, so the app tries three times. If the
+sign-ins still can't be opened, it says so and offers another try, and leaves the file alone. If they
+can't be saved, it says that they won't last. An earlier file stays then, unless it would bring back an
+account that left this phone. Nothing is ever written in the clear.
+
+When the server ends a session, the account and everything that it showed disappear at once.
+
+## How a screen comes about
+
+1. [`client`](src/client/mod.rs) knows where someone is and describes the screens. What it knows about
+   servers and accounts comes from [`aulora-account`](../../crates/account/README.md), which the desktop
+   uses too. Neither has Android, network or files in it, so all of it runs in host tests. Each call says
+   what happened, and returns what to do.
+2. [`app`](src/app.rs) runs it on the main thread. It outlives the activities, so a rotation has nothing
+   to save.
+3. [`net`](src/net/mod.rs) is one background thread. It sends the requests, holds the live connections and
+   writes the sealed file.
+4. [`ui`](src/ui/mod.rs) draws what the client [describes](src/client/view.rs): a form or a list. A new
+   form needs no Android code.
+
+The rules for connections, signing in and addresses are the same on every platform and come from
+[`aulora-api-client`](../../crates/api-client/README.md).
+
+# The trial of M7
+
+An activity of its own, `SpikeActivity`, which only the device tests open. It works offline and stays
+until the app has screens that show the same. The directory shows each
 conversation’s draft or latest message. Search matches conversation titles,
 senders, messages and drafts, and each result shows the text that matched. Opening
 a result goes to the newest matching message and highlights it until you send
@@ -20,7 +74,7 @@ quote at the start of a reply. Save changes the message where it is. Cancel or B
 leaves it as it was, and so does Save if you changed nothing. Your draft and pending
 reply return unchanged either way.
 
-The app has no network permission. “Offline” under each screen's title is the
+Nothing in it uses the network. “Offline” under each screen's title is the
 reminder that nothing is delivered.
 
 Drafts, pending replies, recent messages and the open conversation come back the next
@@ -34,8 +88,6 @@ uses the audio. Nothing is saved or sent. This is not a call: the call engine is
 
 Colors follow the system's light or dark setting.
 
-It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
-
 ## Decision note
 
 **Rust with generated JNI can carry the Android app.** The device checks below show every
@@ -44,19 +96,19 @@ builds. No criterion needs the fallback. The milestone still needs two phones, f
 [listed below](#what-the-two-phones-still-have-to-show).
 
 CI runs the checks on an emulator with Android 16 whenever this code changes. They drive
-the app from an APK of their own, in another process, so nothing in the app is built
-differently for them.
+the app from an APK of their own, in another process. One thing in the app is built differently
+for them: it can fill a conversation with synthetic messages. The phones' APK can't.
 
 | Criterion | Evidence |
 | --- | --- |
-| Generated JNI for the activity, adapter, service and listeners | One table for each APK in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
-| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
-| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
-| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
+| Generated JNI for the activity, adapter, service and listeners | Tables in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled, or to the button in it. A rotation keeps the place, also in the middle of a tall message |
+| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen. A keyboard that is late can't bring back what was sent. A rotation keeps the cursor and the keyboard |
 | Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
 | Lifecycle | [lifecycle](device/checks/lifecycle.rs): rotation, process death, themes, and Back previewed, cancelled and finished |
-| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching the output, and stopping from the notification |
-| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references. A deliberate leak is noticed |
+| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching through every output that the device has, and stopping. Audio counts as off only once Android has taken back the microphone |
+| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references, with audio starting and stopping on the way. A deliberate leak is noticed |
 | Room for M8 | One module for each screen, over models without Android types that run in host tests |
 
 ### What the two phones still have to show
@@ -114,7 +166,7 @@ The last line printed is the path of the APK. Install and open it:
 
 ```sh
 ~/Android/Sdk/platform-tools/adb install -r <apk>
-~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.SpikeActivity
+~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.MainActivity
 ```
 
 This is a release build: optimized, shrunk by R8, and not debuggable. The build uses the
@@ -139,21 +191,20 @@ on an ordinary phone.
 
 | Part | Does |
 | --- | --- |
-| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table for each APK |
+| [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules, from one table for each crate that needs some |
 | `generated` | What the generator wrote, for review. CI fails if it differs. Builds make their own copy |
-| `src/android` | Typed bindings for the Android classes in use |
-| `src/callbacks` | Finds out who each Android callback is for, and passes it on |
-| `src/registry.rs`, `src/session.rs` | One session for each activity, and which screen it shows |
+| [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
+| `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
+| `src/callbacks` | What the activities, the network thread and the audio service report |
+| `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |
 | `src/screens` | One module for each screen |
-| `src/widgets` | Ember Loam controls, the list, and Back |
 | `src/voice` | The foreground audio service and its audio thread |
-| `src/diagnostics.rs` | Counters that `adb shell dumpsys activity` prints, without any message text |
 | `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
 
 To add a screen, add its file to `src/screens` and its model to `src/model`, then name both
-in `Route` and in `screens::show`. To add a callback, add it to the generator's table and
+in `Route` and in `screens::show`. A widget that a second screen needs goes in `ui-android`. To add a callback, add it to the generator's table and
 write the function that the build then asks for.
 
 - The `jni` crate's wrappers turn a Rust error or panic into a Java exception.
@@ -165,14 +216,17 @@ write the function that the build then asks for.
   the matching `aulora-tokens` palette.
 - The text field owns the text while someone types. Rust reads it before Back,
   Send and saving state. The search field reports each change instead.
-- Rotation hands the whole session to the new activity in memory. If Android ends
+- Rotation hands the whole session to the new activity in memory, with the cursor and whether
+  the keyboard was open. If Android ends
   the process in the background, saved state restores the selected conversation,
   drafts, pending replies and recent messages. Only conversations with local sends share the
   saved-state history budget. If the file has more messages and its newest
   messages match the saved state, the older messages are restored too.
   A cold launch reads the file directly.
 - The session file is written when you send or change a message, when the app pauses, and
-  again when it stops. The last two include the text in the message field. It is `session` in `getNoBackupFilesDir()`, which is
+  again when it stops. The last two include the text in the message field. This happens on the main thread, and
+  so does searching. That is enough for the trial, whose file holds 64 KB of each conversation at most.
+  The app keeps its messages in `aulora-storage`, away from the main thread. It is `session` in `getNoBackupFilesDir()`, which is
   private to the app and left out of backups. A failed write leaves the app running,
   and the next pause or stop tries again. If the file can't be read, the app starts
   fresh and replaces the file only once there is a new draft, reply or message.
@@ -186,8 +240,10 @@ write the function that the build then asks for.
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
-  claim any height, so 120 dp always stay for the message field and the reply above it.
-  When the keyboard leaves less than 160 dp, the title makes room until it closes.
+  claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
+  for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.
+- A text that is too long stays in the field, with a note, and can't be sent. The field itself
+  takes 20,000 characters.
 - Autofill ignores the search and message fields, and is never shown what is around them.
   A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can

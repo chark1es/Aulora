@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The package differs from the released app, dev.spwnd.aulora, so both can be
-     installed. There is no network permission: nothing can leave the device. -->
+     installed. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.spwnd.aulora.rustspike">
 
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -14,12 +16,14 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:extractNativeLibs="false"
-        android:label="Aulora Rust spike"
+        android:label="Aulora Rust preview"
+        android:networkSecurityConfig="@xml/network"
         android:supportsRtl="true"
         android:theme="@style/EmberLoam">
-        <!-- One activity at a time, because they would share one saved session. -->
+        <!-- One at a time, so that the way back from the browser finds the one that
+             waits for it. -->
         <activity
-            android:name=".SpikeActivity"
+            android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -27,7 +31,26 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="auth"
+                    android:path="/callback"
+                    android:scheme="aulora" />
+            </intent-filter>
         </activity>
+        <!-- The trial of M7. Only the device tests open it: they run as the shell, which
+             has this permission, and other apps can't get it. One activity at a time,
+             because they would share one saved session. -->
+        <activity
+            android:name=".SpikeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.DUMP"
+            android:taskAffinity="dev.spwnd.aulora.rustspike.trial"
+            android:windowSoftInputMode="adjustResize" />
         <service
             android:name=".VoiceService"
             android:exported="false"

@@ -1,0 +1,127 @@
+//! The activity, its window, storage and intents.
+
+use super::*;
+
+bind! { Context => "android.content.Context",
+    methods {
+        fn get_assets() -> AssetManager,
+        fn get_main_executor() -> Executor,
+        fn get_no_backup_files_dir() -> File,
+        fn get_package_name() -> JString,
+        fn get_resources() -> Resources,
+        fn get_system_service(name: JString) -> JObject,
+        fn start_activity(intent: Intent),
+        fn start_foreground_service(intent: Intent) -> ComponentName,
+        fn start_service(intent: Intent) -> ComponentName,
+    },
+}
+
+bind! { Executor => "java.util.concurrent.Executor", }
+
+bind! { ComponentName => "android.content.ComponentName", }
+
+bind! { Intent => "android.content.Intent",
+    constructors { fn new() },
+    methods {
+        fn add_category(category: JString) -> Intent,
+        fn get_action() -> JString,
+        fn get_data_string() -> JString,
+        fn get_int_extra(name: JString, missing: jint) -> jint,
+        fn set_action(action: JString) -> Intent,
+        fn set_class_name(package: Context, class: JString) -> Intent,
+        fn set_data(address: Uri) -> Intent,
+    },
+}
+
+bind! { Uri => "android.net.Uri",
+    methods { static fn parse(text: JString) -> Uri },
+}
+
+bind! { ClipData => "android.content.ClipData",
+    methods {
+        static fn new_plain_text(label: JCharSequence, text: JCharSequence) -> ClipData,
+    },
+}
+
+bind! { ClipboardManager => "android.content.ClipboardManager",
+    methods { fn set_primary_clip(clip: ClipData) },
+}
+
+bind! { Activity => "android.app.Activity",
+    is_instance_of = { Context },
+    methods {
+        fn get_intent() -> Intent,
+        fn get_on_back_invoked_dispatcher() -> OnBackInvokedDispatcher,
+        fn get_window() -> Window,
+        fn get_window_manager() -> WindowManager,
+        fn is_changing_configurations() -> jboolean,
+        fn request_permissions(permissions: JString[], code: jint),
+        fn set_content_view(view: View),
+    },
+}
+
+bind! { Window => "android.view.Window",
+    methods {
+        fn set_decor_fits_system_windows(fits: jboolean),
+        fn set_soft_input_mode(mode: jint),
+    },
+}
+
+bind! { WindowManager => "android.view.WindowManager",
+    methods { fn get_current_window_metrics() -> WindowMetrics },
+}
+
+bind! { WindowMetrics => "android.view.WindowMetrics",
+    methods { fn get_bounds() -> Rect },
+}
+
+bind! { Rect => "android.graphics.Rect",
+    methods { fn height() -> jint },
+}
+
+bind! { OnBackInvokedCallback => "android.window.OnBackInvokedCallback", }
+
+bind! { OnBackAnimationCallback => "android.window.OnBackAnimationCallback", }
+
+bind! { BackEvent => "android.window.BackEvent",
+    methods { fn get_progress() -> jfloat },
+}
+
+bind! { OnBackInvokedDispatcher => "android.window.OnBackInvokedDispatcher",
+    methods {
+        fn register_on_back_invoked_callback(priority: jint, callback: OnBackInvokedCallback),
+        fn unregister_on_back_invoked_callback(callback: OnBackInvokedCallback),
+    },
+}
+
+bind! { File => "java.io.File",
+    methods { fn get_absolute_path() -> JString },
+}
+
+bind! { PrintWriter => "java.io.PrintWriter",
+    methods { fn println(line: JString) },
+}
+
+bind! { Bundle => "android.os.Bundle",
+    methods {
+        fn get_int(key: JString, missing: jint) -> jint,
+        fn put_int(key: JString, value: jint),
+        fn get_string_array(key: JString) -> JString[],
+        fn put_string_array(key: JString, value: JString[]),
+    },
+}
+
+bind! { BuildVersion => "android.os.Build$VERSION",
+    fields { static sdk { sig = jint, name = "SDK_INT", get = sdk } },
+}
+
+bind! { Runnable => "java.lang.Runnable", }
+
+bind! { Looper => "android.os.Looper",
+    methods { static fn get_main_looper() -> Looper },
+}
+
+bind! { Handler => "android.os.Handler",
+    constructors { fn new(looper: Looper) },
+    methods { fn post(work: Runnable) -> jboolean },
+}

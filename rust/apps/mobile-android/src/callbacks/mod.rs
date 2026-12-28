@@ -1,12 +1,11 @@
-//! What Rust does with each Android callback. The generated bridge calls these,
-//! one module for each group of generated classes. They only find out who the
-//! callback is for and pass it on.
+//! What Rust does with each callback from the activities, the network and the audio
+//! service. The
+//! generated bridge calls these. Callbacks from views go to `aulora-ui-android`.
 //!
-//! Android calls all of them on its main thread. An error or a panic becomes a
-//! Java exception.
+//! Android calls all of them on its main thread. An error or a panic becomes a Java
+//! exception.
 
 pub mod activity;
-pub mod back;
-pub mod controls;
-pub mod list;
+pub mod main;
+pub mod net;
 pub mod service;

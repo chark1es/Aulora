@@ -194,6 +194,7 @@ bind! { InputConnection => "android.view.inputmethod.InputConnection",
         fn get_text_before_cursor(units: jint, flags: jint) -> JCharSequence,
         fn set_composing_region(start: jint, end: jint) -> jboolean,
         fn set_composing_text(text: JCharSequence, cursor: jint) -> jboolean,
+        fn set_selection(start: jint, end: jint) -> jboolean,
     },
 }
 
@@ -210,4 +211,4 @@ bind! { AudioManager => "android.media.AudioManager",
     },
 }
 
-include!(concat!(env!("OUT_DIR"), "/device_bridge.rs"));
+include!(concat!(env!("OUT_DIR"), "/device.rs"));

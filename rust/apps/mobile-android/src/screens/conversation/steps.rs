@@ -1,10 +1,11 @@
 //! Moves between search results, when a conversation has more than one.
 
 use aulora_tokens::Size;
+use aulora_ui_android::{Host, widgets::*};
 use jni::{Env, errors::Result, refs::Global};
 
 use super::{NEWER_BUTTON, OLDER_BUTTON};
-use crate::{android::*, session::Session, widgets::*};
+use crate::android::*;
 
 pub struct Steps {
     bar: Global<LinearLayout<'static>>,
@@ -16,13 +17,13 @@ impl Steps {
     /// the end of the title's row.
     pub fn new(
         env: &mut Env,
-        session: &Session,
+        host: &Host,
         header: &LinearLayout,
         place: (usize, usize),
         click: &ButtonListener,
     ) -> Result<Self> {
-        let style = &session.style;
-        let context: &Context = session.activity.as_ref();
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
         let bar = LinearLayout::new(env, context)?;
         bar.set_gravity(env, GRAVITY_CENTER_VERTICAL)?;
         let text = style.text(env, context, Size::Ui, style.palette.text, &style.body)?;
