@@ -1,13 +1,13 @@
 //! The files of an account in a whole window, with nothing but the keyboard. The test plays the
 //! server, as in the tests of the chat.
-use crate::{chat::tests::Stage, desktop::tests::type_in};
+use crate::{chat::tests::Stage, desktop::tests::type_in, settings_tests::refuse};
 use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
-    Server,
+    Code, Server,
     documents::{Block, CellContent, Content, Paragraph, Text, TextKind, Word},
 };
 use gpui::{
-    Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
 };
 use serde_json::{Value, json};
@@ -74,8 +74,12 @@ fn done(stage: &Stage, command: &str, output: Value, cx: &mut TestAppContext) {
 }
 
 fn plain_picture() -> Vec<u8> {
+    picture_of(3, 2)
+}
+
+fn picture_of(width: u32, height: u32) -> Vec<u8> {
     let mut plain = vec![];
-    let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
+    let picture = image::RgbaImage::from_pixel(width, height, image::Rgba([9, 8, 7, 255]));
     let to = &mut std::io::Cursor::new(&mut plain);
     picture.write_to(to, image::ImageFormat::Png).unwrap();
     plain
@@ -214,11 +218,21 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
     let terms = json!({"text": ["Google keeps old versions for a while."], "id": "t1"});
     stage.answer("files.driveTerms", &terms, cx);
     says(&mut stage, "Google keeps old versions for a while.", cx);
+    press_on(&stage, "Private", cx);
+    // Without the numbers of Google's history nobody can agree.
+    refuse(&mut stage, "drive/history", Code::Unavailable, cx);
+    says(
+        &mut stage,
+        "can be linked once that is known. Not like this.",
+        cx,
+    );
+    press_on(&stage, "Try again", cx);
+    stage.answer("files.driveTerms", &terms, cx);
     let history = json!({"versions": 102, "pinned": 3, "unpinned": 99, "headroom": 177,
         "earlyPurge": false});
     stage.answer("drive/history", &history, cx);
     says(&mut stage, "Google Drive has at least 102 versions", cx);
-    press_on(&stage, "Private", cx);
+    assert!(!stage.page(cx).contains("Try again"));
     press_on(&stage, "I have read this. Link the file", cx);
     stage.answer("drive/link", &json!("n1"), cx);
     says(&mut stage, "Linked. Both sides are kept the same", cx);
@@ -562,18 +576,32 @@ fn what_this_computer_cannot_keep_can_still_be_copied(cx: &mut TestAppContext) {
 /// The server says how this version of the picture is, and sends its bytes.
 fn load_picture(stage: &mut Stage, revision: i64, cx: &mut TestAppContext) {
     let general = json!({"kind": "channel", "id": "general"});
-    load_picture_of(stage, revision, &general, cx);
+    load_picture_of(stage, revision, &general, plain_picture(), cx);
 }
 
-fn load_picture_of(stage: &mut Stage, revision: i64, place: &Value, cx: &mut TestAppContext) {
-    let bytes = plain_picture();
+fn picture_file(revision: i64, place: &Value, bytes: &[u8]) -> Value {
     let mut file = file(revision);
     (file["name"], file["format"]) = (json!("lake.png"), json!("png"));
     file["size"] = json!(bytes.len());
     file["place"] = place.clone();
+    file
+}
+
+fn load_picture_of(
+    stage: &mut Stage,
+    revision: i64,
+    place: &Value,
+    bytes: Vec<u8>,
+    cx: &mut TestAppContext,
+) {
+    let file = picture_file(revision, place, &bytes);
     let opened = json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});
     stage.answer("files.open", &opened, cx);
+    fetch_picture(stage, bytes, cx);
+}
+
+fn fetch_picture(stage: &mut Stage, bytes: Vec<u8>, cx: &mut TestAppContext) {
     stage.answer("files.content", &json!("/v2/files/content/a"), cx);
     stage.wait("the picture", cx, |this, _| !this.fetches.is_empty());
     let ticket = stage.fetches.remove(0);
@@ -584,6 +612,68 @@ fn load_picture_of(stage: &mut Stage, revision: i64, place: &Value, cx: &mut Tes
     };
     stage.happens(fetched, cx);
     says(stage, "Picture lake.png", cx);
+}
+
+/// Where the picture is, and the room that it has.
+fn picture_there(stage: &Stage, cx: &mut TestAppContext) -> [Bounds<Pixels>; 2] {
+    stage.page(cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    ["picture-itself", "picture"].map(|name| view.debug_bounds(name).unwrap())
+}
+
+#[gpui::test]
+fn a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let near = |one: Pixels, other: Pixels| (one - other).abs() < px(1.5);
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    let general = json!({"kind": "channel", "id": "general"});
+    load_picture_of(&mut stage, 1, &general, picture_of(1_600, 1_200), cx);
+    // It fits, with 16 pixels around it.
+    let fits = |stage: &Stage, cx: &mut TestAppContext| {
+        let [own, room] = picture_there(stage, cx);
+        near(own.size.width, room.size.width - px(32.))
+            && near(own.size.height, room.size.height - px(32.))
+    };
+    assert!(fits(&stage, cx));
+    press_on(&stage, "Larger", cx);
+    let [first, _] = picture_there(&stage, cx);
+    assert!(near(first.size.width * 0.75_f32, first.size.height));
+    for _ in 0..3 {
+        stage.press("=", cx);
+    }
+    // More of it than the window has room for, and what was in the middle is still there.
+    let [large, room] = picture_there(&stage, cx);
+    assert!(large.size.width > first.size.width);
+    assert!(large.size.width > room.size.width && large.size.height > room.size.height);
+    let (own, middle) = (large.center(), room.center());
+    assert!(
+        near(own.x, middle.x) && near(own.y, middle.y),
+        "{large:?} in {room:?}"
+    );
+    stage.press("right down down", cx);
+    let [moved, _] = picture_there(&stage, cx);
+    assert!(near(moved.left(), large.left() - px(60.)));
+    assert!(near(moved.top(), large.top() - px(120.)));
+    // It ends at its edge, with the same room beside it as before.
+    for _ in 0..100 {
+        stage.press("up", cx);
+    }
+    let [top, _] = picture_there(&stage, cx);
+    assert!(near(top.top(), room.top() + px(16.)), "{top:?} in {room:?}");
+    stage.press("-", cx);
+    let [smaller, _] = picture_there(&stage, cx);
+    assert!(smaller.size.width < large.size.width);
+    stage.press("0", cx);
+    assert!(fits(&stage, cx));
+
+    // Another version is seen as a whole first.
+    stage.press("=", cx);
+    assert!(!fits(&stage, cx));
+    let bytes = picture_of(1_600, 1_200);
+    let news = json!({"file": picture_file(2, &general, &bytes), "conflicts": []});
+    stage.snapshot("file:lake", 2, news, cx);
+    fetch_picture(&mut stage, bytes, cx);
+    assert!(fits(&stage, cx));
 }
 
 #[gpui::test]
@@ -641,7 +731,8 @@ fn a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster(cx: &mut TestA
 fn a_picture_that_is_here_goes_to_others_only_after_an_answer(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
-    load_picture_of(&mut stage, 1, &json!({"kind": "private"}), cx);
+    let place = json!({"kind": "private"});
+    load_picture_of(&mut stage, 1, &place, plain_picture(), cx);
     stage.tab_to("Options", cx);
     stage.press("enter", cx);
     // Who has it already is said before somebody gives it to others.

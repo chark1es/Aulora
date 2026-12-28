@@ -59,6 +59,19 @@ impl Browser {
         cx.notify();
     }
 
+    /// Google Drive didn't answer. The place that was chosen stays.
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        let Some(Form::Link(pick, _)) = &self.form else {
+            return;
+        };
+        let pick = pick.clone();
+        self.files.update(cx, |files, cx| {
+            files.call(cx, |drive, now| drive.ask_terms(&pick, now));
+        });
+        self.next = Some(self.forms.clone());
+        cx.notify();
+    }
+
     fn link(&mut self, cx: &mut Context<Self>) {
         let Some(Form::Link(pick, Some(place))) = self.form.take() else {
             return;
@@ -358,17 +371,16 @@ impl Browser {
                     cx.notify();
                 }))
         });
-        let ready = terms.is_some() && chosen.is_some();
         let history = self.drive(cx);
         let history = history.and_then(|drive| drive.google().history(&pick.drive_file));
-        let history = history.map(|known| {
-            known.map_or_else(
-                || {
-                    "Google Drive doesn’t say right now how many versions of this file it has."
-                        .into()
-                },
-                depth,
-            )
+        let ready = terms.is_some() && matches!(history, Some(Ok(_))) && chosen.is_some();
+        let failed = matches!(history, Some(Err(_)));
+        let history = history.map(|known| match known {
+            Ok(known) => depth(known),
+            Err(why) => format!(
+                "Google Drive doesn’t say right now how many versions of this file it has. \
+                 The file can be linked once that is known. {why}"
+            ),
         });
         let words = "I have read this. Link the file";
         div()
@@ -393,6 +405,10 @@ impl Browser {
                     }),
             )
             .children(history.map(|words| kit::paragraph(self.id("link.history"), words)))
+            .children(failed.then(|| {
+                let again = self.button("link.again", "Try again", true, cx, Self::ask_again);
+                div().flex().child(again)
+            }))
             .child(kit::note(
                 colors,
                 self.id("form-note"),

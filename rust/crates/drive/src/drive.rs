@@ -736,8 +736,8 @@ impl Drive {
         self.finish(now)
     }
 
-    /// Keeps a picked file the same here and there. [`Google::terms`] were shown in full, and
-    /// the person has agreed.
+    /// Keeps a picked file the same here and there. [`Google::terms`] and [`Google::history`] were
+    /// shown in full, and the person has agreed.
     pub fn link_pick(
         &mut self,
         pick: &Picked,

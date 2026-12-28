@@ -21,6 +21,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, also removing those that are saved, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
 | [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
+| [`open/zoom`](src/open/zoom.rs) | How large a picture is shown, and scrolling it |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
 | Route | Screen |

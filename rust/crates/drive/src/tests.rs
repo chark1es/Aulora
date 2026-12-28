@@ -1046,14 +1046,24 @@ fn a_file_is_linked_only_after_the_terms_were_read() {
     app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
     assert_eq!(app.has("Link"), 0);
     app.call(|drive, now| drive.ask_terms(&pick, now));
-    let history = |app: &App| app.drive.google().history("d").map(|it| it.copied());
-    assert_eq!(history(&app), None);
+    let terms = json!({"text": ["Both stay the same."], "id": "t1"});
+    app.answer("GetTerms", Ok(terms.clone()));
+    // Nor before the numbers of Drive's history were there, for this very file.
+    app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
     app.answer("GetDriveHistory", no(Code::Unavailable));
-    assert_eq!(history(&app), Some(None), "that keeps nobody from linking");
-    app.answer(
-        "GetTerms",
-        Ok(json!({"text": ["Both stay the same."], "id": "t1"})),
-    );
+    assert_eq!(app.drive.google().history("d"), Some(Err("No.")));
+    app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
+    assert_eq!(app.has("Link"), 0);
+    app.call(|drive, now| drive.ask_terms(&pick, now));
+    assert_eq!(app.drive.google().history("d"), None);
+    app.answer("GetTerms", Ok(terms));
+    let numbers = json!({"versions": 3, "pinned": 1, "unpinned": 2, "headroom": 179,
+        "earlyPurge": false});
+    app.answer("GetDriveHistory", Ok(numbers));
+    let mut other = pick.clone();
+    other.drive_file = "e".into();
+    app.with(|drive, now| drive.link_pick(&other, &place, &[], now));
+    assert_eq!(app.has("Link"), 0);
     app.with(|drive, now| drive.link_pick(&pick, &place, &[], now));
     assert_eq!(app.has("Link"), 1);
     // The same goes for disconnecting: first the links that stop.

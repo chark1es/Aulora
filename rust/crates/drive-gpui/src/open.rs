@@ -29,12 +29,12 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, ObjectFit, PathPromptOptions, Role, ScrollStrategy, SharedString, Stateful,
-    Subscription, Window, div, img, prelude::*, px, rgba, uniform_list,
+    Modifiers, PathPromptOptions, Role, ScrollStrategy, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px, rgba, uniform_list,
 };
 use jiff::tz::TimeZone;
 
-use self::{frame::Frame, link::Supplying, marks::Sheets};
+use self::{frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
 use crate::{
     adding::{Adding, LEFT},
     browser::save_as,
@@ -49,6 +49,7 @@ use crate::{
 mod frame;
 mod link;
 mod marks;
+mod zoom;
 
 /// Longer texts are shown, and changed elsewhere.
 const MOST_TYPED: usize = 200_000;
@@ -148,6 +149,7 @@ pub struct FileView {
     frame: Option<Frame>,
     /// The picture's version, and its number in the model.
     picture: Option<(i64, u64)>,
+    zoom: Zoom,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
     /// A new version that waits for an answer.
@@ -213,6 +215,7 @@ impl FileView {
             framing: None,
             frame: None,
             picture: None,
+            zoom: Zoom::default(),
             pdf: None,
             asking: None,
             supplying: None,
@@ -369,6 +372,7 @@ impl FileView {
                 files.open_picture(&id, revision, cx)
             });
             self.picture = Some((revision, view));
+            self.zoom = Zoom::default();
         }
         self.follow_frame(cx);
         self.follow_pdf(cx);
@@ -588,6 +592,8 @@ impl FileView {
             // It was for a mark.
         } else if self.is_looking(w, cx) {
             return;
+        } else if !self.managing.has_form() && self.zoom_key(event, cx) {
+            // It was for a picture.
         } else {
             // The field of a text has its own way of scrolling.
             let writes = self.writing.is_some() && self.looking.is_none();
@@ -784,6 +790,7 @@ impl FileView {
                             this.open_side(Beside::History, cx);
                         }),
                     )
+                    .children(self.zoom_buttons(cx))
                     .children(turns)
                     .children(comments)
                     .children(conflicts)
@@ -1132,18 +1139,9 @@ impl FileView {
             .picture
             .and_then(|(_, view)| self.files.read(cx).picture(view));
         match picture {
-            Some(Picture::Here(picture)) => div()
-                .id(self.id("picture"))
-                .role(Role::Image)
-                .aria_label(format!("Picture {}", self.name(cx)))
-                .size_full()
-                .p_4()
-                .child(
-                    img(picture.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::ScaleDown),
-                )
-                .into_any_element(),
+            Some(Picture::Here(picture)) => {
+                self.zoomed(picture, format!("Picture {}", self.name(cx)))
+            }
             Some(Picture::Loading) => say("Loading…".into(), false),
             Some(Picture::Failed) => say(BROKEN.into(), true),
             None => say(
