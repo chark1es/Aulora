@@ -19,6 +19,7 @@ use gpui::{
     AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
 };
 
+pub use self::meetings::Join;
 use self::{
     calendar::{CalendarView, place, remind},
     connect::ConnectView,
@@ -26,10 +27,6 @@ use self::{
     meetings::{MeetingsView, enter},
     model::Model,
     thread::ThreadView,
-};
-pub use self::{
-    meetings::{Join, enter},
-    model::Model,
 };
 
 /// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can
