@@ -290,7 +290,7 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
         (Reach::One, Some(_)) if !is_series => return Ok(Planned::Single),
         (Reach::One, draft) => {
             let version = if is_series {
-                &whole.version
+                whole.version.as_str()
             } else {
                 ask.version
             };

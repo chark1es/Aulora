@@ -122,7 +122,7 @@ pub(super) async fn read(run: &Run, pull: &Pull, of: Of<'_>) -> Result<()> {
             .await?;
         sqlx::query(
             "INSERT INTO calendar_busy (calendar_id, starts_at, ends_at)
-             SELECT $1, * FROM unnest($2::bigint[], $3::bigint[])",
+             SELECT $1::text, * FROM unnest($2::bigint[], $3::bigint[])",
         )
         .bind(id)
         .bind(starts)
