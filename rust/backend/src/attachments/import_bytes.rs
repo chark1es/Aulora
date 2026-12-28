@@ -284,12 +284,58 @@ async fn put(storage: &Storage, key: &str, sealed: &[u8]) -> Result<()> {
 
 /// Stores a file as the parts of an attachment. The caller's transaction names them.
 pub(super) async fn copy(to: &mut Target, storage: &Storage, wanted: &Wanted) -> Result<Found> {
+    let (mut parts, reading) = start(to, wanted);
+    let kept = keep(to, storage, wanted, &mut parts).await?;
+    // Only this says that all of it came. An error undoes the rows.
+    let whole = reading.await.map_err(anyhow::Error::from)??;
+    Ok(if whole { kept } else { Found::Damaged })
+}
+
+/// All of a stored file that 1.x didn't seal, if it isn't larger than `most`.
+pub(super) async fn small(
+    to: &mut Target,
+    wanted: &Wanted,
+    most: usize,
+) -> Result<Option<Vec<u8>>> {
+    let (mut parts, reading) = start(to, wanted);
+    let mut content = Vec::new();
+    while let Some(part) = parts.recv().await {
+        if content.len() + part.len() > most {
+            return Ok(None);
+        }
+        content.extend_from_slice(&part);
+    }
+    let whole = reading.await.map_err(anyhow::Error::from)??;
+    Ok(whole.then_some(content))
+}
+
+/// Stores something else in the place of a file, such as a picture made of it.
+pub(super) async fn replace(
+    to: &mut Target,
+    storage: &Storage,
+    wanted: &Wanted,
+    content: &[u8],
+) -> Result<Found> {
+    let pieces = content.chunks(PART as usize);
+    let (send, mut parts) = mpsc::channel(pieces.len().max(1));
+    for piece in pieces {
+        send.try_send(piece.to_vec()).map_err(anyhow::Error::from)?;
+    }
+    drop(send);
+    keep(to, storage, wanted, &mut parts).await
+}
+
+async fn keep(
+    to: &mut Target,
+    storage: &Storage,
+    wanted: &Wanted,
+    parts: &mut mpsc::Receiver<Vec<u8>>,
+) -> Result<Found> {
     let salt: String = sqlx::query_scalar("SELECT salt FROM attachment_import_name")
         .fetch_one(to.db())
         .await?;
     let now = to.now();
     let (id, variant) = (wanted.attachment.as_str(), wanted.variant.as_str());
-    let (mut parts, reading) = start(to, wanted);
     let (mut size, mut detected, mut index) = (0, None, 0i32);
     while let Some(part) = parts.recv().await {
         if index == 0 {
@@ -325,13 +371,70 @@ pub(super) async fn copy(to: &mut Target, storage: &Storage, wanted: &Wanted) ->
         size += length;
         index += 1;
     }
-    // Only this says that all of it came. An error undoes the rows.
-    if reading.await.map_err(anyhow::Error::from)?? {
-        let size = size.unsigned_abs();
-        Ok(Found::Whole { size, detected })
-    } else {
-        Ok(Found::Damaged)
+    Ok(Found::Whole {
+        size: size.unsigned_abs(),
+        detected,
+    })
+}
+
+const CHANGED: &str = "a part of its content was changed";
+
+/// A stored part, or what is wrong with it.
+async fn opened(
+    to: &mut Target,
+    storage: &Storage,
+    part: store::Part,
+) -> Result<Result<Vec<u8>, &'static str>> {
+    let bytes = usize::try_from(part.bytes).unwrap_or_default();
+    let sealed = match storage.get(&part.key, bytes).await {
+        Ok(Some(sealed)) => sealed,
+        Ok(None) => return Ok(Err("a part of its content isn't in the storage")),
+        Err(Fault::TooLarge) => return Ok(Err(CHANGED)),
+        // The storage failed, which says nothing about the file.
+        Err(e) => return Err(e.into()),
+    };
+    let digest: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT sha256 FROM attachment_objects WHERE key = $1")
+            .bind(&part.key)
+            .fetch_one(to.db())
+            .await?;
+    if digest.as_deref() != Some(&Sha256::digest(&sealed)[..]) {
+        return Ok(Err(CHANGED));
     }
+    let (keys, context) = (to.keys(), Context::file(part.record));
+    let content = tokio::task::spawn_blocking(move || keys.open_bytes(&context, &sealed));
+    let content = content.await.map_err(anyhow::Error::from)?;
+    Ok(content.map_err(|_| CHANGED))
+}
+
+/// A drawing isn't in the export. So this looks whether the SVG is, and whether what was
+/// made of it is there as it was stored.
+async fn drawn(
+    to: &mut Target,
+    storage: &Storage,
+    wanted: &Wanted,
+    stored: Vec<store::Part>,
+) -> Result<Option<&'static str>> {
+    let (mut parts, reading) = start(to, wanted);
+    while parts.recv().await.is_some() {}
+    let whole = reading.await.map_err(anyhow::Error::from)??;
+    let (mut size, mut picture) = (0, false);
+    for (index, part) in stored.into_iter().enumerate() {
+        size += part.size;
+        match opened(to, storage, part).await? {
+            Ok(content) if index == 0 => {
+                picture = content::detect(&content) == Some("image/png");
+            }
+            Ok(_) => {}
+            Err(what) => return Ok(Some(what)),
+        }
+    }
+    let recorded: Option<i64> = sqlx::query_scalar("SELECT size FROM attachments WHERE id = $1")
+        .bind(wanted.attachment.as_str())
+        .fetch_optional(to.db())
+        .await?;
+    let same = whole && picture && recorded == Some(size);
+    Ok((!same).then_some("the picture that was drawn of it isn't there"))
 }
 
 /// Reads the export and the bucket side by side. Says what is different, if anything.
@@ -342,6 +445,9 @@ pub(super) async fn compare(
     state: &str,
 ) -> Result<Option<&'static str>> {
     let stored = store::parts(to.db(), &wanted.attachment, wanted.variant).await?;
+    if state == "drawn" {
+        return drawn(to, storage, wanted, stored).await;
+    }
     let (mut parts, reading) = start(to, wanted);
     let mut stored = stored.into_iter();
     let mut size = 0;
@@ -350,27 +456,10 @@ pub(super) async fn compare(
             return Ok(Some("a part of its content is missing"));
         };
         size += part.size;
-        let bytes = usize::try_from(part.bytes).unwrap_or_default();
-        let sealed = match storage.get(&part.key, bytes).await {
-            Ok(Some(sealed)) => sealed,
-            Ok(None) => return Ok(Some("a part of its content isn't in the storage")),
-            Err(Fault::TooLarge) => return Ok(Some("a part of its content was changed")),
-            // The storage failed, which says nothing about the file.
-            Err(e) => return Err(e.into()),
-        };
-        let digest: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT sha256 FROM attachment_objects WHERE key = $1")
-                .bind(&part.key)
-                .fetch_one(to.db())
-                .await?;
-        let recorded = digest.as_deref() == Some(&Sha256::digest(&sealed)[..]);
-        let (keys, context) = (to.keys(), Context::file(part.record));
-        let opened = tokio::task::spawn_blocking(move || {
-            keys.open_bytes(&context, &sealed)
-                .is_ok_and(|content| content == expected)
-        });
-        if !recorded || !opened.await.map_err(anyhow::Error::from)? {
-            return Ok(Some("a part of its content was changed"));
+        match opened(to, storage, part).await? {
+            Ok(content) if content == expected => {}
+            Ok(_) => return Ok(Some(CHANGED)),
+            Err(what) => return Ok(Some(what)),
         }
     }
     let whole = reading.await.map_err(anyhow::Error::from)??;

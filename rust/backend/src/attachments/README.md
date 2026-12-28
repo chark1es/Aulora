@@ -90,7 +90,7 @@ An account that is deleted takes its unused uploads with it. What it shared stay
 | --- | --- | --- |
 | `files.channelId` | `channel`, the channel | A row in `attachment_uses` for each message that isn't deleted |
 | `files.kanbanBoardId` | `board`, the board | The board. Its importer writes `board_files` and `card_files` |
-| `members.avatarStorageId` | `profile`, the person | The profile, which people imports. The attachment has the ID of the stored file |
+| `members.avatarStorageId` | `profile`, the person | `profiles.avatar`, which this importer sets. The attachment has the ID of the stored file |
 | `server.logoStorageId` | `workspace` | A row in `attachment_uses` for the holder `workspace`, `logo`. The ID as for a picture |
 | Neither | `own` | Nothing. It is an unused upload, and goes a day after the server starts |
 
@@ -102,5 +102,8 @@ An account that is deleted takes its unused uploads with it. What it shared stay
 - **An object's name** comes from the stored file and a random value of this database. A run that goes
   on replaces what the last one left, and never touches what another database wrote to the same bucket.
 - **What 1.x couldn't open** is still named, without content. The report lists it.
-- **Until people is merged,** `places::shown` doesn't know profile pictures, and the sweep would take the
-  imported ones a day after the start. A real move needs every importer, so it can't happen before.
+- **An SVG logo or profile picture is drawn once,** as a PNG whose longest side is 1024 or 512 pixels.
+  [`drawing.rs`](drawing.rs) loads nothing and has no fonts. It refuses text, pictures inside the picture,
+  markers, patterns and a few effects, because the result would be another picture. It also refuses what is
+  nested, repeated or painted too much. Such a file stays an SVG that can only be saved. The report has a
+  line for both. Uploads aren't drawn: they are limited to PNG, JPEG, GIF, WebP and AVIF.

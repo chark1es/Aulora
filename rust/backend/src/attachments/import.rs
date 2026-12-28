@@ -1,7 +1,7 @@
 //! Files of 1.x: what messages and cards carry, profile pictures and the logo. First
 //! the rows, then the bytes, one stored file at a time.
 use super::{
-    content,
+    content, drawing,
     import_bytes::{self, Found, Wanted},
     places,
     storage::Storage,
@@ -305,7 +305,7 @@ async fn picture(
     Ok(true)
 }
 
-/// Profile pictures. People takes the profiles, and names each picture by the same ID.
+/// Profile pictures, and which profile shows them. People takes the rest of a profile.
 struct Avatars;
 
 #[derive(Clone, Deserialize)]
@@ -337,9 +337,21 @@ impl Import for Avatars {
             };
             if !people.contains(&row.user_id) {
                 to.leave(&id, "it has a picture of someone whose account is gone");
-            } else if !picture(to, &avatar, &row.user_id, &Place::Profile, created_at).await? {
-                to.reject(&id, "its picture is already somebody else's");
+                continue;
             }
+            if !picture(to, &avatar, &row.user_id, &Place::Profile, created_at).await? {
+                to.reject(&id, "its picture is already somebody else's");
+                continue;
+            }
+            // People may have made the row, or makes it later.
+            sqlx::query(
+                "INSERT INTO profiles (user_id, avatar) VALUES ($1, $2)
+                 ON CONFLICT (user_id) DO UPDATE SET avatar = $2",
+            )
+            .bind(&row.user_id)
+            .bind(&avatar)
+            .execute(to.db())
+            .await?;
         }
         Ok(())
     }
@@ -349,10 +361,17 @@ impl Import for Avatars {
             let avatar = row.avatar_storage_id.and_then(Id::new);
             let wanted: Vec<Id> = avatar.into_iter().collect();
             let kept = store::find(to.db(), &wanted).await?.pop();
+            let shown: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT avatar FROM profiles WHERE user_id = $1",
+            )
+            .bind(&row.user_id)
+            .fetch_optional(to.db())
+            .await?
+            .flatten();
             let same = kept.is_some_and(|new| {
                 new.place == Place::Profile && new.uploader.as_str() == row.user_id
             });
-            if !same {
+            if !same || shown.as_deref() != wanted.first().map(Id::as_str) {
                 to.differs(&id, "the profile picture isn't the same");
             }
         }
@@ -555,10 +574,18 @@ impl Import for Objects {
             }
             for one in &waiting {
                 let wanted = row.wanted(&id, one)?;
-                let state = match import_bytes::copy(to, &storage, &wanted).await? {
+                let drawn = redraw(to, &storage, &wanted).await?;
+                let name = if drawn.is_some() { "drawn" } else { "copied" };
+                let found = match drawn {
+                    Some(found) => found,
+                    None => import_bytes::copy(to, &storage, &wanted).await?,
+                };
+                let state = match found {
                     Found::Whole { size, detected } => {
-                        arrived(to, &wanted, &row, created_at, size, detected).await?;
-                        "copied"
+                        // What 1.x called an SVG says nothing about the drawing.
+                        let kind = row.content_type.as_deref().filter(|_| name == "copied");
+                        arrived(to, &wanted, kind, created_at, size, detected).await?;
+                        name
                     }
                     Found::Damaged => {
                         let what = "its content can't be opened, as in 1.x";
@@ -610,11 +637,50 @@ impl Import for Objects {
     }
 }
 
+/// Draws a logo or profile picture that is an SVG. None for everything else, and for
+/// one that can't be drawn, which is then kept as it was.
+async fn redraw(to: &mut Target, storage: &Storage, wanted: &Wanted) -> Result<Option<Found>> {
+    // Only pictures were stored without a seal.
+    if wanted.record.is_some() {
+        return Ok(None);
+    }
+    let most = usize::try_from(super::MAX_PICTURE).unwrap_or_default();
+    let Some(content) = import_bytes::small(to, wanted, most).await? else {
+        return Ok(None);
+    };
+    if !drawing::looks_like_svg(&content) {
+        return Ok(None);
+    }
+    let id = std::slice::from_ref(&wanted.attachment);
+    let row = store::find(to.db(), id).await?.pop();
+    let (what, longest) = match row.map(|row| row.place) {
+        Some(Place::Workspace) => ("the logo", drawing::LOGO),
+        _ => ("this profile picture", drawing::AVATAR),
+    };
+    match drawing::drawn(content, longest).await {
+        Ok(png) => {
+            let kept = import_bytes::replace(to, storage, wanted, &png).await?;
+            to.noted(
+                &wanted.storage,
+                format!("{what} was an SVG, and is a PNG now"),
+            );
+            Ok(Some(kept))
+        }
+        Err(why) => {
+            to.noted(
+                &wanted.storage,
+                format!("{what} couldn't be drawn as a PNG: {why}"),
+            );
+            Ok(None)
+        }
+    }
+}
+
 /// What only the bytes could tell.
 async fn arrived(
     to: &mut Target,
     wanted: &Wanted,
-    object: &ObjectRow,
+    kind: Option<&str>,
     created_at: i64,
     size: u64,
     detected: Option<&'static str>,
@@ -641,13 +707,7 @@ async fn arrived(
     // A type that can't be opened stays as it is, like in 1.x.
     let declared = match &row.mime {
         Some(mime) => keys.open_string(&context, mime).ok(),
-        None => Some(
-            object
-                .content_type
-                .clone()
-                .filter(|_| bare)
-                .unwrap_or_default(),
-        ),
+        None => Some(kind.filter(|_| bare).unwrap_or_default().to_owned()),
     };
     let mut mime = None;
     if let Some(declared) = declared {

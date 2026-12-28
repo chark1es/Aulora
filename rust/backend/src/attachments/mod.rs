@@ -1,6 +1,7 @@
 //! Uploaded files: chat attachments, card files, profile pictures and the logo.
 //! See the README for how another feature uses them.
 mod content;
+mod drawing;
 mod import;
 mod import_bytes;
 pub(crate) mod link;

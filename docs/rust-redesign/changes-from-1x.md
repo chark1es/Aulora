@@ -89,7 +89,7 @@ sign-in stops the move.
 | Mail went through an SMTP gateway, with encryption if the relay offered it. | Aulora talks to the relay itself and needs STARTTLS or TLS. | Operators whose relay has neither. | Send a test mail before traffic switches. |
 | New accounts worked at once. | They work once an owner's test mail was accepted. | People who join right after the move. | The same test mail. |
 | `AULORA_EMAIL_PROVIDER` could be overruled with "no mail" in the settings. | There is no such setting, and the environment counts. | Operators who had switched mail off there. | Take the relay out of the environment. |
-| A profile picture or logo could be an SVG. | It is there and can be saved, but browsers don't show it. | People with such a picture. The report names each stored file. | Upload it again as PNG. |
+| A profile picture or logo could be an SVG. | It is a PNG now, up to 512 pixels wide or high, and 1024 for the logo. One with text, another picture in it or unusual parts stays an SVG, which can be saved but isn't shown. | People with such a picture. The report names each stored file and says what became of it. | Upload it again as PNG if it isn't shown. |
 | Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
 
 ## Chat

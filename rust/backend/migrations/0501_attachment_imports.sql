@@ -6,8 +6,9 @@ CREATE TABLE attachment_imports (
     -- What the seal of 1.x is bound to. Null for a picture that it never sealed.
     record text,
     -- 'damaged' could not be opened in 1.x either. 'lost' was gone before the export.
+    -- 'drawn' was an SVG and is a PNG now.
     state text NOT NULL DEFAULT 'waiting'
-        CHECK (state IN ('waiting', 'copied', 'damaged', 'lost')),
+        CHECK (state IN ('waiting', 'copied', 'drawn', 'damaged', 'lost')),
     PRIMARY KEY (storage_id, attachment_id, variant)
 );
 CREATE INDEX attachment_imports_attachment ON attachment_imports (attachment_id);

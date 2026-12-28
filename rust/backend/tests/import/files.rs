@@ -2,24 +2,47 @@
 use crate::{
     bucket::Fault,
     content::workspace,
-    export::{Export, Root},
+    export::{Export, FROZEN, Root},
     support::KEY,
     world::{Server, World, real},
 };
 use aulora_api::attachments::PART;
 use aulora_backend::{
     import::{Interrupted, Options, Report},
-    query,
+    query, run_next,
 };
 use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
+const LOGO: &[u8] = br##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 20 10"><circle cx="5" cy="5" r="4" fill="#0a7"/></svg>"##;
+/// 1.x showed it. Its words need a font, so it isn't drawn.
+const WORDS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg"><text>Sam</text></svg>"#;
+
+/// Width and height, if this is a PNG.
+fn size(png: &[u8]) -> Option<(u32, u32)> {
+    let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    let ours = png.starts_with(&PNG[..8]);
+    ours.then(|| Some((side(16)?, side(20)?))).flatten()
+}
 
 /// A picture of this length. No two of its parts are the same.
 fn picture(length: u64) -> Vec<u8> {
     let mut bytes: Vec<u8> = (0..length).map(|i| (i / 999 % 251) as u8).collect();
     bytes[..PNG.len()].copy_from_slice(PNG);
     bytes
+}
+
+/// The row of a sealed file in a channel. Its bytes are the object `o<id>`, sealed for
+/// the upload `u<id>`.
+pub fn row(root: &Root, id: &str, version: &str, name: &str, mime: &str, size: usize) -> Value {
+    let text = |scope: &str, text: &str| root.seal(version, scope, "", text);
+    json!({
+        "storageId": format!("o{id}"), "sealedStorageId": format!("u{id}"), "uploaderId": "mira",
+        "sizeBytes": size as f64, "keyVersion": version, "channelId": "c1",
+        "nameCiphertext": text("file.name", name), "mimeCiphertext": text("file.mime", mime),
+        "dimensionsCiphertext": text("file.dimensions", "2x2"),
+    })
 }
 
 struct Old<'a> {
@@ -33,13 +56,7 @@ impl Old<'_> {
         let (object, upload) = (format!("o{id}"), format!("u{id}"));
         let sealed = self.root.seal_file(version, &upload, bytes);
         self.export.objects.insert(object.clone(), sealed);
-        let text = |scope: &str, text: &str| self.root.seal(version, scope, "", text);
-        let row = json!({
-            "storageId": object, "sealedStorageId": upload, "uploaderId": "mira",
-            "sizeBytes": bytes.len() as f64, "keyVersion": version, "channelId": "c1",
-            "nameCiphertext": text("file.name", name), "mimeCiphertext": text("file.mime", mime),
-            "dimensionsCiphertext": text("file.dimensions", "2x2"),
-        });
+        let row = row(&self.root, id, version, name, mime, bytes.len());
         self.export.row("files", id, row);
     }
 
@@ -94,14 +111,20 @@ fn with_files(photo: &[u8]) -> Export {
     });
     for (id, bytes) in [
         ("face", PNG),
-        ("drawing", b"<svg/>"),
-        ("logo", PNG),
+        ("sketch", LOGO),
+        ("words", WORDS),
+        ("logo", LOGO),
         ("unused", b"left over"),
         ("ghost", PNG),
     ] {
         export.objects.insert(id.into(), bytes.to_vec());
     }
-    for (member, picture) in [("m2", "face"), ("m3", "drawing"), ("m5", "ghost")] {
+    for (member, picture) in [
+        ("m1", "sketch"),
+        ("m2", "face"),
+        ("m3", "words"),
+        ("m5", "ghost"),
+    ] {
         export.change("members", member, |row| {
             row["avatarStorageId"] = picture.into();
         });
@@ -158,7 +181,13 @@ async fn every_file_moves_with_its_bytes_and_its_id() {
         "{report}"
     );
     assert!(said(&report, "noted", "obroken", "as in 1.x"), "{report}");
-    assert!(said(&report, "noted", "drawing", "browsers"), "{report}");
+    for drawn in ["sketch", "logo"] {
+        assert!(said(&report, "noted", drawn, "is a PNG now"), "{report}");
+        assert!(!said(&report, "noted", drawn, "browsers"), "{report}");
+    }
+    for part in ["couldn't be drawn as a PNG: it has text", "browsers"] {
+        assert!(said(&report, "noted", "words", part), "{report}");
+    }
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
 
@@ -168,13 +197,18 @@ async fn every_file_moves_with_its_bytes_and_its_id() {
     for key in &keys {
         let object = world.bucket.object(key).unwrap();
         assert!(object.len() < PART as usize + 1024, "{key}");
-        for plain in [&b"synthetic"[..], b"<svg/>", b"<script>"] {
+        for plain in [
+            &b"synthetic"[..],
+            b"<svg xmlns",
+            b"\x89PNG\r\n",
+            b"<script>",
+        ] {
             assert!(!object.windows(plain.len()).any(|part| part == plain));
         }
     }
 
     let server = world.serve().await.unwrap();
-    let files = ["photo", "page", "empty", "face", "drawing"];
+    let files = ["photo", "page", "empty", "face", "words", "sketch"];
     let found = seen(&server, "sam", &files).await;
     let ids: Vec<&str> = found.iter().map(|f| f.0["id"].as_str().unwrap()).collect();
     assert_eq!(ids, files);
@@ -194,11 +228,15 @@ async fn every_file_moves_with_its_bytes_and_its_id() {
     assert!(found[2].1.is_empty());
     assert_eq!(found[3].1, PNG);
     assert_eq!(found[3].0["mime"], "image/png");
-    assert_eq!(found[4].1, b"<svg/>");
-    assert_eq!(
-        get(&server, "/v2/workspace/logo").await,
-        (200, PNG.to_vec())
-    );
+    // As before: it is there, and is saved and not shown.
+    assert_eq!(found[4].1, WORDS);
+    assert_eq!(found[5].0["mime"], "image/png");
+    assert_eq!(size(&found[5].1), Some((512, 256)));
+    let shows = "profiles WHERE (user_id, avatar) IN
+        (('owner', 'sketch'), ('mira', 'face'), ('sam', 'words'))";
+    assert_eq!(world.count(shows).await, 3);
+    let (status, logo) = get(&server, "/v2/workspace/logo").await;
+    assert_eq!((status, size(&logo)), (200, Some((1024, 512))));
 
     // The file of a deleted message, someone else's own, and one of a board that this
     // server doesn't have yet.
@@ -302,6 +340,20 @@ async fn verification_reads_every_byte_again() {
     );
     world.bucket.change(&key, good);
 
+    // What was drawn isn't in the export, and is still checked.
+    let key: String =
+        sqlx::query_scalar("SELECT key FROM attachment_parts WHERE attachment_id = 'logo'")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    let good = world.bucket.object(&key).unwrap();
+    let mut flipped = good.clone();
+    flipped[good.len() / 2] ^= 1;
+    world.bucket.change(&key, flipped);
+    let report = world.verify(0).await.unwrap();
+    assert!(said(&report, "difference", "logo", "changed"), "{report}");
+    world.bucket.change(&key, good);
+
     let face = format!(
         "UPDATE attachments SET size = {} WHERE id = 'face'",
         PNG.len()
@@ -326,6 +378,18 @@ async fn verification_reads_every_byte_again() {
             "face",
         ),
         (
+            "UPDATE attachments SET size = size + 1 WHERE id = 'sketch'",
+            "UPDATE attachments SET size = size - 1 WHERE id = 'sketch'",
+            "_storage",
+            "sketch",
+        ),
+        (
+            "UPDATE profiles SET avatar = NULL WHERE user_id = 'mira'",
+            "UPDATE profiles SET avatar = 'face' WHERE user_id = 'mira'",
+            "members",
+            "m2",
+        ),
+        (
             "UPDATE workspace SET logo = NULL",
             "UPDATE workspace SET logo = 'logo'",
             "server",
@@ -347,6 +411,33 @@ async fn verification_reads_every_byte_again() {
     }
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_that_are_shown_stay_when_the_server_cleans_up() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let digest = with_files(PNG).write(&world.directory);
+    world.import(&real(&digest)).await.unwrap();
+    assert!(world.verify(0).await.unwrap().verified);
+    let server = world.serve().await.unwrap();
+    let before = world.bucket.keys().len();
+    // Unused files go after a day, and their bytes a week later.
+    for days in [2, 4, 12] {
+        world.at(FROZEN + days * 24 * 60 * 60 * 1000);
+        while run_next(&server.state).await.unwrap() {}
+    }
+    assert_eq!(world.count("attachments WHERE id = 'own'").await, 0);
+    assert!(world.bucket.keys().len() < before);
+    let found = seen(&server, "sam", &["face", "sketch", "words", "photo"]).await;
+    let ids: Vec<&str> = found.iter().map(|f| f.0["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["face", "sketch", "words", "photo"]);
+    assert_eq!(found[0].1, PNG);
+    assert_eq!(size(&found[1].1), Some((512, 256)));
+    let (status, logo) = get(&server, "/v2/workspace/logo").await;
+    assert_eq!((status, size(&logo)), (200, Some((1024, 512))));
     world.close().await;
 }
 
