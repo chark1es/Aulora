@@ -89,17 +89,28 @@ export function createRunner({ now, hourUtc, server, backup, every, log }) {
     }
   }
 
+  async function doWhatIsDue() {
+    if (now() >= nightlyAt) {
+      nightlyAt = nextRunAt(now(), hourUtc);
+      await runNightly();
+    } else {
+      const id = await nextRequest();
+      if (id !== null) await run("manual", id);
+    }
+    return Math.min(POLL_MS, Math.max(0, nightlyAt - now()));
+  }
+
+  let current = null;
   return {
-    /** Does what is due and returns how long to wait before the next step. */
-    async step() {
-      if (now() >= nightlyAt) {
-        nightlyAt = nextRunAt(now(), hourUtc);
-        await runNightly();
-      } else {
-        const id = await nextRequest();
-        if (id !== null) await run("manual", id);
-      }
-      return Math.min(POLL_MS, Math.max(0, nightlyAt - now()));
+    /**
+     * Does what is due and returns how long to wait before the next step. A call
+     * during a step joins it, so two backups can't run at once, whoever calls.
+     */
+    step() {
+      current ??= doWhatIsDue().finally(() => {
+        current = null;
+      });
+      return current;
     },
   };
 }

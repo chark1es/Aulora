@@ -54,7 +54,11 @@ function setup({ at = NIGHTLY - 60 * MINUTE, takes = 10 * MINUTE, duringBackup, 
   });
   /** Steps the loop until `until`, waiting as long as it asks for. */
   const advance = async (until) => {
-    while (world.now < until) world.now += Math.max(1, await runner.step());
+    while (world.now < until) {
+      // Not `+= await`: that would read the clock before the step moves it.
+      const wait = await runner.step();
+      world.now += Math.max(1, wait);
+    }
   };
   return { world, runner, advance };
 }
@@ -88,6 +92,21 @@ test("a request during the nightly backup waits for it", async () => {
     ["cron", "manual"],
   );
   assert.equal(world.runs[0].at, NIGHTLY);
+  assert.ok(world.runs[1].at >= NIGHTLY + 10 * MINUTE);
+});
+
+test("two steps at the same time never run two backups", async () => {
+  const { world, runner } = setup({ at: NIGHTLY - MINUTE });
+  world.now = NIGHTLY;
+  world.requested = "request1";
+  // On its own, the second step would find the request and run it next to the first.
+  await Promise.all([runner.step(), runner.step()]);
+  assert.deepEqual(
+    world.runs.map((run) => run.trigger),
+    ["cron"],
+  );
+  await runner.step();
+  assert.equal(world.runs[1]?.id, "request1");
   assert.ok(world.runs[1].at >= NIGHTLY + 10 * MINUTE);
 });
 
