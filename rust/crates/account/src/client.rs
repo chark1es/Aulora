@@ -29,6 +29,8 @@ pub struct Accounts {
     accounts: Vec<Account>,
     /// Someone is adding a workspace.
     enter: Option<Enter>,
+    /// What is saved of someone who is in the browser.
+    visit: Option<PendingVisit>,
     /// Whether the saved sign-ins are here.
     ready: bool,
     /// They are there and can't be opened now.
@@ -49,6 +51,7 @@ impl Accounts {
             tickets: Tickets::default(),
             accounts: vec![],
             enter: None,
+            visit: None,
             ready: false,
             stuck: false,
             visible: false,
@@ -129,15 +132,27 @@ impl Accounts {
             name: gone.name().to_owned(),
             by_server,
         });
-        self.keep(None, Asked::Nothing)
+        self.keep(Asked::Nothing)
     }
 
-    fn keep(&mut self, visit: Option<PendingVisit>, then: Asked) -> Do {
+    fn keep(&mut self, then: Asked) -> Do {
         let accounts = self.accounts.iter().map(|a| a.kept.clone()).collect();
         Do::Keep {
             ticket: self.tickets.ask(then),
-            saved: Saved { accounts, visit },
+            saved: Saved {
+                accounts,
+                visit: self.visit.clone(),
+            },
         }
+    }
+
+    /// A visit that nobody waits for any more must not go on after a restart.
+    fn end_visit(&mut self) -> Option<Do> {
+        let waits = self.enter.as_ref().is_some_and(Enter::is_visiting);
+        if waits || self.visit.take().is_none() {
+            return None;
+        }
+        Some(self.keep(Asked::Nothing))
     }
 
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
@@ -227,7 +242,9 @@ impl Accounts {
             let (_, more) = self.add(kept, now);
             out.extend(more);
         }
-        let visit = saved.visit.filter(|visit| !visit.is_over(now.unix));
+        self.visit = saved.visit;
+        let visit = self.visit.clone();
+        let visit = visit.filter(|visit| !visit.is_over(now.unix));
         if let Some(visit) = visit {
             let device = self.device.clone();
             let (enter, first) = Enter::resume(device, visit, &mut self.tickets);
@@ -237,6 +254,7 @@ impl Accounts {
         if let Some((address, unix)) = self.arrived.take() {
             out.extend(self.returned(&address, Now { unix, ..now }));
         }
+        out.extend(self.end_visit());
         out
     }
 
@@ -262,22 +280,26 @@ impl Accounts {
         let Some(enter) = &mut self.enter else {
             return vec![];
         };
-        match step(enter, &mut self.tickets) {
+        let mut out = match step(enter, &mut self.tickets) {
             Outcome::Nothing => vec![],
             Outcome::Do(one) => vec![one],
             Outcome::Visit(page, visit) => {
-                let keep = self.keep(Some(visit), Asked::Browse(page));
+                self.visit = Some(visit);
+                let keep = self.keep(Asked::Browse(page));
                 if let (Do::Keep { ticket, .. }, Some(enter)) = (&keep, &mut self.enter) {
                     enter.opens(*ticket);
                 }
                 vec![keep]
             }
             Outcome::Done(session) => self.signed_in(*session, now),
-        }
+        };
+        out.extend(self.end_visit());
+        out
     }
 
     fn signed_in(&mut self, session: Session, now: Now) -> Vec<Do> {
         self.enter = None;
+        self.visit = None;
         let removed = session.removed.clone();
         let kept = Kept::from(session);
         let mut out = vec![];
@@ -293,7 +315,7 @@ impl Accounts {
         let (number, more) = self.add(kept, now);
         self.told.push(Told::SignedIn { number, removed });
         // Before anything else, in case the app ends now.
-        out.insert(0, self.keep(None, Asked::Nothing));
+        out.insert(0, self.keep(Asked::Nothing));
         out.extend(more);
         out
     }
@@ -388,19 +410,22 @@ impl Accounts {
     }
 
     /// Someone starts to add a workspace, from the first step.
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self) -> Vec<Do> {
         self.enter = Some(Enter::new(self.device.clone()));
+        self.end_visit().into_iter().collect()
     }
 
     /// Someone would rather not add a workspace.
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self) -> Vec<Do> {
         self.enter = None;
+        self.end_visit().into_iter().collect()
     }
 
-    /// One step back while adding a workspace. False from the first step, and without
+    /// One step back while adding a workspace. Nothing from the first step, and without
     /// one.
-    pub fn back(&mut self) -> bool {
-        self.enter.as_mut().is_some_and(Enter::back)
+    pub fn back(&mut self) -> Option<Vec<Do>> {
+        let went = self.enter.as_mut().is_some_and(Enter::back);
+        went.then(|| self.end_visit().into_iter().collect())
     }
 
     pub fn act(&mut self, act: Act<'_>, now: Now) -> Vec<Do> {
@@ -433,10 +458,11 @@ impl Accounts {
     }
 
     /// No browser opened the page of [`Do::Browse`].
-    pub fn no_browser(&mut self) {
+    pub fn no_browser(&mut self) -> Vec<Do> {
         if let Some(enter) = &mut self.enter {
             enter.stuck();
         }
+        self.end_visit().into_iter().collect()
     }
 
     fn everyone(&mut self, mut act: impl FnMut(&mut Account, &mut Tickets) -> Vec<Do>) -> Vec<Do> {

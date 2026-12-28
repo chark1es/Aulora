@@ -113,8 +113,13 @@ impl Enter {
     /// The visit is saved. Whether someone still waits for its page: they can have gone
     /// back, to another provider or to another server.
     pub(crate) fn still_opens(&self, ticket: u64) -> bool {
-        let waits = |rules: &SignIn| *rules.step() == Step::Browser;
-        self.opening == Some(ticket) && self.rules.as_ref().is_some_and(waits)
+        self.opening == Some(ticket) && self.is_visiting()
+    }
+
+    /// Someone is in the browser, and expected back.
+    pub(crate) fn is_visiting(&self) -> bool {
+        let rules = self.rules.as_ref();
+        rules.is_some_and(|rules| *rules.step() == Step::Browser)
     }
 
     /// The server, the step and the ways to sign in. Nothing while someone still has to

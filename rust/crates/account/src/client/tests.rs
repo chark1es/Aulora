@@ -211,7 +211,7 @@ fn a_late_answer_never_signs_in_to_another_server() {
             all.cancel();
             all.begin();
         } else {
-            assert!(all.back());
+            assert!(all.back().is_some());
         }
         choose(&mut all, "other.example.org");
         let second = sent(&all.act(act(), NOW), path::SIGN_IN);
@@ -398,10 +398,10 @@ fn only_the_page_that_someone_waits_for_opens() {
     choose_server(&mut all);
     // Back to the ways of the same server, and there again.
     let first = choose_provider(&mut all);
-    assert!(all.back());
+    assert!(all.back().is_some());
     assert_eq!(page(&all.handle(first, NOW)), None);
     let second = choose_provider(&mut all);
-    assert!(all.back() && all.back());
+    assert!(all.back().is_some() && all.back().is_some());
     choose(&mut all, "other.example.org");
     let third = choose_provider(&mut all);
     assert_eq!(page(&all.handle(second, NOW)), None, "another server");
@@ -417,6 +417,52 @@ fn only_the_page_that_someone_waits_for_opens() {
     let only = choose_provider(&mut all);
     all.cancel();
     assert_eq!(page(&all.handle(only, NOW)), None);
+}
+
+/// The app can end at any time, and goes on with a saved visit when it starts.
+#[test]
+fn a_visit_that_someone_gave_up_is_forgotten_at_once() {
+    fn visit(out: &[Do]) -> Option<bool> {
+        out.iter().find_map(|one| match one {
+            Do::Keep { saved, .. } => Some(saved.visit.is_some()),
+            _ => None,
+        })
+    }
+    let ways: [fn(&mut Accounts) -> Vec<Do>; 4] = [
+        Accounts::cancel,
+        Accounts::begin,
+        Accounts::no_browser,
+        |all| all.back().unwrap(),
+    ];
+    for give_up in ways {
+        let (mut all, _) = started(vec![]);
+        choose_server(&mut all);
+        let out = all.act(Act::Provider("google"), NOW);
+        assert_eq!(visit(&out), Some(true));
+        assert_eq!(visit(&give_up(&mut all)), Some(false));
+        // Once is enough.
+        assert_eq!(visit(&all.cancel()), None);
+    }
+    // An account that ends meanwhile doesn't cost someone their visit.
+    let (mut all, _) = started(vec![kept("https://chat.example.org", "theo")]);
+    let theo = all.all()[0].number;
+    choose_server(&mut all);
+    all.act(Act::Provider("google"), NOW);
+    assert_eq!(visit(&all.sign_out(theo, NOW)), Some(true));
+    // Nor does one stay that is over by the next start.
+    let out = all.act(Act::Retry, NOW);
+    assert_eq!(visit(&out), None, "someone is still expected back");
+    let Do::Keep { saved, .. } = all.keep(Asked::Nothing) else {
+        panic!("it always keeps")
+    };
+    let (mut next, _) = Accounts::new(Device::default(), chance());
+    let late = Now {
+        unix: NOW.unix + 24 * 60 * 60 * 1_000,
+        ..NOW
+    };
+    let out = next.handle(Event::Recalled(Ok(saved)), late);
+    assert_eq!(visit(&out), Some(false));
+    assert!(next.enter().is_none());
 }
 
 #[test]
