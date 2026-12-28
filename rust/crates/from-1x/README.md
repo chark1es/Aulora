@@ -57,7 +57,9 @@ Signing out and a session that ends change nothing here. After a deletion in 2.0
 - `update-client-id` and `pip-window.json` of 1.x belong to the device and say nothing about an account. They stay.
 - While 1.x runs, nothing is removed, because it would write everything again. The desktop looks for what 1.x holds
   while it runs: a name on the session bus on Linux, a mutex on Windows, and an app with the same identifier on a Mac.
-  If nobody can say, such as on Linux without a session bus, it counts as running.
+  On Linux it also looks for another process of the same person whose program is `aulora-desktop`, for a computer
+  without a session bus. If neither can say, nothing is removed, and `Leftovers::where_they_are` tells the person what
+  can still be there and where, so that they can delete it themselves.
 - Whatever couldn't go is tried again at each start, after it is known who is signed in. The person hears it once,
   right after the deletion.
 - On a phone each account has keys of its own in 1.x's storage, and the app removes those itself. `Places::web` only

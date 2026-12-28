@@ -24,7 +24,7 @@ use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Shelf, Slot, Talks,
 };
-use aulora_from_1x::{Part, Past, Places, Work};
+use aulora_from_1x::{Part, Past, Places, Removal, Work};
 use aulora_media::{control::JoinTarget, engine::Command, video::covers::Own};
 use aulora_preferences::ThemeFile;
 use aulora_storage::{
@@ -142,8 +142,8 @@ pub struct People {
     cleared: bool,
     /// What was said about each deletion, while the rest of the answer is still to come.
     farewells: Vec<String>,
-    /// Whether 1.x is running.
-    pub(crate) earlier_runs: fn() -> bool,
+    /// Whether 1.x is running. Nothing if nobody can say.
+    pub(crate) earlier_runs: fn() -> Option<bool>,
     /// Those of its messages that are on their way into a draft.
     moving: BTreeSet<String>,
     /// The folder for copies that a player reads.
@@ -340,7 +340,7 @@ impl People {
         let places = (None, std::env::temp_dir());
         let calls = (client(None), hosts, Own::default());
         // No test looks for an app on the computer that it runs on.
-        Self::with_desk(desk, happened, calls, places, || false, cx)
+        Self::with_desk(desk, happened, calls, places, || Some(false), cx)
     }
 
     /// What would have gone to the network and the key store.
@@ -367,7 +367,7 @@ impl People {
         happened: async_channel::Receiver<Happened>,
         (client, hosts, cover): (Id, Option<aulora_calls::MakeHosts>, Own),
         (folder, copies): (Option<PathBuf>, PathBuf),
-        earlier_runs: fn() -> bool,
+        earlier_runs: fn() -> Option<bool>,
         cx: &mut App,
     ) -> Entity<Self> {
         let (backs, came) = async_channel::unbounded();
@@ -849,11 +849,17 @@ impl People {
         self.clears = true;
         let runs = self.earlier_runs;
         let removes = cx.background_executor().spawn(async move {
-            let how = leftovers.remove(runs());
-            (leftovers, how)
+            let (how, words) = match runs() {
+                Some(runs) => {
+                    let how = leftovers.remove(runs);
+                    (how, how.words().map(str::to_owned))
+                }
+                None => (Removal::Later, leftovers.where_they_are()),
+            };
+            (leftovers, how, words)
         });
         cx.spawn(async move |this, cx| {
-            let (leftovers, how) = removes.await;
+            let (leftovers, how, words) = removes.await;
             let _ = this.update(cx, |this, cx| {
                 this.clears = false;
                 let Some(past) = &mut this.past else { return };
@@ -864,7 +870,7 @@ impl People {
                     // Somebody has deleted another account meanwhile.
                     return this.clear_past(cx);
                 }
-                this.say_of_past(how.words(), cx);
+                this.say_of_past(words.as_deref(), cx);
             });
         })
         .detach();

@@ -479,7 +479,7 @@ mod tests {
         }
         people.update(cx, |people, cx| {
             // No test looks for an app on the computer that it runs on.
-            people.earlier_runs = || false;
+            people.earlier_runs = || Some(false);
             people.found_past(past, cx);
         });
         cx.run_until_parked();
@@ -674,7 +674,7 @@ mod tests {
         let (left, mut stage) = used_both("runs", cx);
         stage
             .people
-            .update(cx, |people, _| people.earlier_runs = || true);
+            .update(cx, |people, _| people.earlier_runs = || Some(true));
         let op = deletes(&mut stage, cx);
         stage.hear(done(op), cx);
         cx.run_until_parked();
@@ -686,6 +686,26 @@ mod tests {
         let past = left.open();
         assert_eq!(past.work().count(), 2);
         assert!(past.leftovers().is_some());
+    }
+
+    #[gpui::test]
+    fn if_nobody_knows_whether_1x_runs_somebody_hears_where_it_is(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("unknown", cx);
+        stage
+            .people
+            .update(cx, |people, _| people.earlier_runs = || None);
+        let op = deletes(&mut stage, cx);
+        stage.hear(done(op), cx);
+        cx.run_until_parked();
+        assert_eq!(there(&left), ALL);
+        let page = stage.page(cx);
+        assert!(page.contains("couldn’t find out whether"), "{page}");
+        // The page is JSON, in which a path of Windows looks different.
+        let folder = left.0.join("theirs").display().to_string();
+        let folder = serde_json::to_string(&folder).unwrap();
+        let place = format!("{}: migration", folder.trim_matches('"'));
+        assert!(page.contains(&place), "{page}");
+        assert!(left.open().leftovers().is_some());
     }
 
     #[gpui::test]
