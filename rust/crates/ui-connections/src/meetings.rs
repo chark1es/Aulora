@@ -2,7 +2,7 @@
 
 use aulora_api::{
     Id,
-    access::{ChannelKind, Permission},
+    access::{Addon, ChannelKind, Permission},
     meetings::{MAX_LEAD, Meeting, MeetingStatus},
 };
 use aulora_client_connections::{
@@ -12,7 +12,7 @@ use aulora_client_connections::{
     meeting::{Door, Form},
     words::length,
 };
-use aulora_connections::{Meetings, Say, Services};
+use aulora_connections::{Hosted, Meetings, Say, Services};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     calendar::copy,
     github::{clock, page},
+    guests::{GuestsView, are_on},
+    library::library,
     model::{Model, press},
     parts::{Look, OfAccount, find_account, line, paragraphs, place_of, stack},
 };
@@ -66,6 +68,8 @@ pub struct MeetingsView {
     plan: Option<Box<Plan>>,
     /// Someone wants to cancel it, until they have confirmed it.
     cancels: bool,
+    /// Beside a meeting that isn't over.
+    guests: Option<Entity<GuestsView>>,
     focus: FocusHandle,
     _follows: Option<Subscription>,
 }
@@ -168,6 +172,7 @@ impl MeetingsView {
             past: false,
             plan: None,
             cancels: false,
+            guests: None,
             focus: cx.focus_handle().tab_stop(true),
             _follows: None,
             meeting,
@@ -187,6 +192,32 @@ impl MeetingsView {
                 });
             }
         });
+    }
+
+    /// Whoever hosts a meeting, or may invite to it, sees its guests.
+    fn find_guests(&mut self, cx: &mut Context<Self>) {
+        let (Some(model), Some(id)) = (&self.model, &self.meeting) else {
+            return;
+        };
+        let read = model.read(cx);
+        let services = read.services(cx).filter(|_| are_on(read, cx));
+        let live = services.is_some_and(|services| services.meetings().planned().get(id).is_some());
+        if !live {
+            self.guests = None;
+        } else if self.guests.is_none() {
+            let (host, hosted) = (self.host.clone(), Hosted::Meeting(id.clone()));
+            let this = cx.weak_entity();
+            // The model is what is speaking.
+            cx.defer(move |cx| {
+                let guests = GuestsView::open(&host, hosted, cx);
+                let _ = this.update(cx, |this, cx| {
+                    if this.guests.is_none() {
+                        this.guests = guests;
+                        cx.notify();
+                    }
+                });
+            });
+        }
     }
 
     fn turn(&mut self, past: bool, cx: &mut Context<Self>) {
@@ -388,6 +419,19 @@ impl MeetingsView {
         });
         let next = cx.listener(|this: &mut Self, _, _, cx| this.turn(false, cx));
         let past = cx.listener(|this: &mut Self, _, _, cx| this.turn(true, cx));
+        let transcripts = reads_transcripts(model, cx).then(|| {
+            let host = self.host.clone();
+            look.button(
+                "transcripts",
+                "Transcripts",
+                Kind::Other,
+                move |event, w, cx| {
+                    if let Some(route) = library() {
+                        host.open(&route, place_of(event, cx), w, cx);
+                    }
+                },
+            )
+        });
         page(
             look,
             look.head()
@@ -396,6 +440,7 @@ impl MeetingsView {
                     line()
                         .child(look.choice("next", "Next", !self.past, next))
                         .child(look.choice("past", "Past", self.past, past))
+                        .children(transcripts)
                         .children(plans),
                 )
                 .children(age(look, meetings, now, &offset))
@@ -532,6 +577,7 @@ impl MeetingsView {
                         .children(waits)
                 })
                 .when(live, |x| x.children(copy(look, model, services, one)))
+                .children(self.guests.clone().filter(|_| live))
                 .when(live && one.hosts, |x| {
                     x.child(self.hosting(look, model, one, cx))
                 }),
@@ -862,6 +908,15 @@ fn age(look: &Look, meetings: &Meetings, now: i64, offset: Offset) -> Option<Sta
     Some(look.status("age", words))
 }
 
+fn reads_transcripts(model: &Entity<Model>, cx: &App) -> bool {
+    let account = model.read(cx).access().workspace(cx);
+    let lists = account.map(|account| &account.lists);
+    let on = lists.and_then(|lists| lists.workspace());
+    let on = on.is_some_and(|about| about.addons.contains(&Addon::Transcription));
+    let me = lists.and_then(|lists| lists.me());
+    on && me.is_some_and(|me| me.owner || me.permissions.has(Permission::ViewTranscripts))
+}
+
 fn may_plan(model: &Entity<Model>, cx: &App) -> bool {
     let account = model.read(cx).access().workspace(cx);
     let me = account.and_then(|account| account.lists.me());
@@ -900,6 +955,7 @@ impl OfAccount for MeetingsView {
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self._follows = Some(cx.observe(&model, |this, _, cx| {
             this.settle(cx);
+            this.find_guests(cx);
             cx.notify();
         }));
         model.update(cx, |model, cx| {
@@ -908,10 +964,13 @@ impl OfAccount for MeetingsView {
             });
         });
         self.model = Some(model);
+        // Those of an earlier sign-in belong to its account.
+        self.guests = None;
         // It may be one of those that are over.
         if self.meeting.is_some() {
             self.open_past(cx);
         }
+        self.find_guests(cx);
     }
 }
 

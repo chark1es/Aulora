@@ -2,7 +2,9 @@ use crate::{Call, Failure, Id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// What a client sends over the socket. The server handles these in order.
+/// What a client sends over the socket. The server handles these in order. The
+/// answers can come in another one, because a command that takes access away is
+/// answered some seconds after it is done. Match them by `op`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Client {
