@@ -205,9 +205,11 @@ fn Line(id: Id, arranging: Arranging, #[prop(into)] folded: Signal<bool>) -> imp
                 waits.is_none() && !is_open(id)
             })
     });
+    // The view takes the ID before it reads this.
+    let name = id.to_string();
     view! {
         <li
-            data-channel=id.to_string()
+            data-channel=name
             hidden=move || away.get()
             class:dragged=move || thing.with_value(|own| arranging.holds(own))
             class:drop-before=move || thing.with_value(|own| arranging.is_before(own))
@@ -250,7 +252,7 @@ fn GroupView(kind: Kind, all: Memo<Vec<Group>>, arranging: Arranging, folds: Fol
                 <ul role="list">
                     <For each=channels key=Clone::clone let(id)>
                         <li data-channel=id.to_string()>
-                            <Entry id />
+                            <Entry id=id.clone() />
                         </li>
                     </For>
                 </ul>

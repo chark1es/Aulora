@@ -8,7 +8,9 @@ use aulora_api::{
 use aulora_client_chat::{Rights, text};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Dialog, For, Menu, MenuItem, Show, TextArea, TextField, once_drawn};
+use aulora_web_ui::{
+    Confirm, Dialog, For, Icon, Menu, MenuItem, Show, TextArea, TextField, icons, once_drawn,
+};
 use aulora_web_workspace::{copy, workspace};
 use leptos::{ev::MouseEvent, html::Textarea, prelude::*, task::spawn_local};
 
