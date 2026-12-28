@@ -17,7 +17,11 @@ use livekit_net::{
     WsConnection,
 };
 use reqwest::redirect::Policy;
-use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::ring};
+use rustls::{
+    ClientConfig,
+    client::danger::ServerCertVerifier,
+    crypto::{CryptoProvider, ring},
+};
 use tokio::{
     net::TcpStream,
     sync::Mutex,
@@ -33,12 +37,15 @@ use tokio_tungstenite::{
     },
 };
 
-/// Lets `verifier` judge every LiveKit from now on. Call it before the first call. The first one
-/// counts for as long as the process runs. False if there can be no connections this way, and
+/// Has a judge of the app's own look at every LiveKit from now on. `judge` makes it, for the same
+/// cryptography that the connection to the server has. Call this before the first call. The first
+/// one counts for as long as the process runs. False if there can be no connections this way, and
 /// then the SDK goes on with its own.
 #[must_use]
-pub fn trust(verifier: Arc<dyn ServerCertVerifier>) -> bool {
-    let Some(client) = Client::new(verifier) else {
+pub fn trust<T: ServerCertVerifier + 'static>(judge: impl FnOnce(&CryptoProvider) -> T) -> bool {
+    let provider = provider();
+    let judge = Arc::new(judge(&provider));
+    let Some(client) = Client::new(provider, judge) else {
         return false;
     };
     let client = Arc::new(client);
@@ -47,18 +54,30 @@ pub fn trust(verifier: Arc<dyn ServerCertVerifier>) -> bool {
     true
 }
 
+/// What the process already encrypts with, which is what the connection to the server chose. In a
+/// process without one it is `ring`: that is what the apps ship, and what their licences name.
+///
+/// `rustls` marks `ring` as deprecated because it knows no key exchange that a quantum computer
+/// can't break. Another provider is a change for every connection at once, and not only for this
+/// one: see "Post-quantum key exchange for all connections" in `rust/BACKLOG.md`.
+#[allow(deprecated, reason = "every connection of the apps has this provider")]
+fn provider() -> Arc<CryptoProvider> {
+    let present = CryptoProvider::get_default().cloned();
+    present.unwrap_or_else(|| Arc::new(ring::default_provider()))
+}
+
 struct Client {
     tls: Arc<ClientConfig>,
     http: reqwest::Client,
 }
 
 impl Client {
-    fn new(verifier: Arc<dyn ServerCertVerifier>) -> Option<Self> {
-        let tls = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    fn new(provider: Arc<CryptoProvider>, judge: Arc<dyn ServerCertVerifier>) -> Option<Self> {
+        let tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .ok()?
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
+            .with_custom_certificate_verifier(judge)
             .with_no_client_auth();
         let http = reqwest::Client::builder()
             .use_preconfigured_tls(tls.clone())
@@ -278,7 +297,7 @@ mod tests {
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            let algorithms = ring::default_provider().signature_verification_algorithms;
+            let algorithms = provider().signature_verification_algorithms;
             algorithms.supported_schemes()
         }
     }
@@ -291,7 +310,7 @@ mod tests {
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.as_ref().to_vec()));
         let key = ring::sign::any_ecdsa_type(&key).unwrap();
         let own = CertifiedKey::new(vec![CERTIFICATE.into()], key);
-        let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        let config = ServerConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -329,7 +348,7 @@ mod tests {
     #[tokio::test]
     async fn frames_go_both_ways_once_the_phone_trusts_the_server() {
         let judge = Judge::new(true);
-        let client = Client::new(judge.clone()).unwrap();
+        let client = Client::new(provider(), judge.clone()).unwrap();
         let (port, accepting) = server().await;
         let echo = tokio::spawn(async move {
             let stream = accepting.await.unwrap().expect("a trusted connection");
@@ -364,7 +383,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_the_phone_refuses_never_gets_the_token() {
-        let client = Client::new(Judge::new(false)).unwrap();
+        let client = Client::new(provider(), Judge::new(false)).unwrap();
         let (port, accepting) = server().await;
         let url = format!("wss://localhost:{port}/livekit/rtc");
         let connected = client.connect(url, token(), 10_000).await;
@@ -381,7 +400,7 @@ mod tests {
     /// The session gets a new grant after this one, and only waits after any other.
     #[tokio::test]
     async fn a_refused_token_is_told_from_a_server_that_is_away() {
-        let client = Client::new(Judge::new(true)).unwrap();
+        let client = Client::new(provider(), Judge::new(true)).unwrap();
         let (port, accepting) = server().await;
         let refusing = tokio::spawn(async move { refuse(accepting.await.unwrap()).await });
         let url = format!("wss://localhost:{port}/livekit/rtc");

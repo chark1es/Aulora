@@ -274,8 +274,6 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
 /// can't make calls, and so does a phone on which libwebrtc can't start.
 #[cfg(all(feature = "calls", target_os = "android"))]
 fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
-    use std::sync::Arc;
-
     use aulora_media::livekit::trust::trust;
 
     let started = context.get_application_context(env).and_then(|app| {
@@ -291,8 +289,7 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
         env.exception_clear();
     }
     // LiveKit's SDK finds no certificate authorities on Android.
-    let provider = rustls::crypto::ring::default_provider();
-    if !trust(Arc::new(net::AndroidTrust::for_calls(&provider))) {
+    if !trust(net::AndroidTrust::for_calls) {
         return None;
     }
     let hosts: MakeHosts = Box::new(aulora_media::phone::hosts);
