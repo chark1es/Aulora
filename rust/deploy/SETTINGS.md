@@ -129,6 +129,11 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `S3_SECRET_KEY` 🔒 | generated | Its secret. |
 | `FILE_RETENTION_DAYS` |  | For how many days replaced versions of a file keep their content, at least 30. Without it they stay. |
 | `UPLOAD_MAX_BYTES` | 26214400 | The largest upload, until an owner saves a limit in the app. |
+| `UPLOAD_RATE_LIMIT` | 30 | How many uploads somebody can begin in a burst. |
+| `UPLOAD_RATE_WINDOW_MS` | 60000 | In how many milliseconds that many can begin again. |
+| `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading documents, all together, from 128 to 2048. |
+| `DOCUMENT_SECONDS` | 30 | How long reading or changing one document may take. |
+| `DOCUMENT_WORKER` | the server itself | The program that reads documents. Only for tests and special builds. |
 
 ## Calls
 
@@ -144,6 +149,30 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `TURN_SECRET` 🔒 | generated with a relay | The secret that server and relay share. |
 | `TURN_TTL_SECONDS` | 3600 | How long the relay accepts one sign-in. |
 | `TURN_REALM` | aulora | The relay's realm. |
+
+## Meetings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `TRANSCRIBER_TOKEN` 🔒 |  | The secret that the server shares with the transcriber. Without it there are no transcripts. |
+| `TRANSCRIBER_URL` | http://transcriber:8787 | Where the server reaches the transcriber. |
+| `SUMMARY_ALLOWED_HOSTS` |  | Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. |
+
+## Bots and connections
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `GITHUB_APP_CLIENT_ID` |  | A GitHub App of your own for repositories and boards. `GITHUB_CLIENT_ID` is only for signing in. |
+| `GITHUB_APP_CLIENT_SECRET` 🔒 |  | Its secret. |
+| `GITHUB_APP_SLUG` |  | Its name in GitHub's addresses, to show people where to install it. |
+| `GITHUB_APP_WEBHOOK_SECRET` 🔒 |  | The secret of its webhook. Without it the server asks GitHub every 15 minutes. |
+| `GOOGLE_CALENDAR_CLIENT_ID` |  | A Google client for calendars. |
+| `GOOGLE_CALENDAR_CLIENT_SECRET` 🔒 |  | Its secret. |
+| `GOOGLE_CALENDAR_PUSH` | on | `off` for a server that Google can't reach. It then reads calendars every 10 minutes. |
+| `GOOGLE_DRIVE_CLIENT_ID` |  | A Google client for Drive. It must be in a project of its own, because Google revokes a whole project at once. |
+| `GOOGLE_DRIVE_CLIENT_SECRET` 🔒 |  | Its secret. |
+| `AULORA_HOSTED_BOTS` | false | `true` lets this server run the bots of its members, with a bot runner. |
+| `BOT_RUNNER_TOKEN` 🔒 |  | The secret that the server shares with the bot runner. |
 
 ## Push notifications
 

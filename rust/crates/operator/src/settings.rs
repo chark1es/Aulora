@@ -82,6 +82,8 @@ const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
 const OBJECTS: &str = "File storage";
 const CALLS: &str = "Calls";
+const MEETINGS: &str = "Meetings";
+const LINKS: &str = "Bots and connections";
 const PUSH: &str = "Push notifications";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
@@ -656,6 +658,41 @@ pub const SETTINGS: &[Setting] = &[
         "The largest upload, until an owner saves a limit in the app.",
     ),
     set(
+        OBJECTS,
+        "UPLOAD_RATE_LIMIT",
+        "30",
+        SERVER,
+        "How many uploads somebody can begin in a burst.",
+    ),
+    set(
+        OBJECTS,
+        "UPLOAD_RATE_WINDOW_MS",
+        "60000",
+        SERVER,
+        "In how many milliseconds that many can begin again.",
+    ),
+    set(
+        OBJECTS,
+        "DOCUMENT_MEMORY_MB",
+        "half of the machine's",
+        SERVER,
+        "Memory for reading documents, all together, from 128 to 2048.",
+    ),
+    set(
+        OBJECTS,
+        "DOCUMENT_SECONDS",
+        "30",
+        SERVER,
+        "How long reading or changing one document may take.",
+    ),
+    set(
+        OBJECTS,
+        "DOCUMENT_WORKER",
+        "the server itself",
+        SERVER,
+        "The program that reads documents. Only for tests and special builds.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
@@ -724,6 +761,98 @@ pub const SETTINGS: &[Setting] = &[
         "aulora",
         &[To::Turn],
         "The relay's realm.",
+    ),
+    secret(
+        MEETINGS,
+        "TRANSCRIBER_TOKEN",
+        "",
+        SERVER,
+        "The secret that the server shares with the transcriber. Without it there are no transcripts.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_URL",
+        "http://transcriber:8787",
+        SERVER,
+        "Where the server reaches the transcriber.",
+    ),
+    set(
+        MEETINGS,
+        "SUMMARY_ALLOWED_HOSTS",
+        "",
+        SERVER,
+        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443.",
+    ),
+    set(
+        LINKS,
+        "GITHUB_APP_CLIENT_ID",
+        "",
+        SERVER,
+        "A GitHub App of your own for repositories and boards. `GITHUB_CLIENT_ID` is only for signing in.",
+    ),
+    secret(LINKS, "GITHUB_APP_CLIENT_SECRET", "", SERVER, "Its secret."),
+    set(
+        LINKS,
+        "GITHUB_APP_SLUG",
+        "",
+        SERVER,
+        "Its name in GitHub's addresses, to show people where to install it.",
+    ),
+    secret(
+        LINKS,
+        "GITHUB_APP_WEBHOOK_SECRET",
+        "",
+        SERVER,
+        "The secret of its webhook. Without it the server asks GitHub every 15 minutes.",
+    ),
+    set(
+        LINKS,
+        "GOOGLE_CALENDAR_CLIENT_ID",
+        "",
+        SERVER,
+        "A Google client for calendars.",
+    ),
+    secret(
+        LINKS,
+        "GOOGLE_CALENDAR_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Its secret.",
+    ),
+    set(
+        LINKS,
+        "GOOGLE_CALENDAR_PUSH",
+        "on",
+        SERVER,
+        "`off` for a server that Google can't reach. It then reads calendars every 10 minutes.",
+    ),
+    set(
+        LINKS,
+        "GOOGLE_DRIVE_CLIENT_ID",
+        "",
+        SERVER,
+        "A Google client for Drive. It must be in a project of its own, because Google revokes a whole project at once.",
+    ),
+    secret(
+        LINKS,
+        "GOOGLE_DRIVE_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Its secret.",
+    ),
+    set(
+        LINKS,
+        "AULORA_HOSTED_BOTS",
+        "false",
+        SERVER,
+        "`true` lets this server run the bots of its members, with a bot runner.",
+    ),
+    secret(
+        LINKS,
+        "BOT_RUNNER_TOKEN",
+        "",
+        SERVER,
+        "The secret that the server shares with the bot runner.",
     ),
     set(
         PUSH,
@@ -1304,8 +1433,10 @@ mod tests {
             "TENANT_ID",
             "TRUST_EMAIL",
         ];
-        // Of the build and its rehearsal.
-        const BUILD: [&str; 3] = [
+        // Of the build, its rehearsal and its tests.
+        const BUILD: [&str; 4] = [
+            // Works only for an address on this machine.
+            "AULORA_DRIVE_ENDPOINT",
             "AULORA_REHEARSE_UNWELL",
             "AULORA_VERSION",
             "CARGO_PKG_VERSION",
@@ -1332,7 +1463,9 @@ mod tests {
                 let text = text.replace("\r\n", "\n");
                 let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
                 for name in text.split('"') {
+                    // One that ends in `_` is only the beginning of a name.
                     let shouted = name.contains('_')
+                        && !name.ends_with('_')
                         && name.starts_with(|c: char| c.is_ascii_uppercase())
                         && name
                             .bytes()

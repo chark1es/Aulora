@@ -59,10 +59,15 @@ step 'the proxy'
 get http://localhost:8080/v2/config | has '"apiVersion":2'
 # Only LiveKit may tell about calls, and it doesn't come through here. nginx
 # itself has to refuse, however the path is spelt.
-for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit; do
+# The same goes for what the transcriber heard.
+for path in v2/calls/livekit v2/calls/%6civekit v2//calls/livekit v2/x/../calls/livekit \
+  transcription/ingest transcription/model transcription/hello %74ranscription/ingest \
+  v2/../transcription/ingest transcribe/admin/model; do
   get --path-as-is -X POST -d '{}' "http://localhost:8080/$path" | has '<center>nginx</center>' ||
     fail "the proxy passes on /$path"
 done
+# Its one address for clients is there, and nobody answers behind it yet.
+[ "$(status http://localhost:8080/transcribe/ws)" = 503 ]
 headers=$(get -D - -o /dev/null http://localhost:8080/)
 for header in content-security-policy x-content-type-options x-frame-options referrer-policy permissions-policy; do
   grep -qi "^$header:" <<<"$headers" || fail "no $header"
