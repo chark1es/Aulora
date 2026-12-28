@@ -1260,6 +1260,12 @@ impl Drive {
         }
     }
 
+    /// The server says so. What this person typed into it is offered to them.
+    fn ended(&mut self, file: &Id, now: Now) {
+        self.sheets.gone(&mut self.hub, file, GONE);
+        self.lose(file, now);
+    }
+
     /// One file as it is now, or not at all.
     fn seen(
         &mut self,
@@ -1269,10 +1275,7 @@ impl Drive {
     ) -> Result<File, Failure> {
         match &answer {
             Ok(opened) => self.know(&opened.file, now),
-            Err(why) if crate::hub::is_gone(why) => {
-                self.sheets.gone(&mut self.hub, id, GONE);
-                self.lose(id, now);
-            }
+            Err(why) if crate::hub::is_gone(why) => self.ended(id, now),
             Err(_) => {}
         }
         answer.map(|opened| opened.file)
@@ -1382,6 +1385,13 @@ impl Drive {
             // Those come by another way.
             Asked::Bytes { .. } => {}
             Asked::Sweep(batch) => self.loads.swept(hub, batch, parsed(answer)),
+            Asked::Readable(asked) => {
+                // If nobody answers, the next connection asks again.
+                let left = parsed::<Vec<Id>>(answer).unwrap_or_else(|_| asked.clone());
+                for file in asked.iter().filter(|file| !left.contains(file)) {
+                    self.ended(file, now);
+                }
+            }
             Asked::Check(file) => self.checked(&file, parsed(answer), now),
             Asked::KeepView(file) => match parsed::<aulora_api::files::Viewed>(answer) {
                 Ok(view) => {

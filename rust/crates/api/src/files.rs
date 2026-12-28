@@ -1095,6 +1095,15 @@ pub struct AffectedLink {
     pub copy: bool,
 }
 
+/// Those of these files that this person can still read. A device that keeps files for reading
+/// without a connection asks at each new one, and forgets the rest. Up to 200.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Readable {
+    pub files: Vec<Id>,
+}
+query!(Readable, "files.readable", Vec<Id>);
+
 /// What the file side has told somebody, newest first.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

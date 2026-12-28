@@ -479,6 +479,35 @@ fn a_change_says_that_it_is_on_its_way_and_what_came_of_it() {
 }
 
 #[test]
+fn a_moment_of_connection_is_enough_to_forget_files_that_nobody_may_read_any_more() {
+    let mut app = App::online();
+    for name in ["a", "b"] {
+        app.open(name, 1, "tiles");
+        app.call(|drive, now| drive.close_file(&id(name), now));
+    }
+    app.passes(5_000);
+    let kept = |app: &App| ["a", "b"].map(|name| app.drive.kept(&id(name)));
+    assert_eq!(kept(&app), [Some(false); 2]);
+    // Nobody answers this time. That takes nothing away.
+    app.cut();
+    app.welcome(2);
+    app.answer("Readable", no(Code::Unavailable));
+    assert_eq!(kept(&app), [Some(false); 2]);
+    // A few seconds after the last look, and with one question for all of them.
+    app.cut();
+    app.welcome(3);
+    assert_eq!((app.has("Readable"), app.has("Open")), (1, 0));
+    app.answer("Readable", Ok(json!(["b"])));
+    app.cut();
+    assert_eq!(kept(&app), [None, Some(false)]);
+    let mut app = app.restart();
+    for (name, there) in [("a", false), ("b", true)] {
+        app.call(|drive, now| drive.open_file(&id(name), now));
+        assert_eq!(app.sheet(name).content().is_some(), there, "{name}");
+    }
+}
+
+#[test]
 fn whoever_only_reads_a_file_is_not_offered_to_change_it() {
     let mut app = App::online();
     app.call(|drive, now| drive.open_list(&Shelf::Mine, now));

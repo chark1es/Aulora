@@ -15,7 +15,7 @@ use aulora_api::{
     Id,
     files::{
         Conflict, Conflicts, Content, File, FilePlace, Format, History, List, Open, Opened, Page,
-        Person, Shelf, Version, Way,
+        Person, Readable, Shelf, Version, Way,
     },
 };
 use sqlx::{PgConnection, Row as _, postgres::PgRow};
@@ -315,6 +315,27 @@ impl Answer for Open {
             way,
             reason,
         })
+    }
+}
+
+impl Answer for Readable {
+    async fn run(self, view: &mut View) -> Result<Vec<Id>> {
+        const MOST: usize = 200;
+        let (user, now) = (view.caller.user.clone(), view.now);
+        access::member(view.db(), &user, false, now).await?;
+        if self.files.len() > MOST {
+            return Err(Error::invalid("Ask about up to 200 files at once."));
+        }
+        let mut left = Vec::new();
+        for file in self.files {
+            // Nobody learns whether another one is there at all.
+            match rights::reads(view.db(), &user, file.as_str(), Hold::No, now).await {
+                Ok(_) => left.push(file),
+                Err(Error::Failure(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(left)
     }
 }
 
