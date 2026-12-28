@@ -90,14 +90,18 @@ test("a reply is announced to whoever wants everything of its channel", async ({
 }) => {
   const theo = await member("Theo Park");
   const channel = await newChannel("everything");
-  // Nobody is told of ordinary messages where they haven't joined, and whoever makes a public
-  // channel hasn't joined it by that.
-  for (const one of [owner, theo]) await one.run("access.join_channel", { channel });
+  await theo.run("access.join_channel", { channel });
+  // Whoever makes a channel is in it, and here it is about somebody who isn't.
+  await owner.run("access.leave_channel", { channel });
   const page = await owner.open(`/chat/${channel}`);
   await menu(page, "Notifications");
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Notify me about").selectOption({ label: "All messages" });
+  const level = dialog.getByLabel("Notify me about");
+  await expect(level).toHaveAccessibleDescription("All messages: You join this channel with it.");
+  await level.selectOption({ label: "All messages" });
   await expect(dialog.getByText(/Not saved yet/)).toHaveCount(0);
+  // They are in it now, so there is nothing more to say.
+  await expect(level).toHaveAccessibleDescription("");
   await dialog.getByRole("button", { name: "Close" }).click();
   const root = await theo.say(channel, "Who has the key?");
   await expect(row(page, "Who has the key?")).toBeVisible();
