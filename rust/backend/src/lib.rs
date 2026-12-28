@@ -20,7 +20,9 @@ mod keys;
 pub mod limit;
 mod mail;
 mod module;
+mod notifications;
 mod outbound;
+mod people;
 mod roles;
 mod session;
 mod socket;
@@ -40,7 +42,9 @@ pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
-pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
+pub use outbound::{
+    Delivering, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
+};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 
@@ -75,6 +79,8 @@ pub fn modules() -> Vec<Module> {
         chat::module(),
         bots::module(),
         webhooks::module(),
+        notifications::module(),
+        people::module(),
     ]
 }
 
@@ -171,6 +177,7 @@ struct Inner {
     settings: Settings,
     keys: Keyring,
     providers: identity::Cache,
+    connections: people::Connections,
 }
 
 /// Shared by every request, socket and job.
@@ -199,6 +206,10 @@ impl State {
     }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
+    }
+    /// The sockets of this process, for presence.
+    pub(crate) fn connections(&self) -> &people::Connections {
+        &self.0.connections
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
@@ -277,6 +288,7 @@ async fn build(
         settings,
         keys,
         providers: identity::Cache::default(),
+        connections: people::Connections::default(),
     }));
     let router = modules
         .into_iter()

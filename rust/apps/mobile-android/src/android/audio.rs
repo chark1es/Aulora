@@ -1,0 +1,88 @@
+//! Audio focus, routes, and the raw input and output streams.
+
+use super::*;
+
+bind! { AudioAttributes => "android.media.AudioAttributes", }
+bind! { AudioAttributesBuilder => "android.media.AudioAttributes$Builder",
+    constructors { fn new() },
+    methods {
+        fn build() -> AudioAttributes,
+        fn set_content_type(kind: jint) -> AudioAttributesBuilder,
+        fn set_usage(usage: jint) -> AudioAttributesBuilder,
+    },
+}
+bind! { AudioFormat => "android.media.AudioFormat", }
+bind! { AudioFormatBuilder => "android.media.AudioFormat$Builder",
+    constructors { fn new() },
+    methods {
+        fn build() -> AudioFormat,
+        fn set_channel_mask(channels: jint) -> AudioFormatBuilder,
+        fn set_encoding(encoding: jint) -> AudioFormatBuilder,
+        fn set_sample_rate(rate: jint) -> AudioFormatBuilder,
+    },
+}
+bind! { AudioTrack => "android.media.AudioTrack",
+    methods {
+        static fn get_min_buffer_size(rate: jint, channels: jint, encoding: jint) -> jint,
+        fn get_playback_head_position() -> jint,
+        fn pause(),
+        fn play(),
+        fn release(),
+        fn stop(),
+        fn write(samples: jshort[], start: jint, count: jint, mode: jint) -> jint,
+    },
+}
+bind! { AudioTrackBuilder => "android.media.AudioTrack$Builder",
+    constructors { fn new() },
+    methods {
+        fn build() -> AudioTrack,
+        fn set_audio_attributes(attributes: AudioAttributes) -> AudioTrackBuilder,
+        fn set_audio_format(format: AudioFormat) -> AudioTrackBuilder,
+        fn set_buffer_size_in_bytes(bytes: jint) -> AudioTrackBuilder,
+    },
+}
+bind! { AudioRecord => "android.media.AudioRecord",
+    constructors {
+        fn new(source: jint, rate: jint, channels: jint, encoding: jint, bytes: jint),
+    },
+    methods {
+        static fn get_min_buffer_size(rate: jint, channels: jint, encoding: jint) -> jint,
+        fn get_state() -> jint,
+        fn read(samples: jshort[], start: jint, count: jint, mode: jint) -> jint,
+        fn release(),
+        fn start_recording(),
+        fn stop(),
+    },
+}
+
+bind! { OnAudioFocusChangeListener => "android.media.AudioManager$OnAudioFocusChangeListener", }
+bind! { AudioFocusRequest => "android.media.AudioFocusRequest", }
+bind! { AudioFocusRequestBuilder => "android.media.AudioFocusRequest$Builder",
+    constructors { fn new(gain: jint) },
+    methods {
+        fn build() -> AudioFocusRequest,
+        fn set_audio_attributes(attributes: AudioAttributes) -> AudioFocusRequestBuilder,
+        fn set_on_audio_focus_change_listener(listener: OnAudioFocusChangeListener) -> AudioFocusRequestBuilder,
+        fn set_will_pause_when_ducked(pause: jboolean) -> AudioFocusRequestBuilder,
+    },
+}
+bind! { AudioDeviceCallback => "android.media.AudioDeviceCallback", }
+bind! { AudioDeviceInfo => "android.media.AudioDeviceInfo",
+    methods {
+        fn get_id() -> jint,
+        fn get_type() -> jint,
+    },
+}
+bind! { AudioManager => "android.media.AudioManager",
+    methods {
+        fn abandon_audio_focus_request(request: AudioFocusRequest) -> jint,
+        fn clear_communication_device(),
+        fn get_available_communication_devices() -> JList,
+        fn get_communication_device() -> AudioDeviceInfo,
+        fn register_audio_device_callback(callback: AudioDeviceCallback, handler: Handler),
+        fn request_audio_focus(request: AudioFocusRequest) -> jint,
+        fn set_communication_device(device: AudioDeviceInfo) -> jboolean,
+        fn set_mode(mode: jint),
+        fn unregister_audio_device_callback(callback: AudioDeviceCallback),
+    },
+}
