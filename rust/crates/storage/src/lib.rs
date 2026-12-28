@@ -28,7 +28,7 @@ pub use clock::Clock;
 #[cfg(not(target_family = "wasm"))]
 pub use clock::SystemClock;
 pub use deferred::DeferredBackend;
-pub use drafts::{Descriptor, Draft, DraftSave, MAX_DRAFT, Window};
+pub use drafts::{Descriptor, Draft, DraftSave, Drafts, MAX_DRAFT, Window};
 pub use error::{CLEAR_FAILED, Error, Result};
 #[cfg(any(
     target_os = "macos",

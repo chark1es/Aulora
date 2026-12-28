@@ -8,6 +8,7 @@ use aulora_api::{
 use aulora_crypto::Context;
 use aulora_files::{Access, Actor, Change, Host, Member, NewFile, Step};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use sqlx::PgConnection;
 use std::sync::Weak;
 
@@ -15,6 +16,9 @@ use std::sync::Weak;
 const WORKSPACE: &str = "workspace";
 /// How a channel stands in the log's list of readers. No account has a colon.
 const CHANNEL: &str = "channel:";
+/// The file that a fork is made of, in the same list. Whoever has left since may stand among its
+/// readers, and gets nothing of the new one.
+const FORK_OF: &str = "fork:";
 pub(super) const NAME: &str = "file.log.name";
 pub(super) const COPY: &str = "file.log.copy";
 
@@ -43,6 +47,21 @@ pub(super) fn access(owner: &Id, place: &FilePlace, people: &[Person]) -> Vec<Me
     list
 }
 
+/// The same for a file that "keep both" makes of another one.
+pub(super) fn fork_access(
+    owner: &Id,
+    place: &FilePlace,
+    people: &[Person],
+    of: &Id,
+) -> Vec<Member> {
+    let mut list = access(owner, place, people);
+    list.push(Member {
+        member: format!("{FORK_OF}{of}"),
+        editor: false,
+    });
+    list
+}
+
 pub(super) fn seal_name(state: &State, file: &str, name: &str) -> Result<String> {
     let context = Context::new(NAME).record(file);
     let sealed = state.keys().seal_string(&context, name);
@@ -56,6 +75,17 @@ pub(super) fn open_name(state: &State, file: &str, sealed: &str) -> Option<Strin
     opened
         .inspect_err(|e| eprintln!("a stored file name can't be opened: {e}"))
         .ok()
+}
+
+/// These people, and whether each may add files, as one short text that is another one as soon as
+/// anything about them is.
+fn digest(all: &[(Id, bool)]) -> String {
+    let mut digest = Sha256::new();
+    for (user, adds) in all {
+        digest.update(format!("{user}:{adds}\n"));
+    }
+    let digest = digest.finalize();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What the log makes of an answer. It tells nobody why.
@@ -137,7 +167,12 @@ impl Desk {
         let state = self.state()?;
         let (now, owner) = (state.now(), stored_id(actor.member.clone())?);
         let (mut place, mut people) = (FilePlace::Private, Vec::new());
+        let mut left = Vec::new();
         for member in new.access {
+            if let Some(of) = member.member.strip_prefix(FORK_OF) {
+                left = rights::left(db, of).await?;
+                continue;
+            }
             match member.member.strip_prefix(CHANNEL) {
                 Some(id) => place = FilePlace::Channel(stored_id(id.to_owned())?),
                 None => people.push(Person {
@@ -146,6 +181,7 @@ impl Desk {
                 }),
             }
         }
+        people.retain(|person| !left.iter().any(|gone| gone == person.user.as_str()));
         // The caller's rights are locked already.
         rights::accepts(db, &owner, &place, now).await?;
         let added = sqlx::query(
@@ -246,7 +282,18 @@ impl Host for Desk {
                 let found = rights::details(db, file, Hold::No).await?;
                 let place = found.filter(|f| f.deleted_at.is_none()).map(|f| f.place);
                 let people = rights::people(db, file).await?;
-                Ok::<_, Error>(json!({"place": place, "people": people}).to_string())
+                // Whoever comes into a private channel, or gets more rights in it, is somebody
+                // new. An open one is open to the whole workspace, also to who joins later.
+                let readers = match &place {
+                    Some(FilePlace::Channel(id)) => {
+                        let now = self.state()?.now();
+                        let inside = crate::access::insiders_of(db, id, now).await?;
+                        inside.map_or_else(|| "everybody".into(), |all| digest(&all))
+                    }
+                    Some(FilePlace::Private) | None => String::new(),
+                };
+                let all = json!({"place": place, "people": people, "readers": readers});
+                Ok::<_, Error>(all.to_string())
             };
             audience.await.map_err(to_log)
         })

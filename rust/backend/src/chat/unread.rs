@@ -20,7 +20,7 @@ use std::collections::HashSet;
 /// Reading marks and counts ask for both, as 1.x did for the first.
 const COUNTED: [Permission; 2] = [Permission::ViewChannel, Permission::ReadHistory];
 
-fn counted(permissions: Permissions) -> bool {
+pub(super) fn counted(permissions: Permissions) -> bool {
     COUNTED
         .iter()
         .all(|permission| permissions.has(*permission))

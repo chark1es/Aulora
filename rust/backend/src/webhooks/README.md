@@ -20,7 +20,8 @@ says that it is the same one.
 
 **The author** is an account named `webhook_<id>` that isn't a member and can't sign in. A text of a
 webhook names nobody, also not with `@everyone`. After the webhook is deleted, `webhooks.names` still
-labels its messages.
+labels its messages. It names only webhooks of channels that the caller sees. When one moves to a channel
+that somebody doesn't see, its older messages have no name for them any more.
 
 **Rights.** Everything needs `ManageWebhooks` in the webhook's channel, and moving needs it in both
 channels. A webhook goes on when its creator leaves, because it belongs to the channel.

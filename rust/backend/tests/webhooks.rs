@@ -395,3 +395,40 @@ async fn an_address_from_1x_goes_on_working() {
     assert_eq!(say(&server, &path, "still here").await.0, 200);
     server.close().await;
 }
+
+/// A name such as "Layoffs" tells what a private channel is about.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_whoever_sees_a_channel_learns_the_names_of_its_webhooks() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    run(&server, "admin", create("general", "CI", &secret()))
+        .await
+        .unwrap();
+    let mut hidden = Vec::new();
+    for name in ["Plans", "Old plans"] {
+        let hook = run(&server, "owner", create("secret", name, &secret())).await;
+        hidden.push(hook.unwrap());
+    }
+    let webhook = hidden.pop().unwrap();
+    run(&server, "owner", DeleteWebhook { webhook })
+        .await
+        .unwrap();
+    let names = async |user: &str| {
+        let names = ask(&server, user, WebhookNames {}).await.unwrap();
+        let mut names: Vec<String> = names.into_iter().map(|author| author.name).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names("owner").await, ["CI", "Old plans", "Plans"]);
+    for outside in ["admin", "mira"] {
+        assert_eq!(names(outside).await, ["CI"], "{outside}");
+    }
+    sql(
+        &server,
+        "INSERT INTO channel_members VALUES ('secret', 'mira', 1)",
+    )
+    .await;
+    assert_eq!(names("mira").await.len(), 3);
+    server.close().await;
+}

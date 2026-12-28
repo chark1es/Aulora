@@ -400,7 +400,7 @@ impl People {
             },
             Some(Doing::Note(about, text)) => {
                 if let Some(note) = self.notes.get_mut(&about) {
-                    note.saved(text);
+                    note.saved(text, output.as_i64());
                 }
                 step.says.push(Say::Saved(about));
             }

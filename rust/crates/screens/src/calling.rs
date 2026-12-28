@@ -253,6 +253,7 @@ impl Client {
             account: number,
             title: title(account, channel),
             state: match view.phase {
+                Phase::Connected if live.is_some_and(|live| live.unrung) => Some(words::UNRUNG),
                 Phase::Connected => None,
                 phase => words::phase(phase),
             },

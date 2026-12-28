@@ -281,6 +281,8 @@ impl NoteView {
         if let Some(body) = worded {
             self.with(cx, |book, note, now| book.typed_body(note, body, now));
         }
+        // These fields have it already. Those of other views take it over.
+        self.shown = self.page(cx).map(Page::version);
     }
 
     fn begin(&mut self, cx: &mut Context<Self>) {

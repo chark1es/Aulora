@@ -41,6 +41,7 @@ fn know(stage: &mut Stage, cx: &mut TestAppContext) {
     stage.answer("people.status", &status, cx);
     stage.answer("chat.unread", &json!([counts(0, 7)]), cx);
     stage.answer("connections.list", &json!([]), cx);
+    stage.snapshot("for_you:mira", 1, json!({"entries": []}), cx);
 }
 
 fn counts(unread: u32, cursor: i64) -> Value {

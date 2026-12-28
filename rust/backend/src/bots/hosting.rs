@@ -5,8 +5,8 @@
 //! that there are no bots. The token alone isn't enough, because installations
 //! of 1.x all have one.
 use super::{
-    answer, changed, credential as header_credential, digest, managing, read, refusal, source,
-    store,
+    answer, changed, credential as header_credential, digest, managing, reach::Beyond, read,
+    refusal, source, store,
 };
 use crate::{Answer, Ctx, Result, State, View};
 use aulora_api::{
@@ -416,6 +416,8 @@ impl Answer for Logs {
         managing(view).await?;
         let state = view.state.clone();
         let bot = store::find(view.db(), &self.bot).await?;
+        let (user, now) = (view.caller.user.clone(), view.now);
+        Beyond::of(view.db(), &bot, &user, now).await?.check()?;
         read_logs(&state, view.db(), &bot.id, self.limit).await
     }
 }
