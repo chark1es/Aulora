@@ -228,7 +228,7 @@ impl One {
                     text: last.map(words::text),
                     at: last_at,
                     count: unread,
-                    quiet: !effective.wants(Reason::Message),
+                    quiet: !effective.wants(Reason::unnamed(true, false)),
                     ..entry(
                         format!("channel:{channel}"),
                         Kind::Message,
@@ -382,13 +382,15 @@ impl One {
             let everyone = effective.wants(Reason::Broadcast);
             let mentions = count(effective.wants(Reason::Mention), named)
                 + count(everyone, counts.mass_mentions);
-            total.for_you += if channel.kind.is_direct() && effective.wants(Reason::Message) {
+            let direct = channel.kind.is_direct();
+            let unnamed = effective.wants(Reason::unnamed(direct, false));
+            total.for_you += if direct && unnamed {
                 counts.unread.max(mentions)
             } else {
                 mentions
             };
             total.for_you += count(effective.wants(Reason::Mention), counts.threads);
-            total.activity |= counts.unread > 0 && effective.wants(Reason::Message);
+            total.activity |= counts.unread > 0 && unnamed;
         }
         total
     }
