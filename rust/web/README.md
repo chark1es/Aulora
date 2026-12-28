@@ -288,7 +288,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: connected accounts | 31 kB (now 29 kB) |
 | Later: the calendar | 54 kB (now 51 kB) |
 | Later: dialogs of the calendar | 40 kB (now 38 kB) |
-| Later: GitHub | 80 kB (76 kB before it kept refused comments) |
+| Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
 | Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (now 47 kB) |
 | Later: one card | 85 kB (now 59 kB) |
@@ -323,7 +323,8 @@ what someone waits for who opens a page first: the first screen, its part, and w
 
 `wasm-split-cli` also puts small shared files together, and then every part that needs one of them loads all of it.
 So a single call can cost much more than itself: a button on a card only asked whether an account is connected, and
-the card then loaded a shared file of 14 kB for it. Leave such things to the part that opens later.
+the card then loaded a shared file of 14 kB for it. Leave such things to the part that opens later. A type that only
+bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB, and a `NodeRef` for a heading 6 kB.
 
 | Opened first | Limit, Brotli |
 | --- | --- |

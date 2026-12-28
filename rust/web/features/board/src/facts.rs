@@ -545,17 +545,14 @@ pub fn Links(whole: Whole) -> impl IntoView {
     let links = part(whole, |card| card.links.clone());
     let may = Memo::new(move |_| whole.may_edit());
     let address = RwSignal::new(String::new());
-    let problem = RwSignal::new(None::<&'static str>);
+    let wrong = RwSignal::new(false);
     let add = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let url = address.get_untracked().trim().to_owned();
-        if github_link(&url).is_none() {
-            problem.set(Some(
-                "Use the address of a repository, an issue or a pull request on github.com.",
-            ));
+        wrong.set(github_link(&url).is_none());
+        if wrong.get_untracked() {
             return;
         }
-        problem.set(None);
         whole.apply(Change::GithubLink(url, true));
         address.set(String::new());
     };
@@ -658,7 +655,13 @@ pub fn Links(whole: Whole) -> impl IntoView {
                         </button>
                     </Show>
                     <p class="problem" role="alert">
-                        {move || problem.get()}
+                        {move || {
+                            wrong
+                                .get()
+                                .then_some(
+                                    "Use the address of a repository, an issue or a pull request on github.com.",
+                                )
+                        }}
                     </p>
                 </Show>
             </section>

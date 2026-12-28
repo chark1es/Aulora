@@ -4,7 +4,7 @@
 use crate::{
     card::Whole,
     checklist::ItemDialog,
-    comments::EditDialog,
+    comments::{EditDialog, look_for},
     facts::{GithubDialog, LabelsDialog, PeopleDialog},
     filter::FilterDialog,
     model::Open,
@@ -15,8 +15,9 @@ use aulora_api::{
     board::{ChecklistItem, Comment, Label},
 };
 use aulora_client_board::{Change, Filter, Writing};
-use aulora_web_shell::{Part, on_first_use, piece};
+use aulora_web_shell::{Part, Shell, on_first_use, piece};
 use leptos::{html::Textarea, prelude::*};
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub enum Tool {
@@ -58,6 +59,12 @@ pub enum Tool {
         whole: Whole,
         editing: RwSignal<Option<Comment>>,
         open: RwSignal<bool>,
+    },
+    /// People to mention in a comment.
+    Names {
+        shell: Shell,
+        asked: RwSignal<Option<String>>,
+        found: RwSignal<BTreeSet<Id>>,
     },
     Filter {
         board: Open,
@@ -121,6 +128,14 @@ pub fn tools(picker: Part) -> AnyView {
             editing,
             open,
         } => view! { <EditDialog whole editing open /> }.into_any(),
+        Tool::Names {
+            shell,
+            asked,
+            found,
+        } => {
+            look_for(shell, asked, found);
+            ().into_any()
+        }
         Tool::Filter {
             board,
             filter,
