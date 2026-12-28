@@ -1,0 +1,159 @@
+//! The one move from a frozen 1.x server into an empty 2.0 database.
+//!
+//! `aulora import <directory> --digest <sha256>` checks the export, then copies
+//! it in small transactions. `aulora import --verify <directory>` reads the
+//! export again and compares it with the database. Until that has passed, the
+//! server refuses to start. `docs/rust-redesign/import.md` has the procedure and
+//! shows how a feature adds its importer.
+mod access;
+mod check;
+mod decisions;
+mod fields;
+mod identity;
+mod report;
+mod run;
+mod sealed;
+mod source;
+mod tables;
+mod target;
+
+pub use check::Problems;
+pub use fields::{Mask, Ms, Whole};
+pub use report::Report;
+pub use run::{Interrupted, run, verify};
+pub use source::{Manifest, Source};
+pub use target::{Check, Import, Old, Reference, Target, USER};
+pub(crate) use target::{CheckEntry, Entry};
+
+use crate::{Module, Settings, State};
+use anyhow::{anyhow, bail};
+use sqlx::PgPool;
+
+/// The last 1.x release. Only its export may become a real server. M10 sets
+/// this when that release exists.
+pub const RELEASE: Option<(&str, &str)> = None;
+
+/// Set to `1` to look at a rehearsal. Such a server runs no jobs.
+const OPEN_REHEARSAL: &str = "AULORA_OPEN_REHEARSAL";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// SHA-256 of the manifest, as `bridge export` printed it.
+    pub digest: String,
+    /// Accepts any 1.x build and parts without an importer. The database can
+    /// never become a real server.
+    pub rehearsal: bool,
+    /// Tests name a release of their own.
+    pub release: Option<Release>,
+    /// For tests: ends the run at this transaction, as a crash would. Even
+    /// numbers end just before a commit, odd ones just after it.
+    pub interrupt: Option<u32>,
+}
+
+impl Options {
+    pub fn new(digest: impl Into<String>) -> Self {
+        Self {
+            digest: digest.into(),
+            rehearsal: false,
+            release: RELEASE.map(|(version, revision)| Release {
+                version: version.into(),
+                revision: revision.into(),
+            }),
+            interrupt: None,
+        }
+    }
+}
+
+pub fn module() -> Module {
+    let module = Module::new().migration(
+        1800,
+        "import",
+        include_str!("../../migrations/1800_import.sql"),
+    );
+    access::importers(identity::importers(module)).import::<run::KeyVersions>()
+}
+
+/// How far an import has come.
+#[derive(Clone, Copy, Debug)]
+struct Progress {
+    rehearsal: bool,
+    finished: bool,
+    verified: bool,
+    opened: bool,
+}
+
+async fn progress(pool: &PgPool) -> anyhow::Result<Option<Progress>> {
+    let row = sqlx::query_as::<_, (bool, bool, bool, bool)>(
+        "SELECT rehearsal, finished_at IS NOT NULL, verified_at IS NOT NULL, opened_at IS NOT NULL
+         FROM imports",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(rehearsal, finished, verified, opened)| Progress {
+        rehearsal,
+        finished,
+        verified,
+        opened,
+    }))
+}
+
+/// Refuses to build a server on half an import.
+pub(crate) async fn may_start(pool: &PgPool, settings: &Settings) -> anyhow::Result<()> {
+    // A server without the import feature has no such table.
+    let known: bool = sqlx::query_scalar("SELECT to_regclass('imports') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    let progress = if known { progress(pool).await? } else { None };
+    let Some(progress) = progress else {
+        return Ok(());
+    };
+    if !progress.finished {
+        bail!(
+            "the import from 1.x isn't finished. Run \"aulora import\" again with the same export. \
+             The old server is still the real one"
+        );
+    }
+    if !progress.verified {
+        bail!(
+            "the import from 1.x isn't verified. Run \"aulora import --verify <directory>\" first. \
+             The old server is still the real one"
+        );
+    }
+    if progress.rehearsal && settings.env.get(OPEN_REHEARSAL) != Some("1") {
+        bail!(
+            "this database is a rehearsal and must not become the real server. Set \
+             {OPEN_REHEARSAL}=1 to look at it, and import into an empty database for the real move"
+        );
+    }
+    Ok(())
+}
+
+/// Marks that people can write from now on, so that the import can't run or be
+/// verified any more. Call it before the server listens. Returns whether jobs
+/// may run: a rehearsal must not reach anyone.
+pub async fn open(state: &State) -> anyhow::Result<bool> {
+    let rehearsal: Option<bool> = sqlx::query_scalar(
+        "UPDATE imports SET opened_at = coalesce(opened_at, $1) WHERE verified_at IS NOT NULL
+         RETURNING rehearsal",
+    )
+    .bind(state.now())
+    .fetch_optional(state.pool())
+    .await?;
+    Ok(rehearsal != Some(true))
+}
+
+fn plain(e: crate::Error) -> anyhow::Error {
+    anyhow!(e.detail())
+}
+
+/// The parts of 1.x tables that none of these features imports, as feature and
+/// table.
+pub fn missing(features: &[Module]) -> anyhow::Result<Vec<(&'static str, &'static str)>> {
+    Ok(tables::Plan::new(features)?.missing)
+}

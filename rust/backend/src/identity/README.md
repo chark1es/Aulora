@@ -10,7 +10,8 @@ and every address are in [`aulora_api::identity`](../../../crates/api/src/identi
   code again" answer the same for a taken and a free address. Its owner learns the rest by mail.
 - **An address is proven before it counts.** An account with a password exists only after the
   mailed code. The code works only with the secret that the asking client got.
-- **Single use is one statement.** Every token is a digest, and is used up by `DELETE … RETURNING`
+- **Single use is one statement.** Every token is stored as a digest, and the mailed code as a keyed one,
+  because eight digits can be guessed. Each is used up by `DELETE … RETURNING`
   or under a row lock, together with what it allows. It is valid while `expires_at > now`.
 - **A checked password must still be the current one** when the session starts, so a sign-in can't
   slip in behind a password change.

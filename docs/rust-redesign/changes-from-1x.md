@@ -87,3 +87,61 @@ Google Calendar is new in 2.0, so nothing changes there.
 | Disconnecting deleted the token here. | It also revokes the grant at GitHub. | Nobody. | Nothing. |
 | Someone in a timeout could browse, and couldn't connect. | The same. They can't comment either. | Nobody. | Nothing. |
 | Linking an item from the browser shared its title without another question. | The person first sees what becomes visible, with a warning for private repositories. | People who link private items. | Nothing. |
+
+## Import
+
+[The guide](import.md) has the procedure. Everyone signs in once more after the move. The report names
+each person for whom one of the first four rows applies. Any other change of someone's access or
+sign-in stops the move.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Signing in with a provider never asked for the second factor. | It does. | People with a confirmed second factor and a linked provider. | Tell them to have their authenticator or a backup code ready. |
+| A second factor could be switched off on the account and still be stored as confirmed. Then nobody asked for it. | It counts, and is asked for. | Accounts where switching it off was cut short. | `aulora recover-factor <email>`, or an owner does it. |
+| An account could ask for a second factor that was missing or never confirmed. A backup code sometimes got past that. | Nobody gets in before the factor is recovered. | Accounts where enrolling was cut short. | The same. |
+| A damaged second factor failed each time someone entered a code. | The account needs a recovery. | Its owner, who couldn't get in with a code before either. | The same. |
+| Mail went through an SMTP gateway, with encryption if the relay offered it. | Aulora talks to the relay itself and needs STARTTLS or TLS. | Operators whose relay has neither. | Send a test mail before traffic switches. |
+| New accounts worked at once. | They work once an owner's test mail was accepted. | People who join right after the move. | The same test mail. |
+| `AULORA_EMAIL_PROVIDER` could be overruled with "no mail" in the settings. | There is no such setting, and the environment counts. | Operators who had switched mail off there. | Take the relay out of the environment. |
+| Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
+
+## Chat
+
+### Can surprise someone
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A deleted message was hidden from everyone, and its sealed text and reactions stayed in the database. | They are erased. Only a marker with the author and the time stays. | Operators who looked into the database for it. Backups that were made before still hold the sealed text until they expire. | Export what must be kept before it is deleted, and keep backups only as long as you need them. A message that was deleted in 1.x arrives without its text. |
+| An archived channel still let people edit messages and pin them. | Editing and pinning are refused. Deleting and unpinning still work. | Authors and moderators there. | Restore the channel. |
+| Someone in a timeout could still pin, and unpin. | A timeout leaves only reading. | Moderators in a timeout. | Another moderator ends it. |
+| A limit on sending started again after each window, 30 messages in 10 seconds and 3 calls of `@everyone` in a minute. | The same numbers refill steadily: three messages each second, and one call each 20 seconds. | Bots that send in bursts. | `SEND_RATE_LIMIT` and `SEND_RATE_WINDOW_MS` still work. |
+
+### Stricter
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Unread counts and read marks needed `ViewChannel` only. | They also need `ReadHistory`. | People who see a channel and can't read it. They had a badge for messages that they couldn't open. | Grant `ReadHistory`. |
+| Whoever saw a channel could show that they were typing. | They have to be allowed to send messages there. | Nobody who can write. | Nothing. |
+| A role's mention told everyone who saw the channel. | It tells those who can read it. | People without `ReadHistory`. | Grant `ReadHistory`. |
+| A deleted message could still be pinned and get reactions. The line about a pin could be edited. | Neither works. | Scripts. | Nothing. |
+| Any text counted as a reaction, and their number had no limit. | At most 64 bytes without spaces, and 50 different ones on a message. Imported ones stay. | Scripts. | Nothing. |
+| A message could mention any number of people one by one. | At most 500 of each kind. A role still reaches everyone who holds it. | Scripts. | Use a role. |
+
+### Counts
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A thread counted replies that had been deleted, and showed their authors. | It doesn't. | People see lower numbers after the import. | Nothing. |
+| A thread stayed marked after the reply that mentioned someone was deleted. | The mark goes with the reply. | Mentioned people. | Nothing. |
+| Unread counts looked at a limited number of messages and could be too low or guess. Mentions stopped at 200. | They are exact up to 100, which shows as 99+. | Nobody. | Nothing. |
+| The line about a pin made a channel unread in the list and not in the badge. | It is quiet in both. | Nobody misses anything. | Nothing. |
+
+New: people can unfollow a thread, or follow one that they haven't replied in.
+
+### The same as 1.x
+
+- A message can have 4,000 characters, counted in UTF-16 units, and ten attachments.
+- There is no slow mode, no forwarding and no retention for messages. Drafts stay on the device.
+- An edit notifies nobody. A moderator's edit or deletion of someone else's message is logged.
+- Threads are one level deep. `@everyone` doesn't work in threads and conversations.
+- An account that is deleted takes its reactions and marks with it. What it wrote stays.

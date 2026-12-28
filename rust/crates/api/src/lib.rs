@@ -7,6 +7,7 @@ use serde_json::Value;
 
 pub mod access;
 pub mod calendar;
+pub mod chat;
 pub mod connections;
 mod frame;
 pub mod github;
