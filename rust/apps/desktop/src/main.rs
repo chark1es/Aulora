@@ -1,4 +1,6 @@
 mod account;
+#[cfg(test)]
+mod board_tests;
 mod body;
 mod chat;
 mod desktop;

@@ -4,10 +4,7 @@
 pub(super) mod files;
 mod plays;
 
-use super::{
-    emoji::{self, Done, Palette},
-    naming::Naming,
-};
+use super::emoji::{self, Done, Palette};
 use crate::{
     body::{self, Shown},
     people::{Heard, People},
@@ -18,6 +15,7 @@ use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
+    offering::Naming,
 };
 use aulora_ui_gpui::{
     Field,

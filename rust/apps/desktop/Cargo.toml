@@ -16,6 +16,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-conversation = { path = "../../crates/conversation" }
+aulora-desktop-board = { path = "../../crates/desktop-board" }
 aulora-desktop-notes = { path = "../../crates/desktop-notes" }
 aulora-feature = { path = "../../crates/feature" }
 aulora-player = { path = "../../crates/player" }
@@ -52,5 +53,5 @@ tray-icon = { version = "0.27", default-features = false }
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde_json = "1"
