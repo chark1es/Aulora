@@ -543,6 +543,50 @@ fn others_who_were_faster_are_shown_before_anything_is_saved() {
 }
 
 #[test]
+fn an_edit_counts_from_the_version_that_was_on_screen() {
+    let mut app = App::online();
+    app.open("a", 1, "x");
+    let base = |app: &mut App| {
+        let edits = app.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::Edit(edit) => Some(edit.base),
+                _ => None,
+            },
+            _ => None,
+        });
+        edits.expect("something is saved")
+    };
+    let edit = |app: &mut App, seen| {
+        let word = typed_word("mine ");
+        app.with(|drive, now| drive.edit_seen(&id("a"), seen, word, now))
+            .unwrap();
+        app.passes(1_000);
+    };
+    edit(&mut app, 1);
+    assert_eq!(base(&mut app), 1);
+    let saved = json!({"revision": 2, "head": 2, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    // The screen still has the first version, with this person's own words in it. That is the
+    // second one.
+    edit(&mut app, 1);
+    assert_eq!(base(&mut app), 2);
+    let saved = json!({"revision": 3, "head": 3, "conflict": null, "fork": null});
+    let saved = json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false});
+    app.answer("Edit", Ok(saved));
+    // Theo saves the fourth one. Whoever still has the third on screen didn't see it, so the
+    // server has to know that.
+    app.event("file:a", "head", json!({"revision": 4}));
+    app.passes(1_000);
+    app.answer("Open", Ok(opened(file("a", 4))));
+    app.answer("Conflicts", Ok(json!([])));
+    app.answer("View", Ok(part(4, 1, "theirs")));
+    assert_eq!(app.sheet("a").file().unwrap().revision, 4);
+    edit(&mut app, 3);
+    assert_eq!(base(&mut app), 3);
+}
+
+#[test]
 fn words_that_nobody_received_are_offered_when_access_ends() {
     let mut app = App::online();
     app.open("a", 1, "secret");
@@ -976,7 +1020,7 @@ impl App {
             end: 0,
             new: new.into(),
         }]);
-        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), edits, now));
+        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), "r1", edits, now));
         typed.unwrap();
         self.passes(2_000);
     }
@@ -1042,7 +1086,7 @@ fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
         seen: CellContent::Empty,
         content: CellContent::Number(7.),
     }]);
-    let typed = app.with(|drive, now| drive.edit_doc(&id("plan"), edits, now));
+    let typed = app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", edits, now));
     typed.unwrap();
     app.passes(2_000);
     app.answer("EditGoogle", Ok(saved_google("r2")));

@@ -7,6 +7,9 @@ use std::{
 };
 
 use aulora_api::documents::{Content, Edits};
+use aulora_client_edit::look::{
+    Line, Look, Spot, Table, cell_change, letters, line_change, lines, meant, name_of, tables,
+};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -15,10 +18,6 @@ use aulora_ui_gpui::{
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, KeyDownEvent, Modifiers, Role, ScrollHandle,
     SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
-};
-
-use crate::look::{
-    Line, Look, Spot, Table, cell_change, letters, line_change, lines, meant, name_of, tables,
 };
 
 const FINISH: &str = "Finish the line that you are changing first.";

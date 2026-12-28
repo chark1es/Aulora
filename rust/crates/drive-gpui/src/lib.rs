@@ -4,7 +4,6 @@
 mod adding;
 mod browser;
 mod doc;
-mod look;
 mod model;
 mod open;
 mod paper;

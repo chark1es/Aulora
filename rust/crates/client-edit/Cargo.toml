@@ -1,0 +1,8 @@
+[package]
+name = "aulora-client-edit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-api = { path = "../api" }

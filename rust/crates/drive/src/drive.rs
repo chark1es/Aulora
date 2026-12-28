@@ -331,7 +331,24 @@ impl Drive {
     /// Someone typed. It is written down at once, and saved after a short pause. If it can't be
     /// changed, this says why, and the view has to take it back.
     pub fn edit(&mut self, file: &Id, edits: Edits, now: Now) -> (Result<(), String>, Out) {
-        let result = self.sheets.edit(&mut self.hub, file, edits, now);
+        let result = self.sheets.edit(&mut self.hub, file, None, edits, now);
+        self.soon(now);
+        (result, self.finish(now))
+    }
+
+    /// The same for a screen that shows the version `seen`, which others can have replaced by
+    /// now. The places in `edits` are those of that version, and the server finds them in the
+    /// newer one or says that they don't fit any more.
+    pub fn edit_seen(
+        &mut self,
+        file: &Id,
+        seen: i64,
+        edits: Edits,
+        now: Now,
+    ) -> (Result<(), String>, Out) {
+        let result = self
+            .sheets
+            .edit(&mut self.hub, file, Some(seen), edits, now);
         self.soon(now);
         (result, self.finish(now))
     }
@@ -659,9 +676,15 @@ impl Drive {
         self.finish(now)
     }
 
-    /// As [`Drive::edit`].
-    pub fn edit_doc(&mut self, google: &Id, edits: Edits, now: Now) -> (Result<(), String>, Out) {
-        let result = self.docs.edit(&mut self.hub, google, edits, now);
+    /// As [`Drive::edit_seen`]. `seen` is [`Doc::revision`] of what is on screen.
+    pub fn edit_doc(
+        &mut self,
+        google: &Id,
+        seen: &str,
+        edits: Edits,
+        now: Now,
+    ) -> (Result<(), String>, Out) {
+        let result = self.docs.edit(&mut self.hub, google, seen, edits, now);
         self.soon(now);
         (result, self.finish(now))
     }

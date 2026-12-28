@@ -68,6 +68,8 @@ pub struct Doc {
     asked: Cells,
     problem: Option<String>,
     session: Option<Session>,
+    /// What each revision has become by a save from here alone.
+    own: BTreeMap<String, String>,
     leaves: Option<u64>,
     look_at: Option<u64>,
     looking: bool,
@@ -253,6 +255,7 @@ impl Docs {
                 asked: FIRST_CELLS,
                 problem: None,
                 session: None,
+                own: BTreeMap::new(),
                 leaves: None,
                 look_at: None,
                 looking: false,
@@ -413,12 +416,20 @@ impl Docs {
         hub.say(Say::Doc(id.clone()));
     }
 
-    pub fn edit(&mut self, hub: &mut Hub, id: &Id, edits: Edits, now: Now) -> Result<(), String> {
+    /// `seen` is the revision that they had on screen.
+    pub fn edit(
+        &mut self,
+        hub: &mut Hub,
+        id: &Id,
+        seen: &str,
+        edits: Edits,
+        now: Now,
+    ) -> Result<(), String> {
         let doc = self.open.get_mut(id).ok_or(CANT_EDIT)?;
-        let revision = doc.revision().map(str::to_owned);
-        let (true, Some(revision)) = (doc.can_edit(), revision) else {
+        if !doc.can_edit() {
             return Err(CANT_EDIT.into());
-        };
+        }
+        let revision = doc.became(seen);
         let of_doc = doc.opened.as_ref().map(|it| it.file.kind) == Some(GoogleKind::Document);
         let target = Target::Google {
             google: id.clone(),
@@ -434,8 +445,7 @@ impl Docs {
             _ => true,
         };
         if session.draft().is_none() && session.stop().is_none() {
-            // The revision after the last save is newer than the one that was read.
-            if others {
+            if others || session.target() != &target {
                 session.resume(target, None);
             }
         } else if others {
@@ -465,10 +475,15 @@ impl Docs {
         let Some(session) = &mut doc.session else {
             return;
         };
+        let old = revision_of(session);
         let effect = match &answer {
             Ok(edited) => session.answered_google(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered_google(Err(Some(why)), now.ticks),
         };
+        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, revision_of(session)) {
+            // Nothing but this person's own changes lies between the two.
+            doc.own.insert(old, new);
+        }
         let gone = session.stop() == Some(&Stop::Gone);
         doc.write_down(hub);
         match effect {
@@ -605,7 +620,27 @@ impl Docs {
     }
 }
 
+fn revision_of(session: &Session) -> Option<String> {
+    match session.target() {
+        Target::Google { revision, .. } => Some(revision.clone()),
+        Target::File { .. } => None,
+    }
+}
+
 impl Doc {
+    /// What this revision has become by what was saved here alone.
+    fn became(&self, seen: &str) -> String {
+        let mut now = seen;
+        // No revision comes twice, but these are Google's names.
+        for _ in 0..self.own.len() {
+            match self.own.get(now) {
+                Some(next) => now = next,
+                None => break,
+            }
+        }
+        now.to_owned()
+    }
+
     /// The tab is here as a whole.
     fn arrived(&mut self, hub: &mut Hub) {
         let file = self.id.clone();
