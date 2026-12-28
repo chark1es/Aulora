@@ -364,6 +364,15 @@ pub mod samples {
         .concat()
     }
 
+    /// One that is at least this long, and describes itself only at its end.
+    pub fn long_film(size: usize) -> Vec<u8> {
+        // Its first two boxes go, for longer ones.
+        let film = film(b"avc1", 1, false);
+        let kind = boxed(b"ftyp", &[b"isom", &[0; 4]]);
+        let rest = &film[kind.len() + 40..];
+        [&kind[..], &boxed(b"mdat", &[&vec![7; size]]), rest].concat()
+    }
+
     /// A quarter of a second of silence.
     pub fn silence() -> Vec<u8> {
         let samples = [0_u8; 4_000];

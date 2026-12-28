@@ -21,8 +21,9 @@ use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen};
 use aulora_workspace::{Restore, Route};
 use gpui::{AnyView, App, AppContext as _, Entity, Global, SharedString, Window};
 
-pub use self::model::{Model, Said, Saving};
+pub use self::model::{Model, Said, Saving, unsaved_mark};
 use self::page::{Page, PageScreen, Target};
+pub use aulora_boards::has_unsaved;
 
 /// The models of all accounts that someone has looked at, by the server's ID. They stay when
 /// the last tab closes, because a move or a file can still be on its way.
@@ -87,6 +88,14 @@ impl Feature for BoardFeature {
         boards
             .filter_map(|board| Some((board.name.clone().into(), route("board", &board.id)?)))
             .collect()
+    }
+
+    /// Only for servers whose boards someone has looked at. On the others nothing is on its
+    /// way, and a model made for this question would connect them.
+    fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
+        let models = self.models.borrow();
+        let busy = models.get(server)?.read(cx).busy(cx);
+        busy.then(|| "Something on a board is still being saved.".into())
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
