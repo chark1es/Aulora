@@ -1,5 +1,5 @@
 //! Which pictures of messages are in memory, which are on their way, and which go when there
-//! are too many. It knows nothing of Android, so host tests run all of it.
+//! are too many. What a picture is, only the app knows.
 
 use std::{collections::BTreeMap, rc::Rc};
 

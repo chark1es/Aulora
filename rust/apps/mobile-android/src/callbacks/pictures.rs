@@ -1,6 +1,7 @@
 //! What Android asks while it reads a picture. Unlike the other callbacks, this comes in the
 //! thread that reads it.
 
+use aulora_screens::pictures::shrink;
 use jni::{
     Env,
     errors::Result,
@@ -8,10 +9,7 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use crate::{
-    android::{ImageDecoder, ImageInfo},
-    pictures::shrink,
-};
+use crate::android::{ImageDecoder, ImageInfo};
 
 /// Its size is known, and nothing of it is in memory yet. `side` is the longest that it needs,
 /// which stands where other listeners have their session.

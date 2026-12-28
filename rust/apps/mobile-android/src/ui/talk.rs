@@ -10,6 +10,7 @@ use aulora_screens::{
     chat::{Does, Hint, Key, Room, Said, State, Text},
     files::{self, Going},
     naming::Offer,
+    pictures::Key as Wanted,
     text,
     view::{self, Action, Typed},
 };
@@ -23,7 +24,7 @@ use jni::{
 };
 
 use super::written;
-use crate::{android::*, app::App, pictures::Key as Wanted};
+use crate::{android::*, app::App};
 
 const ROW: jint = 99;
 const SEND_BUTTON: jint = 100;

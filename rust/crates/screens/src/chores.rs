@@ -39,6 +39,9 @@ pub enum Source {
     Stream(Box<dyn Stream + Send>),
     /// A temporary file of this app, which is deleted once it is copied.
     File(PathBuf),
+    /// The same for a picture, with the small one that the app made of it. Tell its size as
+    /// `thumbnail_size` to [`Client::picked`](crate::Client::picked).
+    Picture(PathBuf, Vec<u8>),
 }
 
 /// Where something that is loaded goes, for [`Helper::collect`].
@@ -174,13 +177,15 @@ impl Helper {
                     let most = most.unwrap_or(LARGEST_STREAM);
                     copies.take(&owner, stream, most, random)
                 }
-                Source::File(path) => {
-                    // Its size is known before anything is copied.
-                    let most = most.unwrap_or(u64::MAX);
-                    let copy = copies.take_file(&owner, &path, most, random);
-                    let _ = fs::remove_file(path);
-                    copy
-                }
+                Source::File(path) => take_file(&copies, &owner, &path, most, random),
+                Source::Picture(path, small) => take_file(&copies, &owner, &path, most, random)
+                    .and_then(|(source, size)| {
+                        if let Err(error) = copies.add_small(&owner, &source, &small) {
+                            copies.free(&owner, &source);
+                            return Err(error);
+                        }
+                        Ok((source, size))
+                    }),
             };
             desk.tell(Done::Taken {
                 account,
@@ -217,6 +222,19 @@ impl Helper {
     pub fn forget(&self, path: PathBuf) {
         self.order(Order::Forget(path));
     }
+}
+
+fn take_file(
+    copies: &Copies,
+    owner: &str,
+    path: &Path,
+    most: Option<u64>,
+    random: [u8; 16],
+) -> io::Result<(String, u64)> {
+    // Its size is known before anything is copied.
+    let copy = copies.take_file(owner, path, most.unwrap_or(u64::MAX), random);
+    let _ = fs::remove_file(path);
+    copy
 }
 
 fn lost(error: &io::Error) -> Lost {
@@ -489,6 +507,23 @@ mod tests {
             };
             assert_eq!(wait(&helper), taken);
         }
+    }
+
+    #[test]
+    fn a_picture_brings_its_small_one_along() {
+        let phone = Phone::new("picture");
+        let helper = phone.helper();
+        let picked = phone.0.join("picked");
+        fs::write(&picked, b"lake").unwrap();
+        let picture = Source::Picture(picked.clone(), b"small".to_vec());
+        helper.take((1, 2), MIRA.into(), picture, None, [1; 16]);
+        let Done::Taken { copy: Ok(copy), .. } = wait(&helper) else {
+            panic!("no copy")
+        };
+        assert_eq!(copy.1, 4);
+        assert!(!picked.exists());
+        let small = helper.copies.read(MIRA, &copy.0, true, 0..5);
+        assert_eq!(small.as_deref(), Some(b"small".as_slice()));
     }
 
     #[test]
