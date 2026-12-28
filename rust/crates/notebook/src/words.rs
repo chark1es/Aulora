@@ -1,9 +1,9 @@
 //! What an app says about notes, in the words that the web client uses.
 
-use aulora_api::notes::RevisionAction;
-use aulora_client_notes::Refusal;
+use aulora_api::notes::{RevisionAction, Tag};
+use aulora_client_notes::{Refusal, Which};
 
-use crate::{Saving, Search};
+use crate::{Notebook, Saving, Search};
 
 pub const OFFLINE: &str = "You’re offline. Try again once you’re connected.";
 pub const NOT_ALLOWED: &str = "Your roles don’t allow this.";
@@ -21,6 +21,74 @@ pub const DAMAGED: &str = "This note can’t be read, so it can’t be changed e
 pub const UNREADABLE: &str = "This version can’t be read.";
 /// Who can read a note.
 pub const READERS: &str = "Everyone in the workspace who may see notes can read this note.";
+
+/// Somebody else moved the folder that someone chooses a place for.
+pub const MOVED: &str = "Someone else has moved this folder meanwhile. The list shows where it is.";
+
+/// The colors on offer for tags, with names for those who can't see them.
+pub const COLORS: [(&str, &str); 8] = [
+    ("Orange", "#c2410c"),
+    ("Red", "#be123c"),
+    ("Pink", "#a21caf"),
+    ("Violet", "#6d28d9"),
+    ("Blue", "#1d4ed8"),
+    ("Teal", "#0f766e"),
+    ("Green", "#15803d"),
+    ("Brown", "#854d0e"),
+];
+
+/// What is stored can be damaged, and then it has no name. `what` says what it is.
+pub fn named(name: &str, what: &str) -> String {
+    if name.is_empty() {
+        format!("A {what} that can’t be read")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Somebody else gave a folder this name while someone was renaming it.
+pub fn renamed(other: &str) -> String {
+    let name = named(other, "folder");
+    format!("Someone else has renamed this folder to “{name}” meanwhile.")
+}
+
+/// Somebody else changed the same of a tag as someone here. This is the tag now.
+pub fn retagged(now: &Tag) -> String {
+    let name = named(&now.name, "tag");
+    let known = COLORS.iter().find(|(_, code)| *code == now.color);
+    let color = known.map_or(now.color.as_str(), |(color, _)| *color);
+    format!(
+        "Someone else has changed this tag meanwhile. Its name is “{name}” now, and its color is \
+         {color}."
+    )
+}
+
+/// What a list of notes is called.
+pub fn place(book: &Notebook, which: &Which) -> String {
+    let shelves = book.shelves();
+    match which {
+        Which::All => "All notes".into(),
+        Which::Unfiled => "Without a folder".into(),
+        Which::Archived => "Archive".into(),
+        Which::Folder(id) => {
+            let folder = shelves.and_then(|shelves| shelves.folder(id));
+            named(folder.map_or("", |folder| &folder.name), "folder")
+        }
+        Which::Tag(id) => {
+            let tags = shelves.map(|shelves| shelves.tags()).unwrap_or_default();
+            let tag = tags.into_iter().find(|tag| tag.id == *id);
+            named(tag.map_or("", |tag| &tag.name), "tag")
+        }
+    }
+}
+
+/// In a comparison, for the lines that are the same in both texts and aren't shown.
+pub fn skipped(many: usize) -> String {
+    match many {
+        1 => "One line is the same".into(),
+        _ => format!("{many} lines are the same"),
+    }
+}
 
 pub(crate) fn refusal(why: Refusal) -> &'static str {
     match why {

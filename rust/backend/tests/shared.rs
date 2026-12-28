@@ -227,15 +227,17 @@ async fn a_server_without_a_free_connection_is_busy_and_not_broken() {
         (answer.status().as_u16(), answer.text().await.unwrap())
     };
     assert_eq!(ready().await, (200, "ready".into()));
-    let mut all = Vec::new();
-    while let Some(one) = server.state.pool().try_acquire() {
-        all.push(one);
+    // One of the twelve always listens for what other servers do. All others come back, also
+    // after a check of the health.
+    for _ in 0..2 {
+        let mut all = Vec::new();
+        while all.len() < 11 {
+            all.push(server.state.pool().acquire().await.unwrap());
+        }
+        assert!(server.state.pool().try_acquire().is_none());
+        assert_eq!(ready().await, (200, "busy".into()));
+        drop(all);
+        assert_eq!(ready().await, (200, "ready".into()));
     }
-    while all.len() < 12 {
-        all.push(server.state.pool().acquire().await.unwrap());
-    }
-    assert_eq!(ready().await, (200, "busy".into()));
-    drop(all);
-    assert_eq!(ready().await, (200, "ready".into()));
     server.close().await;
 }

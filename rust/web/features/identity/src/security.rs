@@ -1,8 +1,8 @@
 //! The account's own settings: password, second factor and its end.
-use crate::{NOTHING, account, run, with_proof};
+use crate::{NOTHING, account, act::delete_account, with_proof};
 use aulora_api::{
     Failure,
-    identity::{BackupCodes, ChangePassword, DeleteAccount, Enrollment, FactorCode, path},
+    identity::{BackupCodes, ChangePassword, Enrollment, FactorCode, path},
 };
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Confirm, Show, TextField};
@@ -265,9 +265,9 @@ pub(crate) fn LeaveForGood(shell: Shell) -> impl IntoView {
             <Confirm
                 open=asking
                 title="Delete your account?"
-                text="Your account, sessions and personal settings are gone for good. Messages stay in their channels."
+                text="Your account, sessions and personal settings are gone for good, and so is everything in this browser that you haven't sent. Messages stay in their channels."
                 action="Delete account"
-                on_yes=Callback::new(move |()| run(shell, DeleteAccount {}, |()| {}))
+                on_yes=Callback::new(move |()| delete_account(shell))
             />
         </section>
     }

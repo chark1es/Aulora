@@ -1,5 +1,8 @@
 //! What people say about a card, and what happened to it.
-use crate::card::{COMMENT, Whole, draft_place};
+use crate::{
+    card::{COMMENT, Whole, draft_place},
+    tools::{Tool, dialog},
+};
 use aulora_api::{
     Id,
     board::{Activity, AddComment, Comment, DeleteComment, EditComment, MAX_COMMENT},
@@ -40,6 +43,7 @@ pub fn Talk(whole: Whole) -> impl IntoView {
         RwSignal::new(None::<Comment>),
         RwSignal::new(None::<Comment>),
     );
+    let rewriting = RwSignal::new(false);
     let heading = aulora_web_ui::fresh_id("comments");
     let row = move |comment: Comment| {
         let own = StoredValue::new(comment.clone());
@@ -76,7 +80,10 @@ pub fn Talk(whole: Whole) -> impl IntoView {
                             class="link"
                             type="button"
                             aria-label=move || format!("Edit the comment of {}", name())
-                            on:click=move |_| editing.set(Some(own.get_value()))
+                            on:click=move |_| {
+                                editing.set(Some(own.get_value()));
+                                rewriting.set(true);
+                            }
                         >
                             "Edit"
                         </button>
@@ -114,7 +121,15 @@ pub fn Talk(whole: Whole) -> impl IntoView {
                     "Show older comments"
                 </button>
             </Show>
-            <EditDialog whole editing />
+            {dialog(
+                whole.open,
+                rewriting,
+                Tool::Comment {
+                    whole,
+                    editing,
+                    open: rewriting,
+                },
+            )}
             <DeleteDialog whole deleting />
         </section>
     }
@@ -227,10 +242,14 @@ fn Write(whole: Whole) -> impl IntoView {
     }
 }
 
+/// Loaded with the first use: see `tools.rs`.
 #[component]
-fn EditDialog(whole: Whole, editing: RwSignal<Option<Comment>>) -> impl IntoView {
+pub fn EditDialog(
+    whole: Whole,
+    editing: RwSignal<Option<Comment>>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
     let shell = whole.open.shell;
-    let open = RwSignal::new(false);
     let text = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<String>);
     let before = move || editing.with(|own| own.as_ref().and_then(|own| own.body.clone()));
@@ -253,7 +272,6 @@ fn EditDialog(whole: Whole, editing: RwSignal<Option<Comment>>) -> impl IntoView
             seen.set(editing.get());
             text.set(before().unwrap_or_default());
             problem.set(None);
-            open.set(true);
         }
     });
     Effect::new(move |_| {

@@ -706,7 +706,9 @@ impl Desktop {
                             }
                         });
                     }
-                    AccountRequest::SignOut => desktop.ask_to_sign_out(&shell, window, cx),
+                    leaves @ (AccountRequest::SignOut | AccountRequest::Delete) => {
+                        desktop.ask_to_leave(&shell, *leaves, window, cx);
+                    }
                 },
             )
             .detach();
@@ -844,8 +846,15 @@ impl Desktop {
         stake
     }
 
-    /// Always asks, since the server's content goes from this computer.
-    fn ask_to_sign_out(self: &Rc<Self>, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
+    /// Before signing out or deleting the account. It always asks, since the server's content
+    /// goes from this computer. Nobody asks again once the account is gone.
+    fn ask_to_leave(
+        self: &Rc<Self>,
+        shell: &Entity<Shell>,
+        leaves: AccountRequest,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(people) = self.people.get().cloned() else {
             return;
         };
@@ -856,21 +865,81 @@ impl Desktop {
         let Some((number, name)) = account.map(|it| (it.number, it.name().to_owned())) else {
             return;
         };
+        // What is written in a conversation that nobody has open is only in the store.
+        let answer = people.read(cx).has_unsent_words(number);
+        let (desktop, shell) = (self.clone(), shell.downgrade());
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            let writes = answer.recv().await.ok();
+            let _ = handle.update(cx, |_, window, cx| {
+                let Some(shell) = shell.upgrade() else {
+                    return;
+                };
+                // Someone can have gone to another server meanwhile.
+                if shell.read(cx).shown_server(cx).as_ref() == Some(&server) {
+                    let who = (server, number, name);
+                    desktop.put_question(&shell, leaves, who, writes, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The question itself. `writes` says whether the store has unsent words, if anybody knows.
+    fn put_question(
+        self: &Rc<Self>,
+        shell: &Entity<Shell>,
+        leaves: AccountRequest,
+        (server, number, name): (SharedString, u64, String),
+        writes: Option<bool>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(people) = self.people.get().cloned() else {
+            return;
+        };
         if window.has_active_prompt() || self.asking.get().is_some() {
             return;
         }
-        let asked = self.lost_with(&server, cx);
-        let detail = match asked.detail() {
-            Some(lost) => format!("{lost} What Aulora has kept of {name} here is deleted."),
-            None => format!("What Aulora has kept of {name} on this computer is deleted."),
+        let mut asked = self.lost_with(&server, cx);
+        asked.loss.drafts |= writes == Some(true);
+        let deletes = leaves == AccountRequest::Delete;
+        let kept = if deletes {
+            "Your account, its sessions and your personal settings are gone for good, also from \
+             this computer. Your messages stay in their channels."
+                .to_owned()
+        } else {
+            format!("What Aulora has kept of {name} on this computer is deleted.")
+        };
+        // Nobody knows, and nothing is found yet. The phones say the same.
+        let anything = "Whatever you haven’t sent or saved yet will be lost.";
+        let lost = if writes.is_none() && !asked.loss.drafts {
+            // What is still on its way is certain all the same.
+            let busy = asked.busy.iter().map(|words| &**words);
+            let all: Vec<&str> = [anything].into_iter().chain(busy).collect();
+            Some(all.join(" "))
+        } else {
+            asked.detail()
+        };
+        let detail = match lost {
+            Some(lost) => format!("{lost} {kept}"),
+            None => kept,
         };
         let handle = window.window_handle();
         self.asking.set(Some(handle));
         let answers = [
             PromptButton::cancel("Cancel"),
-            PromptButton::new("Sign out"),
+            PromptButton::new(if deletes {
+                "Delete account"
+            } else {
+                "Sign out"
+            }),
         ];
-        let question = format!("Sign out of {name}?");
+        let question = if deletes {
+            format!("Delete your account in {name}?")
+        } else {
+            format!("Sign out of {name}?")
+        };
         let answer = window.prompt(PromptLevel::Warning, &question, Some(&detail), &answers, cx);
         let (desktop, shell) = (self.clone(), shell.downgrade());
         cx.spawn(async move |cx| {
@@ -882,6 +951,10 @@ impl Desktop {
             }
             cx.update(|cx| {
                 if asked.covers(&desktop.lost_with(&server, cx)) {
+                    if deletes {
+                        // The server can want a password first. Its page asks for that.
+                        return aulora_settings_desktop::delete_account(&server, cx);
+                    }
                     return people.update(cx, |people, cx| people.sign_out(number, cx));
                 }
                 // Someone went on writing meanwhile.
@@ -889,7 +962,7 @@ impl Desktop {
                     if let Some(shell) = shell.upgrade()
                         && shell.read(cx).shown_server(cx).as_ref() == Some(&server)
                     {
-                        desktop.ask_to_sign_out(&shell, window, cx);
+                        desktop.ask_to_leave(&shell, leaves, window, cx);
                     }
                 });
             });

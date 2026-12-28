@@ -379,10 +379,11 @@ pub(crate) fn form<V: 'static>(
                 .flex_wrap()
                 .gap_2()
                 .when(contested, |x| {
+                    // None of them stands out: either way, somebody's words go.
                     x.child(button(
                         Verb::Replace,
                         "Replace it with mine",
-                        Kind::Main,
+                        Kind::Other,
                         true,
                     ))
                     .child(button(

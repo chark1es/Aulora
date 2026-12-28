@@ -50,14 +50,53 @@ part!(
     feature!(aulora_web_workspace::People)
 );
 part!(
-    people,
+    join,
     draw_invitation,
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
+part!(join, draw_join, JOIN, |shell, _| {
+    aulora_web_workspace::join(shell)
+});
+part!(threads, draw_threads, THREADS, |shell, _| {
+    aulora_web_chat::threads(shell)
+});
+part!(threads, fill_index, INDEX, |_, _| {
+    aulora_web_chat::fill();
+    ().into_any()
+});
+part!(jump, draw_jump, JUMP, |shell, _| {
+    aulora_web_chat::jump(shell)
+});
+part!(here, draw_here, HERE, |shell, _| {
+    aulora_web_chat::here(shell)
+});
+part!(emoji, draw_emoji, EMOJI, |shell, _| {
+    aulora_web_workspace::emoji_picker(shell)
+});
+part!(emoji, begin_emoji, EMOJI_LIST, |shell, _| {
+    aulora_web_workspace::emoji_list(shell)
+});
+part!(dialogs, draw_message_dialog, MESSAGE_DIALOGS, |_, _| {
+    aulora_web_chat::dialog()
+});
+pub const EMOJIS: aulora_web_workspace::EmojiParts = aulora_web_workspace::EmojiParts {
+    picker: EMOJI,
+    list: EMOJI_LIST,
+};
+pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
+    threads: THREADS,
+    fill: INDEX,
+    jump: JUMP,
+    here: HERE,
+    dialogs: MESSAGE_DIALOGS,
+};
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences =
     aulora_web_identity::Preferences { groups: &[] };
+part!(dialogs, draw_dialog, DIALOGS, |_, _| {
+    aulora_web_workspace::dialog()
+});
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell)
 });
@@ -116,10 +155,26 @@ part!(bot, draw_bot, BOT, |shell, place| {
     place.map_or_else(|| ().into_any(), |place| aulora_web_bots::one(shell, place))
 });
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
+    list: BOARD_LIST,
+    board: BOARD,
+};
+const IN_BOARD: aulora_web_board::Inside = aulora_web_board::Inside {
     card: CARD,
+    tools: BOARD_TOOLS,
     settings: BOARD_SETTINGS,
 };
-part!(board, draw_board, BOARD, feature!(BOARDS));
+part!(boards, draw_board_list, BOARD_LIST, |shell, _| {
+    aulora_web_board::list(shell)
+});
+part!(board, draw_board, BOARD, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_board::board(shell, place, IN_BOARD),
+    )
+});
+part!(board_tools, draw_board_tools, BOARD_TOOLS, |_, _| {
+    aulora_web_board::tools()
+});
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
 part!(
     board_settings,
@@ -129,9 +184,27 @@ part!(
 );
 pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
 part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+part!(attached, draw_attached, ATTACHED, |shell, _| {
+    aulora_web_attachments::draw_shown(shell)
+});
+part!(attach, draw_tray, TRAY, |shell, _| {
+    aulora_web_attachments::draw_tray(shell)
+});
+pub const ATTACHMENTS: aulora_web_attachments::Parts = aulora_web_attachments::Parts {
+    shown: ATTACHED,
+    tray: TRAY,
+};
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
         || ().into_any(),
         |place| aulora_web_notes::one(shell, place),
+    )
+});
+pub const SHELVES: aulora_web_files::Files = aulora_web_files::Files { file: FILE };
+part!(files, draw_files, FILES, feature!(SHELVES));
+part!(file, draw_file, FILE, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_files::one(shell, place),
     )
 });

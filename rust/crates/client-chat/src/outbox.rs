@@ -10,6 +10,7 @@
 //! **Copies.** A reply that goes to the channel too is one operation, which names the message
 //! for the channel. That one takes its place once the server has the reply, and not before: a
 //! reply that is refused leaves nothing in the channel.
+use crate::ById;
 use aulora_api::{
     Call, Code, Command, EPOCH_MS, Failure, Id,
     chat::{SendMessage, Sent},
@@ -19,10 +20,7 @@ use aulora_storage::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 /// How often to look for something to send again.
 const LOOK: Duration = Duration::from_millis(700);
@@ -255,7 +253,7 @@ fn acknowledge(store: &mut Store, op: &Id, sequence: i64) -> bool {
 #[derive(Default)]
 pub struct Outbox {
     /// What the server said to messages that failed.
-    reasons: BTreeMap<Id, String>,
+    reasons: ById<String>,
     /// The server asked for a pause until then.
     rest: u64,
 }
@@ -426,9 +424,12 @@ mod tests {
     use aulora_storage::{
         Account, Clock, KeyError, MemoryBackend, Options, SecretVault, VaultKeys,
     };
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
     };
     use zeroize::Zeroizing;
 
