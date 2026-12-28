@@ -400,7 +400,7 @@ test("a folder goes on by itself, and says what couldn't be added", async ({ own
   const { line, forget } = await pickFolder(page, `Diary ${mark}`, files);
   try {
     await expect(line).toContainText("0 of 6 files, ");
-    await expect(line).toContainText("only so many files a minute. This waits, and goes on");
+    await expect(line).toContainText("only so many files at a time. This waits, and goes on");
     await stage(owner.context, "outage", { on: true });
     await expect(line).toContainText("The server doesn't answer. This waits, and goes on");
     await stage(owner.context, "outage", { on: false });
@@ -425,7 +425,7 @@ test("single files wait too while the server takes no more", async ({ owner }) =
   await stage(owner.context, "full", { user: owner.user, ms: 6_000 });
   await pick(page, "Add files", files);
   const waits = view(page).getByRole("list", { name: "Files to send" });
-  await expect(waits.getByText("Interrupted. It goes on by itself.")).toHaveCount(3);
+  await expect(waits.getByText("The server takes only so many files at a time. This waits")).toHaveCount(3);
   await waits.getByRole("button", { name: `Remove ${files[2].name}` }).click();
   for (const file of files.slice(0, 2)) await expect(link(page, file.name)).toBeVisible();
   // Nobody wants the third one any more, so it doesn't come after all.

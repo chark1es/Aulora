@@ -231,8 +231,8 @@ the message that quotes it.
 - **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has
   [one line](features/attachments/src/folder.rs) that says how far it is, one question about the places of its photos,
   and one button for a new try. Two files are on their way at once, at most 2,000 belong to it, and nothing of it is kept
-  over a reload. By default the server takes 120 uploads a minute from one person (`UPLOAD_RATE_LIMIT`). Then a folder
-  waits, says so, and goes on by itself. A folder that somebody drops onto the page isn't taken, because no test here can
+  over a reload. By default the server takes 300 uploads at once from one person and then 10 a second
+  (`UPLOAD_RATE_LIMIT`). After that a folder waits, says so, and goes on by itself. So does a single file. A folder that somebody drops onto the page isn't taken, because no test here can
   drop a real one. The page leads to the button instead.
 - **The place of a photo that is here.** Before somebody new can open a picture, by a move or by sharing it, the server
   [looks at it](features/files/src/passing.rs) and at its older versions. The person can give the others a clean copy.

@@ -19,8 +19,9 @@ An owner's quota counts an upload with its whole size and its preview from the s
 version of a file that is kept. See [`room.rs`](room.rs).
 
 Nobody but the uploader sees it until a feature attaches it. The limits are `UPLOAD_MAX_BYTES` (25 MB
-without it), `UPLOAD_RATE_LIMIT` (120 without it, and 30 in 1.x) and `UPLOAD_RATE_WINDOW_MS`. The storage is `S3_ENDPOINT_URL`,
-`S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`.
+without it), and `UPLOAD_RATE_LIMIT` with `UPLOAD_RATE_WINDOW_MS`: 300 uploads at once, and 10 more each
+second. If only one of the two is set, the other is that of 1.x, 30 or 60000. The storage is
+`S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`.
 
 ## A download
 

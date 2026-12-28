@@ -6,7 +6,7 @@ use crate::{
     care::Asked,
     clean::{Look, look},
     size_text,
-    tray::{Behalf, CHANGED, Desk, Row, Stand, readable, upload},
+    tray::{Behalf, CHANGED, Desk, FULL, Row, Stand, readable, upload},
 };
 use aulora_client_clean::{Doing, Kind, Tells, question};
 use aulora_client_files::making;
@@ -29,8 +29,6 @@ const UNSURE: &str = "Aulora can't tell whether this says where it was taken. Tr
                       fewer files wait for your answer.";
 pub const DROPPED: &str =
     "A folder can't be dropped here. Press “Add a folder” and choose it there.";
-const FULL: &str =
-    "The server takes only so many files a minute. This waits, and goes on by itself.";
 const AWAY: &str = "The server doesn't answer. This waits, and goes on by itself.";
 /// How long the line goes on saying so, in milliseconds. It would flicker if each file waits.
 const SAID: u64 = 3_000;

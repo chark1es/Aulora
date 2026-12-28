@@ -27,6 +27,9 @@ use web_sys::{Blob, File};
 pub const CHANGED: &str = "This file has changed or is gone since it was picked. Remove it here, \
                            and pick it again.";
 
+pub const FULL: &str =
+    "The server takes only so many files at a time. This waits, and goes on by itself.";
+
 /// When the server doesn't say how long to wait.
 const LATER: u64 = 5_000;
 
@@ -37,6 +40,8 @@ pub enum Stand {
     Going(u64, u64),
     /// It goes on by itself.
     Interrupted,
+    /// So does this, once the server takes more: see [`FULL`].
+    Full,
     /// Only the person can decide about it.
     Asking,
     /// The same, together with others.
@@ -304,6 +309,7 @@ pub fn draw(shell: Shell) -> AnyView {
                 format!("{} of {}", size_text(done), size_text(all))
             }
             Stand::Interrupted => "Interrupted. It goes on by itself.".into(),
+            Stand::Full => FULL.into(),
             Stand::Asking | Stand::Waiting => "Waits for your answer".into(),
             Stand::Here => "Ready".into(),
             Stand::Failed(why) => why,
@@ -477,8 +483,8 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
 }
 
 /// Opens the upload of what is left of a file. From then on [`Job`] goes on with it. One of a
-/// folder comes with it and with what hears how it ended. It waits by itself while the server
-/// takes no more, as long as somebody still wants it.
+/// folder comes with it and with what hears how it ended. While the server takes no more, it
+/// waits by itself, as long as somebody still wants it.
 pub async fn upload(
     desk: Desk,
     row: &Row,
@@ -514,16 +520,17 @@ pub async fn upload(
             Ok(started) => break started,
             Err(failure) => failure,
         };
+        let is_full = failure.code == Code::RateLimited;
+        // Nobody presses a button for each file of a folder, so that one waits for more.
         let wait = match Trouble::of(Some(&failure)) {
-            Trouble::Later(wait) => wait.unwrap_or(LATER),
-            // Nobody presses a button for each file of a folder.
+            Trouble::Later(wait) if is_full || folder.is_some() => wait.unwrap_or(LATER),
             Trouble::Epoch | Trouble::SignIn if folder.is_some() => LATER,
             _ => return Err(failure.message),
         };
         let wait = wait.max(1_000);
         match &folder {
-            Some(folder) => (folder.waits)(failure.code == Code::RateLimited, wait),
-            None => row.stand.set(Stand::Interrupted),
+            Some(folder) => (folder.waits)(is_full, wait),
+            None => row.stand.set(Stand::Full),
         }
         pause(Duration::from_millis(wait)).await;
         if !desk.holds(whose) {

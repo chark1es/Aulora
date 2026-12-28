@@ -37,11 +37,25 @@ pub(crate) async fn max_bytes(state: &State, db: &mut PgConnection) -> Result<u6
     Ok(limits.max_upload_bytes.unsigned_abs())
 }
 
-/// So many uploads somebody can begin in a minute if the owner says nothing else. Whole folders
-/// come this way. What protects a server is the space for files and the size of each.
-pub(super) const A_MINUTE: u32 = 120;
+/// So many uploads somebody can begin at once, and in how many milliseconds as many come back.
+/// Whole folders come this way. What protects a server is the space for files and the size of
+/// each.
+const USUAL: (u32, u32) = (300, 30_000);
+/// The same in 1.x.
+const BEFORE: (u32, u32) = (30, 60_000);
 
-/// The variables of 1.x: this many uploads in each window.
+/// From the two variables of 1.x: how many uploads at once, and how many come back in a minute.
+/// Whoever has set one of them meant it together with what 1.x had for the other, so that one
+/// still counts.
+fn rate(limit: Option<u32>, window: Option<u32>) -> (u32, f64) {
+    let (limit, window) = (limit.filter(|n| *n > 0), window.filter(|n| *n > 0));
+    let (burst, window) = match (limit, window) {
+        (None, None) => USUAL,
+        _ => (limit.unwrap_or(BEFORE.0), window.unwrap_or(BEFORE.1)),
+    };
+    (burst, f64::from(burst) * 60_000.0 / f64::from(window))
+}
+
 async fn throttle(
     state: &State,
     db: &mut PgConnection,
@@ -50,13 +64,9 @@ async fn throttle(
     now: i64,
 ) -> Result<()> {
     let set = |name: &str| state.env().get(name)?.parse::<u32>().ok();
-    let burst = set("UPLOAD_RATE_LIMIT")
-        .filter(|n| *n > 0)
-        .unwrap_or(A_MINUTE);
-    let window = set("UPLOAD_RATE_WINDOW_MS").filter(|n| *n > 0);
+    let (burst, per_minute) = rate(set("UPLOAD_RATE_LIMIT"), set("UPLOAD_RATE_WINDOW_MS"));
+    let per_minute = (per_minute * f64::from(times)).ceil() as u32;
     let burst = burst.saturating_mul(times);
-    let window = f64::from(window.unwrap_or(60_000));
-    let per_minute = (f64::from(burst) * 60_000.0 / window).ceil() as u32;
     limit::take(db, now, key, burst, per_minute.max(1)).await
 }
 
@@ -505,4 +515,26 @@ pub(super) async fn load_with_version(
         return Err(lost("of another length"));
     }
     Ok((version, opened))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rate;
+
+    #[test]
+    fn an_owner_who_set_one_of_the_variables_keeps_what_they_had() {
+        for (limit, window, wanted) in [
+            (None, None, (300, 600.0)),
+            // The other one is that of 1.x.
+            (Some(100), None, (100, 100.0)),
+            (None, Some(10_000), (30, 180.0)),
+            (Some(30), Some(60_000), (30, 30.0)),
+            (Some(300), Some(30_000), (300, 600.0)),
+            // Nothing at all, or no limit, is no choice.
+            (Some(0), Some(0), (300, 600.0)),
+            (Some(0), Some(10_000), (30, 180.0)),
+        ] {
+            assert_eq!(rate(limit, window), wanted, "{limit:?} {window:?}");
+        }
+    }
 }
