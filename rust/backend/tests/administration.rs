@@ -454,8 +454,18 @@ async fn jobs_of_a_newer_version_are_named_and_not_late() {
     let left = "SELECT count(*) FROM jobs WHERE kind LIKE 'later.%'";
     assert_eq!(office.number(left).await, 2);
     office.server.advance(2 * HOUR);
+    // The periodic jobs of this version are late now, each lane by its name.
     let jobs = about(&overview(&office).await, "jobs");
-    assert_eq!((jobs[0].0, jobs[1].0), (Level::Broken, Level::Warning));
+    let level = |start: &str| {
+        let mut found = jobs.iter().filter(|(_, text)| text.starts_with(start));
+        found
+            .next()
+            .unwrap_or_else(|| panic!("{start}: {jobs:?}"))
+            .0
+    };
+    assert_eq!(level("Background work: behind"), Level::Broken);
+    assert_eq!(level("Work with other services"), Level::Warning);
+    assert_eq!(level("2 waiting"), Level::Warning);
     office.server.close().await;
 }
 

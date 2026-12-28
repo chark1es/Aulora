@@ -116,6 +116,35 @@ impl Lane {
         Self::Models,
     ];
 
+    /// For owners, as the beginning of a sentence.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Usual => "Background work",
+            Self::Calls => "Ending calls and putting people out of them",
+            Self::Letters => "Mail",
+            Self::Push => "Waking phones and browsers",
+            Self::Outside => "Work with other services and the storage",
+            Self::Models => "Work with the language and speech models",
+        }
+    }
+
+    /// What to look at if its jobs are late.
+    pub(crate) fn advice(self) -> &'static str {
+        match self {
+            Self::Usual => "Restart the server if this doesn't pass.",
+            Self::Calls => "See whether LiveKit answers.",
+            Self::Letters => "See whether the mail relay answers.",
+            Self::Push => "The push relay or a push service may answer slowly.",
+            Self::Outside => "One of them may answer slowly.",
+            Self::Models => "The model may be slow, or there is a lot to do.",
+        }
+    }
+
+    /// Whether people suffer at once if its jobs are late.
+    pub(crate) fn is_urgent(self) -> bool {
+        matches!(self, Self::Usual | Self::Calls | Self::Letters)
+    }
+
     /// How many of its jobs run at once in each server.
     pub(crate) fn workers(self) -> usize {
         match self {

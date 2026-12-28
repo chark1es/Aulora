@@ -6,7 +6,7 @@ use aulora_api::{Call, Code, EPOCH_MS, Id, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::{collections::BTreeMap, time::Duration};
-use tokio::time::Instant;
+use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 /// How far a client's epoch may lie ahead, for servers with different clocks.
 const CLOCK_SKEW_MS: i64 = 60_000;
@@ -21,10 +21,16 @@ pub struct Ctx {
     caller: Option<Caller>,
     events: BTreeMap<String, Vec<(&'static str, Value)>>,
     wakes: Vec<hub::Wake>,
+    /// The account's place at the database. Jobs need none.
+    _turn: Option<OwnedSemaphorePermit>,
 }
 
 impl Ctx {
     pub(crate) async fn begin(state: &State, caller: Option<Caller>) -> Result<Self> {
+        let turn = match &caller {
+            Some(caller) => Some(state.usage().turn(&caller.user).await?),
+            None => None,
+        };
         Ok(Self {
             tx: state.pool().begin().await?,
             state: state.clone(),
@@ -32,6 +38,7 @@ impl Ctx {
             caller,
             events: BTreeMap::new(),
             wakes: Vec::new(),
+            _turn: turn,
         })
     }
 
@@ -296,6 +303,7 @@ pub(crate) async fn perform(state: &State, caller: &Caller, call: &Call) -> Resu
         .get(call.name.as_str())
         .ok_or_else(|| Error::invalid("This server doesn't know that command."))?;
     let content = Content::of(state, &caller.user, call)?;
+    state.usage().change(&caller.user)?;
     limit::guess(state, caller, entry.guesses).await?;
     let mut tries = 1;
     let (output, last) = loop {

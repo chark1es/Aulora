@@ -52,7 +52,8 @@ impl Job for Forgotten {
                      It works once, for one hour, and signs you out everywhere. A second factor \
                      stays on.\n\nIf you didn't ask for it, ignore this mail."
                 ),
-            );
+            )
+            .until(expires_at);
             mail::enqueue(&mut ctx, &letter).await?;
         }
         ctx.commit().await

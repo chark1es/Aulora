@@ -177,7 +177,13 @@ async fn look_up(
 
 /// Mails the invite. Refuses if the server can't send mail. The queued copy is
 /// sealed, because it holds the code.
-async fn send(ctx: &mut Ctx, invite: &Id, to: &str, code: &str) -> Result<()> {
+async fn send(
+    ctx: &mut Ctx,
+    invite: &Id,
+    to: &str,
+    code: &str,
+    expires_at: Option<i64>,
+) -> Result<()> {
     let workspace = workspace_name(ctx.db()).await?;
     let origin = ctx.state.settings().origin.clone();
     let letter = Letter::new(
@@ -187,7 +193,8 @@ async fn send(ctx: &mut Ctx, invite: &Id, to: &str, code: &str) -> Result<()> {
             "You're invited to join {workspace} on Aulora.\n\n{origin}/invite/{code}\n\n\
              The invite works once, for an account with this address."
         ),
-    );
+    )
+    .until(expires_at);
     mail::enqueue_invite(ctx, &letter, invite).await?;
     mailed(ctx, invite, &InviteMail::Waiting { reason: None }).await
 }
@@ -301,7 +308,7 @@ impl Handle for CreateInvite {
         .execute(ctx.db())
         .await?;
         if let (InviteKind::Email, Some(to)) = (self.kind, &email) {
-            send(ctx, &id, to, &shown).await?;
+            send(ctx, &id, to, &shown, expires_at).await?;
         } else {
             told(ctx, &id);
         }

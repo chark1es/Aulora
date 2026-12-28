@@ -162,6 +162,7 @@ no moderators.
 | An account existed right after registration. | It exists after the mailed code. | New members | Mail must work |
 | Mail was optional. | Nobody but the owner can join until a relay accepted a test mail. | Operators | Set up SMTP or Resend and send the test |
 | STARTTLS was used if the relay offered it. | It is required, and a password is never sent without encryption. | Operators with an old or internal relay | `SMTP_TLS=implicit`, or `none` for an internal relay without a password |
+| A letter that the relay didn't take was gone. | It is tried for three to five hours, and a code or link that has ended meanwhile isn't sent. | People during an outage of the relay | Nothing |
 | Mail went through the SMTP gateway container. | The server speaks SMTP itself. | Operators | Remove `SMTP_GATEWAY_URL` and `SMTP_GATEWAY_TOKEN`. Set `SMTP_HOST` and the other `SMTP_` variables |
 | One database login did everything. | The tables belong to a second role. | Operators | Set `AULORA_MIGRATION_DATABASE_URL` |
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
@@ -386,6 +387,17 @@ A search still finds whole words and the start of words only, and all bodies sta
 Board and note limits are those of 1.x. They count characters where 1.x counted UTF-16 units, so a text
 with emoji can be longer. A request that saves a note may have 1 MB, so that 100,000 characters fit in
 every script. The same goes for one that saves the files of a bot. All others keep the limit of 256 KB.
+
+**For each account**, with all its devices and programs. 1.x had none of these. They are far above normal use;
+[`usage.rs`](../../rust/backend/src/usage.rs) says how the numbers came about.
+
+| What | Limit | What happens then |
+| --- | --- | --- |
+| Changes of any kind | 1,000 at once, and 10 more each second | The app waits a moment and tries again by itself |
+| Requests at the database at the same time | 6 | The others wait their turn |
+| Open connections, one for each device and tab | 64 | The next one is refused until another closes |
+| Channels, boards and other things that all its devices follow together | 5,000 | The next one is followed later |
+| Wrong passwords for one account | 10 from one network and 2 more each minute. 200 from everywhere, and 20 more each minute | People wait. **A stranger can't lock somebody out**, unless they have many networks |
 
 ## Bots and webhooks
 

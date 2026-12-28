@@ -1,6 +1,7 @@
 use crate::{Caller, Error, Result, State, limit};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// A read-only transaction that sees one moment, for one account.
 pub struct View {
@@ -8,11 +9,14 @@ pub struct View {
     pub state: State,
     pub caller: Caller,
     pub now: i64,
+    /// The account's place at the database.
+    _turn: OwnedSemaphorePermit,
 }
 
 impl View {
     /// Opens the snapshot and proves in it that the session is still good.
     pub(crate) async fn open(state: &State, caller: &Caller) -> Result<Self> {
+        let turn = state.usage().turn(&caller.user).await?;
         let now = state.now();
         let mut tx = state.pool().begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -24,6 +28,7 @@ impl View {
             state: state.clone(),
             caller: caller.clone(),
             now,
+            _turn: turn,
         })
     }
 

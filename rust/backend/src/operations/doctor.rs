@@ -2,6 +2,7 @@
 //! wrong and what to do.
 use super::{
     backup,
+    jobs::Queue,
     relay::{self, Address, LiveKit, Told},
     store::Store,
 };
@@ -267,24 +268,25 @@ fn limits() -> Option<Finding> {
 }
 
 async fn queue(state: &State) -> Finding {
-    let now = state.now();
-    let counts = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
-        "SELECT count(*) FILTER (WHERE state <> 'dead'), count(*) FILTER (WHERE state = 'dead'),
-            min(run_at) FILTER (WHERE state = 'queued') FROM jobs",
-    )
-    .fetch_one(state.pool())
-    .await;
-    let Ok((waiting, dead, oldest)) = counts else {
+    let read = async {
+        let mut db = state.pool().acquire().await?;
+        Queue::read(state, &mut db).await
+    };
+    let Ok(queue) = read.await else {
         return finding("jobs", Level::Broken, "the queue can't be read");
     };
-    let late = oldest.map_or(0, |at| (now - at).max(0) / 60_000);
-    if late >= 10 {
-        return finding(
-            "jobs",
-            Level::Broken,
-            format!("the oldest job has waited for {late} minutes. Check that the server runs"),
-        );
+    let late = queue.about_late(state.now());
+    if !late.is_empty() {
+        let is_broken = late.iter().any(|(is_broken, _)| *is_broken);
+        let level = if is_broken {
+            Level::Broken
+        } else {
+            Level::Warning
+        };
+        let lines: Vec<String> = late.into_iter().map(|(_, text)| text).collect();
+        return finding("jobs", level, lines.join(" "));
     }
+    let (waiting, dead) = (queue.queued + queue.running, queue.dead);
     if dead > 0 {
         return finding(
             "jobs",

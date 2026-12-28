@@ -854,3 +854,121 @@ async fn a_fence_outlives_every_epoch_that_it_is_for() {
     execute(state, &mira, &hello(server.now())).await.unwrap();
     server.close().await;
 }
+
+/// So many events that nobody hears of, because their items aren't there.
+async fn events(server: &Fixture, list: &str, count: i64) {
+    for sql in [
+        "INSERT INTO stream_events SELECT $1, n, 'added', '{}'::jsonb, $3
+         FROM generate_series(1, $2::bigint) n",
+        "INSERT INTO stream_heads (stream, head) SELECT $1, $2 WHERE $3::bigint > 0",
+    ] {
+        sqlx::query(sql)
+            .bind(format!("list:{list}"))
+            .bind(count)
+            .bind(server.now())
+            .execute(server.state.pool())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_absence_in_one_stream_holds_up_nothing_else() {
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    for list in ["a", "b", "c"] {
+        allow(&server, list, "mira").await;
+    }
+    events(&server, "a", 4_000).await;
+    events(&server, "c", 5_001).await;
+    let (_, token) = server.sign_in("mira").await;
+    let mut socket = server.connect(&token).await;
+    socket.subscribe("list:a", Some(0)).await;
+    let own = call("own", socket.epoch, &add(&["b"], "own"));
+    socket.send(&Client::Command(own)).await;
+    socket.subscribe("list:b", None).await;
+    let (mut seen, mut order) = (0, Vec::new());
+    while order.len() < 3 {
+        match socket.next().await.unwrap() {
+            Server::Event { stream, seq, .. } if stream == "list:a" => {
+                assert_eq!(seq, seen + 1);
+                seen = seq;
+            }
+            Server::Done { .. } => order.push("done"),
+            Server::Ready { stream, .. } if stream == "list:a" => order.push("a"),
+            Server::Ready { stream, .. } if stream == "list:b" => order.push("b"),
+            Server::Snapshot { stream, .. } => assert_eq!(stream, "list:b"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((seen, order), (4_000, vec!["done", "b", "a"]));
+    // Too far behind: it starts over.
+    socket.subscribe("list:c", Some(0)).await;
+    let Some(Server::Snapshot { head, .. }) = socket.next().await else {
+        panic!("it was read out");
+    };
+    assert_eq!(head, 5_001);
+    server.close().await;
+}
+
+/// A question that takes its time.
+#[derive(Serialize, Deserialize)]
+struct Ponder {}
+impl Query for Ponder {
+    const NAME: &'static str = "test.ponder";
+    type Output = ();
+}
+impl Answer for Ponder {
+    async fn run(self, view: &mut View) -> Result<()> {
+        sqlx::query("SELECT pg_sleep(1)").execute(view.db()).await?;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_account_leaves_room_for_the_others() {
+    let Some(server) = server(vec![feature().query::<Ponder>()]).await else {
+        return;
+    };
+    let (mira, token) = server.sign_in("mira").await;
+    let (theo, _) = server.sign_in("theo").await;
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..24 {
+        let (state, mira) = (server.state.clone(), mira.clone());
+        asked.spawn(async move { query(&state, &mira, "test.ponder", json!({})).await });
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    let counted = query(&server.state, &theo, "test.count", json!({})).await;
+    assert_eq!(counted.unwrap(), 0);
+    assert!(started.elapsed() < Duration::from_millis(700));
+    // Hers wait for each other, and all are answered.
+    for answer in asked.join_all().await {
+        answer.unwrap();
+    }
+
+    let mut sockets = Vec::new();
+    for _ in 0..64 {
+        sockets.push(server.connect(&token).await);
+    }
+    let sync = format!("http://{}/v2/sync", server.address);
+    let one_more = async || {
+        let request = reqwest::Client::new().get(&sync).bearer_auth(&token);
+        let request = request
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "AAAAAAAAAAAAAAAAAAAAAA==");
+        request.send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(one_more().await, 429);
+    drop(sockets);
+    // The server notices each closed socket in a moment.
+    let end = Instant::now() + Duration::from_secs(20);
+    while one_more().await != 101 {
+        assert!(Instant::now() < end, "the places never came back");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.close().await;
+}
