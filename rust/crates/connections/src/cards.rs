@@ -5,10 +5,10 @@ use aulora_api::{
     Failure, Id,
     github::{GetCards, GetPreview, Preview, Resolve},
 };
-use aulora_client_connections::card::{Ask, Cards, Own, Shown};
+use aulora_client_connections::card::{Ask, Cards, Own, Shown, question};
 
 use crate::{
-    Ctx, Part,
+    Ctx, Part, Say,
     loaded::{Loaded, parse},
 };
 
@@ -19,8 +19,14 @@ pub struct Linked {
     connection: Option<Id>,
     /// One question at a time, with its ticket.
     asking: Option<(u64, Ask)>,
-    /// What others would see of a link, for the person who may show it to them.
-    preview: Option<(String, Loaded<Preview>)>,
+    offer: Option<Offer>,
+}
+
+/// Someone wants to show others what a link leads to.
+struct Offer {
+    message: Id,
+    /// What they would see.
+    preview: Loaded<Preview>,
 }
 
 impl Linked {
@@ -36,12 +42,6 @@ impl Linked {
             Some(_) => self.cards.own(message),
             None => vec![],
         }
-    }
-
-    /// After [`Services::open_preview`](crate::Services::open_preview) with this link.
-    pub fn preview(&self, url: &str) -> Option<&Loaded<Preview>> {
-        let (of, preview) = self.preview.as_ref()?;
-        (of == url).then_some(preview)
     }
 
     pub(crate) fn see(&mut self, ctx: &mut Ctx<'_>, messages: &[(Id, String)]) {
@@ -72,7 +72,7 @@ impl Linked {
             return;
         }
         self.connection = connection.cloned();
-        self.preview = None;
+        self.offer = None;
         self.asking
             .take_if(|(_, ask)| matches!(ask, Ask::Resolve(_)));
         self.cards.stranger();
@@ -112,10 +112,25 @@ impl Linked {
         ticket: u64,
         answer: &Result<String, Failure>,
     ) -> bool {
-        if let Some((_, preview)) = &mut self.preview
-            && preview.answered(ticket, answer, ctx.server)
+        if let Some(offer) = &mut self.offer
+            && offer.preview.answered(ticket, answer, ctx.server)
         {
-            ctx.changed(Part::Cards);
+            let message = offer.message.clone();
+            let say = match offer.preview.get() {
+                Some(preview) => Say::Offer {
+                    message,
+                    question: question(preview, "Everyone who can read this message"),
+                },
+                None => {
+                    let why = offer.preview.problem().map(|why| why.message.clone());
+                    self.offer = None;
+                    Say::NotOffered {
+                        message,
+                        why: why.unwrap_or_default(),
+                    }
+                }
+            };
+            ctx.step.says.push(say);
             return true;
         }
         let Some((_, ask)) = self.asking.take_if(|(own, _)| *own == ticket) else {
@@ -134,15 +149,21 @@ impl Linked {
     }
 
     /// A preview works once and not for long, so each time asks anew.
-    pub(crate) fn open_preview(&mut self, ctx: &mut Ctx<'_>, url: &str) {
+    pub(crate) fn offer(&mut self, ctx: &mut Ctx<'_>, message: Id, url: &str) {
+        let Some(ticket) = ctx.read(&GetPreview { url: url.into() }) else {
+            let why = "You’re offline. Try again once you’re connected.".into();
+            ctx.step.says.push(Say::NotOffered { message, why });
+            return;
+        };
         let mut preview = Loaded::default();
-        preview.asks(ctx.read(&GetPreview { url: url.into() }));
-        self.preview = Some((url.into(), preview));
-        ctx.changed(Part::Cards);
+        preview.asks(Some(ticket));
+        self.offer = Some(Offer { message, preview });
     }
 
-    pub(crate) fn close_preview(&mut self, ctx: &mut Ctx<'_>) {
-        self.preview = None;
-        ctx.changed(Part::Cards);
+    /// The message and its preview, once somebody has read what others will see. The offer is
+    /// over then.
+    pub(crate) fn offered(&mut self) -> Option<(Id, Id)> {
+        let offer = self.offer.take()?;
+        Some((offer.message, offer.preview.get()?.id.clone()))
     }
 }

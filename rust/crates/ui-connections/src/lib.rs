@@ -7,6 +7,7 @@ mod github;
 mod guests;
 mod library;
 mod linked;
+mod make;
 mod meetings;
 mod model;
 mod parts;

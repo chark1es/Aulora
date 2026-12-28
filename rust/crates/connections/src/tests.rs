@@ -933,18 +933,98 @@ fn an_author_shows_a_title_after_reading_what_others_will_see() {
     let mut app = App::connected();
     see(&mut app, "m1");
     app.answer("github.cards", json!([]));
-    app.call(|services, accounts, now| services.open_preview(accounts, PULL, now));
-    assert!(app.services.linked().preview(PULL).unwrap().is_loading());
+    app.call(|services, accounts, now| services.offer_link(accounts, id("m1"), PULL, now));
     let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
     app.answer("github/preview", preview);
-    let found = app.services.linked().preview(PULL).unwrap().get().unwrap();
-    assert!(found.private);
-    let preview = found.id.clone();
-    app.call(|services, accounts, now| services.share_link(accounts, id("m1"), preview, now).1);
+    let asks = |app: &App| {
+        let mut says = app.says.iter().rev();
+        says.find_map(|say| match say {
+            Say::Offer { message, question } => Some((message.clone(), question.clone())),
+            _ => None,
+        })
+    };
+    let (message, question) = asks(&app).unwrap();
+    assert_eq!(message, id("m1"));
+    assert!(question.contains("“Faster maps”") && question.contains("private repository"));
+    assert!(app.left("github.shareLink").is_empty());
+    app.call(|services, accounts, now| services.answer_offer(accounts, true, now));
     let sent = app.left("github.shareLink");
     assert_eq!(sent[0]["args"], json!({"message": "m1", "preview": "p1"}));
-    app.call(Services::close_preview);
-    assert!(app.services.linked().preview(PULL).is_none());
+    let op = id(sent[0]["op"].as_str().unwrap());
+    let error = failure(Code::Conflict, "Look at it again first.");
+    app.hear(Server::Failed { op, error });
+    let why = Say::NotOffered {
+        message: id("m1"),
+        why: "Look at it again first.".into(),
+    };
+    assert!(app.says.contains(&why));
+
+    // One question has one answer, and a no sends nothing.
+    app.call(|services, accounts, now| services.answer_offer(accounts, true, now));
+    app.call(|services, accounts, now| services.offer_link(accounts, id("m1"), PULL, now));
+    let preview = json!({"id": "p2", "private": false, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    app.call(|services, accounts, now| services.answer_offer(accounts, false, now));
+    assert_eq!(app.left("github.shareLink").len(), 1);
+}
+
+#[test]
+fn a_card_is_made_after_reading_what_others_will_see() {
+    let mut app = App::connected();
+    app.call(|services, accounts, now| services.open_making(accounts, PULL, now));
+    let board = |name: &str, title: &str, archived: bool| {
+        json!({"id": name, "name": title, "private": false, "archived": archived,
+            "updatedAt": 1})
+    };
+    let boards = json!([
+        board("z", "Zoo", false),
+        board("old", "Attic", true),
+        board("b", "barn", false),
+    ]);
+    app.snapshot("boards", boards);
+    let names = |app: &App| {
+        let making = app.services.making(PULL).unwrap();
+        let boards = making.boards().unwrap().iter();
+        boards.map(|one| one.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&app), ["barn", "Zoo"]);
+    let column = |name: &str| json!({"id": name, "name": name});
+    let columns = json!({"board": {"columns": [column("todo"), column("done")]}, "cards": []});
+    app.snapshot("board:b", columns);
+    // Nobody has read what others will see.
+    let make = |app: &mut App| {
+        let mut sent = None;
+        app.call(|services, accounts, now| {
+            let (op, step) = services.make_card(accounts, " Faster maps ", now);
+            sent = op;
+            step
+        });
+        sent
+    };
+    assert_eq!(make(&mut app), None);
+    let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    let making = app.services.making(PULL).unwrap();
+    assert_eq!(making.title(), Some("Faster maps"));
+    let question = making.question().unwrap();
+    assert!(question.starts_with("Everyone who can see the board will see “Faster maps”"));
+    app.call(|services, accounts, now| services.choose_column(accounts, "done", now));
+    let op = make(&mut app).unwrap();
+    let args = json!({"board": "b", "column": "done", "title": "Faster maps", "githubLink": PULL});
+    assert_eq!(app.left("board.create_card")[0]["args"], args);
+    app.done("board.create_card", json!("c7"));
+    assert_eq!(app.services.ended(&op), Some(Ok(json!("c7"))));
+
+    // Another board has other columns.
+    app.call(|services, accounts, now| services.choose_board(accounts, &id("z"), now));
+    assert!(app.services.making(PULL).unwrap().columns().is_empty());
+    assert_eq!(make(&mut app), None);
+    // The form of another tab is gone. This one stays.
+    let other = "https://github.com/ridgeline/maps/issues/12";
+    app.call(|services, accounts, now| services.close_making(accounts, other, now));
+    assert!(app.services.making(PULL).is_some());
+    app.close("workspace");
+    assert!(app.services.making(PULL).is_none());
 }
 
 #[test]

@@ -43,8 +43,12 @@ A meeting is planned and changed with `plan` and `replan`. They return an ID: ke
 `ended` says what came of it.
 
 **Links to GitHub in messages.** Call `see_messages` for every message that is drawn. `linked` says what to show under it:
-what its author showed to everyone, or what this person's own account sees. Before `share_link`, show what `open_preview`
-found, in the words of `card::question`.
+what its author showed to everyone, or what this person's own account sees. For a link in their own message, call
+`offer_link`. `Say::Offer` brings the question that they read first, and `answer_offer` takes their answer. `hide_link`
+takes it back. `Say::NotOffered` says why one of these didn't work.
+
+**A card from an issue.** `open_making` begins it, and `making` has the boards, the columns and what others will see.
+Show that before `make_card`. `ended` has the card's ID. Call `close_making` when the form is gone.
 
 **Guests.** `guests` has who waits at each call that this person answers for. Meetings that they host are asked about
 by themselves, and `open_lobby` is for the call of a channel. A new link is in `made` once and only on this device:
