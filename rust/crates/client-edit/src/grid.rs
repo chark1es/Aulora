@@ -460,6 +460,14 @@ impl Axis {
         self.within(handle / way * self.end())
     }
 
+    /// This one, or the nearest before it that isn't hidden.
+    pub fn up_to(&self, index: usize) -> usize {
+        match self.count {
+            0 => 0,
+            _ => self.go(index + 1, index),
+        }
+    }
+
     /// From `index` to this one, or to the next that isn't hidden.
     fn go(&self, index: usize, to: usize) -> usize {
         let (back, to) = (to < index, to.min(self.count - 1));
@@ -722,6 +730,14 @@ mod tests {
         let area = Area::new(1..4, 25..28);
         assert_eq!((area.rows_name().as_str(), area.count()), ("2:4", 9));
         assert_eq!(area.columns_name(), "Z:AB");
+    }
+
+    #[test]
+    fn the_last_line_that_can_be_seen_is_found() {
+        let own = Axis::new(&lines(10., &[(3, 0.), (4, 0.)]), 5, 0, 1., 200.);
+        assert_eq!((own.up_to(1), own.up_to(4), own.up_to(9)), (1, 2, 2));
+        let empty = Axis::new(&lines(10., &[]), 0, 0, 1., 200.);
+        assert_eq!(empty.up_to(0), 0);
     }
 
     #[test]

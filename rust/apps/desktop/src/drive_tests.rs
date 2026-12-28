@@ -374,11 +374,8 @@ fn a_large_sheet_is_changed_at_its_far_end(cx: &mut TestAppContext) {
     assert!(has(&cells(&stage, cx), "A900020: "));
 
     tab_until(&stage, "Table Costs", cx);
+    // The last cell that holds something, and not the empty rows behind it.
     stage.press("ctrl-end", cx);
-    for _ in 0..20 {
-        stage.press("up", cx);
-    }
-    stage.press("left left left left", cx);
     assert!(has(&cells(&stage, cx), "XEZ900000: last"));
     stage.press("enter", cx);
     assert_eq!(stage.focused(cx), "Content of XEZ900000");
@@ -451,12 +448,8 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
     assert_eq!(stage.focused(cx), "Content of B2");
     stage.press("escape", cx);
 
-    // The first row stays in sight at the other end, and no cell is there twice. The grid ends 20
-    // empty rows below the last one that holds something, which can be more than fit.
+    // The first row stays in sight at the other end, and no cell is there twice.
     stage.press("ctrl-end", cx);
-    for _ in 0..20 {
-        stage.press("up", cx);
-    }
     let mut all = cells(&stage, cx);
     assert!(has(&all, "A1: month") && has(&all, "A500: end"), "{all:?}");
     assert!(!has(&all, "A2: "));

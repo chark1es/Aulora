@@ -289,6 +289,15 @@ pub trait Grids: Shows {
         Some(paper.grid.axes(self.extent(held, cx), Size::default()))
     }
 
+    /// Where the last row and the last column meet that hold something. Nothing for a table of which
+    /// only a part is here, since nobody knows it then.
+    fn last_filled(&self) -> Option<(usize, usize)> {
+        let paper = self.paper();
+        let held = paper.held.as_ref().filter(|_| paper.part().is_none())?;
+        let table = held.tables.get(paper.table)?;
+        Some((table.rows.checked_sub(1)?, table.columns.checked_sub(1)?))
+    }
+
     /// Why this cell can't be changed.
     fn no_change(&self, held: &Held, (row, column): (usize, usize)) -> Option<&'static str> {
         let paper = self.paper();
@@ -463,7 +472,11 @@ pub trait Grids: Shows {
         // With Shift the first cell stays, and the other corner moves.
         let from = grid.far.filter(|_| mods.shift).unwrap_or(grid.chosen);
         let here = grid.layout.around(from);
-        if let Some(to) = next(key, &here, (&down, &right), far, mods.alt) {
+        // Behind the last cell that holds something there are only empty ones for something new.
+        let last = self.last_filled().filter(|_| far && key == "end");
+        let last = last.map(|(row, column)| (down.up_to(row), right.up_to(column)));
+        let to = last.or_else(|| next(key, &here, (&down, &right), far, mods.alt));
+        if let Some(to) = to {
             if mods.shift {
                 self.reach(to, cx);
             } else {
