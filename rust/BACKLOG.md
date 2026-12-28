@@ -62,8 +62,8 @@ owner's accounts.
 - The adapter does not combine redundant reads, and holds a chunk in memory twice.
 - Linking an existing Aulora file, approval of a workspace link by a manager, and
   unlinking are not built.
-- The simulations drive no change of who may see a file, no supplied bytes and no
-  disconnect. Those have only their named cases.
+- The simulations drive no supplied bytes and no disconnect. Those have only their
+  named cases.
 - Each proof reads a link's whole observation ledger. An observation also makes a
   log commit that began before it start again, which has not been measured on a
   busy file.

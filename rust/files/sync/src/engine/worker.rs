@@ -245,6 +245,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.schedule_pushes().await?;
         self.schedule_inspections().await?;
         self.schedule_deliveries().await?;
+        self.schedule_copies().await?;
         self.schedule_shares().await?;
         self.schedule_notices().await?;
         self.release_held().await?;

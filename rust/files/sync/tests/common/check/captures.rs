@@ -339,7 +339,9 @@ async fn nothing_left(world: &World) -> Check {
     .await;
     ensure!(left.is_empty(), "never recovered nor given up: {left:?}");
     let blocked = state(world).await == "blocked";
-    let doubt = |r: &String| r.starts_with("Drive lists a revision");
+    // A person's to end: a conflict, or a revision nobody could fetch.
+    let waits = ["Drive lists a revision", "diverged"];
+    let doubt = |r: &String| waits.iter().any(|w| r.starts_with(w));
     ensure!(
         !blocked || status.reasons.iter().all(doubt),
         "still blocked with nothing left to do: {:?}",

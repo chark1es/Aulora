@@ -328,7 +328,10 @@ impl Base {
              UPDATE drive_owed SET closed_at=0 WHERE closed_at IS NULL;
              INSERT INTO drive_halts(link_id,state,reason,at) SELECT id,'stopped','set aside',0
                FROM drive_links ON CONFLICT DO NOTHING;
-             UPDATE drive_sessions SET retired=true;",
+             UPDATE drive_sessions SET retired=true;
+             UPDATE drive_divergences SET closed_at=0 WHERE closed_at IS NULL;
+             UPDATE drive_copies SET look_at=9000000000000000;
+             UPDATE drive_notice_entries SET failed_at=0;",
         )
         .execute(&self.pool)
         .await

@@ -57,6 +57,15 @@ pub(crate) struct NewLink<'a> {
 
 impl NewLink<'_> {
     pub(crate) async fn insert(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
+        // A disconnect takes the same row: it has this link, or this has the news.
+        let live = "SELECT NOT revoked FROM drive_grants WHERE id=$1 FOR SHARE";
+        let live: bool = sqlx::query_scalar(live)
+            .bind(&self.pick.grant)
+            .fetch_one(&mut *db)
+            .await?;
+        if !live {
+            return Err(Error::Invalid("the grant was disconnected"));
+        }
         let audience = audience(db, &self.pick.file).await?;
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
