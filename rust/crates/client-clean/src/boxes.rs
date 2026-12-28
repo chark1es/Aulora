@@ -28,7 +28,6 @@ pub async fn recognise(source: &mut Source, start: &[u8]) -> Result<Option<Kind>
         b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"mif2", b"msf1", b"avif",
         b"avis",
     ];
-    // Music and voices have names that people want to keep.
     const SOUNDS: [&[u8; 4]; 5] = [b"M4A ", b"M4B ", b"M4P ", b"F4A ", b"F4B "];
     const FIRST: [&[u8]; 6] = [b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"];
     if start.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n")
@@ -55,7 +54,7 @@ pub async fn recognise(source: &mut Source, start: &[u8]) -> Result<Option<Kind>
         return Ok(Some(Kind::Raw));
     }
     if SOUNDS.iter().any(|sound| main == *sound) {
-        return Ok(None);
+        return Ok(Some(Kind::Sound));
     }
     let others = brands.get(16..).unwrap_or_default().chunks_exact(4);
     let mut all = others.chain([main]);
@@ -161,7 +160,22 @@ async fn outermost(source: &mut Source) -> Result<(Vec<Part>, u64), Why> {
     Ok((all, at))
 }
 
-pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
+/// Whether this is a voice or a piece of music, although its name says that it is a film.
+pub async fn is_sound(source: &mut Source) -> Result<bool, Why> {
+    let (mut at, size) = (0, source.size);
+    for _ in 0..MOST_BOXES {
+        let Some(next) = part(source, at, size).await? else {
+            break;
+        };
+        if &next.kind == b"moov" {
+            return film::is_sound(source, &next).await;
+        }
+        at = next.end;
+    }
+    Ok(false)
+}
+
+pub async fn pieces(source: &mut Source, sound: bool) -> Result<Vec<Piece>, Why> {
     let mut edits = Edits::default();
     let (parts, end) = outermost(source).await?;
     let data: Vec<Range<u64>> = parts
@@ -176,7 +190,14 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
         let picture = &part.kind == b"meta" && heif::is_picture(source, part).await?;
         match &part.kind {
             b"ftyp" | b"styp" | b"pdin" | b"sidx" | b"ssix" | b"mdat" | b"mfra" | b"wide" => {}
-            b"moov" => film::movie(source, part, &data, fragments, &mut edits).await?,
+            b"moov" => {
+                let about = film::About {
+                    data: &data,
+                    fragments,
+                    sound,
+                };
+                film::movie(source, part, &about, &mut edits).await?;
+            }
             b"moof" => film::fragment(source, part, &mut edits).await?,
             b"meta" if picture => {
                 shown = true;

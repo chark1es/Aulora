@@ -1,4 +1,4 @@
-# Photos and films without their place
+# Photos, films and voices without their place
 
 Cameras write into a file where it was taken, when and with what. This crate takes that out before a file leaves the
 device. Every app calls it at the one place where a picked, pasted, shared or dropped file enters, before the size and
@@ -45,7 +45,7 @@ the same number. Raise `RULES` with every change after which any file could have
 It is never cleaned by half. The file stands above the message field and isn't uploaded yet, with the question in
 `WARNING` and the two answers `SEND` and `REMOVE`. Nothing is chosen beforehand. The message waits for the answer only
 if somebody sends it, and then the question gets the focus. The answer counts for this one file. Nobody is asked about
-a file that is no picture or film.
+a file that is no picture or film. Music or a voice that can't be read for sure is `Other`, and goes as it is.
 
 1.x draws a picture again to get rid of its place. If that fails, it sends the picture as it is and says nothing. It
 never cleans a film.
@@ -62,18 +62,22 @@ The content decides what a file is, never its name.
 | GIF | The frames, how long each is shown, how often they repeat, and the colour profile |
 | HEIC, AVIF | The pictures and their properties, with orientation and gain map |
 | MP4, MOV, M4V, 3GP | Pictures, sound and subtitles, all where they were in the file |
-| WebM, Matroska | The same, and the names of chapters |
+| WebM, Matroska | The same |
+| M4A, and voices in a container for films | The sound. Of music also title, artist, album, cover and so on |
+| MP3, WAV, FLAC, Ogg | Everything, except a place in a field with a name such as `LOCATION` or `GPSLatitude` |
 
-These are lists of what is kept. Whatever isn't on them goes, also what nobody knows yet: Exif, XMP, IPTC, comments,
-dates, names, small pictures, tracks with the movements of a camera, and everything behind the end of the picture. In a
-film and in HEIC nothing may move, because tables say where the pictures are. There it becomes zeros. The orientation is
-written into new notes that say nothing else. Of a gain map only the numbers are taken over, one by one.
+Except for the last row these are lists of what is kept. Whatever isn't on them goes, also what nobody knows yet:
+Exif, XMP, IPTC, comments, dates, names, small pictures, tracks with the movements of a camera, and everything behind
+the end of the picture. In a film and in HEIC nothing may move, because tables say where the pictures are. There it
+becomes zeros. The orientation is written into new notes that say nothing else. Of a gain map only the numbers are
+taken over, one by one.
 
 ## What it doesn't do
 
 - **Not cleaned, so people are asked:** TIFF and what cameras store without developing it (DNG, CR2, NEF …), JPEG XL,
   JPEG 2000, Photoshop, AVI, WMV and AVCHD, and a film with a camera's data in many small parts.
-- **Not looked at:** documents, and music and voices such as M4A. Their names are there for people.
+- **Not looked at:** documents, sound in other files such as AMR or AIFF, and the cover of a piece of music.
+- A recorder can name a voice after the street. That name goes from the file, but the file can still be called so.
 - **Not changed:** what can be seen or heard, subtitles and chapters, the time code, and what is written inside of the
   compressed pictures.
 - A photo with a film behind it, or inside of it, becomes a photo.
@@ -82,8 +86,8 @@ written into new notes that say nothing else. Of a gain map only the numbers are
 - A damaged picture can be cleaned if all that is left of it is known. A damaged film can't, except for a WebM that was
   cut off.
 
-The drawing engine in [`rust/files/plain`](../../files/plain) reads the orientation too. It is another workspace, and
-encodes what it saves, so the two share no code.
+The drawing engine in [`rust/files/plain`](../../files/plain/README.md) reads the orientation too. It is another
+workspace, and encodes what it saves, so the two share no code.
 
 ## Tests
 

@@ -174,6 +174,36 @@ async fn cluster(source: &mut Source, mut at: u64, limit: u64) -> Result<u64, Wh
     Ok(at)
 }
 
+/// Whether there is something to hear and nothing to see. The tracks stand before the first
+/// picture.
+pub async fn is_sound(source: &mut Source) -> Result<bool, Why> {
+    let size = source.size;
+    let header = element(source, 0, size).await?;
+    let segment = element(source, header.end, size).await?;
+    let mut at = segment.body;
+    while at < segment.end {
+        let next = element(source, at, segment.end).await?;
+        at = next.end;
+        if next.id != TRACKS {
+            continue;
+        }
+        let mut sound = false;
+        for track in list(source, &next).await? {
+            for part in list(source, &track).await? {
+                if part.id == TRACK_KIND && part.end > part.body {
+                    match source.byte(part.end - 1).await? {
+                        1 => return Ok(false),
+                        2 => sound = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        return Ok(sound);
+    }
+    Ok(false)
+}
+
 pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
     let mut edits = Edits::default();
     let size = source.size;

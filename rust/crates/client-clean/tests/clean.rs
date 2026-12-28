@@ -200,7 +200,40 @@ fn a_photo_of_a_phone_keeps_its_pixels_where_they_were() {
 }
 
 #[test]
+fn a_voice_loses_its_place_and_a_song_keeps_its_name() {
+    let voice = cleaned(&sound(b"3gp4", b""), Kind::Sound);
+    assert!(holds(&voice, b"every sound of it") && !holds(&voice, b"Domplein"));
+    assert_eq!(
+        cleaned(&sound(b"M4A ", b""), Kind::Sound)[20..],
+        voice[20..]
+    );
+
+    let song = sound(b"M4A ", &boxed(b"\xa9ART", &[&value(b"A band")]));
+    let sent = cleaned(&song, Kind::Sound);
+    assert_eq!(place(&sent, b"every sound"), place(&song, b"every sound"));
+    // The song in this test has the name of a street.
+    assert!(holds(&sent, b"Domplein 4") && holds(&sent, b"A band"));
+    assert!(holds(&song, b"apID") && !holds(&sent, b"apID"));
+}
+
+#[test]
+fn music_keeps_everything_but_a_place() {
+    let gone = vec![0; SECRET.len()];
+    assert_eq!(cleaned(&mp3(SECRET), Kind::Sound), mp3(&gone));
+
+    let sent = cleaned(&wav(SECRET), Kind::Sound);
+    assert_eq!(sent.len(), wav(SECRET).len());
+    assert!(holds(&sent, b"<PROJECT>A film</PROJECT>") && holds(&sent, &id3(&gone)));
+
+    // The checksums of the pages are right again too.
+    let gone = vec![b' '; far().len()];
+    assert_eq!(cleaned(&flac(&far()), Kind::Sound), flac(&gone));
+    assert_eq!(cleaned(&ogg(&far()), Kind::Sound), ogg(&gone));
+}
+
+#[test]
 fn what_is_no_picture_is_left_alone() {
+    // Nobody is asked about a voice that can't be read either.
     let voice = joined(&[&ftyp(b"M4A "), &boxed(b"moov", &[SECRET])]);
     let text = joined(&[b"Get free coffee at ", SECRET]);
     let page = joined(&[b"%PDF-1.7\n", SECRET]);
