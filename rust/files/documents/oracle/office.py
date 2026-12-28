@@ -31,6 +31,7 @@ import judging  # noqa: E402
 import looks  # noqa: E402
 import shared  # noqa: E402
 import stored  # noqa: E402
+import values  # noqa: E402
 
 # A range larger than this is read cell by cell.
 MOST_BLOCK = 4_000_000
@@ -269,10 +270,11 @@ def text_of(desktop, path, kind, folder):
 def read(desktop, folder, directory, case):
     if case["kind"] == "shared":
         return shared.read(load, desktop, directory, case)
-    if case["kind"] == "grammar":
+    if case["kind"] in ("grammar", "values"):
+        reader = grammar if case["kind"] == "grammar" else values
         document = load(desktop, directory / case["file"])
         try:
-            return grammar.read(document, case)
+            return reader.read(document, case)
         finally:
             document.close(True)
     if case["kind"] == "xlsx" and "looks" in case["expect"]:

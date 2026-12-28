@@ -2,6 +2,7 @@
 
 mod address;
 mod book;
+mod calc;
 mod depend;
 mod edit;
 mod form;
@@ -17,6 +18,8 @@ mod syntax;
 mod value;
 mod write;
 
+pub(crate) use calc::calculate;
+pub use calc::{Calculated, Outcome, Scope};
 pub(crate) use edit::plan;
 pub use form::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetEdit, SheetModel};
 pub(crate) use form::{Shape, plan as reshape, read};

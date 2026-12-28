@@ -31,8 +31,8 @@ pub use session::{Done, Session};
 /// A row that says something of itself. Word's table rows are [`RowModel`].
 pub use sheet::RowModel as SheetRow;
 pub use sheet::{
-    BookModel, Cell, CellContent, CellEdit, CellFormat, ColumnModel, Horizontal, Sheet, SheetEdit,
-    SheetModel,
+    BookModel, Calculated, Cell, CellContent, CellEdit, CellFormat, ColumnModel, Horizontal,
+    Outcome, Scope, Sheet, SheetEdit, SheetModel,
 };
 pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
@@ -66,6 +66,9 @@ pub struct Limits {
     /// References followed while working out which formulas depend on an edit.
     /// Past it, the remaining formulas are taken to depend on it.
     pub references: usize,
+    /// Cells read and functions called in working out a workbook's formulas.
+    /// Past it, the remaining results can't be told.
+    pub steps: usize,
 }
 
 impl Default for Limits {
@@ -78,6 +81,7 @@ impl Default for Limits {
             nodes: 3_000_000,
             edits: 10_000,
             references: 500_000,
+            steps: 20_000_000,
         }
     }
 }
@@ -207,6 +211,16 @@ impl<'a> Document<'a> {
             return Err(Refusal("not a workbook"));
         }
         sheet::read(&self.parts, self.main)
+    }
+
+    /// What a workbook's formulas give, for a client to show before a save.
+    /// Nothing is written: a result that can't be told for certain says so.
+    pub fn calculate(&self, scope: Scope) -> Result<Vec<Calculated>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::calculate(&self.parts, self.main, scope)
     }
 
     fn read_outline(&self) -> Result<Outline, Refusal> {
