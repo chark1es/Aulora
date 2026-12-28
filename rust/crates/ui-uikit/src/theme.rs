@@ -47,14 +47,29 @@ fn fixed(Color(rgb): Color) -> Retained<UIColor> {
 /// The app's font for a text style. It grows with the person's text size, as the system's own
 /// would. The app has the files, and Info.plist names them.
 pub fn font(style: &UIFontTextStyle) -> Retained<UIFont> {
-    // SAFETY: constants on every iOS.
-    let (headline, large) = unsafe { (UIFontTextStyleHeadline, UIContentSizeCategoryLarge) };
-    let name = if style == headline {
-        ns_string!("DMSans-SemiBold")
+    // SAFETY: a constant on every iOS.
+    let headline = unsafe { UIFontTextStyleHeadline };
+    if style == headline {
+        strong(style)
     } else {
-        ns_string!("DMSans-Regular")
-    };
+        scaled(ns_string!("DMSans-Regular"), style)
+    }
+}
+
+/// The same for words that stand out.
+pub fn strong(style: &UIFontTextStyle) -> Retained<UIFont> {
+    scaled(ns_string!("DMSans-SemiBold"), style)
+}
+
+/// The same for code. Every iPhone has this font.
+pub fn code(style: &UIFontTextStyle) -> Retained<UIFont> {
+    scaled(ns_string!("Menlo-Regular"), style)
+}
+
+fn scaled(name: &NSString, style: &UIFontTextStyle) -> Retained<UIFont> {
     // The size that the metrics expect is the one at the standard text size.
+    // SAFETY: a constant on every iOS.
+    let large = unsafe { UIContentSizeCategoryLarge };
     let standard = UITraitCollection::traitCollectionWithPreferredContentSizeCategory(large);
     let system =
         UIFont::preferredFontForTextStyle_compatibleWithTraitCollection(style, Some(&standard));

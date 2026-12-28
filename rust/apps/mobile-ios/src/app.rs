@@ -17,10 +17,12 @@ use aulora_screens::{
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, turn};
+use block2::RcBlock;
+use objc2::runtime::Bool;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_foundation::{
-    NSNumber, NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains,
-    NSString, NSURL, NSURLIsExcludedFromBackupKey,
+    NSDictionary, NSNumber, NSSearchPathDirectory, NSSearchPathDomainMask,
+    NSSearchPathForDirectoriesInDomains, NSString, NSURL, NSURLIsExcludedFromBackupKey,
 };
 use objc2_ui_kit::{UIApplication, UIDevice, UIPasteboard, UIWindowScene};
 
@@ -280,6 +282,26 @@ pub fn typed(kind: Kind) -> String {
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
 }
 
+/// Opens a link of a message in whatever app the person uses for it.
+fn open_page(address: &str, mtm: MainThreadMarker) {
+    fn failed() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            speech::say("No app on this phone opens that link", mtm);
+        }
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
+        return failed();
+    };
+    let opened = RcBlock::new(|opened: Bool| {
+        if !opened.as_bool() {
+            failed();
+        }
+    });
+    let app = UIApplication::sharedApplication(mtm);
+    // SAFETY: there are no options. UIKit copies the block, and calls it on the main thread.
+    unsafe { app.openURL_options_completionHandler(&url, &NSDictionary::new(), Some(&opened)) };
+}
+
 fn copy(text: &str) {
     // SAFETY: takes any text.
     unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
@@ -508,7 +530,7 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) => after.push(hint),
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => after.push(hint),
                 to => self.moves.borrow_mut().push(to),
             }
         }
@@ -520,6 +542,10 @@ impl App {
                 Hint::Copy(text) => {
                     copy(&text);
                     "Copied".to_owned()
+                }
+                Hint::Open(address) => {
+                    open_page(&address, window.window().mtm());
+                    continue;
                 }
                 Hint::Say(text) => text,
                 _ => continue,

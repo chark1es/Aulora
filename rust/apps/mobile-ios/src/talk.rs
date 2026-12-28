@@ -669,7 +669,7 @@ impl Talk {
                     self.ivars().writes.set(true);
                     app::soon();
                 }
-                Hint::Say(_) | Hint::Copy(_) => {}
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => {}
             }
         }
     }

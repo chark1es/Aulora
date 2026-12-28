@@ -3,15 +3,20 @@
 use std::cell::OnceCell;
 
 use aulora_screens::chat::{Said, State, Text};
+use aulora_screens::text::{Look, Mark};
 use aulora_tokens as tokens;
-use aulora_ui_uikit::theme::{color, label, string};
+use aulora_ui_uikit::theme::{Role, code, color, font, label, string, strong};
 use objc2::rc::{Allocated, Retained};
+use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSString, ns_string,
+    NSArray, NSAttributedStringKey, NSDate, NSDateFormatter, NSDateFormatterStyle,
+    NSMutableAttributedString, NSNumber, NSRange, NSString, ns_string,
 };
 use objc2_ui_kit::{
-    NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, UIAccessibilityTraitButton,
+    NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSObliquenessAttributeName,
+    NSUnderlineStyle, NSUnderlineStyleAttributeName, UIAccessibilityTraitButton,
     UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UILabel,
     UILayoutConstraintAxis, UIStackView, UITableViewCell, UITableViewCellSelectionStyle,
     UITableViewCellStyle,
@@ -86,6 +91,57 @@ fn new_day(said: &Said) -> Option<String> {
 fn put(label: &UILabel, text: Option<&str>) {
     label.setText(text.map(string).as_deref());
     label.setHidden(text.is_none());
+}
+
+/// A message as it is drawn. The links in it are rows in the list of what someone can do, so
+/// that everyone can reach them.
+fn rich(words: &str, marks: &[Mark], ink: Role) -> Retained<NSMutableAttributedString> {
+    let text = NSMutableAttributedString::from_nsstring(&string(words));
+    let length = words.encode_utf16().count();
+    let put = |name: &NSAttributedStringKey, value: &AnyObject, from: usize, to: usize| {
+        // UIKit ends the app over a range that isn't in the text.
+        if from < to && to <= length {
+            // SAFETY: a range inside the text, and each name below comes with the kind of
+            // value that it expects.
+            unsafe { text.addAttribute_value_range(name, value, NSRange::new(from, to - from)) };
+        }
+    };
+    // SAFETY: constants on every iOS.
+    let (body, face, inks, back, line, slant) = unsafe {
+        (
+            UIFontTextStyleBody,
+            NSFontAttributeName,
+            NSForegroundColorAttributeName,
+            NSBackgroundColorAttributeName,
+            NSUnderlineStyleAttributeName,
+            NSObliquenessAttributeName,
+        )
+    };
+    put(face, &font(body), 0, length);
+    put(inks, &color(ink), 0, length);
+    for Mark { from, to, look } in marks {
+        let put = |name: &NSAttributedStringKey, value: &AnyObject| put(name, value, *from, *to);
+        match look {
+            Look::Bold => put(face, &strong(body)),
+            // The app has no slanted font of its own.
+            Look::Italic => put(slant, &NSNumber::new_f64(0.2)),
+            Look::Code => {
+                put(face, &code(body));
+                put(back, &color(|p| p.surface_2));
+            }
+            Look::Link(_) => {
+                put(inks, &color(|p| p.accent_text));
+                put(line, &NSNumber::new_isize(NSUnderlineStyle::Single.bits()));
+            }
+            Look::Name { mine } => {
+                put(inks, &color(|p| p.accent_text));
+                if *mine {
+                    put(back, &color(|p| p.accent_soft));
+                }
+            }
+        }
+    }
+    text
 }
 
 impl Message {
@@ -194,7 +250,6 @@ impl Message {
         let quote = said.quote.as_ref();
         let quote = quote.map(|(author, text)| format!("{author}: {text}"));
         put(&parts.quote, quote.as_deref());
-        put(&parts.body, Some(said.words()));
         let notes = (!said.notes.is_empty()).then(|| said.notes.join(" · "));
         put(&parts.notes, notes.as_deref());
         let state = match &said.state {
@@ -205,21 +260,21 @@ impl Message {
         put(&parts.state, state.as_deref());
 
         let is_text = matches!(said.text, Text::Message(_));
-        let body = if is_text {
-            color(|p| p.text)
+        let ink: Role = if is_text {
+            |p| p.text
         } else {
-            color(|p| p.text_muted)
+            |p| p.text_muted
         };
+        let body = rich(said.words(), &said.marks, ink);
+        parts.body.setAttributedText(Some(&body));
+        parts.body.setHidden(false);
         let state = if matches!(said.state, State::Failed(_)) {
             color(|p| p.danger)
         } else {
             color(|p| p.text_muted)
         };
-        // SAFETY: the properties accept any color.
-        unsafe {
-            parts.body.setTextColor(Some(&body));
-            parts.state.setTextColor(Some(&state));
-        }
+        // SAFETY: the property accepts any color.
+        unsafe { parts.state.setTextColor(Some(&state)) };
         let back = if said.for_me {
             color(|p| p.accent_soft)
         } else {
