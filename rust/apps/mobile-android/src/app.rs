@@ -447,8 +447,17 @@ impl App {
             .borrow_mut()
             .retain(|number| client.has(number));
         drop(client);
+        let Some(window) = self.newest() else {
+            // A call goes on without a screen. What was meant for this moment would all be said
+            // at once when someone comes back, and only where a list goes still matters then.
+            let hints = self.client.borrow_mut().hints();
+            self.moves
+                .borrow_mut()
+                .extend(hints.into_iter().filter(is_move));
+            return Ok(());
+        };
         // Until the sign-ins are here, Android's launch window stays.
-        let (Some(view), Some(window)) = (view, self.newest()) else {
+        let Some(view) = view else {
             return Ok(());
         };
         let hints = self.client.borrow_mut().hints();
@@ -1021,7 +1030,13 @@ impl App {
             drop(self.field.take());
         }
         self.asked.set(None);
-        self.run(env, |client, now| client.shown(shown, now))
+        self.run(env, |client, now| client.shown(shown, now))?;
+        // Android can only ask while the app is in front, so the question may have waited.
+        let waits = shown && self.call().is_some_and(|call| call.wants_microphone);
+        match self.newest() {
+            Some(window) if waits => call::ask_for_microphone(env, self, &window.host.activity),
+            _ => Ok(()),
+        }
     }
 
     /// The system opened an activity with this address.
@@ -1062,6 +1077,14 @@ impl App {
         let own = self.client.borrow().report();
         own.into_iter().chain(net::report()).chain(call::report())
     }
+}
+
+/// Whether it says where the list of a room goes, or its field.
+fn is_move(hint: &Hint) -> bool {
+    matches!(
+        hint,
+        Hint::Show(..) | Hint::End(_) | Hint::Write(_) | Hint::Ask(..)
+    )
 }
 
 /// Something happened to a file.
