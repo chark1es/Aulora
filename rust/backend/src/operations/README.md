@@ -22,8 +22,15 @@ Backups, restores, updates and what an operator asks at the machine. The
   nothing and stops the mail module. Only the file storage can be read, through `Outbound::files`, so that an
   operator can check the files. Writing and deleting there is refused, because it can be the real server's. The address of the server is recorded too, so a copy that someone
   made by hand is also held when it starts at another address.
-- **A held copy never writes off site.** It has the real server's settings, and pruning would push that
-  server's backups out.
+- **A held copy and a server without an owner never write off site.** They have the real server's settings.
+  A manifest names the workspace that it belongs to, and retention removes only runs of its own.
+- **Retention counts whole backups** (`surplus` in `archive.rs`). Runs with lost files never push out a whole
+  one, and `auloractl` pins the one that its way back needs. A file that the bucket lost goes from the
+  manifest of an earlier run into the new one, or retention would delete its last copy.
+- **Two databases change places in one transaction.** So a power cut leaves both names or neither, and
+  `setup-database` creates no empty database while one from before a restore is there.
+- **After a restore every stream begins behind the current time.** A client keeps its cursors, and an old
+  number would fit events that it never saw.
 - **Requests are rows that the runner claims,** with a beat. A silent one counts as failed after two
   minutes, and a missed night is made up for.
 - **Nobody deletes an object while a replaced database is kept,** or on a held copy. Both databases use one

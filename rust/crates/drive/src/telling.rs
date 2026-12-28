@@ -1,11 +1,14 @@
 //! Pictures say where they were taken. Drive keeps them as they are, so before others can read
-//! one, the person is asked, but only if it really says something.
+//! one, the person is asked, but only if it really says something. This is for files that somebody
+//! adds. For those that are here already, see `passing`.
 
 use aulora_api::{
     Id,
     files::{File, FilePlace, Person},
 };
 use aulora_client_clean::{Doing, Kind, Question, REMOVE, Tells, question};
+
+pub use aulora_client_files::sharing::{Ask, Take};
 
 /// What looking at one file came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,24 +18,6 @@ pub enum Finding {
     Tells(Kind, Tells),
     /// Nobody can say what is in it, so it can't be taken out either.
     Unsure,
-}
-
-/// What becomes of a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Take {
-    AsItIs,
-    /// Without the place and the camera.
-    Clean,
-    Leave,
-}
-
-/// A question with two answers. Nothing is chosen beforehand.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ask {
-    /// The file that it is about, if it is only one of several.
-    pub name: Option<String>,
-    pub text: String,
-    pub answers: [(Take, &'static str); 2],
 }
 
 /// Files that somebody is about to let others read, until every question is answered.

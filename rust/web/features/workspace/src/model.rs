@@ -2,26 +2,29 @@
 //!
 //! What the server says about rights replaces what was held before. Whatever a
 //! channel left behind here goes at the same moment: see [`Workspace::settle`].
+use crate::order::Pending;
 use aulora_api::{
     Code, Id, Query,
     access::{
         self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, Permission,
         Preference, Role, UserSnapshot, WorkspaceSnapshot,
     },
+    bots::BotNames,
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
+    webhooks::WebhookNames,
+};
+use aulora_client_chat::{
+    ById,
+    authors::{Authors, Kind, kind},
+    order::Group,
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::{account, moment};
-use aulora_web_shell::{Shared, Shell, pause};
+use aulora_web_shell::{Part, Shared, Shell, pause};
 use leptos::{prelude::*, task::spawn_local};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 
 /// Names that are asked for within this time share one question.
 const GATHER: Duration = Duration::from_millis(20);
@@ -51,15 +54,18 @@ pub struct Workspace {
     me: Shared<Option<access::Me>>,
     roles: Shared<Vec<Role>>,
     categories: Shared<Vec<Category>>,
-    channels: Shared<BTreeMap<Id, Channel>>,
-    preferences: Shared<BTreeMap<Id, Preference>>,
+    channels: Shared<ById<Channel>>,
+    preferences: Shared<ById<Preference>>,
     /// `None` for someone who isn't a member any more.
-    members: Shared<BTreeMap<Id, Option<MemberView>>>,
+    members: Shared<ById<Option<MemberView>>>,
     /// Names, pictures and presence. Whoever was asked for in vain is here
     /// with `None`.
-    people: RwSignal<BTreeMap<Id, Option<Person>>>,
+    people: RwSignal<ById<Option<Person>>>,
     wanted: StoredValue<BTreeSet<Id>>,
     asking: StoredValue<bool>,
+    /// Bots and webhooks, and a signal that changes with them.
+    authors: StoredValue<Authors>,
+    authored: RwSignal<u32>,
     /// Changes with the account, so that a late answer isn't used for another.
     round: StoredValue<u32>,
     personal: StoredValue<Option<Subscription>, LocalStorage>,
@@ -68,6 +74,13 @@ pub struct Workspace {
     /// Which of the two lists of channels are here in full.
     whole: StoredValue<(bool, bool)>,
     listeners: StoredValue<Vec<Listener>, LocalStorage>,
+    /// What this person moves in the list: see `order.rs`.
+    pub(crate) moves: Shared<Vec<Pending>>,
+    pub(crate) next_move: StoredValue<u32>,
+    pub(crate) sending_moves: StoredValue<bool>,
+    /// See `dialogs.rs`.
+    pub(crate) dialogs: Part,
+    pub(crate) join: Part,
 }
 
 thread_local! {
@@ -79,7 +92,7 @@ pub fn workspace() -> Workspace {
     WORKSPACE.get().expect("begin ran first")
 }
 
-pub(crate) fn begin(shell: Shell) {
+pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
     let workspace = Workspace {
         shell,
         standing: Shared::new(Standing::Unknown),
@@ -87,18 +100,25 @@ pub(crate) fn begin(shell: Shell) {
         me: Shared::new(None),
         roles: Shared::new(vec![]),
         categories: Shared::new(vec![]),
-        channels: Shared::new(BTreeMap::new()),
-        preferences: Shared::new(BTreeMap::new()),
-        members: Shared::new(BTreeMap::new()),
-        people: RwSignal::new(BTreeMap::new()),
+        channels: Shared::new(ById::new()),
+        preferences: Shared::new(ById::new()),
+        members: Shared::new(ById::new()),
+        people: RwSignal::new(ById::new()),
         wanted: StoredValue::new(BTreeSet::new()),
         asking: StoredValue::new(false),
+        authors: StoredValue::new(Authors::default()),
+        authored: RwSignal::new(0),
         round: StoredValue::new(0),
         personal: StoredValue::new_local(None),
         shared: StoredValue::new_local(None),
         profiles: StoredValue::new_local(None),
         whole: StoredValue::new((false, false)),
         listeners: StoredValue::new_local(vec![]),
+        moves: Shared::new(vec![]),
+        next_move: StoredValue::new(0),
+        sending_moves: StoredValue::new(false),
+        dialogs,
+        join,
     };
     WORKSPACE.set(Some(workspace));
     let user = shell.account();
@@ -156,15 +176,15 @@ impl Workspace {
         self.categories.signal()
     }
 
-    pub fn channels(&self) -> Signal<BTreeMap<Id, Channel>> {
+    pub fn channels(&self) -> Signal<ById<Channel>> {
         self.channels.signal()
     }
 
-    pub fn preferences(&self) -> Signal<BTreeMap<Id, Preference>> {
+    pub fn preferences(&self) -> Signal<ById<Preference>> {
         self.preferences.signal()
     }
 
-    pub fn members(&self) -> Signal<BTreeMap<Id, Option<MemberView>>> {
+    pub fn members(&self) -> Signal<ById<Option<MemberView>>> {
         self.members.signal()
     }
 
@@ -182,24 +202,23 @@ impl Workspace {
         self.channels.with(|channels| channels.get(id).cloned())
     }
 
-    /// Channels by category, those without one first. Without conversations.
-    pub fn arranged(&self) -> Vec<(Option<Category>, Vec<Channel>)> {
-        let mut groups: BTreeMap<Option<Id>, Vec<Channel>> = BTreeMap::new();
-        self.channels.with(|channels| {
-            for channel in channels.values().filter(|c| !c.kind.is_direct()) {
-                let group = groups.entry(channel.category.clone()).or_default();
-                group.push(channel.clone());
-            }
+    /// The order as the server has told it. Views want `arranged`.
+    pub(crate) fn known_order(&self) -> Vec<Group> {
+        let mut rest: Vec<Channel> = self.channels.with(|channels| {
+            let listed = channels.values().filter(|c| !c.kind.is_direct());
+            listed.cloned().collect()
         });
-        let mut arranged = vec![(None, groups.remove(&None).unwrap_or_default())];
+        let mut arranged: Vec<Group> = vec![];
         for category in self.categories.get() {
-            let own = groups
-                .remove(&Some(category.id.clone()))
-                .unwrap_or_default();
+            let (own, others) = rest
+                .into_iter()
+                .partition(|channel| channel.category.as_ref() == Some(&category.id));
+            rest = others;
             arranged.push((Some(category), own));
         }
-        // Their category is being deleted or is on its way.
-        arranged[0].1.extend(groups.into_values().flatten());
+        // Those without a category, and those whose category is being deleted or is on its
+        // way.
+        arranged.insert(0, (None, rest));
         for (_, channels) in &mut arranged {
             in_order(channels);
         }
@@ -235,8 +254,13 @@ impl Workspace {
                 .get(user)
                 .map(|person| person.as_ref().and_then(|person| person.name.clone()))
         });
-        if person.is_none() {
+        // Webhooks are in no list of people.
+        if person.is_none() && kind(user) != Some(Kind::Webhook) {
             self.want(user);
+        }
+        if kind(user).is_some() && person.clone().flatten().is_none() {
+            let own = || self.author(user, person.is_some());
+            return nickname.or_else(own).unwrap_or_else(|| "…".into());
         }
         let own = || {
             account().me().with(|me| {
@@ -249,6 +273,23 @@ impl Workspace {
             .or(person.flatten())
             .or_else(own)
             .unwrap_or_else(|| if known { "Former member" } else { "…" }.to_owned())
+    }
+
+    /// A bot or webhook that isn't among the people. `missing` says that a bot
+    /// was looked for there.
+    fn author(&self, user: &Id, missing: bool) -> Option<String> {
+        self.authored.track();
+        let wanted = missing || kind(user) == Some(Kind::Webhook);
+        let new = wanted && self.authors.try_update_value(|a| a.want(user)) == Some(true);
+        if new {
+            let workspace = *self;
+            set_timeout(
+                move || spawn_local(async move { workspace.ask_authors().await }),
+                GATHER,
+            );
+        }
+        self.authors
+            .with_value(|authors| authors.name(user).map(str::to_owned))
     }
 
     /// Those of these people's names that more than one of them has. Tracks them.
@@ -276,10 +317,13 @@ impl Workspace {
     pub async fn name_soon(&self, user: &Id) -> String {
         for _ in 0..20 {
             let name = self.name(user);
-            if self
-                .people
-                .with_untracked(|people| people.contains_key(user))
-            {
+            // For a bot that isn't there, the other list has the last word.
+            let person = self.people.with_untracked(|people| {
+                let found = people.get(user);
+                found.is_some_and(|found| found.is_some() || kind(user).is_none())
+            });
+            let author = self.authors.with_value(|a| a.name(user).is_some());
+            if author || person {
                 return name;
             }
             pause(Duration::from_millis(100)).await;
@@ -321,15 +365,17 @@ impl Workspace {
         self.profiles.set_value(None);
         self.whole.set_value((false, false));
         self.wanted.update_value(BTreeSet::clear);
+        self.authors.set_value(Authors::default());
         self.standing.set(Standing::Unknown);
         self.about.set(None);
         self.me.set(None);
         self.roles.set(vec![]);
         self.categories.set(vec![]);
-        self.channels.set(BTreeMap::new());
-        self.preferences.set(BTreeMap::new());
-        self.members.set(BTreeMap::new());
-        self.people.set(BTreeMap::new());
+        self.channels.set(ById::new());
+        self.preferences.set(ById::new());
+        self.members.set(ById::new());
+        self.people.set(ById::new());
+        self.moves.set(vec![]);
     }
 
     fn start(&self, user: &Id) {
@@ -426,7 +472,7 @@ impl Workspace {
                 self.categories.set(found.categories);
                 self.set_access(found.access);
                 // Who changed meanwhile is unknown.
-                self.members.set(BTreeMap::new());
+                self.members.set(ById::new());
                 self.ask_everyone_again();
             }
             StreamUpdate::Event {
@@ -510,6 +556,9 @@ impl Workspace {
             self.wanted.update_value(|wanted| wanted.extend(known));
             self.ask_soon(GATHER);
         }
+        self.authors.update_value(Authors::refresh);
+        let workspace = *self;
+        spawn_local(async move { workspace.ask_authors().await });
     }
 
     /// Takes people from an answer or an event.
@@ -517,9 +566,7 @@ impl Workspace {
         self.members.update(|members| {
             for person in &found {
                 // An answer can be older than an event about the membership.
-                members
-                    .entry(person.user.clone())
-                    .or_insert_with(|| person.member.clone());
+                members.add(&person.user, || person.member.clone());
             }
         });
         self.people.update(|people| {
@@ -542,8 +589,8 @@ impl Workspace {
         self.standing.set(Standing::Outside);
         self.me.set(None);
         self.about.set(None);
-        self.members.set(BTreeMap::new());
-        self.people.set(BTreeMap::new());
+        self.members.set(ById::new());
+        self.people.set(ById::new());
         self.whole.set_value((true, true));
         let gone: Vec<Id> = self
             .channels
@@ -736,7 +783,7 @@ impl Workspace {
         self.meet(found);
         self.members.update(|members| {
             for user in &missing {
-                members.entry(user.clone()).or_insert(None);
+                members.add(user, || None);
             }
         });
         self.people.update(|people| {
@@ -746,6 +793,36 @@ impl Workspace {
         });
         if self.wanted.with_value(|wanted| !wanted.is_empty()) {
             self.ask_soon(GATHER);
+        }
+    }
+
+    /// Asks for the names of bots and webhooks until nothing is left to ask.
+    async fn ask_authors(&self) {
+        let round = self.round.get_value();
+        loop {
+            let kinds = self.authors.try_update_value(Authors::due);
+            let kinds = kinds.filter(|_| self.round.get_value() == round);
+            let Some(kinds) = kinds.filter(|kinds| !kinds.is_empty()) else {
+                return;
+            };
+            let mut failed = false;
+            for kind in kinds {
+                let http = self.shell.http();
+                let found = match kind {
+                    Kind::Bot => http.ask(&BotNames {}).await,
+                    Kind::Webhook => http.ask(&WebhookNames {}).await,
+                };
+                if self.round.get_value() != round {
+                    return;
+                }
+                failed |= found.is_err();
+                self.authors
+                    .update_value(|authors| authors.answered(kind, found.ok()));
+                self.authored.update(|n| *n = n.wrapping_add(1));
+            }
+            if failed {
+                pause(AGAIN).await;
+            }
         }
     }
 

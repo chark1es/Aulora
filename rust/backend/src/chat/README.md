@@ -29,7 +29,8 @@ Both streams of a channel are authorized before each batch. A burst of events ab
 once, and only its last event has content.
 
 **Search is on the device,** as [the architecture](../../../../docs/rust-redesign/architecture.md#backend-and-self-hosting)
-says. `chat.archive` fills its index, `chat:<channel>` keeps it current, and `chat.messages` checks each
+says. `chat.archive` fills its index, `chat:<channel>` keeps it current, `chat.heads` says which channels have
+something new for it, also an edit or a reply, and `chat.messages` checks each
 result before it is shown. The server has no index of what people wrote.
 
 ## For other features

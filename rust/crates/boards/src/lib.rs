@@ -44,7 +44,7 @@ pub use self::{
     mail::Post,
     open::{Key, NewCard, Open, Row},
     search::Search,
-    settings::Setting,
+    settings::{COLORS, Setting},
     uploads::Read,
     words::{github_name, refusal},
 };

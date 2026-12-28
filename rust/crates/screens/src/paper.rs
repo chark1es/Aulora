@@ -10,21 +10,41 @@ use std::ops::Range;
 
 use aulora_account::{Do, Now};
 
+use aulora_api::Id;
+pub use aulora_client_notes::Mark as Format;
+
 use crate::{
-    Client,
-    input::{Fill, Held},
+    Client, board,
+    input::{Change, Fill, Held},
     naming::Offer,
+    notes::Name,
     view::Button,
 };
 
 /// What is written on a screen. Every section has its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Paper {
+    Board(board::Text),
+    /// The title and the text of a note.
+    Note(Id),
+    /// What a new note, a folder or a tag is called.
+    NoteName(Name),
     /// Fields of a page of settings.
     Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
     /// Something about people, or a channel that someone makes.
     People(crate::people::Text),
 }
+
+/// The buttons for Markdown, with their names.
+pub const FORMATS: [(Format, &str); 7] = [
+    (Format::Bold, "Bold"),
+    (Format::Italic, "Italic"),
+    (Format::Heading, "Heading"),
+    (Format::List, "List"),
+    (Format::Ticks, "To-do list"),
+    (Format::Quote, "Quote"),
+    (Format::Code, "Code"),
+];
 
 /// One field of a screen: the account, what is written there, and which of its fields.
 pub type At<'a> = (u64, &'a Paper, usize);
@@ -35,8 +55,12 @@ pub struct Page {
     /// Always the same ones on one screen.
     pub fields: Vec<Field>,
     pub buttons: Vec<Button>,
-    /// Whether to offer the buttons for Markdown above the keyboard, for the last field.
+    /// Whether to offer [`FORMATS`] above the keyboard, for the last field.
     pub has_marks: bool,
+    /// The field that someone begins in, with the keyboard open and the caret at its end.
+    /// Follow the first one that comes after the screen was opened, and no other, also not
+    /// after a rotation. Nothing while nobody can write.
+    pub starts_in: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -106,7 +130,14 @@ impl Client {
         }
     }
 
-    pub(crate) fn held(&mut self, at: At<'_>) -> Option<&mut Held> {
+    /// Someone chose one of [`FORMATS`]. The app puts the change into its field as if someone had
+    /// typed it, so that the system can undo it, and then reports it with [`Client::wrote_page`].
+    /// Nothing in the middle of a word that the keyboard composes.
+    pub fn mark(&mut self, at: At<'_>, format: Format) -> Option<Change> {
+        self.held(at)?.mark(format)
+    }
+
+    fn held(&mut self, at: At<'_>) -> Option<&mut Held> {
         self.sections.on_mut(at.1).held(at)
     }
 

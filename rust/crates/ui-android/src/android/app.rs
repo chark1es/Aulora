@@ -140,6 +140,8 @@ bind! { ClipboardManager => "android.content.ClipboardManager",
 bind! { Activity => "android.app.Activity",
     is_instance_of = { Context },
     methods {
+        fn add_content_view(view: View, layout: LayoutParams),
+        fn find_view_by_id(id: jint) -> View,
         fn get_intent() -> Intent,
         #[jni(requires = since(33))]
         fn get_on_back_invoked_dispatcher() -> OnBackInvokedDispatcher,
@@ -167,6 +169,12 @@ bind! { WindowManager => "android.view.WindowManager",
         #[jni(requires = since(30))]
         fn get_current_window_metrics() -> WindowMetrics,
     },
+}
+bind! { DisplayManager => "android.hardware.display.DisplayManager",
+    methods { fn get_display(id: jint) -> Display },
+}
+bind! { Display => "android.view.Display",
+    methods { fn get_rotation() -> jint },
 }
 
 bind! { #[jni(requires = since(30))] WindowMetrics => "android.view.WindowMetrics",

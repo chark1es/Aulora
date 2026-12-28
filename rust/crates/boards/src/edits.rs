@@ -578,13 +578,15 @@ impl Boards {
         text: String,
         now: Now,
     ) -> Result<(), String> {
+        let all = self.cards.get(card).map(crate::Sheet::comments);
+        let found = all.and_then(|all| all.iter().find(|one| one.id == *comment));
         self.may_card(card, now, |rights, own| {
-            let all = self.cards.get(card).map(crate::Sheet::comments);
-            let found = all.and_then(|all| all.iter().find(|one| one.id == *comment));
             found.map_or(Err(Refusal::NotAllowed), |one| {
                 rights.change_comment(one, own)
             })
         })?;
+        // If it isn't what someone began from, the text is contested and doesn't come here.
+        let revision = found.map_or(0, |one| one.revision);
         fits(&text)?;
         let board = self.board_of(card).ok_or(words::NOT_HERE)?;
         let spot = Spot::EditComment(comment.clone());
@@ -593,6 +595,7 @@ impl Boards {
         }
         let command = EditComment {
             comment: comment.clone(),
+            revision,
             body: text.clone(),
         };
         let doing = Doing::Comment {
@@ -1180,8 +1183,24 @@ impl Boards {
             Doing::Comment {
                 card, spot, text, ..
             } => {
-                let result = result.map(|_| ());
-                let result = result.map_err(|failure| Not::Refused(failure.message));
+                let result = match result {
+                    Ok(value) => {
+                        self.comment_saved(&card, &spot, &text, output::<i64>(value));
+                        Ok(())
+                    }
+                    // Theirs shows with its event. Until then, trying again changes nothing.
+                    Err(failure) if failure.code == Code::Conflict => {
+                        let sheet = self.cards.get(&card);
+                        let theirs = sheet.and_then(|sheet| sheet.saved(&spot));
+                        // Both can have written the same.
+                        if theirs == Some(text.as_str()) {
+                            Ok(())
+                        } else {
+                            Err(Not::Contested)
+                        }
+                    }
+                    Err(failure) => Err(Not::Refused(failure.message)),
+                };
                 self.form_answered(&card, &spot, &text, result, now);
             }
             Doing::Simple { board, card } => {
@@ -1221,6 +1240,15 @@ impl Boards {
                 }),
             },
             Doing::Discard => {}
+        }
+    }
+
+    fn comment_saved(&mut self, card: &Id, spot: &Spot, text: &str, revision: Option<i64>) {
+        let sheet = self.cards.get_mut(card);
+        let detail = sheet.and_then(|sheet| sheet.detail.as_mut());
+        if let (Spot::EditComment(comment), Some(detail), Some(revision)) = (spot, detail, revision)
+        {
+            detail.comment_saved(comment, text, revision);
         }
     }
 

@@ -15,10 +15,15 @@ export const phone = () => base.info().project.name.endsWith("-phone");
  */
 const CUT_OFF =
   /^Fetch API cannot load https:\/\/localhost:38443\/(v2\/[\w./-]+|assets\/[\w.-]+\.(wasm|js)) due to access control checks\.$/;
-// The message by itself is cut at its first colon. The stack begins with all of it.
-const isCutOff = (error, context) =>
-  context.browser()?.browserType().name() === "webkit" &&
-  CUT_OFF.test(String(error?.stack).split("\n")[0]);
+// The stack begins with the whole line. WebKit leaves the stack out at times, and what
+// Playwright then has is the line cut in two at its first colon, without the next letter.
+const isCutOff = (error, context) => {
+  const line = error?.stack ? String(error.stack).split("\n")[0] : `${error?.name}:/${error?.message}`;
+  return context.browser()?.browserType().name() === "webkit" && CUT_OFF.test(line);
+};
+/** Never without words, or nobody knows what it was. */
+const said = (error) =>
+  String(error?.stack || (error instanceof Error ? `${error.name}: ${error.message}` : error));
 
 /**
  * Collects crashes of the client in this browser: errors that nobody caught,
@@ -28,7 +33,7 @@ const isCutOff = (error, context) =>
 export function watch(context, crashes) {
   context.on("weberror", (error) => {
     const own = error.error();
-    if (!isCutOff(own, context)) crashes.push(String(own?.stack ?? own));
+    if (!isCutOff(own, context)) crashes.push(said(own));
   });
   context.on("console", (line) => {
     if (line.text().startsWith("Aulora stopped at")) crashes.push(line.text());

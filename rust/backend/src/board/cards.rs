@@ -13,9 +13,10 @@ use crate::{
 use aulora_api::{
     Code, Id,
     board::{
-        ArchiveCard, Card as Whole, CardSummary, ChecklistItem, CreateCard, DeleteCard, GetCard,
-        Link, LinkKind, MAX_CARDS, MAX_CHECKLIST, MAX_LABELS, MAX_LINKS, MAX_NOTES, MAX_PEOPLE,
-        MoveCard, Priority, Running, Timer, UpdateCard, github_link,
+        ArchiveCard, Card as Whole, CardSummary, CardTitle, CardTitles, ChecklistItem, CreateCard,
+        DeleteCard, GetCard, Link, LinkKind, MAX_CARDS, MAX_CHECKLIST, MAX_LABELS, MAX_LINKS,
+        MAX_NOTES, MAX_PEOPLE, MAX_TITLES, MoveCard, Priority, Running, Timer, UpdateCard,
+        github_link,
     },
 };
 use aulora_crypto::scope;
@@ -695,6 +696,24 @@ impl Answer for GetCard {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         let (_, _, card) = look(view.db(), &user, &self.card, now).await?;
         Ok(whole(&state, card))
+    }
+}
+
+impl Answer for CardTitles {
+    async fn run(self, view: &mut View) -> Result<Vec<CardTitle>> {
+        if self.cards.len() > MAX_TITLES {
+            return Err(Error::invalid("That's too many cards at once."));
+        }
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        let seen = cards_seen(view.db(), &user, &self.cards, now).await?;
+        let seen: Vec<Id> = seen.into_iter().collect();
+        let cards = load(view.db(), &seen).await?.into_iter();
+        let titles = cards.map(|card| CardTitle {
+            title: card.texts(&state).unwrap_or_default().title,
+            card: card.id,
+            board: card.board,
+        });
+        Ok(titles.collect())
     }
 }
 

@@ -9,6 +9,7 @@ gpui.workspace = true
 aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
 aulora-api-client = { path = "../api-client" }
+aulora-client-notes = { path = "../client-notes" }
 aulora-feature = { path = "../feature" }
 aulora-local-files = { path = "../local-files" }
 aulora-settings = { path = "../settings" }

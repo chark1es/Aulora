@@ -262,6 +262,8 @@ struct OldSettings {
     voice_enabled: Option<bool>,
     video_enabled: Option<bool>,
     screen_share_enabled: Option<bool>,
+    disable_pip_video: Option<bool>,
+    disable_auto_degrade: Option<bool>,
     max_call_participants: Option<Whole>,
     kanban_enabled: Option<bool>,
     notes_enabled: Option<bool>,
@@ -306,6 +308,8 @@ impl ServerRow {
             voice_enabled: old.voice_enabled.unwrap_or(true),
             video_enabled: old.video_enabled.unwrap_or(true),
             screen_share_enabled: old.screen_share_enabled.unwrap_or(true),
+            pip_video_enabled: !old.disable_pip_video.unwrap_or(false),
+            video_reduction_enabled: !old.disable_auto_degrade.unwrap_or(false),
             max_call_participants: old
                 .max_call_participants
                 .map_or(10, |count| count.0.clamp(2, 50).unsigned_abs()),

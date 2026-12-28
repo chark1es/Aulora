@@ -9,17 +9,19 @@ use std::cell::RefCell;
 use std::ptr::{NonNull, null_mut};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use aulora_media::audio::{self, Cue};
 use aulora_screens::calling::Sound;
 use aulora_ui_uikit::turn;
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, class, msg_send};
-use objc2_foundation::{NSError, NSNotification, NSNotificationCenter, NSNumber, NSString};
+use objc2_foundation::{NSData, NSError, NSNotification, NSNotificationCenter, NSNumber, NSString};
 use objc2_ui_kit::UIView;
 
 #[link(name = "AVFAudio", kind = "framework")]
 unsafe extern "C" {
+    static AVAudioSessionCategoryAmbient: &'static NSString;
     static AVAudioSessionCategoryPlayAndRecord: &'static NSString;
     static AVAudioSessionModeVoiceChat: &'static NSString;
     static AVAudioSessionInterruptionNotification: &'static NSString;
@@ -28,6 +30,18 @@ unsafe extern "C" {
 
 #[link(name = "AVKit", kind = "framework")]
 unsafe extern "C" {}
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    safe fn AudioServicesPlaySystemSound(sound: u32);
+}
+
+/// kSystemSoundID_Vibrate.
+const VIBRATION: u32 = 0xfff;
+/// How many samples of the ringtone there are in a second. Its highest part is at 2,350 Hz.
+const RATE: u32 = 16_000;
+/// After how many tenths of a second the ringtone begins again.
+const TENTHS: u32 = 36;
 
 /// AVAudioSessionCategoryOptionAllowBluetoothHFP, AllowBluetoothA2DP and DefaultToSpeaker: a
 /// headset if there is one, and otherwise the speaker, because a call often has several people.
@@ -65,6 +79,103 @@ pub fn prepare() {
         let () = msg_send![&*setup, setCategoryOptions: OPTIONS];
         let () = msg_send![class, setWebRTCConfiguration: &*setup];
     }
+}
+
+/// The sound of a call that rings, until it is dropped. The switch on the side of the phone
+/// silences it, and music goes on under it.
+pub struct Bell(Option<Retained<AnyObject>>);
+
+impl Bell {
+    pub fn ring() -> Self {
+        // iOS leaves it out where someone has turned vibrations off.
+        AudioServicesPlaySystemSound(VIBRATION);
+        // SAFETY: the classes' own methods, with the types that they expect.
+        unsafe {
+            let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+            let _: Bool = msg_send![
+                &*session,
+                setCategory: AVAudioSessionCategoryAmbient,
+                error: null_mut::<*mut NSError>(),
+            ];
+        }
+        let count = u64::from(RATE * TENTHS / 10);
+        // Again and again.
+        Self(player(
+            (0..count).map(|at| audio::ringtone(at, RATE)),
+            1.,
+            -1,
+        ))
+    }
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        if let Some(player) = &self.0 {
+            // SAFETY: a method without anything to it.
+            let () = unsafe { msg_send![&**player, stop] };
+        }
+        // Whoever answers needs the microphone next.
+        prepare();
+    }
+}
+
+thread_local! {
+    /// What plays the last short sound. It would end with its player.
+    static CUE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+/// Plays a short sound of a call, into what the call has set up. `volume` is up to 100.
+pub fn play(cue: Cue, volume: u8) {
+    let samples = (0..).map_while(|at| cue.sample(at, RATE));
+    CUE.set(player(samples, f32::from(volume.min(100)) / 100., 0));
+}
+
+/// Plays these samples now, and `again` more times, or until it is stopped with -1. Without a
+/// player from iOS, there is no sound.
+fn player(
+    samples: impl Iterator<Item = f32>,
+    volume: f32,
+    again: isize,
+) -> Option<Retained<AnyObject>> {
+    let data = NSData::with_bytes(&wav(samples));
+    // SAFETY: the class's own methods, with the types that they expect, on the main thread.
+    unsafe {
+        let empty: Allocated<AnyObject> = msg_send![class!(AVAudioPlayer), alloc];
+        let player: Option<Retained<AnyObject>> = msg_send![
+            empty,
+            initWithData: &*data,
+            error: null_mut::<*mut NSError>(),
+        ];
+        let player = player?;
+        let () = msg_send![&*player, setVolume: volume];
+        let () = msg_send![&*player, setNumberOfLoops: again];
+        let _: Bool = msg_send![&*player, play];
+        Some(player)
+    }
+}
+
+/// A WAV file with one channel of 16 bits.
+fn wav(samples: impl Iterator<Item = f32>) -> Vec<u8> {
+    let samples: Vec<u8> = samples
+        .flat_map(|sample| ((sample * f32::from(i16::MAX)) as i16).to_le_bytes())
+        .collect();
+    let size = samples.len() as u32;
+    let mut wav = Vec::with_capacity(44 + samples.len());
+    wav.extend(b"RIFF");
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    // Plain numbers, in one channel.
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    wav.extend(samples);
+    wav
 }
 
 /// The answers that came from another thread, and who hears them.

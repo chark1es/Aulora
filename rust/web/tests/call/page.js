@@ -567,6 +567,29 @@ const trial = {
     return devices.slice(before).map((track) => track.kind);
   },
 
+  /** How long this browser takes to find a person in a picture. The numbers of a picture
+   * make no difference to that. */
+  async looks(file) {
+    const reply = await fetch(`/engine/${file}.wasm`);
+    if (!reply.ok) throw new Error(`${file} isn't there`);
+    const { instance } = await WebAssembly.instantiate(await reply.arrayBuffer());
+    const { cover_picture: picture, cover_look: look, memory } = instance.exports;
+    const at = picture();
+    const pixels = new Uint8Array(memory.buffer, at, 256 * 144 * 4);
+    for (let byte = 0; byte < pixels.length; byte += 1) pixels[byte] = (byte * 31 + (byte >> 9)) % 256;
+    // A browser makes the code faster while it runs.
+    for (let warm = 0; warm < 15; warm += 1) look();
+    let [count, all, longest] = [0, 0, 0];
+    while (count < 60 && all < 4_000) {
+      const began = performance.now();
+      look();
+      const took = performance.now() - began;
+      [count, all, longest] = [count + 1, all + took, Math.max(longest, took)];
+      if (count % 5 === 0) await later(0);
+    }
+    return { mean: all / count, longest, count };
+  },
+
   /** The next cameras are live and give no picture. */
   async blinds(count) {
     blind = count;

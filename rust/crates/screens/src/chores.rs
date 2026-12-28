@@ -16,12 +16,12 @@ use std::{
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Part, Read};
+use aulora_conversation::Part;
 pub use aulora_settings::Picture;
 
 use crate::{
     copies::{Copies, Kept},
-    files::{Chore, Lost},
+    files::{Chore, Lost, Read},
     stores::Desk,
 };
 

@@ -2,18 +2,22 @@
 //! slide and shape by a text that stays. The wire counts slides, and shapes by a number,
 //! which here is their place in the slide, from back to front and into each group.
 use super::super::edit::Refusal;
-use super::doc::{BREAK, OBJECT, Par, Unit, shown};
+use super::{
+    doc::{BREAK, OBJECT, Par, Unit, shown},
+    whole::{Whole, whole},
+};
 use aulora_api::documents::{
     self as wire, Align, Geometry, Line, ListItem, ListKind, Paint, ShapeKind, SlideParagraph,
     TextFormat,
 };
 use serde::{Deserialize, de::IgnoredAny};
+use serde_json::Value;
 
 /// Everything that is shown or that an edit needs, and nothing of the masters' looks.
 pub(super) const FIELDS: &str = "revisionId,pageSize,masters(objectId),\
     layouts(objectId,layoutProperties(masterObjectId,displayName)),\
     slides(objectId,pageElements,slideProperties(layoutObjectId,masterObjectId,isSkipped,\
-    notesPage(pageElements(shape(placeholder(type),text(textElements(textRun(content))))))))";
+    notesPage(pageElements(shape(placeholder(type),text)))))";
 /// EMU in a point.
 const POINT: f64 = 12_700.0;
 /// Groups in groups beyond this aren't looked into.
@@ -408,6 +412,9 @@ pub(super) struct Slide {
     pub shapes: Vec<Shape>,
     /// This edit makes it, so nobody knows yet what Google puts on it.
     pub fresh: bool,
+    /// With its pictures, its tables and the speaker's notes. The API doesn't tell of
+    /// animations.
+    pub whole: Whole,
 }
 
 #[derive(Clone, Debug)]
@@ -691,8 +698,9 @@ fn noted(page: &RawPage) -> bool {
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
-    let raw: RawDeck = serde_json::from_slice(bytes)
-        .map_err(|_| Refusal::No("Google's answer can't be read".into()))?;
+    let odd = |_| Refusal::No("Google's answer can't be read".into());
+    let raw: RawDeck = serde_json::from_slice(bytes).map_err(odd)?;
+    let all: Value = serde_json::from_slice(bytes).map_err(odd)?;
     let layouts: Vec<Layout> = raw
         .layouts
         .iter()
@@ -706,7 +714,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
         looks: vec![TextFormat::default()],
     };
     let mut slides = Vec::with_capacity(raw.slides.len());
-    for page in &raw.slides {
+    for (at, page) in raw.slides.iter().enumerate() {
         let known = &page.slide_properties;
         let mut shapes = Vec::with_capacity(page.page_elements.len());
         for element in &page.page_elements {
@@ -722,6 +730,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
             notes: known.notes_page.as_ref().is_some_and(|page| noted(page)),
             shapes,
             fresh: false,
+            whole: whole([&all["slides"][at]]),
         });
     }
     Ok(Deck {
@@ -753,6 +762,7 @@ impl Slide {
             notes: false,
             shapes: Vec::new(),
             fresh: true,
+            whole: Whole::default(),
         }
     }
 

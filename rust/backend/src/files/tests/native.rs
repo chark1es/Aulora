@@ -264,10 +264,15 @@ async fn a_copy_is_a_file_that_google_can_write_again() {
     assert_eq!(opened.copies.len(), 2);
     assert_eq!(opened.formats, [Format::Docx, Format::Pdf]);
 
-    let same = world.act("mira", &refresh(&world, "a")).await.unwrap();
+    let unchanged = refresh(&world, "a");
+    let same = world.act("mira", &unchanged).await.unwrap();
     assert!(matches!(same, Refreshed::Unchanged { .. }));
     // Changed in Google: a new version of the same file, once, however often it is asked.
     google.write_native("plan", 2, PDF, &pdf("two"));
+    // The first request again, because its answer was lost: it was done, and stays so.
+    let repeated = world.act("mira", &unchanged).await.unwrap();
+    assert_eq!(repeated, same);
+    assert_eq!(world.read("theo", 1).await, pdf("one"));
     let again = refresh(&world, "b");
     let first = world.act("mira", &again).await.unwrap();
     let Refreshed::Saved { saved } = &first else {

@@ -10,6 +10,9 @@ Files with a history are in [`files`](../files/README.md), and use this for thei
 2. `PUT /v2/attachments/{id}/{variant}/{index}` brings one part of 4 MiB, in any order and as often as
    needed. The server seals it before it leaves for the bucket. `attachments.progress` says what has
    arrived, so an upload goes on after an interruption.
+   A part that comes once more takes the place of the first one, whose bytes stay in the bucket for some
+   days. So it is only taken as often as somebody may begin an upload, and while the quota has room for what
+   is deleted.
 3. `attachments.finish` checks that every part is there and settles the type from the first bytes.
 
 An owner's quota counts an upload with its whole size and its preview from the start, together with every

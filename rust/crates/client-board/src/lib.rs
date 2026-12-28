@@ -4,6 +4,7 @@ pub mod day;
 pub mod detail;
 pub mod edit;
 pub mod filter;
+pub mod links;
 pub mod live;
 pub mod rights;
 

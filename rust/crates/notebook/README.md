@@ -47,8 +47,9 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   else. Call `open_library` when somebody opens Notes, or when something needs the titles. Opening a note and
   searching do it by themselves.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
-- **A field takes the text over** when `Page::version` is another one than before. Typing doesn't change it, so a
-  caret stays where it is. The version also moves when somebody else's change came in.
+- **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
+  other views of the same note. The field that someone types in has that text already: remember the new version right
+  after `typed_title` and `typed_body`, so that its caret stays where it is.
 - **The buttons for Markdown** are `mark` in `aulora-client-notes`, and `parse` in `aulora-client-chat` reads a text
   for display.
 - **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`.
@@ -76,3 +77,19 @@ There are no favourites and no sharing of single notes in the API. Everyone who 
 
 The device keeps the texts of the 100 notes that were read last, and what isn't saved up to 1 MiB for each note.
 Collections 24 to 28 of the store are the ones used here.
+
+## How long a letter takes
+
+In a note of 500 paragraphs, over 200 letters, on 28 December 2026 (commit `a4950d80`):
+
+| | Median | 95th percentile | Worst |
+| --- | ---: | ---: | ---: |
+| Desktop, with a screen reader | 9.3 ms | 9.9 ms | 16.5 ms |
+| Desktop, without one | 1.6 ms | 2.7 ms | 6.9 ms |
+| Phones, shared part, a letter | 1.1 ms | 1.2 ms | 1.3 ms |
+| Phones, shared part, a pause in typing | 3.0 ms | 3.1 ms | 3.1 ms |
+
+One frame has 16.7 ms. After a pause, the text is kept and the whole note is read again. This was a machine of GitHub's
+with an AMD EPYC 9V74. Others gave the desktop with a screen reader from 8.2 to 12.6 ms in the 95th percentile. A phone is
+several times slower, and its own field and lists come on top: those aren't measured yet. The workflow `rust-typing.yml`
+measures again, by hand.

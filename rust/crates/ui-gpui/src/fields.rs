@@ -122,6 +122,16 @@ impl Field {
         self.input.read(cx).chosen()
     }
 
+    /// Selects a part, in bytes, and brings it into view, also while something else has the
+    /// keyboard, such as the field of a search. Nothing happens while an input method is composing.
+    pub fn select(&self, part: Range<usize>, w: &Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| {
+            if input.marked_range.is_none() {
+                input.choose(part, w, cx);
+            }
+        });
+    }
+
     /// Like [`Self::replace`], and then selects `select`, which counts bytes in the whole value
     /// after the change. Parts that don't fit the text go to the edge of a character. Nothing
     /// happens while an input method is composing.
@@ -434,8 +444,9 @@ mod tests {
         });
     }
 
-    /// Prints how long a key takes, with a screen reader and without one. The backlog says
-    /// what is too much. Only a release build says anything about the app.
+    /// Prints how long each key takes, in microseconds, with a screen reader and without one.
+    /// The workflow "Rust typing times" reads that and says what is too much. Only a release
+    /// build says anything about the app.
     #[test]
     #[ignore = "a measurement"]
     fn how_long_a_key_takes_in_the_longest_note() {
@@ -448,10 +459,9 @@ mod tests {
             }
         }
         let line = "A line of a long note, as long as people write them. ";
-        let long: String = line.repeat(2_000).chars().take(99_000).collect();
-        // A paragraph of about 300 characters, and then the next one.
-        let paragraph = line.repeat(6);
-        let text = long.replace(&paragraph, &format!("{}\n", paragraph.trim_end()));
+        // As many characters as a note can have, but for what is typed here.
+        let paragraph: String = line.chars().cycle().take(198).collect();
+        let text = [paragraph.as_str(); 500].join("\n");
         for reader in [false, true] {
             let (mut shell, _) = crate::tests::shell();
             let window = shell.cx.open_window(size(px(900.), px(700.)), |w, cx| {
@@ -465,18 +475,19 @@ mod tests {
                 v.simulate_accessibility_activation();
             }
             v.run_until_parked();
-            let mut times: Vec<_> = (0..40)
+            let times: Vec<String> = (0..200)
                 .map(|_| {
                     let start = std::time::Instant::now();
                     v.simulate_input("x");
                     v.update(|w, cx| w.draw(cx).clear(cx));
-                    start.elapsed()
+                    start.elapsed().as_micros().to_string()
                 })
                 .collect();
-            times.sort();
+            let with = if reader { "with" } else { "without" };
             println!(
-                "screen reader: {reader}, a key: {:?} in the middle, {:?} at most",
-                times[20], times[39]
+                "typing: Desktop, {with} a screen reader | {} | {}",
+                text.lines().count(),
+                times.join(" ")
             );
         }
     }

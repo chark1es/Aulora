@@ -66,6 +66,10 @@ Each of these has a test, because each went wrong once:
 - One message of a conversation is on its way at a time, also after the server refused one.
 - A stream that is only delayed costs nobody anything. When access ends, everything goes at once, on screen and
   on the device, and `Want::Rescue` hands over the words that nobody received. Offer them for copying, once.
+- That is also so for a channel that nobody has open. `Talks` hears it when the stream with its unread messages ends,
+  or finds it once the whole list of channels is here. `Say::Rescue` can name a channel without a view.
+- What couldn't be written on the device is said, kept in memory and tried again. Show `Talks::trouble` for as long as
+  it is there. A store that can't be read after a long time offline is never taken for an empty one.
 - An answer that is older than an event doesn't undo it, and a late page doesn't join another list.
 - An edit, and the message that a draft replies to, are there again after a restart. If the message was deleted
   meanwhile, the words come back through `Want::Rescue`. The device keeps only the ID of a quoted message.
@@ -97,6 +101,8 @@ second press on Send, and `Talks::take_back`, for Escape on the question. After 
 stays at the end of `unsent`, while later messages go ahead. It only gets into the outbox with a connection and
 with all of its files. If a file failed, or was still being prepared when the app ended, the message says which.
 Then offer to choose that one again (`picked`), to go without it (`remove`), or to discard the message.
+The source is needed until the server has the message, not only the file: the server gives up a file that no message
+has used for a day. If it then refuses the message, the file goes up again by itself, and the message leaves under a new ID.
 
 **Showing one.** Call `Talks::describe` for the files of messages that come into view, and ask `Talks::file`
 after `Say::Files`. `Talks::load` brings a file, or its small picture, in parts of at most 4 MiB. The next part

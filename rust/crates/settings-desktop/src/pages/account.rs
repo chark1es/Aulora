@@ -2,18 +2,20 @@
 
 use aulora_api::{
     attachments::{SetLogo, Variant},
-    identity::{DeleteAccount, GetMe, RevokeOthers, RevokeSession, Session, Sessions, Unlink},
+    identity::{GetMe, RevokeOthers, RevokeSession, Session, Sessions, Unlink},
     notifications::{Devices, RevokeDevice},
     people::{GetProfile, GetStatus, RemoveAvatar, SetStatus},
 };
+use aulora_api_client::Secret;
 use aulora_local_files::disk;
-use aulora_settings::{Field, Page, Picture, Settings, words};
+use aulora_settings::{Field, Page, Picture, Revealed, Settings, secret, words};
 use aulora_ui_gpui::{AccountRequest, kit::Kind};
 use gpui::{Bounds, Context, PathPromptOptions, Role, canvas, fill, point, prelude::*, px, size};
 use std::{path::Path, rc::Rc};
 
+use super::about;
 use crate::{
-    form::{Form, button},
+    form::{Button, Form, button},
     view::{Act, View},
     when::ago,
 };
@@ -195,16 +197,9 @@ pub fn security(view: &mut View, form: &mut Form) {
     providers(view, form, &me.providers);
 
     form.section("Delete this account");
-    form.button("delete", "Delete account…", Kind::Other, |view, w, cx| {
-        view.ask(
-            "Delete your account?",
-            "Your account, its sessions and your personal settings are gone for good. Your \
-             messages stay in their channels.",
-            "Delete account",
-            Rc::new(|view, _, cx| change(view, DeleteAccount {}, cx)),
-            w,
-            cx,
-        );
+    // The app asks first, because it knows what isn't sent or saved in all windows.
+    form.button("delete", "Delete account…", Kind::Other, |view, _, cx| {
+        view.host.request(AccountRequest::Delete, cx);
     });
 }
 
@@ -307,6 +302,9 @@ pub fn revealed(view: &View, form: &mut Form) {
         return;
     };
     form.status("revealed", shown.what.message(), true);
+    if shown.what == Revealed::ClientToken {
+        return client_token(view, form, &shown.texts, page);
+    }
     let all: Vec<&str> = shown.texts.iter().map(|text| text.expose()).collect();
     let all = all.join("\n");
     if shown.texts.len() == 1 {
@@ -320,15 +318,48 @@ pub fn revealed(view: &View, form: &mut Form) {
         button("revealed.copy", "Copy", Ok(()), move |view, _, cx| {
             view.copy(&all, cx)
         }),
-        button("revealed.hide", "Hide", Ok(()), move |view, _, cx| {
-            if let Some(model) = &view.model {
-                model.update(cx, |model, cx| {
-                    model.settings.hide(&page);
-                    cx.notify();
-                });
-            }
-        }),
+        hide(page),
     ]);
+}
+
+fn hide(page: Page) -> Button {
+    button("revealed.hide", "Hide", Ok(()), move |view, _, cx| {
+        if let Some(model) = &view.model {
+            model.update(cx, |model, cx| {
+                model.settings.hide(&page);
+                cx.notify();
+            });
+        }
+    })
+}
+
+/// A token, ready to paste into the client that it is for.
+fn client_token(view: &View, form: &mut Form, texts: &[Secret], page: Page) {
+    let origin = about(view, form.cx, |account, _| account.kept.origin.to_string());
+    let origin = origin.unwrap_or_default();
+    for token in texts.iter().map(Secret::expose) {
+        for (id, name, text) in [
+            (
+                "claude",
+                "the command for Claude Code",
+                secret::claude_code(&origin, token),
+            ),
+            (
+                "servers",
+                "the settings for other clients",
+                secret::mcp_servers(&origin, token),
+            ),
+            ("token", "the token alone", token.to_owned()),
+        ] {
+            form.text(text.clone());
+            let id = format!("revealed.{id}");
+            let words = format!("Copy {name}");
+            form.button(&id, words, Kind::Other, move |view, _, cx| {
+                view.copy(&text, cx);
+            });
+        }
+    }
+    form.buttons(vec![hide(page)]);
 }
 
 /// Dark squares on white, whatever the theme is, because readers want it so.

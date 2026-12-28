@@ -27,6 +27,7 @@ pub(super) struct Forgotten {
 
 impl Job for Forgotten {
     const KIND: &'static str = "identity.forgotten";
+    const LANE: crate::Lane = crate::Lane::Letters;
 
     async fn run(self, run: &Run) -> Result<()> {
         let mut ctx = run.begin().await?;
@@ -51,7 +52,8 @@ impl Job for Forgotten {
                      It works once, for one hour, and signs you out everywhere. A second factor \
                      stays on.\n\nIf you didn't ask for it, ignore this mail."
                 ),
-            );
+            )
+            .until(expires_at);
             mail::enqueue(&mut ctx, &letter).await?;
         }
         ctx.commit().await

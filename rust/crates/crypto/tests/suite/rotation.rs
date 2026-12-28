@@ -291,3 +291,33 @@ async fn imported_versions_are_proven_before_rotation() {
             .all(|row| row.state == KeyState::Ready)
     );
 }
+
+/// The manager answers once and is away right after. The key that was checked is the one that
+/// is used, so nobody is left without a key to seal with.
+#[tokio::test]
+async fn a_checked_ring_is_taken_over_without_asking_again() {
+    let old = Arc::new(Local::new(root(1)));
+    let from = Providers::new("1", "kek", old.clone());
+    let registry = Memory::default();
+    let ring = Keyring::load(&from, &[]).await;
+    rotate(&ring, &from, &registry).await.unwrap();
+    let rows = registry.rows.lock().unwrap().clone();
+    let other = Keyring::load(&from, &rows).await;
+    // Three calls are the rotation, which another process makes. The fourth is the check.
+    let manager = Flaky::new(2, &[5]);
+    let to = Providers::new("2", "kek", manager).with_version("1", "kek", old);
+    rotate(&other, &to, &registry).await.unwrap();
+    let rows = registry.rows.lock().unwrap().clone();
+    let fresh = Keyring::load(&to, &rows).await;
+    let ready = |ring: &Keyring| {
+        let mut keys = ring.readiness().into_iter();
+        keys.any(|key| key.version == "2" && key.state == KeyState::Ready)
+    };
+    assert!(ready(&fresh));
+    ring.adopt(fresh);
+    assert_eq!(ring.active_version().as_deref(), Some("2"));
+    assert!(ring.seal_string(&message("c"), "x").is_ok());
+    // Also when it is asked again and fails.
+    ring.refresh(&to, &rows).await;
+    assert!(ring.seal_string(&message("c"), "x").is_ok());
+}

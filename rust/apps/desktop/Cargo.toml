@@ -23,6 +23,7 @@ aulora-api-client = { path = "../../crates/api-client" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-client-notices = { path = "../../crates/notices" }
+aulora-client-update = { path = "../../crates/client-update" }
 aulora-conversation = { path = "../../crates/conversation" }
 aulora-desktop-board = { path = "../../crates/desktop-board" }
 aulora-drive-gpui = { path = "../../crates/drive-gpui" }
@@ -35,6 +36,7 @@ aulora-from-1x = { path = "../../crates/from-1x" }
 aulora-player = { path = "../../crates/player" }
 aulora-for-you = { path = "../../crates/for-you" }
 aulora-media = { path = "../../crates/media", default-features = false }
+aulora-notices = { path = "../../licenses/notices" }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-settings-desktop = { path = "../../crates/settings-desktop" }
@@ -72,8 +74,10 @@ raw-window-handle = "0.6"
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
+aulora-client-edit = { path = "../../crates/client-edit" }
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

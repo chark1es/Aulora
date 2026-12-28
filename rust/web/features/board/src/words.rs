@@ -1,6 +1,9 @@
 //! Texts of a card that someone changes: its title, the lines of its checklist,
 //! and its description. What was typed stays until it is saved.
-use crate::card::{NOTES, Unsaved, Whole, draft_place};
+use crate::{
+    card::{NOTES, Unsaved, Whole, draft_place},
+    tools::{Tool, form},
+};
 use aulora_client_board::{Change, Writing};
 use aulora_client_chat::document::{Tick, ticked};
 use aulora_web_shell::Draft;
@@ -129,14 +132,24 @@ pub fn Description(whole: Whole) -> impl IntoView {
                     }
                 }
             >
-                <NotesForm whole writing notes may node />
+                {form(
+                    whole.open,
+                    Tool::Notes {
+                        whole,
+                        writing,
+                        notes,
+                        may,
+                        node,
+                    },
+                )}
             </Show>
         </section>
     }
 }
 
+/// Loaded with the first change: see `tools.rs`.
 #[component]
-fn NotesForm(
+pub fn NotesForm(
     whole: Whole,
     writing: RwSignal<Option<Writing>>,
     notes: Memo<String>,

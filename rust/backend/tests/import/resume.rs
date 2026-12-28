@@ -105,6 +105,13 @@ async fn a_database_takes_one_export_and_only_while_it_is_closed() {
     assert!(report.verified, "{report}");
 
     let server = world.serve().await.unwrap();
+    // Somebody verifies it again while the server starts, so it must not go on.
+    let verified = "UPDATE imports SET verified_at =";
+    world.sql(&format!("{verified} NULL")).await;
+    let error = aulora_backend::import::open(&server.state).await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("verified again"), "{error}");
+    world.sql(&format!("{verified} 1")).await;
     assert!(aulora_backend::import::open(&server.state).await.unwrap());
     // From now on people may have written something.
     for error in [

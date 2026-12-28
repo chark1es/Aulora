@@ -94,6 +94,10 @@ compile() {
         armeabi-v7a) triple=armv7-linux-androideabi ;;
         x86_64) triple=x86_64-linux-android ;;
         esac
+        if [[ $calls ]]; then
+            LK_CUSTOM_WEBRTC=$(webrtc "$abi")
+            export LK_CUSTOM_WEBRTC
+        fi
         # Devices with 16 KB memory pages need the library's segments aligned to them.
         cargo rustc --release --locked -p aulora-mobile-android --target "$triple" "$@" -- \
             -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1
@@ -106,6 +110,24 @@ compile() {
         }
     done
 }
+
+# libwebrtc for each kind of processor, by its reviewed checksum, with its Java classes.
+webrtc() {
+    local name
+    case $1 in
+    arm64-v8a) name=android-arm64 ;;
+    armeabi-v7a) name=android-arm ;;
+    x86_64) name=android-x64 ;;
+    esac
+    python3 "$rust/crates/media/webrtc.py" "$name" "$root/webrtc"
+}
+if [[ $calls ]]; then
+    export AULORA_READELF=$ndk/llvm-readelf
+    mkdir -p "$made/app/libs"
+    jar=$(webrtc "${abis[0]}")/libwebrtc.jar
+    [[ -s $jar ]] || fail "there are no Java classes at $jar"
+    cp "$jar" "$made/app/libs/"
+fi
 
 # The one difference to the app that ships: a hook that fills a conversation.
 features=$(IFS=,; set -- ${tests:+archive} ${calls:+calls}; echo "$*")

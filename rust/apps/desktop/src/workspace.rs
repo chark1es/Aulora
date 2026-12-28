@@ -1,15 +1,25 @@
 //! The workspace of a server: its categories, channels and conversations with what is unread
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
 //! one conversation.
+mod closed;
+mod invite;
+mod menu;
+#[cfg(test)]
+mod tests;
+mod there;
+
+use self::{closed::Closed, there::There};
 use crate::{
+    acting::Acting,
     chat::{ChatView, FindView},
     past::{On, PastView, TITLE as PAST},
     people::{People, trouble},
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
-use aulora_api::{Id, chat::Unread};
+use aulora_api::{Id, access::ChannelKind, chat::Unread};
 use aulora_client_chat::unread::label;
 use aulora_desktop_people::{begin, home};
+use aulora_feature::{Access, HostAccount as _};
 use aulora_ui_gpui::{
     Field,
     features::{Feature, Host, Manifest, Place, Screen},
@@ -20,7 +30,7 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc};
 
 const GONE: &str = "This conversation isn’t here. It may be gone, or you may not see it any more.";
 const FOR_YOU: &str = "For you";
@@ -146,9 +156,21 @@ struct WorkspaceView {
     focus: FocusHandle,
     filter: Field,
     invite: Field,
-    /// Groups that someone closed, by their key.
-    closed: HashSet<String>,
-    _follows: [Subscription; 2],
+    preview: invite::Preview,
+    /// Groups that someone closed. Nothing until the account is here.
+    closed: Option<(u64, Entity<Closed>, Subscription)>,
+    /// Who is there, beside the names.
+    there: Option<There>,
+    menu: Option<menu::Shown>,
+    acting: Acting,
+    _follows: Vec<Subscription>,
+}
+
+/// What a menu in the list is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Of {
+    Channel(Id),
+    Group(GroupKind),
 }
 
 /// Where a click opens something.
@@ -163,8 +185,8 @@ pub fn place_of(event: &ClickEvent, cx: &App) -> Place {
     }
 }
 
-/// How a row is read out, with what waits there.
-fn spoken(entry: &Entry, unread: Option<&Unread>) -> SharedString {
+/// How a row is read out, with what waits there and what else its signs say.
+fn spoken(entry: &Entry, unread: Option<&Unread>, signs: &[String]) -> SharedString {
     let title = &entry.title;
     let detail = match entry.detail.as_str() {
         "" => String::new(),
@@ -176,7 +198,8 @@ fn spoken(entry: &Entry, unread: Option<&Unread>) -> SharedString {
         Some(1) => ", 1 mention".to_owned(),
         Some(many) => format!(", {many} mentions"),
     };
-    format!("{title}{waits}{detail}").into()
+    let signs: String = signs.iter().map(|sign| format!(", {sign}")).collect();
+    format!("{title}{waits}{detail}{signs}").into()
 }
 
 /// Mentions, and threads with one, as in the server's own badge.
@@ -185,8 +208,8 @@ fn for_you(unread: &Unread) -> u32 {
 }
 
 /// Names a group for as long as it is there, also after it got another name.
-fn key_of(group: &Group) -> String {
-    match &group.kind {
+fn key_of(group: &GroupKind) -> String {
+    match group {
         GroupKind::Channels => "channels".into(),
         GroupKind::Category(id) => format!("category.{id}"),
         GroupKind::Conversations => "conversations".into(),
@@ -253,14 +276,23 @@ impl WorkspaceView {
         cx.defer(move |cx| {
             let _ = this.update(cx, |this, cx| this.settle(cx));
         });
+        let mut follows = vec![
+            cx.observe(&people, |this, _, cx| {
+                this.settle(cx);
+                cx.notify();
+            }),
+            filter.observe(cx, |this: &mut Self, cx| {
+                this.look(cx);
+                cx.notify();
+            }),
+        ];
+        follows.push(invite.observe(cx, |this: &mut Self, cx| this.look_at_invite(cx)));
+        // What is muted can change.
+        let alerts = aulora_for_you::model(cx);
+        follows.extend(alerts.map(|alerts| cx.observe(&alerts, |_, _, cx| cx.notify())));
+        cx.on_release(|this, cx| this.look_away(cx)).detach();
         Self {
-            _follows: [
-                cx.observe(&people, |this, _, cx| {
-                    this.settle(cx);
-                    cx.notify();
-                }),
-                filter.observe(cx, |_, cx| cx.notify()),
-            ],
+            _follows: follows,
             people,
             host,
             channel,
@@ -272,8 +304,11 @@ impl WorkspaceView {
             focus: cx.focus_handle().tab_stop(true),
             filter,
             invite,
-            // Someone put these away.
-            closed: HashSet::from(["hidden".to_owned()]),
+            preview: invite::Preview::default(),
+            closed: None,
+            there: None,
+            menu: None,
+            acting: Acting::default(),
         }
     }
 
@@ -292,6 +327,8 @@ impl WorkspaceView {
     /// Follows what the account has now.
     fn settle(&mut self, cx: &mut Context<Self>) {
         self.name_tab(cx);
+        self.attach(cx);
+        self.look(cx);
         let there = self.channel.clone().filter(|channel| {
             let account = self.account(cx);
             account.is_some_and(|account| account.lists.channel(channel).is_some())
@@ -315,6 +352,71 @@ impl WorkspaceView {
         {
             self.go_to(message, cx);
         }
+    }
+
+    /// What all tabs of the account share.
+    fn attach(&mut self, cx: &mut Context<Self>) {
+        let access = self.host.account(cx);
+        let now = access.as_ref().map(Access::number);
+        if self.closed.as_ref().map(|(number, ..)| *number) == now {
+            return;
+        }
+        self.look_away(cx);
+        self.menu = None;
+        self.closed = access.map(|access| {
+            self.there = Some(There::new(&access, cx));
+            let closed = Closed::of(&access, cx);
+            let follows = cx.observe(&closed, |this, _, cx| {
+                this.look(cx);
+                cx.notify();
+            });
+            (access.number(), closed, follows)
+        });
+    }
+
+    /// The groups in the order of the list, and whether each is open. Whoever looks for
+    /// something finds it in closed ones, too.
+    fn groups(&self, account: &Account, cx: &App) -> Vec<(Group, bool)> {
+        let phrase = self.filter.value(cx);
+        let searches = !phrase.trim().is_empty();
+        let closed = self.closed.as_ref().map(|(_, closed, _)| closed.read(cx));
+        let is_closed = |group: &Group| {
+            let key = key_of(&group.kind);
+            closed.map_or_else(
+                || closed::at_first().contains(&key),
+                |closed| closed.has(&key),
+            )
+        };
+        let groups = matching(account.lists.groups(), &phrase).into_iter();
+        groups
+            .map(|group| {
+                let open = searches || !is_closed(&group);
+                (group, open)
+            })
+            .collect()
+    }
+
+    /// The channels that are muted now.
+    fn muted(&self, account: &Account, cx: &App) -> BTreeSet<Id> {
+        let alerts = aulora_for_you::model(cx);
+        let muted = alerts.map(|alerts| alerts.read(cx).muted(account.number, cx));
+        muted.unwrap_or_default()
+    }
+
+    fn turn(&mut self, group: &GroupKind, cx: &mut Context<Self>) {
+        let Some((_, closed, _)) = &self.closed else {
+            return;
+        };
+        let categories = self.account(cx).map(|account| account.lists.categories());
+        let categories = categories.unwrap_or_default().iter();
+        let there: Vec<String> = categories
+            .map(|one| key_of(&GroupKind::Category(one.id.clone())))
+            .collect();
+        let is_there = |key: &str| {
+            !key.starts_with("category.") || there.iter().any(|category| category == key)
+        };
+        let key = key_of(group);
+        closed.update(cx, |closed, cx| closed.turn(&key, is_there, cx));
     }
 
     /// For a link to a message, or a result of the search.
@@ -362,23 +464,60 @@ impl WorkspaceView {
 
     fn row(
         &self,
+        account: &Account,
         entry: Entry,
-        unread: Option<&Unread>,
-        colors: &'static aulora_tokens::Palette,
+        muted: &BTreeSet<Id>,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
+        let colors = self.host.colors(cx);
         let id = self.host.control_id(&format!("workspace.{}", entry.id));
-        let shown = self.channel.as_ref() == Some(&entry.id);
+        let unread = account.unread(&entry.id);
+        let is_muted = muted.contains(&entry.id);
+        let own = account.lists.channel(&entry.id);
         let look = kit::Row {
-            chosen: shown,
-            strong: unread.is_some_and(|unread| unread.unread > 0),
+            chosen: self.channel.as_ref() == Some(&entry.id),
+            // Whoever muted it doesn't want to be drawn there by anything but a mention.
+            strong: !is_muted && unread.is_some_and(|unread| unread.unread > 0),
             count: unread.map_or(0, for_you),
         };
-        let spoken = spoken(&entry, unread);
-        let channel = entry.id;
-        kit::row(colors, id, entry.title, spoken, look).on_click(
-            cx.listener(move |this, event: &ClickEvent, w, cx| this.go(&channel, event, w, cx)),
-        )
+        let people = self.people.read(cx);
+        let call = people.calls().of(account.number).and_then(|calls| {
+            let mut live = calls.live();
+            live.find(|call| call.channel.as_ref() == Some(&entry.id))
+        });
+        let mut signs = vec![];
+        let there = self.there.as_ref();
+        let (lead, state) = there::lead(there, account, own, &entry.title, colors, cx);
+        signs.extend(state);
+        signs.extend(call.map(there::spoken));
+        if is_muted {
+            signs.push("muted".to_owned());
+        }
+        let spoken = spoken(&entry, unread, &signs);
+        let is_voice = own.is_some_and(|own| own.kind == ChannelKind::Voice);
+        let inside = call.filter(|_| is_voice);
+        let inside = inside.map(|call| there::inside(there, account, call, &self.host, cx));
+        let channel = entry.id.clone();
+        let row = kit::led(colors, id, lead, entry.title, spoken, look)
+            // Whoever is in a voice channel is below it.
+            .when(call.is_some() && !is_voice, |x| {
+                x.child(kit::sign(colors, "headphones", 4))
+            })
+            .when(is_muted, |x| x.child(kit::sign(colors, "bell-off", 4)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                this.go(&channel, event, w, cx);
+            }));
+        let row = self.with_menu(row, Of::Channel(entry.id), cx);
+        match inside {
+            Some(inside) => div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(row)
+                .child(inside)
+                .into_any_element(),
+            None => row,
+        }
     }
 
     /// A button to one of the pages about people.
@@ -424,7 +563,8 @@ impl WorkspaceView {
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));
         let phrase = self.filter.value(cx);
-        let groups = matching(account.lists.groups(), &phrase);
+        let groups = self.groups(account, cx);
+        let muted = self.muted(account, cx);
         let nothing = groups.is_empty().then(|| {
             let words = if phrase.trim().is_empty() {
                 EMPTY
@@ -434,29 +574,19 @@ impl WorkspaceView {
             // It appears while someone types in the field above it.
             kit::status(colors, id("nothing"), words, false).text_size(kit::small())
         });
-        // Whoever looks for something finds it in closed groups, too.
-        let searches = !phrase.trim().is_empty();
         let named = FOR_YOU
             .to_lowercase()
             .contains(&phrase.trim().to_lowercase());
         let for_you = named.then(|| self.for_you(account, cx));
-        let groups = groups.into_iter().map(|group| {
-            let key = key_of(&group);
-            let open = searches || !self.closed.contains(&key);
+        let groups = groups.into_iter().map(|(group, open)| {
             let rows = group.channels.into_iter().filter(|_| open);
-            let rows = rows.map(|entry| {
-                let unread = account.unread(&entry.id);
-                self.row(entry, unread, colors, cx)
-            });
-            let rows: Vec<_> = rows.collect();
-            let head = kit::fold(colors, id(&key), group.title, open).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if !this.closed.remove(&key) {
-                        this.closed.insert(key.clone());
-                    }
-                    cx.notify();
-                },
-            ));
+            let rows: Vec<_> = rows
+                .map(|entry| self.row(account, entry, &muted, cx))
+                .collect();
+            let kind = group.kind.clone();
+            let head = kit::fold(colors, id(&key_of(&kind)), group.title, open)
+                .on_click(cx.listener(move |this, _, _, cx| this.turn(&kind, cx)));
+            let head = self.with_menu(head, Of::Group(group.kind), cx);
             div().flex().flex_col().child(head).children(rows)
         });
         let groups: Vec<_> = groups.collect();
@@ -471,6 +601,12 @@ impl WorkspaceView {
                     }
                 }))
         });
+        let refused = self.acting.refused.clone();
+        let refused = refused.map(|words| {
+            kit::status(colors, id("refused"), words, true)
+                .mt_2()
+                .text_size(kit::small())
+        });
         kit::side_list(colors, id("list"), "Conversations")
             .child(
                 div()
@@ -481,6 +617,7 @@ impl WorkspaceView {
                     .child(self.way("people", "People", home, cx)),
             )
             .child(self.filter.show_bare(colors, w, cx))
+            .children(refused)
             .children(for_you)
             .children(past)
             .children(nothing)
@@ -508,17 +645,16 @@ impl WorkspaceView {
                 x.on_click(cx.listener(move |this, _, _, cx| this.join(with_invite, cx)))
             })
         };
+        let preview = self.preview.words.clone();
+        let preview = preview.map(|(bad, words)| kit::status(colors, id("preview"), words, bad));
         let column = kit::column()
             .child(kit::title(id("title"), title))
             .child(kit::paragraph(id("way"), way_in(account)))
             .children(status)
             .when(!banned, |x| {
-                x.child(self.invite.show(colors, w, cx)).child(button(
-                    "join",
-                    "Join with an invite",
-                    Kind::Main,
-                    true,
-                ))
+                x.child(self.invite.show(colors, w, cx))
+                    .children(preview)
+                    .child(button("join", "Join with an invite", Kind::Main, true))
             })
             .when(is_open(account), |x| {
                 x.child(button("enter", "Join without one", Kind::Other, false))
@@ -612,7 +748,7 @@ impl Render for WorkspaceView {
 }
 
 #[cfg(test)]
-mod tests {
+mod rows {
     use super::*;
 
     fn entry(title: &str, detail: &str) -> Entry {
@@ -646,12 +782,12 @@ mod tests {
             (Some(unread(3, 1, 0)), "general, 1 mention"),
             (Some(unread(3, 1, 2)), "general, 3 mentions"),
         ] {
-            assert_eq!(spoken(&general, counts.as_ref()), words);
+            assert_eq!(spoken(&general, counts.as_ref(), &[]), words);
         }
         let leads = entry("leads", "Private");
         assert_eq!(
-            spoken(&leads, Some(&unread(1, 0, 0))),
-            "leads, unread, Private"
+            spoken(&leads, Some(&unread(1, 0, 0)), &["muted".into()]),
+            "leads, unread, Private, muted"
         );
     }
 

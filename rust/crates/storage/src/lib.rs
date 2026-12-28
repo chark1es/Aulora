@@ -28,7 +28,7 @@ pub use clock::Clock;
 #[cfg(not(target_family = "wasm"))]
 pub use clock::SystemClock;
 pub use deferred::DeferredBackend;
-pub use drafts::{Descriptor, Draft, DraftSave, MAX_DRAFT, Window};
+pub use drafts::{Descriptor, Draft, DraftSave, Drafts, MAX_DRAFT, Window};
 pub use error::{CLEAR_FAILED, Error, Result};
 #[cfg(any(
     target_os = "macos",
@@ -53,6 +53,7 @@ pub use settings::MAX_SETTING;
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite::{SqliteBackend, StepHook};
 pub use store::{Cleared, Options, Persistence, SignedOut, Store};
+pub use tokens::matches;
 pub use unicode::Unicode;
 #[cfg(feature = "unicode-tables")]
 pub use unicode::UnicodeTables;

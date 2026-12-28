@@ -95,6 +95,12 @@ pub struct Draft {
     /// It can be saved already.
     sent: Option<Batch>,
     waiting: Option<Edits>,
+    /// Why nothing leaves. Without it, a restart would send what somebody has to look at first.
+    #[serde(default)]
+    stop: Option<Stop>,
+    /// The next batch is saved over the version that it was made for.
+    #[serde(default)]
+    beside: bool,
 }
 
 impl Draft {
@@ -123,7 +129,7 @@ pub enum State {
 }
 
 /// Why nothing leaves until [`Session::resume`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Stop {
     /// It is saved, and others' changes are in the document too. Read it at
     /// [`Session::target`] again, and say where the unsaved steps are now. `review` lists what
@@ -159,13 +165,10 @@ pub enum Effect {
 #[derive(Clone, Debug)]
 pub struct Session {
     draft: Draft,
-    stop: Option<Stop>,
     away: bool,
     held: bool,
     tries: u32,
     not_before: u64,
-    /// The next batch is saved over the version that it was made for.
-    beside: bool,
 }
 
 impl Session {
@@ -174,19 +177,20 @@ impl Session {
             target,
             sent: None,
             waiting: None,
+            stop: None,
+            beside: false,
         })
     }
 
-    /// Goes on after a restart. What had left before is sent again under the same ID.
+    /// Goes on after a restart. What had left before is sent again under the same ID, and what
+    /// had stopped still waits for somebody.
     pub fn restore(draft: Draft) -> Self {
         Self {
             draft,
-            stop: None,
             away: false,
             held: false,
             tries: 0,
             not_before: 0,
-            beside: false,
         }
     }
 
@@ -195,18 +199,19 @@ impl Session {
     }
 
     /// Write it down after each [`push`](Self::push), before each request leaves, and after
-    /// each answer. `None` if there is nothing unsaved.
+    /// each answer. `None` if there is nothing unsaved, and nothing that somebody has to see.
     pub fn draft(&self) -> Option<&Draft> {
-        let empty = self.draft.sent.is_none() && self.draft.waiting.is_none();
+        let seen = !matches!(&self.draft.stop, Some(Stop::Read { review }) if !review.is_empty());
+        let empty = self.draft.sent.is_none() && self.draft.waiting.is_none() && seen;
         (!empty).then_some(&self.draft)
     }
 
     pub fn stop(&self) -> Option<&Stop> {
-        self.stop.as_ref()
+        self.draft.stop.as_ref()
     }
 
     pub fn state(&self) -> State {
-        if self.stop.is_some() {
+        if self.draft.stop.is_some() {
             State::Stopped
         } else if self.away {
             State::Saving
@@ -259,14 +264,22 @@ impl Session {
         }
     }
 
-    /// The request, if one leaves now. `new` makes an ID for a new batch, and `epoch` is that
-    /// of the connection.
-    pub fn next(&mut self, new: impl FnOnce() -> Id, epoch: i64, now: u64) -> Option<Request> {
-        if self.stop.is_some() || self.away || self.held || now < self.not_before {
-            return None;
+    fn waits(&self, now: u64) -> bool {
+        self.draft.stop.is_some() || self.away || self.held || now < self.not_before
+    }
+
+    /// Fixes what will leave: `new` makes an ID for a new batch, and `epoch` is that of the
+    /// connection. True if the draft is another now. **Write it down then, and call
+    /// [`leave`](Self::leave) only once that is on the disk.** Otherwise nobody knows after a
+    /// restart what the server may have already.
+    pub fn begin(&mut self, new: impl FnOnce() -> Id, epoch: i64, now: u64) -> bool {
+        if self.waits(now) {
+            return false;
         }
         if self.draft.sent.is_none() {
-            let waiting = self.draft.waiting.as_mut()?;
+            let Some(waiting) = &mut self.draft.waiting else {
+                return false;
+            };
             let edits = first(waiting);
             if count(waiting) == 0 {
                 self.draft.waiting = None;
@@ -275,13 +288,32 @@ impl Session {
                 save: new(),
                 epoch: None,
                 edits,
-                beside: std::mem::take(&mut self.beside),
+                beside: std::mem::take(&mut self.draft.beside),
             });
         }
-        let batch = self.draft.sent.as_mut()?;
+        let Some(batch) = &mut self.draft.sent else {
+            return false;
+        };
+        let new = batch.epoch.is_none();
+        batch.epoch.get_or_insert(epoch);
+        new
+    }
+
+    /// Both at once, for a client that keeps nothing.
+    pub fn next(&mut self, new: impl FnOnce() -> Id, epoch: i64, now: u64) -> Option<Request> {
+        self.begin(new, epoch, now);
+        self.leave(now)
+    }
+
+    /// The request, if one leaves now.
+    pub fn leave(&mut self, now: u64) -> Option<Request> {
+        if self.waits(now) {
+            return None;
+        }
+        let batch = self.draft.sent.as_ref()?;
         let once = Once {
             save: batch.save.clone(),
-            epoch: *batch.epoch.get_or_insert(epoch),
+            epoch: batch.epoch?,
         };
         let edits = batch.edits.clone();
         self.away = true;
@@ -317,7 +349,7 @@ impl Session {
 
     fn stopped(&mut self, stop: Stop) -> Effect {
         self.away = false;
-        self.stop = Some(stop);
+        self.draft.stop = Some(stop);
         Effect::Stopped
     }
 
@@ -392,8 +424,8 @@ impl Session {
                 self.stopped(Stop::Moved { head: None, why })
             }
             Ok(EditedGoogle::Unsure { .. }) => {
-                // It isn't sent again by itself, and what was typed stays to be looked at.
-                self.back();
+                // It isn't sent again by itself, and what was typed stays to be looked at. The
+                // batch keeps its ID: it can be in the document.
                 self.stopped(Stop::Unsure)
             }
             Err(failure) => self.failed(Trouble::of(failure), now),
@@ -430,27 +462,37 @@ impl Session {
     /// they have in it. `None` gives them up, which only the person may say. A file that is
     /// gone stays so.
     pub fn resume(&mut self, target: Target, unsaved: Option<Edits>) {
-        if self.stop == Some(Stop::Gone) {
+        if self.draft.stop == Some(Stop::Gone) {
             return;
         }
         self.draft = Draft {
             target,
             sent: None,
             waiting: unsaved.filter(|edits| count(edits) > 0),
+            stop: None,
+            beside: false,
         };
-        (self.stop, self.beside) = (None, false);
         (self.tries, self.not_before) = (0, 0);
     }
 
     /// After [`Stop::Moved`] of a file: saves over the version that the steps were made for.
     /// Both versions then wait for a decision. False if that isn't possible now.
     pub fn beside(&mut self) -> bool {
-        let moved = matches!(self.stop, Some(Stop::Moved { .. }));
+        let moved = matches!(self.draft.stop, Some(Stop::Moved { .. }));
         if !moved || !matches!(self.draft.target, Target::File { .. }) {
             return false;
         }
-        (self.stop, self.beside) = (None, true);
+        (self.draft.stop, self.draft.beside) = (None, true);
         true
+    }
+
+    /// After [`Stop::Gone`], if it turns out that they can still read the file. Then only
+    /// changing it has ended, and what they typed stays.
+    pub fn is_there(&mut self, why: String) {
+        if self.draft.stop == Some(Stop::Gone) {
+            self.back();
+            self.draft.stop = Some(Stop::Refused(why));
+        }
     }
 
     /// After signing in, and as soon as there is a connection again.
@@ -731,5 +773,81 @@ mod tests {
             !session.beside(),
             "only a file has versions beside each other"
         );
+    }
+
+    fn restarted(old: &Session) -> Session {
+        let text = serde_json::to_string(old.draft().unwrap()).unwrap();
+        Session::restore(serde_json::from_str(&text).unwrap())
+    }
+
+    /// A Google Doc with one step that is on its way.
+    fn google(word: &str) -> Session {
+        let mut session = Session::new(Target::Google {
+            google: id("g"),
+            revision: "r1".into(),
+            tab: None,
+        });
+        session.push(typed(&[word]));
+        session.next(|| id("s1"), 1, 0).unwrap();
+        session
+    }
+
+    #[test]
+    fn nothing_leaves_before_its_id_could_be_written_down() {
+        let mut session = session(&["a"]);
+        assert!(session.leave(0).is_none(), "it has no ID yet");
+        assert!(session.begin(|| id("s1"), 5, 0));
+        assert!(!session.begin(|| id("s2"), 6, 0), "it is fixed now");
+        // The app ends right here. The same ID leaves after it.
+        let mut new = restarted(&session);
+        let first = left(&mut new, "s3", 7, 0).unwrap();
+        assert_eq!((first.0.as_str(), first.1), ("s1", 5));
+    }
+
+    #[test]
+    fn what_nobody_knows_is_not_sent_again_after_a_restart() {
+        let mut old = google("a");
+        let unsure = EditedGoogle::Unsure {
+            revision: "r2".into(),
+        };
+        old.answered_google(Ok(unsure), 0);
+        let mut new = restarted(&old);
+        assert_eq!(new.stop(), Some(&Stop::Unsure));
+        assert!(new.next(|| id("s2"), 2, 0).is_none());
+        assert_eq!(words(new.unsaved()), ["a"]);
+        assert_eq!(new.draft.sent.as_ref().map(|it| &it.save), Some(&id("s1")));
+    }
+
+    #[test]
+    fn what_others_wrote_over_it_stays_until_somebody_has_seen_it() {
+        let mut old = google("a");
+        let review = vec![Review {
+            yours: "a".into(),
+            at: None,
+            now: Some("b".into()),
+        }];
+        let saved = EditedGoogle::Saved {
+            revision: Some("r2".into()),
+            merged: true,
+            checked: true,
+            review: review.clone(),
+        };
+        old.answered_google(Ok(saved), 0);
+        assert!(old.unsaved().is_none());
+        let mut new = restarted(&old);
+        assert_eq!(new.stop(), Some(&Stop::Read { review }));
+        let target = new.target().clone();
+        new.resume(target, None);
+        assert!(new.draft().is_none());
+    }
+
+    #[test]
+    fn whoever_only_lost_the_right_to_change_keeps_what_they_typed() {
+        let mut session = session(&["a"]);
+        left(&mut session, "s1", 1, 0);
+        session.answered(Err(Some(&failure(Code::NotFound))), 0);
+        session.is_there("read only".into());
+        assert_eq!(session.stop(), Some(&Stop::Refused("read only".into())));
+        assert_eq!(words(restarted(&session).unsaved()), ["a"]);
     }
 }

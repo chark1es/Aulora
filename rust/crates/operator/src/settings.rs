@@ -1075,7 +1075,7 @@ pub const SETTINGS: &[Setting] = &[
         "BACKUP_RETENTION",
         "7",
         SAVES,
-        "How many backups to keep, here and off site.",
+        "How many whole backups to keep, here and off site. The last one of each day counts for itself, so with 7 there can be up to 13. Each has a dump of the database of its own, and stored files are there only once. `auloractl check` says how much they take.",
     ),
     set(
         BACKUPS,
@@ -1192,10 +1192,17 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
+        "AULORA_UPDATE_CHANNEL",
+        "stable",
+        SERVER,
+        "`beta` offers previews of the next version too. They can have faults. After going back to `stable`, the server stays on its preview until a finished version is newer.",
+    ),
+    set(
+        UPDATES,
         "AULORA_UPDATE_MANIFEST_URL",
         "the newest release",
         SERVER,
-        "Where signed releases are announced. The signature is at the same address with `.sig`.",
+        "Where signed releases are announced, whatever the channel. The signature is at the same address with `.sig`.",
     ),
     set(
         UPDATES,

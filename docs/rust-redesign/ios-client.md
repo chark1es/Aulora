@@ -108,7 +108,20 @@ only one with a step left out has its own. XCTest runs them by the alphabet, and
 [`sections.mjs`](../../rust/apps/mobile-ios/device/sections.mjs) adds a library of notes and a board, and
 [`act.mjs`](../../rust/apps/mobile-ios/device/act.mjs) does something there as somebody else, such as changing a note or
 taking a right away. It also listens on the Mac, so that a check can have somebody do that while the app is open, with
-`does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. Files have no storage there yet, so those checks are only on Android.
+`does` in `server.rs`. `prove.sh` can have a check leave such a step out, and then it has to fail. `asks` and
+`fetches` are for what somebody else can see, such as whether a photo still says where it was taken. There is no Docker on
+these Macs, so [`bucket.mjs`](../../rust/apps/mobile-ios/device/bucket.mjs) keeps the files in place of MinIO.
+
+**Conversations** have their checks in [`talk.rs`](../../rust/apps/mobile-ios/device/talk.rs): answering, an emoji found by
+its name, a photo from the library, the search and its way back, and a server without calls. Apple's audit then looks at
+each of those screens. That it can find something at all, it shows on the probe, which has two faults on purpose. One check runs with
+the largest letters and keeps pictures of four screens, for people to look at.
+
+**Boards** have theirs in [`boards.rs`](../../rust/apps/mobile-ios/device/boards.rs): it makes and moves a card, writes the
+same title as somebody else, and loses a board in the middle of a sentence. Android's checks do the same.
+
+**Notes** have theirs in [`notes.rs`](../../rust/apps/mobile-ios/device/notes.rs): writing with a button for Markdown and
+"Undo", somebody else who writes at the same time, a draft after the app was ended, a text that grows, and lost access.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
@@ -124,10 +137,20 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
    larger, and each picture is only loaded as large as its tile.
 3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
-4. **Picture-in-picture** while another app is in front.
+4. **Picture-in-picture** while another app is in front, unless `Workspace::pip_video_enabled` is off.
 5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
    50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
    done well for 2.0, the owner decides on this one point.
+
+Two rules for the pictures of calls, from a freeze on the desktop. `aulora_screens::seeing` keeps both, for both phones,
+with a test for each that forces the bad order. On an iPhone the pictures go from the engine's threads straight to iOS,
+through a renderer that Apple made for that, and the main thread only hears when one is turned:
+
+- **The callback for a picture (`PlaneSink`) never waits for the main thread**, for example with `dispatch_sync`. It runs
+  while the engine holds the picture's tile. If the main thread calls the engine at that moment, both wait for good.
+- **At most one turn of the main thread waits for new pictures**, however many come, and after it the thread does
+  something else first. On a slow phone the next picture is there before the last one is done. Otherwise no tap on
+  "Mute" or "Leave call" gets through.
 
 `aulora-screens` describes the stage and its pictures from the first part on, for both phones, so that nothing is built
 twice.
@@ -141,6 +164,9 @@ part, on both phones. 1.9.2 leaves the choices for calls in `migration/v1/choice
   and the app asks: "Leave it off", or "Turn on the camera anyway".
 - A yes is kept beside the choice, which stays as it was for the day when effects arrive.
 - A test shows that nothing goes on by itself, and that nothing is sent before the yes.
+- Until an app has said what 1.x left, with `Client::choices_from_1x`, the camera asks as well, and also if that can't be
+  read. "Nothing" is an answer too, so an app says it at every start. Only without 1.x, or if nobody hid anything there,
+  does the camera go on without this question.
 
 ### When the app isn't in front
 

@@ -9,9 +9,17 @@ on:
   workflow_call:
     inputs:
       version:
-        description: The version of the artifact release-files
+        description: The version of the packages
         type: string
         required: true
+      artifact:
+        description: Which artifact of this run has them
+        type: string
+        default: release-files
+      unsigned:
+        description: They have the key of a test, in the artifact desktop-test-key, and no Apple identity
+        type: boolean
+        default: false
   push:
     paths:
       - "rust/deploy/release/check-packages.*"
@@ -41,6 +49,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       WHAT: ${{ matrix.what }}
       RELEASED: ${{ inputs.version }}
+      UNSIGNED: ${{ inputs.unsigned && 'yes' || '' }}
     defaults:
       run:
         shell: bash
@@ -51,7 +60,10 @@ jobs:
           fetch-depth: 0
       - if: inputs.version != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: release-files, path: packages/new }
+        with: { name: "${{ inputs.artifact }}", path: packages/new }
+      - if: inputs.unsigned
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: desktop-test-key, path: packages/key }
       - name: Fetch what 1.x published
         run: |
           mkdir -p packages/old packages/new
@@ -71,9 +83,12 @@ jobs:
           sudo apt-get install -y minisign
       - if: runner.os != 'Windows'
         run: |
+          if [ -n "$UNSIGNED" ]; then export TEST_KEY=packages/key/update.pub; fi
+          failed=
           for part in $WHAT; do
-            bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION"
+            bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION" || failed="$failed $part"
           done
+          if [ -n "$failed" ]; then echo "::error::1.x can't take these:$failed"; exit 1; fi
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./rust/deploy/release/check-packages.ps1 -Old packages/old -New packages/new -Version $env:VERSION

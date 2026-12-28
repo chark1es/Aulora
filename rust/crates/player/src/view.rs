@@ -28,8 +28,9 @@ const SPEEDS: [f64; 4] = [1., 1.25, 1.5, 2.];
 struct Playing {
     now: Option<WeakEntity<View>>,
     volume: f64,
-    /// Copies that another program shows. They stay until the app ends.
-    lent: Vec<LocalCopy>,
+    /// Copies that another program shows, with the server that each is from. They stay until the
+    /// app ends, or until nobody is signed in there. See [`keep_lent`].
+    lent: Vec<(Option<SharedString>, LocalCopy)>,
 }
 impl Global for Playing {}
 
@@ -50,6 +51,16 @@ pub fn pause_all(cx: &mut App) {
     if let Some(view) = now.and_then(|view| view.upgrade()) {
         view.update(cx, View::pause);
     }
+}
+
+/// Somebody has signed out or deleted an account. What another program shows goes too, except from
+/// these servers.
+pub fn keep_lent(servers: &[SharedString], cx: &mut App) {
+    let is_here = |server: &Option<SharedString>| {
+        let server = server.as_ref();
+        server.is_some_and(|server| servers.contains(server))
+    };
+    playing(cx).lent.retain(|(server, _)| is_here(server));
 }
 
 /// One file with its controls. Drop it when access to the file ends, and it is silent and
@@ -240,7 +251,8 @@ impl View {
     /// Another program can have what this one can't play. The copy ends as its content says,
     /// so it opens as sound or video and never starts a program.
     fn open_elsewhere(&self, cx: &mut Context<Self>) {
-        playing(cx).lent.push(self.copy.clone());
+        let server = self.host.server(cx);
+        playing(cx).lent.push((server, self.copy.clone()));
         cx.open_with_system(self.copy.path());
     }
 

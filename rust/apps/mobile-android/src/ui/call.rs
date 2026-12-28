@@ -1,4 +1,5 @@
-//! The screen of the call that someone is in: what is happening, the buttons, and who is there.
+//! The screen of the call that someone is in: what is happening, the pictures of others, who is
+//! there, and the buttons.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -10,11 +11,12 @@ use aulora_tokens::{Size, space};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
-use super::{FIRST_BUTTON, parts::Line};
+use super::{FIRST_BUTTON, parts::Line, stage::Stage};
 use crate::{android::*, app::App, call};
 
-/// As many buttons as there ever are, except for the one of the output.
-const BUTTONS: jint = 3;
+/// As many buttons as there ever are, except for the one of the output: two for one's own camera
+/// are among them. The last one leaves the call, so one too few would keep people in it.
+const BUTTONS: jint = 5;
 const OUTPUT_BUTTON: jint = 110;
 
 const INTERRUPTED: &str = "Something else has the sound now.";
@@ -38,6 +40,9 @@ pub struct CallScreen {
     buttons: Vec<Global<Button<'static>>>,
     acts: RefCell<Vec<(Act, &'static str)>>,
     output: Line,
+    /// What scrolls. Its height is as much as someone sees at once.
+    scroll: Global<ScrollView<'static>>,
+    stage: Stage,
     people: Global<LinearLayout<'static>>,
     seats: RefCell<Vec<Seat>>,
     /// Who is in those.
@@ -84,21 +89,33 @@ impl CallScreen {
         style.pad(env, state.as_ref(), 0, 2)?;
         announce_changes(env, state.as_ref())?;
         add(env, &column, &state, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        // Above the people, so that nobody has to scroll past a full call to leave it.
+        let stage = Stage::new(env, host, &column, &frame.click)?;
+        let people = LinearLayout::new(env, context)?;
+        people.set_orientation(env, VERTICAL)?;
+        add(env, &column, &people, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+        // Below what scrolls, so that nobody has to scroll past a full call to leave it. On a
+        // phone that is held sideways they would take most of the height one below the other.
+        let bar = LinearLayout::new(env, context)?;
+        let (width, weight) = if style.is_wide {
+            bar.set_gravity(env, GRAVITY_CENTER_VERTICAL)?;
+            (0, 1.)
+        } else {
+            bar.set_orientation(env, VERTICAL)?;
+            (MATCH_PARENT, 0.)
+        };
+        style.pad(env, bar.as_ref(), 4, 1)?;
+        add(env, &frame.root, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let mut buttons = Vec::new();
         for at in 0..BUTTONS {
             let fill = (at == 0).then_some(palette.accent);
             let button = style.button(env, context, FIRST_BUTTON + at, "", fill, &frame.click)?;
             show_if(env, button.as_ref(), false)?;
-            add(env, &column, &button, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            add(env, &bar, &button, width, WRAP_CONTENT, weight)?;
             buttons.push(env.new_global_ref(&button)?);
         }
         let output = style.button(env, context, OUTPUT_BUTTON, "", None, &frame.click)?;
-        add(env, &column, &output, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        style.gap_below(env, context, &column)?;
-        let people = LinearLayout::new(env, context)?;
-        people.set_orientation(env, VERTICAL)?;
-        add(env, &column, &people, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, &bar, &output, width, WRAP_CONTENT, weight)?;
 
         let listener = LayoutListener::new(env, host.id, number)?;
         let root: &View = frame.root.as_ref();
@@ -111,6 +128,8 @@ impl CallScreen {
             buttons,
             acts: RefCell::default(),
             output: Line::new(env, output.as_ref())?,
+            scroll: env.new_global_ref(&scroll)?,
+            stage,
             people: env.new_global_ref(&people)?,
             seats: RefCell::default(),
             shown: RefCell::default(),
@@ -138,6 +157,13 @@ impl CallScreen {
             name: env.new_global_ref(&who)?,
             detail: env.new_global_ref(&detail)?,
         })
+    }
+
+    fn show_pictures(&self, env: &mut Env, host: &Host, call: &Call) -> Result<()> {
+        let view: &View = self.scroll.as_ref();
+        let tallest = view.get_height(env)?;
+        self.stage
+            .refresh(env, host, &self.app, &call.stage, tallest)
     }
 
     fn show_people(&self, env: &mut Env, host: &Host, new: &[Person]) -> Result<()> {
@@ -260,6 +286,7 @@ impl Screen for CallScreen {
         }
         let at = usize::try_from(id - FIRST_BUTTON).ok();
         let act = at.and_then(|at| self.acts.borrow().get(at).map(|(act, _)| act.clone()));
+        let act = act.or_else(|| self.stage.act(id));
         match act {
             Some(act) => self.app.act_in_call(env, act),
             None => Ok(()),
@@ -267,6 +294,9 @@ impl Screen for CallScreen {
     }
 
     fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
+        if let Some(call) = self.app.call() {
+            self.show_pictures(env, host, &call)?;
+        }
         self.tell_notice(env, host)
     }
 
@@ -294,6 +324,7 @@ impl Screen for CallScreen {
             .filter(|_| call.is_on() && call.outputs.len() > 1);
         let output = output.map(|output| format!("Sound: {}", output.name));
         self.output.say(env, output.as_deref())?;
+        self.show_pictures(env, host, &call)?;
         self.show_people(env, host, &call.people)?;
         if is_new && notice.is_some() {
             // Its place comes with the next layout.
@@ -318,6 +349,7 @@ mod tests {
             stage: vec![],
             is_muted: true,
             is_deafened: false,
+            camera: None,
             is_interrupted: false,
             wants_microphone: false,
             transcript: None,

@@ -297,6 +297,7 @@ pub(crate) mod tests {
             user: id(user),
             session: id("s1"),
             token: Secret::new(format!("token of {user}")),
+            deleting: false,
         }
     }
 

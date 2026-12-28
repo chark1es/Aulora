@@ -189,6 +189,7 @@ pub(super) struct Stop {
 }
 impl Job for Stop {
     const KIND: &'static str = "calendar.stop";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;

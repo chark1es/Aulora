@@ -63,6 +63,11 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   blocks the store, tells the server, and deletes the key and the data, in that order.
 - **What a store has to know** of a connection, such as that access to a stream is gone, it gets from
   `aulora_conversation::Talks`. So an app has one of those for each account.
+- **Deleting the account** is a command like any other: `Accounts::change` with `DeleteAccount`. The account then
+  leaves by itself, and `Told::Left` says why. If the session ends before the answer, nobody knows how it went, and
+  everything goes from this device too. A mark in the saved sign-in keeps that over a restart, until the server
+  refuses, or shows in any other way that the session is still good. If an answer leaves it open, the account asks.
+  An app that has stores of its own clears them if `Gone::clears` says so.
 - **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
 
 The feature `fixtures` has made-up answers of a server for the tests of apps. `device` is on by default and

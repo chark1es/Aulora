@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use aulora_client_notices::{Entry, Inbox, Kind, Place as Goal};
+use aulora_desktop_people::Model as People;
 use aulora_feature::{HostAccount as _, numbered};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Place, Screen},
@@ -10,8 +11,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, Role, SharedString,
-    Stateful, Subscription, Window, div, prelude::*,
+    AnyView, App, ClickEvent, Context, Div, Entity, EntityId, FocusHandle, KeyDownEvent, Role,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
@@ -105,11 +106,14 @@ pub(crate) fn way(place: &Goal) -> Option<Way> {
 }
 
 struct List {
+    view: EntityId,
     model: Entity<Model>,
     host: Host,
     focus: FocusHandle,
     /// The account whose list this tab asked for.
     account: Option<u64>,
+    /// Whose pictures these are.
+    people: Option<(Entity<People>, Subscription)>,
     /// The keyboard's place for each row, by its entry.
     rows: BTreeMap<String, FocusHandle>,
     _follows: [Subscription; 2],
@@ -148,28 +152,39 @@ impl List {
             _follows: [
                 cx.observe(&model, |this, _, cx| {
                     this.settle(cx);
+                    this.look(cx);
                     cx.notify();
                 }),
                 cx.on_release(move |this, cx| {
+                    this.look_away(cx);
                     if let Some(account) = this.account {
                         closing.update(cx, |model, cx| model.list(account, false, cx));
                     }
                 }),
             ],
+            view: cx.entity_id(),
             model,
             host,
             focus: cx.focus_handle().tab_stop(true),
             account: None,
+            people: None,
             rows: BTreeMap::new(),
         }
     }
 
     /// Someone who signed in again has another account.
     fn settle(&mut self, cx: &mut Context<Self>) {
-        let account = self.host.account(cx).map(|access| access.number());
+        let access = self.host.account(cx);
+        let account = access.as_ref().map(|access| access.number());
         if account == self.account {
             return;
         }
+        self.look_away(cx);
+        self.people = access.map(|access| {
+            let people = People::of(&access, cx);
+            let hears = cx.observe(&people, |_, _, cx| cx.notify());
+            (people, hears)
+        });
         let old = std::mem::replace(&mut self.account, account);
         self.rows.clear();
         // The model may be telling this right now.
@@ -185,6 +200,30 @@ impl List {
             });
         });
         cx.notify();
+    }
+
+    /// Asks for the pictures of everyone in the list.
+    fn look(&self, cx: &mut Context<Self>) {
+        let (Some(account), Some((people, _))) = (self.account, &self.people) else {
+            return;
+        };
+        let inbox = self.model.read(cx).inbox(account, cx).unwrap_or_default();
+        let mut who: Vec<_> = inbox
+            .entries
+            .into_iter()
+            .filter_map(|one| one.who)
+            .collect();
+        who.sort();
+        who.dedup();
+        let view = self.view;
+        people.update(cx, |people, cx| people.look(view, who, cx));
+    }
+
+    fn look_away(&self, cx: &mut App) {
+        if let Some((people, _)) = &self.people {
+            let view = self.view;
+            people.update(cx, |people, cx| people.look_away(view, cx));
+        }
     }
 
     fn go(&self, entry: &Entry, event: &ClickEvent, w: &mut Window, cx: &mut App) {
@@ -274,8 +313,13 @@ impl List {
         let focus = self.rows.entry(entry.id.clone());
         let focus = focus.or_insert_with(|| cx.focus_handle().tab_stop(true));
         let open = entry.clone();
-        let link = kit::entry(colors, id("open"), spoken)
-            .track_focus(focus)
+        // The title has their name, so the picture says nothing by itself.
+        let people = self.people.as_ref().map(|(people, _)| people.read(cx));
+        let face = people.zip(entry.who.as_ref());
+        let face = face.map(|(people, who)| people.face(who, 8));
+        let words = div()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .child(
@@ -283,11 +327,16 @@ impl List {
                     .when(entry.new, |x| x.font_weight(gpui::FontWeight::SEMIBOLD)),
             )
             .when(!text.is_empty(), |x| x.child(kit::text(text.clone())))
-            .when(!facts.is_empty(), |x| x.child(kit::muted(colors, facts)))
+            .when(!facts.is_empty(), |x| x.child(kit::muted(colors, facts)));
+        let link = kit::entry(colors, id("open"), spoken)
+            .track_focus(focus)
+            .flex_1()
+            .min_w_0()
+            .child(div().flex().w_full().gap_3().children(face).child(words))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.go(&open, event, w, cx);
             }));
-        let seen = entry.new.then(|| {
+        let seen = (entry.new && entry.can_be_seen).then(|| {
             let own = entry.id.clone();
             kit::button(colors, id("seen"), "Mark as seen", Look::Quiet, true)
                 .aria_label(format!("Mark as seen: {}", entry.title))
@@ -336,7 +385,8 @@ impl Render for List {
         };
         let state = Self::state(&inbox, now);
         let more = inbox.more_threads;
-        let any = inbox.entries.iter().any(|one| one.new);
+        let any = inbox.entries.iter().any(|one| one.new && one.can_be_seen);
+        let (loading, offline) = (inbox.loading_threads, inbox.as_of.is_some());
         let parts = parts(inbox);
         let order: Vec<String> = parts
             .iter()
@@ -396,8 +446,20 @@ impl Render for List {
             column = column.child(kit::section(name, part.name)).child(list);
         }
         if more {
-            let words = "Older threads are in their conversations.";
-            column = column.child(kit::note(colors, id(&self.host, "older"), words));
+            let ready = !loading && !offline;
+            let name = if loading {
+                "Loading…"
+            } else {
+                "Load older threads"
+            };
+            let older = kit::button(colors, id(&self.host, "older"), name, Look::Other, ready)
+                .when(offline, |x| x.aria_description("That needs a connection."))
+                .when(ready, |x| {
+                    x.on_click(cx.listener(move |this, _, _, cx| {
+                        this.model.update(cx, |model, cx| model.older(account, cx));
+                    }))
+                });
+            column = column.child(div().flex().child(older));
         }
         page.on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
             this.walk(&order, event, w, cx);

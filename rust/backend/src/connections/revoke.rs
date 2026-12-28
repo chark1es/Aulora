@@ -89,6 +89,7 @@ type Row = (String, String, String, String, Option<i64>, bool, Value);
 
 impl Job for Revoke {
     const KIND: &'static str = "connections.revoke";
+    const LANE: crate::Lane = crate::Lane::Outside;
     /// Some hours. After a week the row goes, whatever happened.
     const ATTEMPTS: i32 = 14;
 

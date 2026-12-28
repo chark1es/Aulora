@@ -39,6 +39,7 @@ fn call(version: i64) -> Call {
         room: 1,
         started_at: 1_000,
         ringing: vec![],
+        unrung: false,
         sharer: None,
         participants: vec![row("ana", 1), row("me", 7)],
         alone_deadline: None,

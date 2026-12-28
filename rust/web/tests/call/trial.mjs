@@ -803,6 +803,10 @@ const failures = [];
 /** Such a job only measures, so nothing in it is a failure of the engine. */
 const measures = names[0].endsWith("-share");
 let failed = false;
+/** How long each browser takes to find a person, which decides nothing. */
+const looks = [];
+
+const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 300);
 
 /** A browser with the page open, whose every answer has a limit. */
 async function start(name) {
@@ -861,6 +865,18 @@ try {
     tabs.push(tab);
     console.log(`${name}: ${JSON.stringify(tab.about)}`);
     if (!tab.about.calls) throw new Error(`${name} has no calls at all`);
+  }
+  // Before anything else runs, and once for each browser.
+  if (["chromium", "firefox", "safari"].includes(browsers)) {
+    for (const [file, what] of [["cover", "with SIMD"], ["cover_plain", "without"]]) {
+      const said = await tabs[0].run("looks", file).then(
+        ({ mean, longest, count }) =>
+          `${mean.toFixed(1)} ms on average, ${longest.toFixed(1)} ms at most, in ${count} pictures`,
+        (error) => `not measured: ${error.message}`,
+      );
+      looks.push(`| ${what} | ${cell(said)} |`);
+      console.log(`Finding a person ${what}: ${said}`);
+    }
   }
   const wanted = process.env.ONLY ?? "";
   const list = names.includes("chromium-picker")
@@ -922,13 +938,13 @@ try {
 /** What a job that measures should have and doesn't. */
 const missing = () =>
   Object.keys(shares).filter((name) => !table.some((row) => row.name === name && row.good));
-const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ").slice(0, 300);
 const lines = [
   `### ${browsers}`,
   "",
   ...names
     .filter((_, at) => tabs[at] && !tabs[at].about.paints)
     .map((name) => `${name} can't draw pictures here. It sends those of its camera, which aren't told apart.\n`),
+  ...(looks.length ? ["| Finding a person in a picture | |", "| --- | --- |", ...looks, ""] : []),
   "| Criterion | Passed | Slowest | |",
   "| --- | --- | --- | --- |",
   ...table.map(

@@ -7,7 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Accounts, Bytes, Do, Now as Clock, Told};
-use aulora_api::{Command, Failure, Id, Query, attachments::Variant, chat::Message};
+use aulora_api::{
+    Code, Command, Failure, Id, Query,
+    access::Permission,
+    attachments::Variant,
+    chat::{Heads, Message, SendMessage},
+};
 use aulora_api_client::{Link, News, Reader};
 use aulora_client_chat::{
     Unsent,
@@ -19,14 +24,19 @@ use crate::{
     About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
     Picked, Place, Read, Rescued, Search, Slot, Want,
     conversation::below,
-    drawer::{Back, Came, Job, Said, Work},
-    files::Files,
+    drawer::{Back, Came, Job, Lost, Said, Work},
+    files::{Files, Fresh},
 };
 
 /// The stream that everyone in a workspace can read.
 const WORKSPACE: &str = "workspace";
 
 const UNSAVED: &str = "This message couldn’t be saved. Try again.";
+const KEPT_AGAIN: &str = "What you write is saved on this device again.";
+/// How often what couldn't be written is tried again.
+const KEEP_AGAIN: u64 = 5_000;
+/// How often to look whether the last page of a long list of channels is here. Nobody says so.
+const LOOK: u64 = 1_000;
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
@@ -132,6 +142,7 @@ struct Talk {
 /// Whose answer it is.
 enum Asked {
     Talk(Id, u64),
+    Heads,
     Index,
     Search(u64),
 }
@@ -154,6 +165,24 @@ pub struct Talks {
     /// Text of conversations that nobody has open any more. It goes below a draft that the
     /// store still looks for.
     late: BTreeMap<Id, BTreeMap<Slot, String>>,
+    /// Messages that nobody has confirmed yet, each with its channel and what someone wrote.
+    /// Its conversation can be closed before that.
+    sending: BTreeMap<Id, (Id, Rescued)>,
+    /// What the store couldn't write, by its channel and the name of its draft, always the
+    /// newest. Nobody else has it.
+    unkept: BTreeMap<(Id, String), Keep>,
+    /// Why, for the person.
+    trouble: Option<&'static str>,
+    keep_at: Option<u64>,
+    /// What the store couldn't read. It is asked again once the server takes this account.
+    unread: Vec<Work>,
+    /// Drafts that it was asked for again, as someone can have written on without them.
+    reread: BTreeSet<(Id, Slot)>,
+    /// The list of channels has changed, and nobody has compared the store with it yet.
+    unsure: bool,
+    look_at: Option<u64>,
+    /// Every channel that the store was allowed to keep the last time.
+    readable: Option<BTreeSet<Id>>,
     asks: BTreeMap<u64, Asked>,
     acts: BTreeMap<Id, (Id, u64)>,
     /// That of the connection while it is there.
@@ -169,6 +198,8 @@ pub struct Talks {
     files: Files,
     /// What the outbox has of `unsent`.
     outbox: Vec<Unsent>,
+    /// Failed messages in it that go again as others. The files say which.
+    replaced: Vec<Id>,
     /// The commands in it that aren't messages.
     posted: Vec<Posted>,
     recent: Recent,
@@ -206,6 +237,15 @@ impl Talks {
             me,
             talks: BTreeMap::new(),
             late: BTreeMap::new(),
+            sending: BTreeMap::new(),
+            unkept: BTreeMap::new(),
+            trouble: None,
+            keep_at: None,
+            unread: vec![],
+            reread: BTreeSet::new(),
+            unsure: false,
+            look_at: None,
+            readable: None,
             asks: BTreeMap::new(),
             acts: BTreeMap::new(),
             epoch: None,
@@ -218,6 +258,7 @@ impl Talks {
             search: Search::default(),
             files,
             outbox: vec![],
+            replaced: vec![],
             posted: vec![],
             recent: Recent::default(),
             early: Some(vec![]),
@@ -238,13 +279,24 @@ impl Talks {
         &self.unsent
     }
 
+    /// Why what someone writes isn't saved on this device now. Show it for as long as it is
+    /// there: with the app, those words would be gone.
+    pub fn trouble(&self) -> Option<&'static str> {
+        self.trouble
+    }
+
     /// What is written in the conversations that are open, and not sent. The store has the
     /// others: see [`has_unsent_words`](crate::has_unsent_words).
     pub fn written(&self) -> impl Iterator<Item = &str> {
         let late = self.late.values().flat_map(BTreeMap::values);
         let late = late.map(String::as_str);
         let open = self.talks.values().flat_map(|talk| talk.talk.written());
-        open.chain(late.filter(|text| !text.trim().is_empty()))
+        // Nobody has these but the memory.
+        let unkept = self.unkept.values().filter_map(|keep| match keep {
+            Keep::Draft { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        open.chain(late.chain(unkept).filter(|text| !text.trim().is_empty()))
     }
 
     pub fn search(&self) -> &Search {
@@ -357,6 +409,12 @@ impl Talks {
             News::Welcome { epoch, .. } => {
                 self.epoch = Some(*epoch);
                 step.jobs.push(Job(Work::Authorize));
+                self.read_again(step);
+                // Only then, because this takes the place of what is there.
+                self.keep_again(step);
+                if self.unsure {
+                    self.look_at = Some(now.ticks + LOOK);
+                }
                 self.pump(now, step);
                 self.files.online(accounts, now, step);
                 self.go_files(accounts, now, step);
@@ -364,6 +422,7 @@ impl Talks {
             News::Link(link) if *link != Link::Online => {
                 self.epoch = None;
                 self.again = None;
+                self.look_at = None;
                 self.files.offline();
                 step.says.push(Say::Added);
                 step.jobs.push(Job(Work::Offline));
@@ -379,16 +438,30 @@ impl Talks {
         }
         if let News::Closed { stream, .. } = news {
             let channel = stream.strip_prefix("chat:").and_then(Id::new);
+            // Only whoever can read a channel hears what is unread in it, and most channels
+            // aren't followed in any other way.
+            let counted = stream.strip_prefix("activity:").and_then(Id::new);
             // Everything about the workspace goes with it. An open conversation has its own
             // words to rescue first, and says itself what the store has to forget.
             if stream == WORKSPACE {
-                step.jobs
-                    .push(Job(Work::Leave(format!("user:{}", self.me))));
+                let lost = self.closed_channels().into_iter();
+                let lost = lost.map(|channel| (channel.clone(), self.take_words(&channel)));
+                let lost = lost.collect();
+                step.jobs.push(Job(Work::Leave {
+                    own: format!("user:{}", self.me),
+                    open: self.talks.keys().cloned().collect(),
+                    lost,
+                }));
+                (self.readable, self.unsure) = (None, false);
                 // An answer that is on its way is for nobody any more either.
                 self.search.find("", vec![]);
                 self.files.leave(accounts, None, now, step);
                 step.says.push(Say::Found);
-            } else if channel.as_ref().is_none_or(|id| self.get(id).is_none()) {
+            } else if let Some(channel) = channel.as_ref().or(counted.as_ref()) {
+                if self.get(channel).is_none() {
+                    self.lose(accounts, vec![channel.clone()], now, step);
+                }
+            } else {
                 step.jobs.push(Job(Work::Purge(stream.clone())));
             }
             if let Some(channel) = channel {
@@ -410,6 +483,151 @@ impl Talks {
         }
         let (fills, wake) = self.index.hear(news, clock);
         self.fill(accounts, fills, wake, now, step);
+        self.unsure |= self.changes_channels(news);
+        self.compare(accounts, now, step);
+    }
+
+    // Channels that nobody may see any more.
+
+    /// Whether this person can have other channels after this.
+    fn changes_channels(&self, news: &News) -> bool {
+        let is_own =
+            |stream: &str| stream == WORKSPACE || stream == format!("user:{}", self.me).as_str();
+        match news {
+            News::Snapshot { stream, .. } => is_own(stream),
+            News::Event { stream, kind, .. } => {
+                is_own(stream) && matches!(kind.as_str(), "access" | "channel" | "direct")
+            }
+            _ => false,
+        }
+    }
+
+    /// Compares what this device keeps with the list of channels, once all of it is here. That
+    /// finds what someone lost while the app was closed, or in a channel without a stream.
+    fn compare(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
+        let account = accounts.account(self.number).filter(|_| self.unsure);
+        let Some(lists) = account.map(|account| &account.lists) else {
+            return;
+        };
+        if !lists.has_all_channels() {
+            self.look_at = Some(now.ticks + LOOK);
+            return;
+        }
+        (self.unsure, self.look_at) = (false, None);
+        let read = Permission::ReadHistory;
+        let readable = lists
+            .channels()
+            .filter(|channel| channel.permissions.has(read));
+        let readable: BTreeSet<Id> = readable.map(|channel| channel.id.clone()).collect();
+        if self.readable.as_ref() == Some(&readable) {
+            return;
+        }
+        let gone = self.closed_channels().into_iter();
+        let gone: Vec<Id> = gone.filter(|id| !readable.contains(id)).collect();
+        if !gone.is_empty() {
+            self.lose(accounts, gone, now, step);
+        }
+        // An open conversation hears by itself that it is over.
+        let mut stays = readable.clone();
+        stays.extend(self.talks.keys().cloned());
+        step.jobs.push(Job(Work::Retain(stays)));
+        self.readable = Some(readable);
+    }
+
+    /// Every channel that the memory still has something of, although nobody has it open.
+    fn closed_channels(&self) -> BTreeSet<Id> {
+        let late = self.late.keys();
+        let unkept = self.unkept.keys().map(|(channel, _)| channel);
+        let all = late.chain(unkept).chain(self.files.channels());
+        let closed = all.filter(|channel| !self.talks.contains_key(*channel));
+        closed.cloned().collect()
+    }
+
+    /// What someone wrote in a channel, as far as the store doesn't have it.
+    fn take_words(&mut self, channel: &Id) -> Vec<Rescued> {
+        let late = self.late.remove(channel).unwrap_or_default();
+        let mut words: Vec<Rescued> = late
+            .into_iter()
+            .map(|(slot, text)| Rescued { slot, text })
+            .collect();
+        for keep in self.forget_unkept(channel) {
+            match keep {
+                Keep::Draft { slot, text } => words.push(Rescued { slot, text }),
+                Keep::Unfinished(unfinished) => {
+                    let edits = unfinished.edits.into_iter();
+                    words.extend(edits.map(|(message, text)| Rescued {
+                        slot: Slot::Edit(message),
+                        text,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        words.extend(self.files.words(channel));
+        words
+    }
+
+    fn forget_unkept(&mut self, channel: &Id) -> Vec<Keep> {
+        let all = std::mem::take(&mut self.unkept).into_iter();
+        let (gone, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            all.partition(|((of, _), _)| of == channel);
+        self.unkept = kept;
+        if self.unkept.is_empty() {
+            (self.trouble, self.keep_at) = (None, None);
+        }
+        gone.into_values().collect()
+    }
+
+    /// Nobody may see these any more, and nobody has them open. What someone wrote there comes
+    /// back, and everything else goes.
+    fn lose(&mut self, accounts: &mut Accounts, channels: Vec<Id>, now: Clock, step: &mut Step) {
+        let mut lost = Lost::new();
+        for channel in channels {
+            // Before the files take their messages along.
+            let words = self.take_words(&channel);
+            self.search.forget(&channel);
+            self.files.leave(accounts, Some(&channel), now, step);
+            lost.insert(channel, words);
+        }
+        step.jobs.push(Job(Work::Lose(lost)));
+        step.says.push(Say::Found);
+    }
+
+    // What the store couldn't do.
+
+    fn read_again(&mut self, step: &mut Step) {
+        for work in std::mem::take(&mut self.unread) {
+            if let Work::Draft(channel, slot) = &work {
+                self.reread.insert((channel.clone(), slot.clone()));
+            }
+            step.jobs.push(Job(work));
+        }
+    }
+
+    fn keep_again(&mut self, step: &mut Step) {
+        self.keep_at = None;
+        for ((channel, _), keep) in &self.unkept {
+            let mut keep = keep.clone();
+            if let Keep::Draft { slot, text } = &mut keep
+                && let Some(talk) = self.get(channel)
+                && !talk.draft(slot).is_empty()
+            {
+                // Someone can have written on while the last answer was on its way.
+                talk.draft(slot).clone_into(text);
+            }
+            step.jobs.push(Job(Work::Keep(channel.clone(), keep)));
+        }
+    }
+
+    /// The store doesn't have this message. If its conversation can't put the words back into
+    /// the field, the person gets them. Ask before the conversation hears of it.
+    fn unsaved(&mut self, message: &Id) -> Option<Say> {
+        let (channel, words) = self.sending.remove(message)?;
+        let talk = self.get(&channel);
+        let is_there = talk.is_some_and(|talk| talk.is_saving(message));
+        let is_lost = !is_there && !words.text.trim().is_empty();
+        let words = vec![words];
+        is_lost.then_some(Say::Rescue { channel, words })
     }
 
     /// The server has answered a change, or a message that was on its way.
@@ -436,6 +654,9 @@ impl Talks {
         } else if self.unsent.iter().any(|unsent| unsent.id == *op)
             || self.posted.iter().any(|posted| posted.id == *op)
         {
+            if matches!(&said, Said::Failed(failure) if failure.code == Code::NotFound) {
+                self.files.refused(op);
+            }
             let op = op.clone();
             let now = now.ticks;
             step.jobs.push(Job(Work::Answered { op, said, now }));
@@ -457,6 +678,10 @@ impl Talks {
                     let out = talk.talk.answered(ask, answer, clock);
                     self.apply(accounts, &channel, out, now, step);
                 }
+            }
+            Some(Asked::Heads) => {
+                let (fills, wake) = self.index.headed(answer, clock);
+                self.fill(accounts, fills, wake, now, step);
             }
             Some(Asked::Index) => {
                 let (fills, wake) = self.index.answered(answer, clock);
@@ -493,6 +718,25 @@ impl Talks {
                 to(self, channel, &mut |talk| talk.opened(kept.take(), clock));
             }
             Came::Draft(channel, slot, text) => {
+                let newer = match self.unkept.get(&(channel.clone(), slot.name())) {
+                    Some(Keep::Draft { text, .. }) => Some(text.clone()),
+                    _ => None,
+                };
+                let mut back = None;
+                if self.reread.remove(&(channel.clone(), slot.clone())) {
+                    // Someone has gone on without it, and that takes its place now.
+                    let since = self.get(&channel).map(|talk| talk.draft(&slot).to_owned());
+                    let since = since.filter(|since| !since.is_empty());
+                    let since = since.or_else(|| newer.clone()).unwrap_or_default();
+                    if !since.is_empty() && since != text && !text.trim().is_empty() {
+                        let (slot, text) = (slot.clone(), text.clone());
+                        back = Some(Say::Rescue {
+                            channel: channel.clone(),
+                            words: vec![Rescued { slot, text }],
+                        });
+                    }
+                }
+                let text = newer.unwrap_or(text);
                 let late = self.late.get_mut(&channel);
                 if let Some(added) = late.and_then(|late| late.remove(&slot)) {
                     let text = below(&text, &added);
@@ -505,10 +749,16 @@ impl Talks {
                     Some((slot, text)) => talk.found_draft(slot, text, clock),
                     None => Out::default(),
                 });
+                step.says.extend(back);
                 // Something in it may have waited for its text.
                 self.go_files(accounts, now, step);
             }
             Came::Unfinished(channel, found) => {
+                let newer = self.unkept.iter().find_map(|((of, _), keep)| match keep {
+                    Keep::Unfinished(newer) if *of == channel => Some(newer.clone()),
+                    _ => None,
+                });
+                let found = newer.unwrap_or(found);
                 to(self, channel, &mut |talk| {
                     talk.found_unfinished(&found, clock)
                 });
@@ -527,12 +777,20 @@ impl Talks {
             } => {
                 if self.files.holds(&id) {
                     // Its words are kept there, whatever came of this.
-                    self.files.saved(&id, result, step);
+                    self.files.saved(&id, result);
                     self.go_files(accounts, now, step);
                 } else {
+                    let back = match result {
+                        Ok(()) => {
+                            self.sending.remove(&id);
+                            None
+                        }
+                        Err(_) => self.unsaved(&id),
+                    };
                     to(self, channel, &mut |talk| {
                         talk.saved(&id, result.map_err(str::to_owned), clock)
                     });
+                    step.says.extend(back);
                 }
                 self.pump(now, step);
             }
@@ -564,39 +822,61 @@ impl Talks {
                     step.says.push(Say::Posted);
                 }
                 self.outbox = unsent;
-                self.gather(step);
+                self.files.settle(&self.outbox, step);
+                let stale = self.files.stale(&self.outbox, now).into_iter();
+                for old in stale.cloned().collect::<Vec<_>>() {
+                    if let Some(new) = accounts.new_id() {
+                        self.renew(old, new, step);
+                    }
+                }
+                self.go_files(accounts, now, step);
             }
             Came::Files(waiting) => {
                 self.files.found(*waiting, step);
+                self.files.settle(&self.outbox, step);
                 self.go_files(accounts, now, step);
             }
+            Came::Unread(work) => {
+                if let Work::Files(_) = work {
+                    self.files.unreadable();
+                    self.go_files(accounts, now, step);
+                }
+                self.unread.push(work);
+                // It can have come only after the store was opened again.
+                if self.epoch.is_some() {
+                    self.keep_at.get_or_insert(now.ticks + KEEP_AGAIN);
+                }
+            }
+            Came::Unkept(channel, keep, why) => {
+                let is_open = self.get(&channel).is_some_and(|talk| !talk.is_closed());
+                let readable = self.readable.as_ref();
+                let is_gone = readable.is_some_and(|readable| !readable.contains(&channel));
+                if !is_open && is_gone {
+                    // It is purged already, and nothing may be written there again.
+                    return;
+                }
+                if let Some(name) = keep.own() {
+                    self.unkept.insert((channel, name), keep);
+                }
+                self.keep_at.get_or_insert(now.ticks + KEEP_AGAIN);
+                if self.trouble != Some(why) {
+                    self.trouble = Some(why);
+                    step.says.push(Say::Tell(why.to_owned()));
+                }
+            }
+            Came::Kept(channel, name) => {
+                self.unkept.remove(&(channel, name));
+                if self.unkept.is_empty() && self.trouble.take().is_some() {
+                    step.says.push(Say::Tell(KEPT_AGAIN.to_owned()));
+                }
+            }
+            Came::Lost(channel, words) => step.says.push(Say::Rescue { channel, words }),
             Came::KeptFiles {
                 messages,
                 kept,
                 rests,
             } => {
-                let mut jobs = vec![];
-                for (channel, id, slot) in messages {
-                    if kept {
-                        // Only now, so that a crash can leave the words twice, but never not
-                        // at all. Someone can have gone on writing.
-                        let text = self.get(&channel).map(|talk| talk.draft(&slot).to_owned());
-                        let text = text.unwrap_or_default();
-                        let draft = Keep::Draft { slot, text };
-                        jobs.push(Job(Work::Keep(channel.clone(), draft)));
-                    } else if self.files.holds(&id) {
-                        self.files.unhold(&id);
-                    } else {
-                        // The outbox has it already.
-                        continue;
-                    }
-                    let result = || kept.then_some(()).ok_or_else(|| UNSAVED.to_owned());
-                    to(self, channel, &mut |talk| talk.saved(&id, result(), clock));
-                }
-                step.jobs.extend(jobs);
-                if !kept {
-                    self.go_files(accounts, now, step);
-                }
+                self.stored_files(accounts, messages, kept, now, step);
                 if rests {
                     step.says.push(Say::Rested);
                 }
@@ -630,6 +910,38 @@ impl Talks {
         }
     }
 
+    /// The store has these messages with their files, or couldn't write them down.
+    fn stored_files(
+        &mut self,
+        accounts: &mut Accounts,
+        messages: Vec<Fresh>,
+        kept: bool,
+        now: Clock,
+        step: &mut Step,
+    ) {
+        let clock = self.clock(accounts, now);
+        for (channel, id, _) in messages {
+            if kept {
+                self.sending.remove(&id);
+            } else if self.files.holds(&id) {
+                self.files.unhold(&id);
+                let back = self.unsaved(&id);
+                step.says.extend(back);
+            } else {
+                // The outbox has it already.
+                continue;
+            }
+            let result = kept.then_some(()).ok_or_else(|| UNSAVED.to_owned());
+            if let Some(talk) = self.talks.get_mut(&channel) {
+                let out = talk.talk.saved(&id, result, clock);
+                self.apply(accounts, &channel, out, now, step);
+            }
+        }
+        if !kept {
+            self.go_files(accounts, now, step);
+        }
+    }
+
     /// The time of [`Step::wake`] is over.
     pub fn tick(&mut self, accounts: &mut Accounts, now: Clock) -> Step {
         let mut step = Step::default();
@@ -654,6 +966,14 @@ impl Talks {
         if over(self.index_wake) {
             let (fills, wake) = self.index.tick(clock);
             self.fill(accounts, fills, wake, now, &mut step);
+        }
+        if over(self.keep_at) {
+            self.read_again(&mut step);
+            self.keep_again(&mut step);
+        }
+        if over(self.look_at) {
+            self.look_at = None;
+            self.compare(accounts, now, &mut step);
         }
         if over(self.files.wake()) {
             self.files.tick(accounts, now, &mut step);
@@ -701,6 +1021,15 @@ impl Talks {
             talk.talk.attached(self.files.slots(channel));
         }
         self.gather(step);
+        let replaced = std::mem::take(&mut self.replaced).into_iter();
+        step.jobs
+            .extend(replaced.map(|old| Job(Work::Discard(old))));
+        if let Some((messages, rests)) = self.files.take_refused() {
+            self.stored_files(accounts, messages, false, now, step);
+            if rests {
+                step.says.push(Say::Rested);
+            }
+        }
     }
 
     fn apply(
@@ -715,7 +1044,7 @@ impl Talks {
             talk.wake = out.wake.map(|after| now.ticks + after);
         }
         let own = || channel.clone();
-        // Whether its message, and the copy that comes right after it, wait for files.
+        // Whether its message waits for files.
         let mut held = false;
         step.says
             .extend(out.rows.into_iter().map(|(place, change)| Say::Rows {
@@ -733,25 +1062,50 @@ impl Talks {
                     ask,
                     before,
                 },
-                Want::Keep(keep) => Work::Keep(own(), keep),
+                Want::Keep(keep) => {
+                    if keep == Keep::Purge {
+                        self.forget_unkept(channel);
+                        self.unread.retain(|work| !work.is_about(channel));
+                    } else if let Some(name) = keep.own()
+                        && let Some(old) = self.unkept.get_mut(&(own(), name))
+                    {
+                        // What is tried again has to be the newest.
+                        old.clone_from(&keep);
+                    }
+                    Work::Keep(own(), keep)
+                }
                 Want::Send {
                     id,
                     message,
+                    copy,
                     slot: Some(slot),
                 } if self.files.is_attached(channel, &slot) => {
                     held = true;
-                    self.files.hold(id, *message, &slot);
+                    self.leaves(&id, &message, &slot);
+                    step.jobs.push(Job(Work::Submitted {
+                        message: id.clone(),
+                        channel: own(),
+                        slot: slot.clone(),
+                    }));
+                    self.files.hold(id, *message, copy, &slot);
                     continue;
                 }
                 Want::Send {
                     id,
                     message,
-                    slot: None,
-                } if held => {
-                    self.files.hold_copy(id, *message);
-                    continue;
+                    copy,
+                    slot,
+                } => {
+                    if let Some(slot) = &slot {
+                        self.leaves(&id, &message, slot);
+                    }
+                    Work::Send {
+                        id,
+                        message,
+                        copy,
+                        slot,
+                    }
                 }
-                Want::Send { id, message, slot } => Work::Send { id, message, slot },
                 Want::Follow(from) => {
                     let stream = format!("chat:{channel}");
                     if let Some((reader, dos)) = accounts.follow(self.number, &stream, from, now)
@@ -823,6 +1177,33 @@ impl Talks {
 
     // Sending.
 
+    /// Someone sends what is in this slot.
+    fn leaves(&mut self, id: &Id, message: &SendMessage, slot: &Slot) {
+        let place = (message.channel.clone(), slot.name());
+        // It is a message now, and never comes back as a draft by itself.
+        self.unkept.remove(&place);
+        if self.unkept.is_empty() {
+            (self.trouble, self.keep_at) = (None, None);
+        }
+        let words = Rescued {
+            slot: slot.clone(),
+            text: message.body.clone(),
+        };
+        self.sending.insert(id.clone(), (place.0, words));
+    }
+
+    /// A message with files that the server refused goes again under a new ID. The old one goes
+    /// only after that, so that a crash can leave both, but never none.
+    fn renew(&mut self, old: Id, new: Id, step: &mut Step) -> bool {
+        if !self.files.renew(&old, &new) {
+            return false;
+        }
+        self.outbox.retain(|unsent| unsent.id != old);
+        self.replaced.push(old);
+        step.says.push(Say::Added);
+        true
+    }
+
     /// Asks the store what has to leave. Never twice at a time.
     fn pump(&mut self, now: Clock, step: &mut Step) {
         let Some(epoch) = self.epoch else { return };
@@ -872,6 +1253,8 @@ impl Talks {
         let mut step = Step::default();
         if self.files.holds(&failed) {
             self.files.retry(&failed);
+            self.go_files(accounts, now, &mut step);
+        } else if self.renew(failed.clone(), id.clone(), &mut step) {
             self.go_files(accounts, now, &mut step);
         } else {
             step.jobs.push(Job(Work::Retry { failed, id }));
@@ -1129,6 +1512,7 @@ impl Talks {
         self.files.is_busy()
             || self.outbox.iter().any(|unsent| unsent.failed.is_none())
             || self.posted.iter().any(|posted| posted.failed.is_none())
+            || !self.unkept.is_empty()
     }
 
     /// The system is about to stop the app. No new part leaves, and one that breaks off isn't
@@ -1237,6 +1621,13 @@ impl Talks {
         self.index_wake = wake.map(|after| now.ticks + after);
         for fill in fills {
             match fill {
+                // Without an account nothing goes on here anyway.
+                Fill::Heads => {
+                    if let Some((ticket, dos)) = accounts.ask(self.number, &Heads {}) {
+                        self.asks.insert(ticket, Asked::Heads);
+                        step.dos.extend(dos);
+                    }
+                }
                 Fill::Follow(channel) => step.jobs.push(Job(Work::Cursor(channel))),
                 Fill::Unfollow(channel) => {
                     let own = |(of, _): &mut (Id, Reader)| *of == channel;
@@ -1324,6 +1715,7 @@ impl Talks {
     fn finish(&self, mut step: Step, now: Clock) -> Step {
         let talks = self.talks.values().filter_map(|talk| talk.wake);
         let all = talks.chain(self.again).chain(self.index_wake);
+        let all = all.chain(self.keep_at).chain(self.look_at);
         let all = all.chain(self.files.wake());
         step.wake = all.min().map(|at| at.saturating_sub(now.ticks));
         step

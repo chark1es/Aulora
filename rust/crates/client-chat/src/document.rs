@@ -72,7 +72,33 @@ pub fn ticked(text: &str, tick: Tick) -> Option<String> {
 }
 
 fn spans(text: &str) -> Vec<Span> {
-    inline(text, &prose(text), &Names::default())
+    let mut spans = inline(text, &prose(text), &Names::default());
+    name_links(&mut spans);
+    spans
+}
+
+/// `[map](https://a.example)` reads as `map (https://a.example)`. The address
+/// stays in sight, so that a name can't hide where a link leads.
+fn name_links(spans: &mut [Span]) {
+    for at in 0..spans.len() {
+        let closed = matches!(
+            spans.get(at + 1..at + 3),
+            Some([Span::Link(_), Span::Text(after)]) if after.starts_with(')')
+        );
+        match &mut spans[at] {
+            Span::Bold(inner) | Span::Italic(inner) => name_links(inner),
+            Span::Text(text) if closed => {
+                let Some(head) = text.strip_suffix("](") else {
+                    continue;
+                };
+                let named = head.rsplit_once('[').filter(|(_, name)| !name.is_empty());
+                if let Some((before, name)) = named {
+                    *text = format!("{before}{name} (");
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 enum Line<'a> {
@@ -249,6 +275,31 @@ mod tests {
         Piece::List {
             ordered,
             items: items.iter().map(|text| entry(0, text)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_named_link_shows_its_name_and_where_it_leads() {
+        let text = |text: &str| Span::Text(text.into());
+        let link = Span::Link("https://a.example/x".into());
+        for (note, expected) in [
+            (
+                "See [the map](https://a.example/x), then go.",
+                vec![text("See the map ("), link.clone(), text("), then go.")],
+            ),
+            (
+                "**[map](https://a.example/x)**",
+                vec![Span::Bold(vec![text("map ("), link.clone(), text(")")])],
+            ),
+            // Without a name, or without an end, it is what was written.
+            (
+                "[](https://a.example/x)",
+                vec![text("[]("), link.clone(), text(")")],
+            ),
+            ("[map](https://a.example/x", vec![text("[map]("), link]),
+            ("[map](nowhere)", vec![text("[map](nowhere)")]),
+        ] {
+            assert_eq!(parse(note), [Piece::Paragraph(expected)], "{note}");
         }
     }
 

@@ -5,12 +5,14 @@ use std::any::Any;
 
 use aulora_account::{Accounts, Do};
 use aulora_api::{
-    Id, Query,
+    CONFIG, Config, Id, Query,
     access::{Audit, AuditEntry, Ban, Bans, ChannelMembers, Cursor, Invite, Invites},
     identity::{Methods, path},
     people::{After, Directory, Person},
 };
 use aulora_api_client::sign_in::{Method, Request};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 /// What is known of an answer.
 #[derive(Clone, Copy, Debug)]
@@ -115,7 +117,11 @@ impl Paged for Audit {
         let target = entry.target.as_ref();
         let target = target.filter(|_| about.iter().any(|group| entry.action.starts_with(group)));
         let target = target.and_then(|id| Id::new(id.as_str()));
-        entry.actor.iter().cloned().chain(target).collect()
+        let others = ["user", "createdBy"].map(|key| entry.metadata.get(key));
+        let others = others.into_iter().flatten().filter_map(Value::as_str);
+        let others = others.filter_map(Id::new);
+        let actor = entry.actor.iter().cloned();
+        actor.chain(target).chain(others).collect()
     }
 }
 
@@ -276,14 +282,17 @@ impl<Q: Paged> Source for Many<Q> {
     }
 }
 
-/// How one can sign in to this server. It is an address of its own, and no query.
-struct Ways(Option<Methods>);
+/// Something at an address of its own, and no query.
+struct Address<T> {
+    path: &'static str,
+    found: Option<T>,
+}
 
-impl Source for Ways {
+impl<T: DeserializeOwned + Send + 'static> Source for Address<T> {
     fn send(&self, accounts: &mut Accounts, number: u64) -> Option<(u64, Vec<Do>)> {
         let request = Request {
             method: Method::Get,
-            path: path::METHODS,
+            path: self.path,
             body: None,
         };
         accounts.call(number, request)
@@ -292,14 +301,14 @@ impl Source for Ways {
         let Ok(found) = serde_json::from_str(answer) else {
             return Taken::Unreadable;
         };
-        self.0 = Some(found);
+        self.found = Some(found);
         Taken::Done
     }
     fn clear(&mut self) {
-        self.0 = None;
+        self.found = None;
     }
     fn value(&self) -> Option<&dyn Any> {
-        self.0.as_ref().map(|found| found as &dyn Any)
+        self.found.as_ref().map(|found| found as &dyn Any)
     }
 }
 
@@ -310,6 +319,7 @@ pub(crate) struct Need {
 }
 
 pub(crate) const WAYS: &str = "methods";
+pub(crate) const ABOUT: &str = "config";
 
 pub(crate) fn key<Q: Query>(question: &Q) -> String {
     let args = serde_json::to_string(question).unwrap_or_default();
@@ -352,11 +362,21 @@ pub(crate) fn many<Q: Paged>(question: Q) -> Need {
     }
 }
 
-pub(crate) fn ways() -> Need {
+fn address<T: DeserializeOwned + Send + 'static>(key: &str, path: &'static str) -> Need {
     Need {
-        key: WAYS.to_owned(),
-        source: Box::new(Ways(None)),
+        key: key.to_owned(),
+        source: Box::new(Address::<T> { path, found: None }),
     }
+}
+
+/// How one can sign in to this server.
+pub(crate) fn ways() -> Need {
+    address::<Methods>(WAYS, path::METHODS)
+}
+
+/// What this server can do.
+pub(crate) fn config() -> Need {
+    address::<Config>(ABOUT, CONFIG)
 }
 
 /// A question that some open page needs, on its way or answered.

@@ -9,6 +9,7 @@ mod check;
 mod corpus;
 mod deck;
 mod draft;
+mod loss;
 mod opc;
 mod package;
 mod parts;
@@ -29,6 +30,7 @@ pub use deck::{
     DeckModel, Geometry, LayoutModel, Line, Paint, ShapeKind, ShapeModel, SlideEdit, SlideModel,
     SlideParagraph,
 };
+pub use loss::Loss;
 pub use session::{Done, Session};
 /// A row that says something of itself. Word's table rows are [`RowModel`].
 pub use sheet::RowModel as SheetRow;
@@ -231,6 +233,17 @@ impl<'a> Document<'a> {
             Format::Pptx => slides::outline(&self.parts, self.main),
             _ => sheet::outline(&self.parts, self.main),
         }
+    }
+
+    /// What an edit takes away for good, all of it. **Compare that before an edit that was made
+    /// for one version is made to another**: what isn't the same was changed by somebody else,
+    /// and this edit's author hasn't seen it. None if it takes nothing away.
+    ///
+    /// Parts of the file that go along, such as pictures, are compared by their size and the
+    /// checksum that the package has of them.
+    pub fn loses(&self, edit: &Edit) -> Result<Option<Loss>, Refusal> {
+        self.parts.reset();
+        loss::of(&self.parts, self.main, self.format, edit)
     }
 
     /// All the edits or none. Addresses and what was seen refer to the file as

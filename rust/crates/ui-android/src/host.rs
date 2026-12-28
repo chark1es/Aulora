@@ -7,6 +7,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
 };
 
@@ -19,14 +20,29 @@ use jni::{
 
 use crate::{
     Screen,
-    android::Activity,
-    diagnostics, older,
+    android::{Activity, LayoutParams, View, ViewGroup},
+    diagnostics,
+    insets::Edges,
+    older,
     registry::{Numbered, Registry},
-    widgets::Style,
+    widgets::{MATCH_PARENT, Style, WRAP_CONTENT},
 };
 
 thread_local! {
     static HOSTS: RefCell<Registry<Host>> = RefCell::default();
+}
+
+/// The first of the buttons that lie over a screen. See [`Host::lay_over`].
+pub const OVER_BUTTON: jint = 10;
+/// Screens don't use these numbers.
+pub(crate) const OVER_BUTTONS: Range<jint> = OVER_BUTTON..OVER_BUTTON + 10;
+
+type Press = Rc<dyn Fn(&mut Env, jint) -> Result<()>>;
+
+/// Something that lies over the screen, at its top.
+struct Over {
+    view: Global<View<'static>>,
+    press: Press,
 }
 
 pub struct Host {
@@ -41,6 +57,11 @@ pub struct Host {
     goes_back: Cell<bool>,
     /// Whether there is a line under the title.
     line: Cell<bool>,
+    /// Whether the buttons of the title stand in a line of their own.
+    under: Cell<bool>,
+    /// What the system's bars take from the window.
+    bars: Cell<Edges>,
+    over: RefCell<Option<Over>>,
     shown: RefCell<Option<Rc<dyn Screen>>>,
 }
 
@@ -65,6 +86,9 @@ impl Host {
             keyboard: Cell::new(false),
             goes_back: Cell::new(false),
             line: Cell::new(false),
+            under: Cell::new(false),
+            bars: Cell::default(),
+            over: RefCell::default(),
             shown: RefCell::default(),
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id, host.clone()));
@@ -75,6 +99,7 @@ impl Host {
     /// activity, even if closing the screen failed.
     pub fn end(&self, env: &mut Env) -> Result<()> {
         let closed = self.close(env);
+        drop(self.over.take());
         let host = HOSTS.with_borrow_mut(|hosts| hosts.remove(self.id));
         // Not while the registry is borrowed, because this can call Android.
         drop(host);
@@ -93,10 +118,78 @@ impl Host {
         let number = self.number.get() + 1;
         self.number.set(number);
         self.line.set(false);
+        self.under.set(false);
+        // Android takes it away together with the old screen.
+        drop(self.over.take());
         let screen = build(env, number)?;
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
         self.activity.set_content_view(env, screen.root())
+    }
+
+    /// For a screen that shows [`Frame::under`](crate::widgets::Frame::under), or hides it.
+    pub fn set_under(&self, shown: bool) {
+        self.under.set(shown);
+    }
+
+    pub(crate) fn has_under(&self) -> bool {
+        self.under.get()
+    }
+
+    /// The number that listeners of the screen carry, whichever it is.
+    pub fn number(&self) -> jint {
+        self.number.get()
+    }
+
+    /// Lays `view` over the top of the screen, in place of what was there. It goes with the
+    /// screen. `press` hears of its buttons, which have the numbers from [`OVER_BUTTON`] on, and
+    /// whose listeners carry [`Host::number`].
+    pub fn lay_over(
+        &self,
+        env: &mut Env,
+        view: &View,
+        press: impl Fn(&mut Env, jint) -> Result<()> + 'static,
+    ) -> Result<()> {
+        self.clear_over(env)?;
+        keep_clear(env, view, self.bars.get())?;
+        let layout = LayoutParams::new(env, MATCH_PARENT, WRAP_CONTENT)?;
+        self.activity.add_content_view(env, view, &layout)?;
+        let over = Over {
+            view: env.new_global_ref(view)?,
+            press: Rc::new(press),
+        };
+        let old = self.over.replace(Some(over));
+        drop(old);
+        Ok(())
+    }
+
+    pub fn clear_over(&self, env: &mut Env) -> Result<()> {
+        // A value of `android.R.id`.
+        const CONTENT: jint = 0x0102_0002;
+        let Some(over) = self.over.take() else {
+            return Ok(());
+        };
+        let content = self.activity.find_view_by_id(env, CONTENT)?;
+        let content = env.cast_local::<ViewGroup>(content)?;
+        content.remove_view(env, &over.view)
+    }
+
+    pub(crate) fn press_over(&self, env: &mut Env, button: jint) -> Result<()> {
+        // It can take itself away, so nothing is borrowed then.
+        let press = self.over.borrow().as_ref().map(|over| over.press.clone());
+        match press {
+            Some(press) => press(env, button),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn set_bars(&self, env: &mut Env, bars: Edges) -> Result<()> {
+        self.bars.set(bars);
+        let view = match self.over.borrow().as_ref() {
+            Some(over) => env.new_local_ref(&over.view)?,
+            None => return Ok(()),
+        };
+        keep_clear(env, &view, bars)
     }
 
     pub(crate) fn set_goes_back(&self, wanted: bool) {
@@ -219,4 +312,9 @@ pub(crate) fn current(id: jlong, screen: jint) -> Option<(Rc<Host>, Rc<dyn Scree
         diagnostics::count(|counts| &counts.closing);
     }
     Some((host, shown?))
+}
+
+/// The bottom doesn't matter to what lies at the top.
+fn keep_clear(env: &mut Env, view: &View, bars: Edges) -> Result<()> {
+    view.set_padding(env, bars.left, bars.top, bars.right, 0)
 }

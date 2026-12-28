@@ -87,6 +87,12 @@ pub fn module() -> Module {
             include_str!("../migrations/1600_installation.sql"),
         )
         .migration(1602, "trial", include_str!("../migrations/1602_trial.sql"))
+        // Every command that publishes something reads it.
+        .migration(
+            1605,
+            "streams from",
+            include_str!("../migrations/1605_streams_from.sql"),
+        )
         .marked("receipts", "digest")
         .marked_for_now("rate_limits", "key")
         .kept("encryption_keys")

@@ -320,14 +320,21 @@ async fn a_note_is_for_its_author_alone() {
     let Some(server) = workspace().await else {
         return;
     };
-    let write = |body: &str| WriteNote {
+    let write = |body: &str, seen: Option<i64>| WriteNote {
         about: id("theo"),
         body: body.into(),
+        seen,
     };
     let about = |user: &str| GetNote { about: id(user) };
-    run(&server, "mira", write("likes tea")).await.unwrap();
-    run(&server, "mira", write("likes coffee")).await.unwrap();
+    let first = run(&server, "mira", write("likes tea", None))
+        .await
+        .unwrap();
+    let second = write("likes coffee", first);
+    let second = run(&server, "mira", second).await.unwrap();
+    // At the same millisecond it is another version, too.
+    assert!(second > first);
     let note = ask(&server, "mira", about("theo")).await.unwrap().unwrap();
+    assert_eq!(Some(note.updated_at), second);
     assert_eq!(note.body.as_deref(), Some("likes coffee"));
     for other in ["theo", "owner"] {
         assert_eq!(ask(&server, other, about("theo")).await.unwrap(), None);
@@ -342,15 +349,61 @@ async fn a_note_is_for_its_author_alone() {
     let context = aulora_crypto::Context::user_note("mira", "theo");
     let opened = server.state.keys().open_string(&context, &stored);
     assert_eq!(opened.ok().as_deref(), Some("likes coffee"));
-    let long = write(&"x".repeat(MAX_NOTE + 1));
+    let long = write(&"x".repeat(MAX_NOTE + 1), second);
     assert_eq!(code(run(&server, "mira", long).await), Code::Invalid);
     let nobody = WriteNote {
         about: id("nobody"),
         body: "x".into(),
+        seen: None,
     };
     assert_eq!(code(run(&server, "mira", nobody).await), Code::NotFound);
-    run(&server, "mira", write("")).await.unwrap();
+    let gone = run(&server, "mira", write("", second)).await.unwrap();
+    assert_eq!(gone, None);
     assert_eq!(ask(&server, "mira", about("theo")).await.unwrap(), None);
+    server.close().await;
+}
+
+/// Neither of them loses words that it hasn't seen.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_devices_dont_overwrite_each_other_s_note() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let write = async |body: &str, seen: Option<i64>| {
+        let note = WriteNote {
+            about: id("theo"),
+            body: body.into(),
+            seen,
+        };
+        run(&server, "mira", note).await
+    };
+    let body = async || {
+        let about = id("theo");
+        let note = ask(&server, "mira", GetNote { about }).await.unwrap();
+        note.and_then(|note| note.body)
+    };
+    // Both begin with none, at the same moment.
+    let (one, two) = tokio::join!(write("one", None), write("two", None));
+    let (first, words, refused) = match (one, two) {
+        (Ok(first), refused) => (first, "one", refused),
+        (refused, two) => (two.unwrap(), "two", refused),
+    };
+    assert_eq!(code(refused), Code::Conflict);
+    assert_eq!(body().await.as_deref(), Some(words));
+    // Both change the same one.
+    let (one, two) = tokio::join!(write("three", first), write("four", first));
+    assert!(one.is_ok() != two.is_ok());
+    let second = one.or(two).unwrap();
+    let now = body().await;
+    // One can't remove what it hasn't seen, or put something there again.
+    assert_eq!(code(write("", first).await), Code::Conflict);
+    assert_eq!(code(write("", None).await), Code::Conflict);
+    assert_eq!(body().await, now);
+    assert_eq!(write(" ", second).await.unwrap(), None);
+    assert_eq!(code(write("five", second).await), Code::Conflict);
+    // Both removed it, and that is no difference.
+    assert_eq!(write("", second).await.unwrap(), None);
+    assert_eq!(body().await, None);
     server.close().await;
 }
 
@@ -625,6 +678,7 @@ async fn a_deleted_account_leaves_nothing_behind() {
     let note = |about: &str| WriteNote {
         about: id(about),
         body: "x".into(),
+        seen: None,
     };
     run(&server, "mira", note("theo")).await.unwrap();
     run(&server, "theo", note("mira")).await.unwrap();

@@ -9,7 +9,7 @@ use super::{
     views,
 };
 use crate::{
-    Answer, Ctx, Error, Handle, Result, State, View, limit,
+    Answer, Ctx, Error, Guesses, Handle, Result, State, View, limit,
     mail::{self, Letter},
     stored_id,
 };
@@ -175,16 +175,15 @@ async fn look_up(
     }
 }
 
-/// Counts a guess, also when it is refused. On a connection of its own, because
-/// a refused command takes its writes back.
-async fn guess(state: &State, what: &str, user: &Id, now: i64) -> Result<()> {
-    let mut db = state.pool().acquire().await?;
-    limit::take(&mut db, now, &format!("access.{what}:{user}"), 10, 1).await
-}
-
 /// Mails the invite. Refuses if the server can't send mail. The queued copy is
 /// sealed, because it holds the code.
-async fn send(ctx: &mut Ctx, invite: &Id, to: &str, code: &str) -> Result<()> {
+async fn send(
+    ctx: &mut Ctx,
+    invite: &Id,
+    to: &str,
+    code: &str,
+    expires_at: Option<i64>,
+) -> Result<()> {
     let workspace = workspace_name(ctx.db()).await?;
     let origin = ctx.state.settings().origin.clone();
     let letter = Letter::new(
@@ -194,7 +193,8 @@ async fn send(ctx: &mut Ctx, invite: &Id, to: &str, code: &str) -> Result<()> {
             "You're invited to join {workspace} on Aulora.\n\n{origin}/invite/{code}\n\n\
              The invite works once, for an account with this address."
         ),
-    );
+    )
+    .until(expires_at);
     mail::enqueue_invite(ctx, &letter, invite).await?;
     mailed(ctx, invite, &InviteMail::Waiting { reason: None }).await
 }
@@ -308,7 +308,7 @@ impl Handle for CreateInvite {
         .execute(ctx.db())
         .await?;
         if let (InviteKind::Email, Some(to)) = (self.kind, &email) {
-            send(ctx, &id, to, &shown).await?;
+            send(ctx, &id, to, &shown, expires_at).await?;
         } else {
             told(ctx, &id);
         }
@@ -374,9 +374,10 @@ fn verify_first() -> Error {
 }
 
 impl Handle for RedeemInvite {
+    const GUESSES: Guesses = Some("access.redeem");
+
     async fn run(self, ctx: &mut Ctx) -> Result<bool> {
         let (user, now) = (ctx.user()?, ctx.now);
-        guess(&ctx.state, "redeem", &user, now).await?;
         // Alone from here on, so the last use can't be taken twice and a ban
         // can't slip in between.
         change(ctx.db()).await?;
@@ -681,9 +682,10 @@ async fn workspace_name(db: &mut PgConnection) -> Result<String> {
 }
 
 impl Answer for InspectInvite {
+    const GUESSES: Guesses = Some("access.inspect");
+
     async fn run(self, view: &mut View) -> Result<InvitePreview> {
-        let (user, now) = (view.caller.user.clone(), view.now);
-        guess(&view.state, "inspect", &user, now).await?;
+        let now = view.now;
         let state = view.state.clone();
         let invite = look_up(&state, view.db(), &self.code, now).await?;
         Ok(InvitePreview {

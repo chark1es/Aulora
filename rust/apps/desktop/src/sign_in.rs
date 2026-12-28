@@ -4,8 +4,8 @@ use crate::{
     past::{On, PastView, TITLE as PAST},
     people::People,
 };
-use aulora_account::{Accounts, Act, Enter};
-use aulora_api_client::sign_in::Step;
+use aulora_account::{Accounts, Act, Enter, Problem};
+use aulora_api_client::sign_in::{NewOwner, Step};
 use aulora_ui_gpui::{
     Field, Shell,
     kit::{self, Kind},
@@ -25,6 +25,7 @@ enum Place {
     Address,
     Asking,
     Ways,
+    Claim,
     Register,
     Code,
     Forgot,
@@ -44,6 +45,7 @@ fn place(accounts: &Accounts) -> Place {
         Some(Step::Asking) => Place::Asking,
         // The next frame no longer has this page.
         Some(Step::Ways | Step::Done) => Place::Ways,
+        Some(Step::Claim) => Place::Claim,
         Some(Step::Register) => Place::Register,
         Some(Step::Verify { .. } | Step::Factor) => Place::Code,
         Some(Step::Forgot) => Place::Forgot,
@@ -67,6 +69,8 @@ enum Press {
     /// Signs in anew without what the key store has.
     StartOver,
     Diagnostics,
+    /// The server wants a newer app.
+    Updates,
     /// One that somebody had in the 1.x app.
     Workspace(String),
     /// What they wrote there and never sent.
@@ -124,6 +128,8 @@ pub struct SignIn {
     focus: FocusHandle,
     place: Place,
     address: Field,
+    token: Field,
+    workspace: Field,
     name: Field,
     email: Field,
     password: Field,
@@ -150,6 +156,8 @@ impl SignIn {
             place,
             address: Field::line("sign-in.address", "Server address", cx)
                 .placeholder("chat.example.com", cx),
+            token: Field::line("sign-in.token", "Setup token", cx),
+            workspace: Field::line("sign-in.workspace", "Name of the workspace", cx),
             name: Field::line("sign-in.name", "Your name", cx),
             email: Field::line("sign-in.email", "Email", cx),
             password: Field::password("sign-in.password", "Password", cx),
@@ -173,6 +181,13 @@ impl SignIn {
         }
         match self.place {
             Place::Address => vec![&self.address],
+            Place::Claim => vec![
+                &self.token,
+                &self.workspace,
+                &self.name,
+                &self.email,
+                &self.new_password,
+            ],
             Place::Register => vec![&self.name, &self.email, &self.new_password],
             Place::Code => vec![&self.code],
             Place::Forgot => vec![&self.email],
@@ -187,7 +202,7 @@ impl SignIn {
             self.place = now;
             self.past = None;
             // Neither is of any use at another step.
-            for field in [&self.password, &self.new_password, &self.code] {
+            for field in [&self.token, &self.password, &self.new_password, &self.code] {
                 field.clear(w, cx);
             }
             w.focus(&self.first(cx), cx);
@@ -228,15 +243,26 @@ impl SignIn {
             Press::StartOver => people.update(cx, |people, cx| {
                 people.run(Accounts::start_over, cx);
             }),
-            Press::Diagnostics => {
+            Press::Diagnostics | Press::Updates => {
+                let screen = match press {
+                    Press::Updates => "updates",
+                    _ => "diagnostics",
+                };
                 let (window, shell) = (w.window_handle(), self.shell.clone());
-                people.update(cx, |people, cx| people.lift(window.window_id(), cx));
+                people.update(cx, |people, cx| {
+                    // Beside other servers this page goes away by itself.
+                    if people.has_others() {
+                        people.back(cx);
+                    } else {
+                        people.lift(window.window_id(), cx);
+                    }
+                });
                 // Once the page has gone.
                 cx.defer(move |cx| {
                     let _ = window.update(cx, |_, w, cx| {
                         shell.update(cx, |shell, cx| {
                             shell.set_cover(None, w, cx);
-                            shell.run_command("diagnostics", w, cx);
+                            shell.run_command(screen, w, cx);
                         })
                     });
                 });
@@ -248,13 +274,21 @@ impl SignIn {
         let get = |field: &Field| field.value(cx);
         let (address, name, email) = (get(&self.address), get(&self.name), get(&self.email));
         let (password, new_password) = (get(&self.password), get(&self.new_password));
-        let code = get(&self.code);
+        let (code, token) = (get(&self.code), get(&self.token));
+        let workspace = get(&self.workspace);
         let act = match self.place {
             Place::Address => Act::Address(&address),
             Place::Ways => Act::Password {
                 email: &email,
                 password: &password,
             },
+            Place::Claim => Act::Claim(NewOwner {
+                token: &token,
+                workspace: &workspace,
+                name: &name,
+                email: &email,
+                password: &new_password,
+            }),
             Place::Register => Act::Register {
                 name: &name,
                 email: &email,
@@ -326,6 +360,12 @@ impl SignIn {
                  the address that you open in a browser.",
             );
         }
+        if past.is_older() {
+            page = page.text(aulora_from_1x::OLDER);
+        }
+        for one in past.elsewhere() {
+            page = page.text(one.words());
+        }
         if past.is_unreadable() {
             page = page.text(aulora_from_1x::UNREADABLE);
         }
@@ -396,6 +436,16 @@ impl SignIn {
                     page = page.text("This server has no way to sign in. Ask its operator.");
                 }
                 page
+            }
+            Place::Claim => {
+                let least = methods.map_or(0, |methods| methods.min_password_length);
+                Page::new("Set up this server")
+                    .text(
+                        "Nobody owns this server yet. You’ll be its first owner, and can invite \
+                         everyone else afterwards. Its installer has printed the setup token.",
+                    )
+                    .text(format!("The password needs at least {least} characters."))
+                    .button("go", "Set up", Kind::Main, Press::Submit)
             }
             Place::Register => {
                 let least = methods.map_or(0, |methods| methods.min_password_length);
@@ -508,6 +558,12 @@ impl Render for SignIn {
         let buttons: Vec<_> = buttons
             .map(|(at, button)| self.button(at, button, busy, cx))
             .collect();
+        let enter = self.people.read(cx).accounts().enter();
+        let old = !busy && enter.is_some_and(|it| it.problem() == Some(Problem::OldApp));
+        let update = old.then(|| {
+            kit::button(colors, "sign-in.update", "Update Aulora", Kind::Other, true)
+                .on_click(cx.listener(|this, _, w, cx| this.press(Press::Updates, w, cx)))
+        });
         let back = self.goes_back(cx).then(|| {
             let words = match self.place {
                 Place::Address | Place::Browser => "Cancel",
@@ -540,6 +596,7 @@ impl Render for SignIn {
                     .children(self.status(cx))
                     .children(fields)
                     .children(buttons)
+                    .children(update)
                     .children(back)
                     .children(help),
             )

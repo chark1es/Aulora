@@ -6,6 +6,7 @@ mod cleaned;
 pub mod disk;
 pub mod download;
 pub mod folder;
+mod outside;
 pub mod picture;
 
 pub use aulora_client_clean::{REMOVE, SEND, WARNING};

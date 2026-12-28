@@ -183,6 +183,7 @@ type Due = (
 
 impl Job for Hush {
     const KIND: &'static str = "notifications.hush";
+    const LANE: crate::Lane = crate::Lane::Push;
 
     async fn run(self, run: &Run) -> Result<()> {
         for _ in 0..ROUNDS {

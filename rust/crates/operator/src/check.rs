@@ -5,7 +5,9 @@ use crate::{
     host::{Folder, Machine},
     import,
     limits::{self, Usage},
-    settings, vault,
+    settings,
+    update::Updater,
+    vault,
 };
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
@@ -574,6 +576,14 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
     };
     tell("settings", list(problems(&env), ""), true);
     tell("names", list(unknown(&env), "nothing reads these: "), false);
+    let updater = Updater {
+        machine,
+        folder,
+        progress: &|_| {},
+    };
+    if let Err(e) = updater.undisturbed() {
+        tell("updates and restores", Err(e), true);
+    }
     match stale(machine) {
         Ok(services) if services.is_empty() => {}
         Ok(services) => tell(

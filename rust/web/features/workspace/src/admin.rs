@@ -1,7 +1,9 @@
 //! What people with rights over the workspace change here.
 use crate::{
+    asked::{Asked, Text},
     bans,
-    channels::{NewChannel, Overrides},
+    categories::CategorySettings,
+    channels::NewChannel,
     features::FeaturesPage,
     for_members, invites, log,
     roles::Roles,
@@ -10,15 +12,17 @@ use crate::{
 use aulora_api::{
     Id,
     access::{
-        ArrangeCategories, Category, CreateCategory, DeleteCategory, GetSettings, Permission,
-        RenameCategory, Scope, Settings, UpdateSettings, UpdateWorkspace,
+        Category, CreateCategory, GetSettings, Permission, Settings, UpdateSettings,
+        UpdateWorkspace,
     },
 };
 use aulora_client_settings::features::UNCHANGED;
 use aulora_web_identity::{MailPage, SignInPage, run};
 use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, later};
-use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField, Toggle};
-use leptos::{prelude::*, task::spawn_local};
+use aulora_web_ui::{For, Show, TextArea, TextField, Toggle, once_drawn};
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::HtmlElement;
 
 /// The administration, whose pages are in several parts of the client. The first
 /// screen has the list of them, so opening one loads only the part that draws it.
@@ -289,17 +293,14 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             description.set(about.description);
         }
     });
-    let settings = RwSignal::new(None::<Settings>);
-    let domains = RwSignal::new(String::new());
-    spawn_local(async move {
-        match shell.http().ask(&GetSettings {}).await {
-            Ok(found) => {
-                domains.try_set(found.allowed_email_domains.join(", "));
-                settings.try_set(Some(found));
-            }
-            Err(failure) => shell.tell(failure.message),
+    let settings = Asked::new(shell, GetSettings {}).follow("workspace", &["workspace"]);
+    let domains = Text::new("");
+    Effect::new(move |_| {
+        if let Some(now) = settings.with(|found| found.allowed_email_domains.join(", ")) {
+            domains.follow(now);
         }
     });
+    shell.protect(Signal::derive(move || domains.is_changed()));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = UpdateWorkspace {
@@ -309,22 +310,15 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
         };
         run(shell, command, move |()| shell.say("Saved"));
     };
-    let change = move |command: UpdateSettings, apply: fn(&mut Settings, bool), on: bool| {
-        run(shell, command, move |()| {
-            settings.try_update(|settings| {
-                if let Some(settings) = settings {
-                    apply(settings, on);
-                }
-            });
-        });
-    };
     let read = move |part: fn(&Settings) -> bool| {
-        Signal::derive(move || settings.with(|s| s.as_ref().is_some_and(part)))
+        Signal::derive(move || settings.with(part) == Some(true))
     };
     let save_domains = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let list = domains.get_untracked();
-        let list = list
+        let Some(typed) = domains.ready() else {
+            return shell.tell("Choose first which text to keep.");
+        };
+        let list = typed
             .split([',', ' '])
             .map(str::trim)
             .filter(|d| !d.is_empty());
@@ -332,7 +326,10 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             allowed_email_domains: Some(list.map(str::to_owned).collect()),
             ..UNCHANGED
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        settings.then(command, move |()| {
+            domains.saved(typed);
+            shell.say("Saved");
+        });
     };
     view! {
         <form on:submit=save>
@@ -342,32 +339,30 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
                 "Save"
             </button>
         </form>
-        <Show when=move || settings.with(Option::is_some)>
+        {settings.state()}
+        <Show when=move || settings.with(|_| ()).is_some()>
             <section aria-label="Joining">
                 <h2>"Joining"</h2>
                 <Toggle
                     label="People can create an account"
                     checked=read(|s| s.signup_enabled)
                     on_change=Callback::new(move |on| {
-                        let command = UpdateSettings { signup_enabled: Some(on), ..UNCHANGED };
-                        change(command, |s, on| s.signup_enabled = on, on);
+                        settings.run(UpdateSettings { signup_enabled: Some(on), ..UNCHANGED });
                     })
                 />
                 <Toggle
                     label="Only people with an invite can join"
                     checked=read(|s| s.invite_only)
                     on_change=Callback::new(move |on| {
-                        let command = UpdateSettings { invite_only: Some(on), ..UNCHANGED };
-                        change(command, |s, on| s.invite_only = on, on);
+                        settings.run(UpdateSettings { invite_only: Some(on), ..UNCHANGED });
                     })
                 />
                 <form class="inline" on:submit=save_domains>
-                    <TextField
-                        label="Email domains that may create an account"
-                        hint="For example example.com, example.org. Empty allows every address."
-                        value=domains
-                        required=false
-                    />
+                    {domains
+                        .field(
+                            "Email domains that may create an account",
+                            "For example example.com, example.org. Empty allows every address.",
+                        )}
                     <button class="button" type="submit">
                         "Save"
                     </button>
@@ -390,50 +385,56 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
             let _ = name.try_set(String::new());
         });
     };
-    let editing = RwSignal::new(None::<Category>);
-    let open = RwSignal::new(false);
-    let title = RwSignal::new(String::new());
-    let deleting = RwSignal::new(false);
-    let own = move || editing.with_untracked(|c| c.as_ref().map(|c| c.id.clone()));
-    let raise = move |id: &Id| {
-        let categories = workspace().categories().get_untracked();
-        let mut order: Vec<Id> = categories.into_iter().map(|c| c.id).collect();
-        if let Some(at) = order.iter().position(|c| c == id)
-            && at > 0
-        {
-            order.swap(at, at - 1);
-            run(shell, ArrangeCategories { categories: order }, |()| {});
-        }
-    };
-    let rename = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        if let Some(category) = own() {
-            let name = title.get_untracked();
-            run(shell, RenameCategory { category, name }, move |()| {
-                open.try_set(false);
+    let editing = RwSignal::new(None::<Id>);
+    let (open, deleting) = (RwSignal::new(false), RwSignal::new(false));
+    let step = move |id: &Id, down: bool| {
+        if workspace().step_category(id, down) {
+            // Its row has moved, and the focus goes along.
+            let way = if down { "down" } else { "up" };
+            let button = format!("[data-category=\"{id}\"] [data-way={way}]");
+            once_drawn(move || {
+                let button = document().query_selector(&button).ok().flatten();
+                if let Some(button) = button.and_then(|b| b.dyn_into::<HtmlElement>().ok()) {
+                    let _ = button.focus();
+                }
             });
         }
     };
     let row = move |category: Category| {
-        let (up, change) = (
+        let id = StoredValue::new(category.id.clone());
+        let (up, down, change) = (
             format!("Move {} up", category.name),
+            format!("Move {} down", category.name),
             format!("Change {}", category.name),
         );
-        let (raised, edited) = (category.id.clone(), category.clone());
         view! {
-            <li class="row">
+            <li class="row" data-category=category.id.to_string()>
                 <span>{category.name}</span>
                 <div class="actions">
-                    <button class="button" type="button" aria-label=up on:click=move |_| raise(&raised)>
+                    <button
+                        class="button"
+                        type="button"
+                        data-way="up"
+                        aria-label=up
+                        on:click=move |_| id.with_value(|id| step(id, false))
+                    >
                         "Up"
+                    </button>
+                    <button
+                        class="button"
+                        type="button"
+                        data-way="down"
+                        aria-label=down
+                        on:click=move |_| id.with_value(|id| step(id, true))
+                    >
+                        "Down"
                     </button>
                     <button
                         class="button"
                         type="button"
                         aria-label=change
                         on:click=move |_| {
-                            title.set(edited.name.clone());
-                            editing.set(Some(edited.clone()));
+                            editing.set(Some(id.get_value()));
                             open.set(true);
                         }
                     >
@@ -442,6 +443,12 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
                 </div>
             </li>
         }
+    };
+    let categories = || {
+        let groups = workspace().arranged().into_iter();
+        groups
+            .filter_map(|(category, _)| category)
+            .collect::<Vec<_>>()
     };
     view! {
         <p>"Open a channel to change it. Its menu has the channel settings."</p>
@@ -452,7 +459,7 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
         <section aria-labelledby="categories-title">
             <h2 id="categories-title">"Categories"</h2>
             <ul role="list" class="rows">
-                {move || workspace().categories().get().into_iter().map(row).collect_view()}
+                <For each=categories key=|own| (own.id.clone(), own.name.clone()) children=row />
             </ul>
             <form class="inline" on:submit=add>
                 <TextField label="New category" value=name />
@@ -461,28 +468,8 @@ fn ChannelsPage(shell: Shell) -> impl IntoView {
                 </button>
             </form>
         </section>
-        <Dialog open title="Category">
-            <form class="inline" on:submit=rename>
-                <TextField label="Name" value=title />
-                <button class="button primary" type="submit">
-                    "Save"
-                </button>
-            </form>
-            {move || own().map(|id| view! { <Overrides scope=Scope::Category(id) /> })}
-            <button class="button danger" type="button" on:click=move |_| deleting.set(true)>
-                "Delete this category"
-            </button>
-        </Dialog>
-        <Confirm
-            open=deleting
-            title="Delete this category?"
-            text="Its channels stay, without a category."
-            action="Delete"
-            on_yes=Callback::new(move |()| {
-                if let Some(category) = own() {
-                    run(shell, DeleteCategory { category }, move |()| { let _ = open.try_set(false); });
-                }
-            })
-        />
+        {move || {
+            editing.get().map(|category| view! { <CategorySettings category open deleting /> })
+        }}
     }
 }

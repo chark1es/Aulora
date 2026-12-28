@@ -25,6 +25,10 @@ pub(super) struct Manifest {
     pub created_at: i64,
     pub server_version: String,
     pub origin: String,
+    /// Whose backup it is. The ID outlives a restore and an import, and an empty server has
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// The newest migration of the database.
     pub migration: i64,
     pub dump: File,
@@ -38,6 +42,81 @@ pub(super) struct Manifest {
     /// Which keys a restore needs. Never the keys themselves.
     pub keys: Vec<Key>,
 }
+
+impl Manifest {
+    /// The files that the backup doesn't have as the database knows them.
+    pub fn lost(&self) -> BTreeSet<&str> {
+        let lost = self.missing.iter().chain(&self.altered);
+        lost.map(String::as_str).collect()
+    }
+}
+
+/// What retention has to know about a run.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Run {
+    pub name: String,
+    /// Whether this server made it. Several may share a store.
+    pub ours: bool,
+    /// Without lost files.
+    pub whole: bool,
+    /// `auloractl rollback` needs it.
+    pub pinned: bool,
+}
+
+/// The part of a manifest that says so, without its long list of files.
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default)]
+    workspace: Option<String>,
+    missing: Vec<String>,
+    #[serde(default)]
+    altered: Vec<String>,
+}
+
+impl Run {
+    /// Fails for a manifest that can't be read.
+    pub fn read(
+        name: &str,
+        manifest: impl std::io::Read,
+        workspace: Option<&str>,
+        pinned: bool,
+    ) -> anyhow::Result<Self> {
+        let head: Head = serde_json::from_reader(std::io::BufReader::new(manifest))?;
+        Ok(Self {
+            name: name.into(),
+            ours: workspace.is_some() && head.workspace.as_deref() == workspace,
+            whole: head.missing.is_empty() && head.altered.is_empty(),
+            pinned,
+        })
+    }
+}
+
+/// Which runs may go. What stays: every run of somebody else, every pinned one, the newest
+/// `keep` whole ones, the newest whole one of each of the last `keep` days that have any, so
+/// that many backups on one day don't push out the days before, and the newest `keep` of
+/// those that lost files, if nothing whole came after them.
+pub(super) fn surplus(runs: &[Run], keep: usize) -> Vec<String> {
+    let mut runs: Vec<&Run> = runs.iter().filter(|run| run.ours && !run.pinned).collect();
+    runs.sort_by(|a, b| b.name.cmp(&a.name));
+    let (mut whole, mut lossy, mut days) = (0, 0, BTreeSet::new());
+    let goes = |run: &&Run| {
+        if run.whole {
+            whole += 1;
+            let of_its_day = days.len() < keep && days.insert(run.name[..8].to_owned());
+            whole > keep && !of_its_day
+        } else {
+            lossy += 1;
+            whole > 0 || lossy > keep
+        }
+    };
+    let gone = runs.into_iter().filter(goes);
+    gone.map(|run| run.name.clone()).collect()
+}
+
+/// Beside the manifest of a run that retention leaves alone.
+pub(super) const PIN: &str = "pinned";
+/// So much stays free, because the database is often on the same disk.
+pub(super) const SPARE: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct File {
@@ -107,12 +186,65 @@ impl Archive {
         Ok(names)
     }
 
+    pub fn pinned(&self, name: &str) -> bool {
+        self.run(name).join(PIN).exists()
+    }
+
+    /// Pins these runs and no others.
+    pub fn pin(&self, names: &[&str]) -> anyhow::Result<()> {
+        for name in self.names()? {
+            let file = self.run(&name).join(PIN);
+            if names.contains(&name.as_str()) {
+                std::fs::write(file, "")?;
+            } else if file.exists() {
+                std::fs::remove_file(file)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What all backups take together, and what is free on their disk.
+    pub fn space(&self) -> anyhow::Result<(u64, Option<u64>)> {
+        let (mut bytes, mut folders) = (0, vec![self.runs(), self.0.join("objects")]);
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries {
+                let entry = entry?;
+                let meta = entry.metadata()?;
+                if meta.is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    bytes += meta.len();
+                }
+            }
+        }
+        Ok((bytes, free(&self.0)))
+    }
+
+    /// Fails if so much more doesn't fit on the disk. A full one would stop the database too.
+    pub fn room(&self, bytes: u64) -> anyhow::Result<()> {
+        let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
+        if let Some(free) = free(&self.0) {
+            ensure!(
+                free >= bytes.saturating_add(SPARE),
+                "there isn't enough room for this backup. It needs about {} MB more, and {} MB \
+                 are free. Lower BACKUP_RETENTION, or put BACKUP_PATH on a larger disk",
+                mb(bytes),
+                mb(free)
+            );
+        }
+        Ok(())
+    }
+
     pub fn manifest(&self, name: &str) -> anyhow::Result<Manifest> {
         ensure!(is_name(name), "a backup is named like 20261228T030000Z");
         let path = self.run(name).join("manifest.json");
-        let text = std::fs::read(&path).with_context(|| format!("there is no backup {name}"))?;
-        let manifest: Manifest =
-            serde_json::from_slice(&text).with_context(|| format!("backup {name} is damaged"))?;
+        let file =
+            std::fs::File::open(&path).with_context(|| format!("there is no backup {name}"))?;
+        let manifest: Manifest = serde_json::from_reader(std::io::BufReader::new(file))
+            .with_context(|| format!("backup {name} is damaged"))?;
         ensure!(
             manifest.format == FORMAT,
             "backup {name} was written by a newer version"
@@ -149,12 +281,42 @@ impl Archive {
         Ok(damage)
     }
 
-    /// Removes the oldest runs beyond `keep`, what crashed runs left behind,
-    /// and every stored file that no remaining run names. Only the holder of
-    /// the backup lock may call it.
-    pub fn prune(&self, keep: usize) -> anyhow::Result<Vec<String>> {
+    /// Removes what crashed runs left behind. Only the holder of the backup lock may call it.
+    pub fn sweep(&self) -> anyhow::Result<()> {
+        let whole = self.names()?;
+        let entries = match std::fs::read_dir(self.runs()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !whole.contains(&name) && (is_name(&name) || name.ends_with(".partial")) {
+                std::fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes this server's [`surplus`] and every stored file that no remaining run names.
+    /// Only the holder of the backup lock may call it.
+    pub fn prune(&self, keep: usize, workspace: Option<&str>) -> anyhow::Result<Vec<String>> {
         let mut names = self.names()?;
-        let old: Vec<String> = names.drain(..names.len().saturating_sub(keep)).collect();
+        let mut runs = Vec::new();
+        for name in &names {
+            let pinned = self.pinned(name);
+            let file = std::fs::File::open(self.run(name).join("manifest.json"))?;
+            // One that can't be read is hardly whole, and nobody else writes here.
+            let run = Run::read(name, file, workspace, pinned).unwrap_or_else(|_| Run {
+                name: name.clone(),
+                ours: workspace.is_some(),
+                whole: false,
+                pinned,
+            });
+            runs.push(run);
+        }
+        let old = surplus(&runs, keep);
+        names.retain(|name| !old.contains(name));
         for name in &old {
             // The manifest goes first, so that half a run never looks whole.
             std::fs::remove_file(self.run(name).join("manifest.json"))?;
@@ -176,13 +338,7 @@ impl Archive {
                 }
             }
         }
-        for entry in std::fs::read_dir(self.runs())? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !names.contains(&name) && (is_name(&name) || name.ends_with(".partial")) {
-                std::fs::remove_dir_all(entry.path())?;
-            }
-        }
+        self.sweep()?;
         let folders = std::fs::read_dir(self.0.join("objects"));
         let (Some(wanted), Ok(folders)) = (wanted, folders) else {
             return Ok(old);
@@ -199,8 +355,30 @@ impl Archive {
     }
 }
 
+/// Free bytes on the disk of this folder, where the system can tell.
+fn free(folder: &Path) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let disk = rustix::fs::statvfs(folder).ok()?;
+        Some(disk.f_bavail.saturating_mul(disk.f_frsize))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
 pub(super) fn object_path(sha256: &str) -> String {
     format!("objects/{}/{sha256}", &sha256[..2])
+}
+
+/// Whether today is the day on which the second copy of this file is read back. Each has one
+/// in thirty, so that damage there is found within a month without paying for all of it each
+/// night.
+pub(super) fn looks_at(now: i64, sha256: &str) -> bool {
+    let part = i64::from_str_radix(&sha256[..2], 16).unwrap_or(0);
+    part % 30 == now.div_euclid(DAY_MS) % 30
 }
 
 pub(super) fn is_digest(text: &str) -> bool {
@@ -274,6 +452,15 @@ mod tests {
     }
 
     #[test]
+    fn every_second_copy_is_read_once_in_thirty_days() {
+        for part in 0..=255 {
+            let digest = format!("{part:02x}{:062}", 0);
+            let days = (20_000..20_030).filter(|day| looks_at(day * DAY_MS, &digest));
+            assert_eq!(days.count(), 1, "{digest}");
+        }
+    }
+
+    #[test]
     fn a_missed_night_is_still_due() {
         let day = 20_000 * DAY_MS;
         assert_eq!(due(day + 3 * HOUR_MS, 3), day + 3 * HOUR_MS);
@@ -314,6 +501,7 @@ mod tests {
             created_at: 0,
             server_version: "2.0.0".into(),
             origin: "https://team.example".into(),
+            workspace: Some("ours".into()),
             migration: 1601,
             dump: digest_file(&dump).await.unwrap().into(),
             objects,
@@ -348,6 +536,88 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// `*` is whole, `-` lost files, `P` is pinned, `x` belongs to somebody else.
+    fn runs(list: &[(&str, char)]) -> Vec<Run> {
+        let run = |(name, kind): &(&str, char)| Run {
+            name: format!("202612{name}0000Z"),
+            ours: *kind != 'x',
+            whole: *kind != '-',
+            pinned: *kind == 'P',
+        };
+        list.iter().map(run).collect()
+    }
+
+    #[test]
+    fn retention_never_takes_the_last_whole_backup() {
+        let gone = |keep, list: &[(&str, char)]| {
+            let gone = surplus(&runs(list), keep);
+            let short = gone.iter().map(|name| name[6..11].to_owned());
+            short.collect::<Vec<_>>().join(" ")
+        };
+        let five = [
+            ("01T03", '*'),
+            ("02T03", '*'),
+            ("03T03", '*'),
+            ("04T03", '*'),
+            ("05T03", '*'),
+        ];
+        assert_eq!(gone(3, &five), "02T03 01T03");
+        assert_eq!(gone(9, &five), "");
+        // The last whole one stays for as long as nothing whole follows.
+        let lossy = [
+            ("01T03", '*'),
+            ("02T03", '*'),
+            ("03T03", '-'),
+            ("04T03", '-'),
+            ("05T03", '-'),
+        ];
+        assert_eq!(gone(1, &lossy), "04T03 03T03 01T03");
+        assert_eq!(gone(2, &lossy), "03T03");
+        let healed = [("01T03", '*'), ("02T03", '-'), ("03T03", '*')];
+        assert_eq!(gone(1, &healed), "02T03 01T03");
+        // Many on one day don't cost the days before.
+        let busy = [
+            ("01T03", '*'),
+            ("02T03", '*'),
+            ("03T03", '*'),
+            ("04T01", '*'),
+            ("04T02", '*'),
+            ("04T03", '*'),
+            ("04T04", '*'),
+        ];
+        assert_eq!(gone(3, &busy), "04T01 01T03");
+        // What an update needs and what others own doesn't count.
+        let mixed = [
+            ("01T03", 'P'),
+            ("02T03", 'x'),
+            ("03T03", '*'),
+            ("04T03", '*'),
+            ("05T03", 'x'),
+        ];
+        assert_eq!(gone(1, &mixed), "03T03");
+    }
+
+    #[tokio::test]
+    async fn a_server_without_an_owner_and_other_servers_backups_remove_nothing() {
+        let root = folder();
+        let archive = Archive::new(&root);
+        for day in 1..=4 {
+            write(&archive, &format!("2026120{day}T030000Z"), &[]).await;
+        }
+        assert!(archive.prune(1, None).unwrap().is_empty());
+        assert!(archive.prune(1, Some("another")).unwrap().is_empty());
+        archive.pin(&["20261201T030000Z"]).unwrap();
+        let gone = ["20261203T030000Z", "20261202T030000Z"];
+        assert_eq!(archive.prune(1, Some("ours")).unwrap(), gone);
+        archive.pin(&[]).unwrap();
+        let gone = ["20261201T030000Z"];
+        assert_eq!(archive.prune(1, Some("ours")).unwrap(), gone);
+        // The dump is the run's name, and nothing else has a content of its own.
+        assert!(archive.space().unwrap().0 > 16);
+        assert!(archive.room(1).is_ok() && archive.room(u64::MAX / 2).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn pruning_keeps_what_a_remaining_run_needs() {
         let root = folder();
@@ -360,7 +630,10 @@ mod tests {
         .await;
         let kept = write(&archive, "20261227T030000Z", &[("b", b"two")]).await;
         std::fs::create_dir_all(archive.runs().join("20261228T030000Z.partial")).unwrap();
-        assert_eq!(archive.prune(1).unwrap(), ["20261226T030000Z"]);
+        assert_eq!(
+            archive.prune(1, Some("ours")).unwrap(),
+            ["20261226T030000Z"]
+        );
         assert_eq!(archive.names().unwrap(), ["20261227T030000Z"]);
         assert!(archive.damage(&kept).await.unwrap().is_empty());
         assert!(!archive.object(&old.objects["a"].sha256).exists());
@@ -368,7 +641,7 @@ mod tests {
         // A damaged manifest must not cost the files that it named.
         let damaged = archive.run("20261227T030000Z").join("manifest.json");
         std::fs::write(damaged, "{").unwrap();
-        archive.prune(1).unwrap();
+        archive.prune(1, Some("ours")).unwrap();
         assert!(archive.object(&kept.objects["b"].sha256).exists());
         std::fs::remove_dir_all(root).unwrap();
     }

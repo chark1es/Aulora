@@ -2,7 +2,7 @@
 //! stay until the operator gives them up. All of them name objects in the same
 //! bucket, so meanwhile nobody may delete an object that only an old one needs.
 use crate::{Result, State};
-use sqlx::{PgConnection, PgExecutor};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 /// What a restore replaced. The live database's name stands before it, and the
 /// time follows, as in the name of a backup.
@@ -11,6 +11,26 @@ pub(super) const BEFORE: &str = "_before_";
 /// nothing, and `restore forget` removes it too.
 pub(super) const FAILED: &str = "_failed_";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The databases with this at the start of their names and then a time as in the name of a
+/// backup, the oldest first. With a role, only what belongs to it.
+pub(super) async fn set_aside(
+    admin: &PgPool,
+    prefix: &str,
+    owner: Option<&str>,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT datname::text FROM pg_database
+         WHERE starts_with(datname::text, $1::text)
+            AND substr(datname::text, length($1::text) + 1) ~ '^[0-9]{8}t[0-9]{6}z$'
+            AND ($2::text IS NULL OR pg_get_userbyid(datdba)::text = $2::text)
+         ORDER BY datname::text COLLATE \"C\"",
+    )
+    .bind(prefix)
+    .bind(owner)
+    .fetch_all(admin)
+    .await
+}
 
 /// Since when the oldest of them is kept, if there is one.
 pub(crate) async fn replaced_since(db: impl PgExecutor<'_>) -> sqlx::Result<Option<i64>> {

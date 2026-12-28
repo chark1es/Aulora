@@ -21,6 +21,7 @@ const SITE = "https://localhost:38443";
 const SERVER = { host: "127.0.0.1", port: 38200 };
 const PROVIDER = "http://localhost:38400";
 const MAIL = 38025;
+const FILES = 38390;
 
 // The database, with an owner of the tables and a role that serves.
 
@@ -64,6 +65,10 @@ function launch() {
       // Public test material: 32 zero bytes.
       AULORA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
       SETUP_TOKEN: "fixture-setup-token",
+      S3_ENDPOINT_URL: `http://127.0.0.1:${FILES}`,
+      S3_BUCKET: "aulora",
+      S3_ACCESS_KEY: "fixture",
+      S3_SECRET_KEY: "fixture-secret",
       AUTH_RATE_LIMIT_MAX: "100000",
       AULORA_HOSTED_BOTS: "true",
       BOT_RUNNER_TOKEN: "fixture-runner-token",
@@ -236,6 +241,49 @@ http
   })
   .listen(38400, "127.0.0.1");
 
+// Where the server keeps files: as much of S3 as it uses, in memory.
+
+const objects = new Map();
+const escaped = (text) => text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+http
+  .createServer(async (request, response) => {
+    const at = new URL(request.url, `http://127.0.0.1:${FILES}`);
+    const key = decodeURIComponent(at.pathname).replace(/^\/aulora\/?/, "");
+    const end = (status, body = "", head = {}) => {
+      response.writeHead(status, { "content-length": Buffer.byteLength(body), ...head });
+      response.end(body);
+    };
+    if (request.method === "PUT") {
+      const body = await read(request);
+      if (objects.has(key) && request.headers["if-none-match"]) return end(412);
+      objects.set(key, body);
+      return end(200, "", { etag: '"fixture"' });
+    }
+    if (request.method === "DELETE") return end(objects.delete(key) ? 204 : 404);
+    if (key === "") {
+      const prefix = at.searchParams.get("prefix") ?? "";
+      const found = [...objects].filter(([name]) => name.startsWith(prefix));
+      const list = found.map(
+        ([name, body]) =>
+          `<Contents><Key>${escaped(name)}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified>` +
+          `<ETag>"fixture"</ETag><Size>${body.length}</Size><StorageClass>STANDARD</StorageClass></Contents>`,
+      );
+      const inside = `<Name>aulora</Name><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${list.join("")}`;
+      return end(200, `<?xml version="1.0"?><ListBucketResult>${inside}</ListBucketResult>`);
+    }
+    const body = objects.get(key);
+    if (!body) return end(404);
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+    if (!range || body.length === 0) return end(200, body);
+    const to = Math.min(range[2] === "" ? Infinity : Number(range[2]), body.length - 1);
+    const from = Number(range[1]);
+    if (from > to) return end(416);
+    return end(206, body.subarray(from, to + 1), {
+      "content-range": `bytes ${from}-${to}/${body.length}`,
+    });
+  })
+  .listen(FILES, "127.0.0.1");
+
 // The front.
 
 const headers = onlyCheck ? {} : JSON.parse(readFileSync(join(dist, "headers.json"), "utf8"));
@@ -265,6 +313,9 @@ let cut = false;
 /** Requests of pages to this path wait until it is null again. */
 let held = null;
 let waiting = [];
+/** How long everything that a page asks for takes to get here, in milliseconds. */
+let slow = 0;
+const later = (go) => (slow ? setTimeout(go, slow) : go());
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
 const sockets = new Set();
@@ -345,6 +396,7 @@ async function control(name, request, response) {
     waiting = [];
     for (const go of now) go();
   }
+  if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);
   if (name === "asked") {
     const list = asked;
@@ -366,7 +418,9 @@ const front = https.createServer(
   (request, response) => {
     const { pathname } = new URL(request.url, SITE);
     if (pathname.startsWith("/test/")) return control(pathname.slice(6), request, response);
-    return served(pathname) ? pass(request, response) : file(pathname, response);
+    const answer = () => (served(pathname) ? pass(request, response) : file(pathname, response));
+    // The tests' own requests don't say what kind they are, and are never slow.
+    return request.headers["sec-fetch-mode"] ? later(answer) : answer();
   },
 );
 front.on("upgrade", (request, socket, head) => {
@@ -380,7 +434,8 @@ front.on("upgrade", (request, socket, head) => {
     onward.write(`${lines.join("\r\n")}\r\n\r\n`);
     onward.write(head);
     socket.on("data", (data) => {
-      if (!mute) onward.write(data);
+      // All of them are as late as each other, so they stay in order.
+      if (!mute) later(() => onward.write(data));
     });
     onward.pipe(socket);
     sockets.add(socket);

@@ -7,28 +7,35 @@
 //! alphabet, so none may need what another one has left, except for being signed in.
 
 use std::{
+    any::Any,
     io::{Read, Write},
     net::TcpStream,
+    panic::{AssertUnwindSafe, catch_unwind},
     thread::sleep,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
-    check::{ADDRESS, given, open},
-    phone::{App, Kind, PATIENCE, PAUSE},
+    check::{ADDRESS, given, open, words},
+    phone::{App, Element, Kind, PATIENCE, PAUSE},
 };
 
 const THEO: &str = "theo@example.test";
 const PASSWORD: &str = "a-long-Fixture-passphrase-1";
-const CHANNEL: &str = "north-ridge";
+pub const CHANNEL: &str = "north-ridge";
 /// From `sections.mjs`.
-const LAKE: &str = "lake-path";
+pub const LAKE: &str = "lake-path";
 /// What everybody in the workspace finds in the channel.
-const FIRST: &str = "The hut is open until October.";
+pub const FIRST: &str = "The hut is open until October.";
 
-/// Whether this run leaves out this step, so that the check has to fail.
+/// Whether this run leaves out this step, so that the check has to fail. `prove.sh` looks for
+/// these words: a check that fails before it gets here has noticed nothing.
 pub fn leaves_out(step: &str) -> bool {
-    given("AULORA_LOOK_FOR") == step
+    let is_out = given("AULORA_LOOK_FOR") == step;
+    if is_out {
+        eprintln!("checks: this run leaves out {step}");
+    }
+    is_out
 }
 
 /// Somebody else does something on the server while the app is open: `act.mjs` says who there
@@ -39,8 +46,42 @@ pub fn does(who: &str, command: &str, args: &str) -> String {
         return "null".into();
     }
     let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
+    text(act(&body))
+}
+
+/// What the server tells somebody else, as JSON.
+pub fn asks(who: &str, query: &str, args: &str) -> String {
+    let body = format!(r#"{{"who": "{who}", "query": "{query}", "args": {args}}}"#);
+    text(act(&body))
+}
+
+/// The bytes that somebody else gets of a file in a message.
+pub fn fetches(who: &str, file: &str) -> Vec<u8> {
+    act(&format!(r#"{{"who": "{who}", "file": "{file}"}}"#))
+}
+
+fn text(said: Vec<u8>) -> String {
+    String::from_utf8(said).expect("JSON is text")
+}
+
+/// The text that begins behind `start` in what the server said, up to the next quotation mark.
+/// That is enough for an ID.
+pub fn after<'a>(said: &'a str, start: &str) -> &'a str {
+    let rest = said.split_once(start).map(|(_, rest)| rest);
+    let text = rest.and_then(|rest| rest.split('"').next());
+    text.unwrap_or_else(|| panic!("the server said nothing with {start}"))
+}
+
+/// The same words with a number, so that no check finds what an earlier one has left.
+pub fn once(words: &str) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.expect("it is after 1970").as_secs();
+    format!("{words} {}", now % 100_000)
+}
+
+fn act(body: &str) -> Vec<u8> {
     let length = body.len();
-    let mut answer = String::new();
+    let mut answer = Vec::new();
     let mut ask = || {
         let mut line = TcpStream::connect("127.0.0.1:38444")?;
         line.set_read_timeout(Some(Duration::from_secs(20)))?;
@@ -49,22 +90,37 @@ pub fn does(who: &str, command: &str, args: &str) -> String {
             line,
             "POST /act HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
         )?;
-        line.read_to_string(&mut answer)
+        line.read_to_end(&mut answer)
     };
     ask().expect("act.mjs listens on this Mac");
-    let (head, said) = answer.split_once("\r\n\r\n").expect("an answer in HTTP");
+    let end = answer.windows(4).position(|part| part == b"\r\n\r\n");
+    let said = answer.split_off(end.expect("an answer in HTTP") + 4);
+    let head = String::from_utf8_lossy(&answer);
     assert!(
         head.split(' ').nth(1) == Some("200"),
-        "{who} can't do {command}: {said}"
+        "act.mjs can't do {body}: {}",
+        String::from_utf8_lossy(&said)
     );
-    said.into()
+    said
 }
 
-/// The same words with a number, so that no check finds what an earlier one has left.
-pub fn once(words: &str) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.expect("it is after 1970").as_secs();
-    format!("{words} {}", now % 100_000)
+/// Apple's look at several screens. One that has a problem doesn't hide the next.
+#[derive(Default)]
+pub struct Audits(Vec<String>);
+
+impl Audits {
+    /// At what the app shows now, which this names.
+    pub fn look(&mut self, app: &App, screen: &str) {
+        let pictures = format!("{}-{screen}", given("AULORA_PICTURES"));
+        let looked = catch_unwind(AssertUnwindSafe(|| app.audit(&pictures)));
+        let why = looked.map_err(|why: Box<dyn Any + Send>| words(&*why));
+        self.0
+            .extend(why.err().map(|why| format!("{screen}: {why}")));
+    }
+
+    pub fn end(self) {
+        assert!(self.0.is_empty(), "{}", self.0.join(". "));
+    }
 }
 
 /// The app with the lists of the workspace. It opens in the conversation, or whatever else it
@@ -75,10 +131,15 @@ pub fn lists() -> App {
     app
 }
 
-fn go_back(app: &App) {
-    let list = app.begins(Kind::Row, CHANNEL);
+/// The arrow in the bar.
+pub fn way_back(app: &App) -> Element {
     // UIKit's own name for it, whatever it says.
-    let back = app.element(Kind::Button, "BackButton");
+    app.element(Kind::Button, "BackButton")
+}
+
+pub fn go_back(app: &App) {
+    let list = app.begins(Kind::Row, CHANNEL);
+    let back = way_back(app);
     let start = Instant::now();
     while !list.is_there() {
         assert!(

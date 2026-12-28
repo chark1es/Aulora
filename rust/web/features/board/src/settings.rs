@@ -9,7 +9,7 @@ use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, piece};
 use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, fresh_id};
-use aulora_web_workspace::PeoplePicker;
+use aulora_web_workspace::choose_people;
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
@@ -420,7 +420,7 @@ fn Sharing(open: Open) -> impl IntoView {
                     <p class="hint">
                         "Whoever you take off here is also taken off the board's cards."
                     </p>
-                    <PeoplePicker chosen=members />
+                    {choose_people(members, false)}
                 </Show>
                 <button class="button primary" type="submit">
                     "Save who can see it"

@@ -361,6 +361,32 @@ pub(crate) fn plan(parts: &Parts, main: usize, edit: &WordEdit) -> Result<Option
     Ok(Some(plan))
 }
 
+/// The elements that an edit takes away. None for one that takes nothing away, and for a place
+/// that isn't there.
+pub(crate) fn gone(xml: &Xml, edit: &WordEdit) -> Result<Option<Vec<usize>>, Refusal> {
+    let body = word::body(xml)?;
+    let rows = |table: usize| {
+        let table = body.tables.get(table);
+        table.map(|table| model::within(xml, table.0, "tr"))
+    };
+    Ok(match edit {
+        WordEdit::RemoveParagraph { paragraph, .. } => {
+            let found = body.paragraphs.get(*paragraph);
+            found.map(|found| vec![found.0])
+        }
+        WordEdit::RemoveRow { table, row, .. } => {
+            let found = rows(*table).and_then(|rows| rows.get(*row).copied());
+            found.map(|row| vec![row])
+        }
+        WordEdit::RemoveColumn { table, column, .. } => rows(*table).map(|rows| {
+            let cells = rows.into_iter();
+            let cells = cells.filter_map(|row| model::within(xml, row, "tc").get(*column).copied());
+            cells.collect()
+        }),
+        _ => None,
+    })
+}
+
 /// The splices. Returns whether a paragraph follows where a table goes.
 fn make(
     editing: &Editing,

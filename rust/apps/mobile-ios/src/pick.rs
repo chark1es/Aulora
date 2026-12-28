@@ -5,6 +5,7 @@
 //! There are no bindings for PhotosUI and AVFoundation here, so the few calls are below.
 use std::path::PathBuf;
 
+use aulora_api::Id;
 use aulora_screens::chat::Room;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -27,20 +28,31 @@ unsafe extern "C" {}
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
 
+/// What someone picks something for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Message(Room),
+    /// A card of a board, by its account.
+    Card(u64, Id),
+    /// The picture of their profile, by its account.
+    Portrait(u64),
+}
+
+impl Goal {
+    pub fn account(&self) -> u64 {
+        match self {
+            Self::Message(room) => room.account,
+            Self::Card(account, _) | Self::Portrait(account) => *account,
+        }
+    }
+}
+
 /// Where files come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Photos,
     Camera,
     Documents,
-}
-
-/// What someone picks something for.
-#[derive(Clone, Debug)]
-pub enum Goal {
-    Message(Room),
-    /// The picture of their profile, by its account.
-    Portrait(u64),
 }
 
 define_class!(
@@ -64,12 +76,12 @@ define_class!(
             });
             let photos: Vec<Retained<NSItemProvider>> = photos.collect();
             match self.ivars() {
-                Goal::Message(room) => app::photos(room, photos),
                 Goal::Portrait(account) => {
                     if let Some(photo) = photos.first() {
                         app::portrait(*account, photo);
                     }
                 }
+                goal => app::photos(goal, photos),
             }
         }
 
@@ -81,8 +93,10 @@ define_class!(
             // SAFETY: a constant on every iOS.
             let found = info.objectForKey(unsafe { UIImagePickerControllerOriginalImage });
             let shot = found.and_then(|found| found.downcast::<UIImage>().ok());
-            if let (Some(shot), Goal::Message(room)) = (shot, self.ivars()) {
-                app::shot(room, shot);
+            // For a profile there is only the photo library.
+            let goal = self.ivars();
+            if let Some(shot) = shot.filter(|_| !matches!(goal, Goal::Portrait(_))) {
+                app::shot(goal, shot);
             }
         }
 
@@ -99,8 +113,9 @@ define_class!(
         fn documents(&self, _: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
             let paths = urls.to_vec().into_iter();
             let paths: Vec<PathBuf> = paths.filter_map(|url| url.to_file_path()).collect();
-            if let Goal::Message(room) = self.ivars() {
-                app::documents(room, paths);
+            let goal = self.ivars();
+            if !matches!(goal, Goal::Portrait(_)) {
+                app::documents(goal, paths);
             }
         }
     }
@@ -115,7 +130,7 @@ pub struct Sheet {
 impl Sheet {
     /// Lets someone pick up to `most` files. For a profile there is only the photo library.
     pub fn new(from: Origin, goal: Goal, most: usize, mtm: MainThreadMarker) -> Option<Self> {
-        let has_films = matches!(goal, Goal::Message(_));
+        let has_films = !matches!(goal, Goal::Portrait(_));
         let chooser = Chooser::alloc(mtm).set_ivars(goal);
         // SAFETY: NSObject's initializer.
         let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
@@ -208,8 +223,15 @@ pub const FILM: &str = "public.movie";
 /// The name that the library has for a photo, without its ending, because that can change.
 pub fn name(photo: &NSItemProvider) -> String {
     let name = photo.suggestedName().map(|name| name.to_string());
-    let name = name.unwrap_or_default();
-    let (stem, ending) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
+    match stem(&name.unwrap_or_default()) {
+        "" => "Photo".into(),
+        stem => stem.into(),
+    }
+}
+
+/// The name of a photo or a film without its ending. Any other one stays.
+pub fn stem(name: &str) -> &str {
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
     let ending = ending.to_ascii_lowercase();
     let is_known = matches!(
         ending.as_str(),
@@ -226,10 +248,5 @@ pub fn name(photo: &NSItemProvider) -> String {
             | "mp4"
             | "m4v"
     );
-    let stem = if is_known { stem } else { name.as_str() };
-    if stem.is_empty() {
-        "Photo".into()
-    } else {
-        stem.into()
-    }
+    if is_known { stem } else { name }
 }

@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 
 use aulora_screens::prose::{self, Prose};
 use aulora_screens::text::{Look, Mark};
-use aulora_screens::view::{Kind, Row, Sign, Typed, View};
+use aulora_screens::view::{Action, Kind, Row, Sign, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::speech;
@@ -147,6 +147,16 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for List {
+        /// UIKit makes a cell before it is in view, and what it waited for can have come since.
+        #[unsafe(method(tableView:willDisplayCell:forRowAtIndexPath:))]
+        fn appears(&self, _: &UITableView, cell: &UITableViewCell, path: &NSIndexPath) {
+            if cell.tag() == 1
+                && let Some(row) = self.row(path)
+            {
+                fill(cell, &row, self.mtm());
+            }
+        }
+
         /// UIKit asks for a menu once someone has held a row for long enough. What a row has for
         /// that is a screen, so there is no menu.
         #[unsafe(method_id(tableView:contextMenuConfigurationForRowAtIndexPath:point:))]
@@ -234,7 +244,9 @@ fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
         Some(when) => format!("{when} · {}", row.detail),
         None => row.detail.clone(),
     };
-    content.setSecondaryText(filled(&detail).as_deref());
+    if row.marks.is_empty() {
+        content.setSecondaryText(filled(&detail).as_deref());
+    }
     // SAFETY: constants on every iOS.
     let (body, headline, small) = unsafe {
         (
@@ -255,6 +267,13 @@ fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
         (false, false) => |p| p.text,
     };
     text(&title, style, 0, ink);
+    if !row.marks.is_empty() {
+        // What stands before the detail moves them.
+        let before = detail.encode_utf16().count() - row.detail.encode_utf16().count();
+        let marks: Vec<Mark> = row.marks.iter().map(|mark| mark.after(before)).collect();
+        let words = rich(&detail, &marks, |p| p.text_muted, small);
+        content.setSecondaryAttributedText(Some(&words));
+    }
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted
     });
@@ -315,11 +334,7 @@ fn piece(words: &str, prose: &Prose) -> Retained<NSMutableAttributedString> {
         to,
         look,
     });
-    let inner = prose.marks.iter().map(|mark| Mark {
-        from: mark.from + after,
-        to: mark.to + after,
-        look: mark.look.clone(),
-    });
+    let inner = prose.marks.iter().map(|mark| mark.after(after));
     let marks: Vec<Mark> = whole.into_iter().chain(inner).collect();
     rich(&all, &marks, ink, style)
 }
@@ -464,7 +479,12 @@ fn speak(cell: &UITableViewCell, row: &Row, when: Option<&str>, mtm: MainThreadM
     }
     cell.setAccessibilityTraits(traits, mtm);
     cell.setAccessibilityValue(value.map(string).as_deref(), mtm);
-    let more = row.more.as_ref().map(|more| {
+    offer(cell, row.more.as_ref(), mtm);
+}
+
+/// Has VoiceOver offer what the button at the end of a row does, which it can't reach.
+pub fn offer(cell: &UITableViewCell, more: Option<&Action>, mtm: MainThreadMarker) {
+    let more = more.map(|more| {
         let more = more.clone();
         let run = RcBlock::new(move |_: NonNull<UIAccessibilityCustomAction>| {
             app::act(&more, &Typed::default());
@@ -503,6 +523,17 @@ fn again(table: &UITableView, which: impl Fn(&UITableViewCell) -> bool) {
         cell.is_some_and(|cell| which(&cell))
     };
     let paths: Vec<_> = seen.to_vec().into_iter().filter(waits).collect();
+    if !paths.is_empty() {
+        table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&paths));
+    }
+}
+
+/// Draws the rows again that differ, of two lists with the same ones.
+fn change(table: &UITableView, old: &[Row], new: &[Row]) {
+    let each = old.iter().zip(new).enumerate();
+    let changed = each.filter(|(_, (old, new))| old != new);
+    let paths = changed.map(|(at, _)| NSIndexPath::indexPathForRow_inSection(at as NSInteger, 1));
+    let paths: Vec<_> = paths.collect();
     if !paths.is_empty() {
         table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&paths));
     }
@@ -593,6 +624,19 @@ impl List {
         self.setDefinesPresentationContext(true);
     }
 
+    /// The words can be others than those that someone typed, such as an earlier search.
+    fn follow_search(&self) {
+        let is_front = self.view().is_some_and(|view| view.window().is_some());
+        let search = self.navigationItem().searchController();
+        let Some(search) = search.filter(|_| is_front) else {
+            return;
+        };
+        let (bar, words) = (search.searchBar(), app::searched());
+        if bar.text().is_none_or(|text| text.to_string() != words) {
+            bar.setText(Some(&string(&words)));
+        }
+    }
+
     fn row(&self, path: &NSIndexPath) -> Option<Row> {
         let at = usize::try_from(path.row()).ok()?;
         let view = self.ivars().view.borrow();
@@ -618,12 +662,21 @@ impl List {
         if !self.isViewLoaded() {
             return true;
         }
+        self.follow_search();
         let Some(table) = self.tableView() else {
             return true;
         };
-        if old.rows != view.rows || old.status != view.status {
+        let places = |view: &View| {
+            let each = view.rows.iter().map(|row| (row.id, row.prose.is_some()));
+            each.collect::<Vec<_>>()
+        };
+        if old.status != view.status || places(&old) != places(view) {
             // It keeps its place.
             table.reloadData();
+        } else {
+            // The cells stay, and with them a finger that is just pressing one. Loading them all
+            // again could lose that whenever somebody comes or goes.
+            change(&table, &old.rows, &view.rows);
         }
         let is_new = old.status != view.status && table.window().is_some();
         if let Some(status) = view.status.as_ref().filter(|_| is_new) {

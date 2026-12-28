@@ -723,6 +723,58 @@ async fn others_who_change_a_presentation_lose_nothing() {
     rig.close().await;
 }
 
+/// A client is told only that a slide has notes, or that a picture is there. What they are
+/// goes with the slide all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slide_goes_only_if_all_of_it_is_what_the_person_saw() {
+    let Some(rig) = Rig::three().await else {
+        return;
+    };
+    let picture = |size: f64| {
+        let mut picture = Element::of("picture", "image", Vec::new());
+        picture.size = (size, size);
+        picture
+    };
+    rig.google.in_deck("talk", |deck| {
+        deck.slides[1].notes = "Greet them";
+        deck.slides[2].elements.push(picture(1000.0));
+    });
+    let elsewhere = |rig: &Rig| rig.theirs(insert("slide_one_0", 0, "x"));
+    elsewhere(&rig);
+    let gone = |slide: usize| vec![SlideEdit::RemoveSlide { seen: 3, slide }];
+    let seen = rig.revision().await;
+    // It had notes before, and it has notes now.
+    rig.google
+        .in_deck("talk", |deck| deck.slides[1].notes = "Greet the guests");
+    elsewhere(&rig);
+    let answer = rig.send(&rig.edit("a", &seen, gone(1))).await.unwrap();
+    let EditedGoogle::Moved { why, .. } = &answer else {
+        panic!("{answer:?}");
+    };
+    assert!(why.contains("what would be removed"), "{why}");
+
+    // Another picture in the same place.
+    let seen = rig.revision().await;
+    rig.google.in_deck("talk", |deck| {
+        deck.slides[2].elements.pop();
+        let mut other = picture(1000.0);
+        other.looks.insert("transparency".into(), json!(0.5));
+        deck.slides[2].elements.push(other);
+    });
+    elsewhere(&rig);
+    let answer = rig.send(&rig.edit("b", &seen, gone(2))).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!((rig.order().len(), rig.writes()), (3, 0));
+
+    // Changes elsewhere don't keep it.
+    let seen = rig.revision().await;
+    elsewhere(&rig);
+    let answer = rig.send(&rig.edit("c", &seen, gone(1))).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    assert_eq!(rig.order(), ["slide_one", "slide_three"]);
+    rig.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slide_is_edited_once_also_when_google_s_answer_is_lost() {
     let Some(rig) = Rig::three().await else {

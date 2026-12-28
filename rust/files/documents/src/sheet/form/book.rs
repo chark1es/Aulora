@@ -2,7 +2,7 @@
 //! sheet and the tab shown count sheets by place, so they are counted again.
 
 use super::model::{entries, number};
-use super::shift::{Recasting, charts};
+use super::shift::{Recasting, charts, in_chart};
 use crate::{
     Refusal,
     draft::Draft,
@@ -241,7 +241,7 @@ pub(crate) fn named(
     for chart in charts(draft)? {
         let source = draft.text(&chart)?;
         let xml = Xml::parse(&source, draft.parts)?;
-        for node in xml.nodes.iter().filter(|n| n.local() == "f") {
+        for node in xml.nodes.iter().filter(|n| in_chart(n)) {
             if !node.text.trim().is_empty() {
                 judge(&node.text, None, true)?;
             }

@@ -291,6 +291,9 @@ pub enum NoticeKind {
     Review,
     /// A connected account that has to be connected again.
     Connection,
+    /// Something about a file, such as two versions of it. Only on the list "For you": it wakes
+    /// nobody. Ask `files.notices`.
+    File,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -306,8 +309,10 @@ pub struct Woken {
     pub at: i64,
 }
 
-/// How many entries "For you" has at most. They stay for 90 days.
+/// How many entries "For you" has at most, and how long they stay. Nobody is told when one goes
+/// for that, so a client leaves them out by itself.
 pub const MAX_FOR_YOU: usize = 200;
+pub const FOR_YOU_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 /// What happened last to something that waits for someone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -332,6 +337,8 @@ pub enum Deed {
     Requested,
     /// A connected account has to be connected again.
     Lost,
+    /// Something has happened to a file that they should look at.
+    Told,
 }
 
 /// An entry of "For you". Its own feature has the content.
@@ -349,6 +356,14 @@ pub struct Waits {
     pub by: Option<Id>,
     pub at: i64,
     pub seen: bool,
+    /// How often since they last looked. Only missed calls have more than one: those of one
+    /// person in one place are one entry, whose `subject` is the last call.
+    #[serde(default = "once")]
+    pub count: u32,
+}
+
+fn once() -> u32 {
+    1
 }
 
 /// What waits for the caller beside the messages, newest first, and only what they may see

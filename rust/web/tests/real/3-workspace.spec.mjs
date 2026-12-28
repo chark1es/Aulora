@@ -173,7 +173,37 @@ test("a box shows what is true again after a refusal", async ({ owner }) => {
   const now = async () => (await owner.ask("access.settings", {})).inviteOnly;
   await expect.poll(now).toBe(!before);
   await owner.run("access.update_settings", { inviteOnly: before });
+});
 
+test("a box that somebody else sets back at once shows it", async ({ owner, member }) => {
+  // The server answers the one who gives a role after three seconds, and says nothing else to
+  // them meanwhile. So this page hears of both changes together.
+  const theo = await member("Theo Park");
+  const held = async () => {
+    const [found] = await owner.ask("access.members_by_id", { users: [theo.user] });
+    return found.roles.length;
+  };
+  const role = await owner.run("access.create_role", { name: "Pathfinders", permissions: "0" });
+  const page = await owner.open(`/people/${theo.user}`);
+  const box = view(page).getByRole("checkbox", { name: "Pathfinders" });
+  await expect(box).not.toBeChecked();
+  await box.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(held).toBe(1);
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await expect(box).not.toBeChecked();
+  expect(await held()).toBe(0);
+});
+
+test("the page of the workspace follows what another owner changes", async ({ owner }) => {
+  const page = await owner.open("/admin/workspace");
+  const invites = view(page).getByRole("checkbox", { name: "Only people with an invite can join" });
+  await expect(invites).toBeVisible();
+  const before = await invites.isChecked();
+  await owner.run("access.update_settings", { inviteOnly: !before });
+  await expect(invites).toBeChecked({ checked: !before });
+  await owner.run("access.update_settings", { inviteOnly: before });
+  await expect(invites).toBeChecked({ checked: before });
 });
 
 test("a role is made and given to someone", async ({ owner, member }) => {
@@ -239,4 +269,34 @@ test("an invite lets someone in, and removal shuts the door", async ({
   await expect(heading(theirs)).toHaveText("Join Ridgeline");
   await context.close();
   await owner.run("access.update_settings", { inviteOnly: false });
+});
+
+test("the status is set beside the channels", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const theirs = await theo.open(`/people/${owner.user}`);
+  const page = await owner.open("/chat");
+  const list = page.getByRole("navigation", { name: "Channels" });
+  await list.getByRole("button", { name: /^Mira Solen/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Your status" });
+  await dialog.getByRole("combobox", { name: "Status" }).selectOption({ label: "Do not disturb" });
+  await dialog.getByRole("textbox", { name: "Status text" }).fill("On the ridge");
+  await dialog.getByRole("button", { name: "Save the status" }).click();
+  const shown = "Do not disturb · On the ridge";
+  await expect(view(theirs).getByText(shown)).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(list.getByRole("button", { name: `Mira Solen ${shown}` })).toBeVisible();
+  await owner.run("people.set_status", { choice: "automatic" });
+  await owner.run("people.set_status_text", { text: null });
+});
+
+test("a profile says when someone was last online", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  await theo.open("/chat");
+  const page = await owner.open(`/people/${theo.user}`);
+  await expect(view(page).getByText("Online", { exact: true })).toBeVisible();
+  await expect(view(page).getByText(/^Last online /)).toHaveCount(0);
+  // Others can't tell this from having left.
+  await theo.run("people.set_status", { choice: "invisible" });
+  await expect(view(page).getByText("Offline", { exact: true })).toBeVisible();
+  await expect(view(page).getByText(/^Last online .*\d/)).toBeVisible();
 });

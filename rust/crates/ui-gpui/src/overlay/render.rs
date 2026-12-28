@@ -19,7 +19,7 @@ fn menu_width(menu: Menu) -> Pixels {
 }
 // 01g `.popover .item:focus-visible`: a ring inside the item, shown once the
 // keyboard is in use.
-fn item_ring(colors: Colors, style: StyleRefinement) -> StyleRefinement {
+pub(super) fn item_ring(colors: Colors, style: StyleRefinement) -> StyleRefinement {
     let style = style.shadow(vec![
         BoxShadow::new(px(0.), px(0.), c(colors.focus).into())
             .spread_radius(px(2.))
@@ -39,7 +39,7 @@ fn ruled(item: &Item) -> bool {
     ) || &*item.label == "Join or create a server"
 }
 // 01g `.popover .sep`: full width, through the panel's padding.
-fn menu_rule(colors: Colors, i: usize) -> Div {
+pub(super) fn menu_rule(colors: Colors, i: usize) -> Div {
     div()
         .debug_selector(move || format!("menu.rule.{i}"))
         .h(px(1.))
@@ -103,7 +103,7 @@ fn palette_footer(colors: Colors, text: &'static str) -> Div {
         .child(tiny(text).text_color(c(colors.text_muted)))
 }
 // 01g `.popover`: 0 8px 24px, deeper than the action strip's elevation.
-fn popover_shadow(colors: Colors) -> Vec<BoxShadow> {
+pub(super) fn popover_shadow(colors: Colors) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), s(2), ca(colors.shadow).into()).blur_radius(s(6))]
 }
 /// What a test sees painted behind a menu item that shows its ring.

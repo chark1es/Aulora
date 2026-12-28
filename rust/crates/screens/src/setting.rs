@@ -9,12 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
 use aulora_api::{
-    Code, Command, Id,
+    Id,
     access::Permission,
-    identity::DeleteAccount,
     people::{GetStatus, MAX_BIO, MAX_STATUS_TEXT},
 };
-use aulora_api_client::{News, Secret, sign_in::PendingVisit};
+use aulora_api_client::{Secret, sign_in::PendingVisit};
 use aulora_conversation::has_unsent_words;
 use aulora_settings::{Field, Page, Say, Settings, Step};
 use aulora_storage::Store;
@@ -68,7 +67,8 @@ pub struct Job {
 #[derive(Debug, PartialEq)]
 pub enum Back {
     Opened(Kept),
-    Unsent(u64, bool),
+    /// Nothing if nobody can tell now.
+    Unsent(u64, Option<bool>),
     Rested,
 }
 
@@ -97,7 +97,7 @@ impl Job {
             }
             Todo::Unsent(number, channels) => {
                 let has = has_unsent_words(store, &stream, &channels);
-                Some(Back::Unsent(number, has))
+                Some(Back::Unsent(number, has.ok()))
             }
             Todo::Rest => Some(Back::Rested),
         }
@@ -121,10 +121,6 @@ pub(crate) struct Desk {
     is_resting: bool,
     /// The screen for the password or code was opened.
     proves: bool,
-    /// The account goes, once the server has said so.
-    deletes: bool,
-    /// The session ended while that was on its way, so nobody will ever say how it went.
-    was_cut_off: bool,
     /// What the store was last asked about unsent words, while the account's screen is open.
     asked: Option<Vec<Id>>,
     asks: u64,
@@ -150,32 +146,12 @@ impl Desk {
             keep_at: None,
             is_resting: false,
             proves: false,
-            deletes: false,
-            was_cut_off: false,
             asked: None,
             asks: 0,
             unsent: None,
             closes: None,
             ending: None,
             made: false,
-        }
-    }
-
-    /// The server has the wish to delete the account, or gets it as soon as it can. While it
-    /// still asks for the password, nothing has happened.
-    fn is_deleting(&self) -> bool {
-        self.deletes && self.settings.proof().is_none()
-    }
-
-    /// Everything that waits fails before the account leaves, also the deletion.
-    fn hear(&mut self, news: &News) {
-        match news {
-            News::Failed { error, .. } if error.code == Code::SignInRequired => {
-                self.was_cut_off |= self.is_deleting();
-            }
-            // The session is still good.
-            News::Welcome { .. } => self.was_cut_off = false,
-            _ => {}
         }
     }
 
@@ -237,8 +213,8 @@ impl Desk {
         None
     }
 
-    /// Passes on what a call wants. True if the server has just deleted the account.
-    fn carried(&mut self, account: u64, step: Step, now: Now) -> (Outcome, bool) {
+    /// Passes on what a call wants.
+    fn carried(&mut self, account: u64, step: Step, now: Now) -> Outcome {
         self.wake = step.wake.map(|after| now.ticks + after);
         let mut out = Outcome {
             dos: step.dos,
@@ -283,11 +259,6 @@ impl Desk {
             out.closes
                 .extend(self.closes.take().map(|goes| (account, goes)));
         }
-        let mut deleted = false;
-        if self.deletes && !self.settings.is_doing(security, DeleteAccount::NAME) {
-            self.deletes = false;
-            deleted = secured;
-        }
         if !self.settings.is_busy(security) {
             self.closes = None;
         }
@@ -295,7 +266,7 @@ impl Desk {
             self.ending = None;
         }
         out.errands.extend(self.remember(account, now));
-        (out, deleted)
+        out
     }
 }
 
@@ -305,8 +276,6 @@ pub(crate) struct Desks {
     /// The system opened the app with this address, before the stores had said who waits
     /// for it.
     returned: Option<Secret>,
-    /// What to say once an account that was deleted is gone from here.
-    farewells: BTreeMap<u64, String>,
 }
 
 impl Desks {
@@ -341,59 +310,7 @@ impl Desks {
             return Outcome::default();
         };
         let step = act(&mut desk.settings, accounts, now);
-        let (mut out, deleted) = desk.carried(account, step, now);
-        if deleted {
-            let name = accounts.account(account).map(Account::name);
-            let name = name.unwrap_or_default();
-            // Whether the store is clear is said apart, if it isn't.
-            let words = format!("Your account in {name} is deleted.");
-            self.farewells.insert(account, words);
-            // The session is over at the server. This takes everything off the phone too.
-            out.dos.extend(accounts.sign_out(account, now));
-        }
-        out
-    }
-
-    /// Someone is sure that the account should go.
-    pub fn delete_account(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
-        if let Some(desk) = self.desks.get_mut(&account) {
-            desk.deletes = true;
-        }
-        self.call(accounts, account, now, |settings, accounts, now| {
-            settings.change(accounts, &Page::Security, DeleteAccount {}, now)
-        })
-    }
-
-    /// The server ends every session of an account that it deletes, and that can arrive before
-    /// the answer. Then nothing of the account may stay here either.
-    pub fn ended(&mut self, told: Told) -> Told {
-        let Told::Left {
-            number,
-            name,
-            by_server: true,
-        } = told
-        else {
-            return told;
-        };
-        let desk = self.desks.get(&number);
-        let goes = desk.is_some_and(|desk| desk.was_cut_off || desk.is_deleting());
-        if goes {
-            let words = format!(
-                "You were signed out of {name} while your account there was being deleted. If you \
-                 can still sign in, it wasn’t deleted."
-            );
-            self.farewells.insert(number, words);
-        }
-        Told::Left {
-            number,
-            name,
-            by_server: !goes,
-        }
-    }
-
-    /// What there is to say about an account that has just left.
-    pub fn farewell(&mut self, account: u64) -> Option<String> {
-        self.farewells.remove(&account)
+        desk.carried(account, step, now)
     }
 
     /// No browser opened, or someone closed the page of the provider.
@@ -415,7 +332,7 @@ impl Desks {
             }
             Back::Unsent(number, has) => {
                 if number == desk.asks && desk.asked.is_some() {
-                    desk.unsent = Some(has);
+                    desk.unsent = has;
                 }
                 return Outcome::default();
             }
@@ -515,9 +432,6 @@ impl Part for Desks {
                 Outcome::default()
             }
             Told::News { number, .. } | Told::Answer { number, .. } => {
-                if let (Told::News { news, .. }, Some(desk)) = (told, self.desks.get_mut(number)) {
-                    desk.hear(news);
-                }
                 self.call(accounts, *number, now, |settings, accounts, now| {
                     settings.told(accounts, told, now)
                 })
@@ -532,7 +446,9 @@ impl Part for Desks {
                     })
                 })
             }
-            Told::Fetched { .. } | Told::Unsaved | Told::Untold => Outcome::default(),
+            Told::Fetched { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => {
+                Outcome::default()
+            }
         }
     }
 
@@ -634,7 +550,7 @@ impl Part for Desks {
 fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
     match paper {
         Paper::Setting(page, fields) => Some((page, fields)),
-        Paper::People(_) => None,
+        Paper::Board(_) | Paper::Note(_) | Paper::NoteName(_) | Paper::People(_) => None,
     }
 }
 
@@ -738,7 +654,7 @@ impl Desk {
         };
         let mut buttons = vec![];
         if contested {
-            buttons.push(Button::main(button(Act::Mine), "Use mine"));
+            buttons.push(Button::other(button(Act::Mine), "Use mine"));
             buttons.push(Button::other(button(Act::Theirs), "Use theirs"));
         } else if changed {
             if may && !over && !settings.is_busy(page) {
@@ -746,10 +662,15 @@ impl Desk {
             }
             buttons.push(Button::other(button(Act::Discard), "Discard changes"));
         }
+        // Whoever has nothing there yet begins with it. Otherwise they may only want to look.
+        let first = fields.first();
+        let is_empty =
+            first.is_some_and(|field| settings.field(account, page, field).text.is_empty());
         paper::Page {
             fields: shown,
             buttons,
             has_marks: false,
+            starts_in: (may && is_empty).then_some(0),
         }
     }
 }

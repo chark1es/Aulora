@@ -106,9 +106,14 @@ jobs:
           . deploy/test/wait.sh
           wait_for_container deploy-pg docker exec deploy-pg pg_isready -h 127.0.0.1 -U postgres
           cargo test -p aulora-backend --lib --locked --no-fail-fast -- operations installation
+          # In a process of its own, because it measures that.
+          cargo test -p aulora-backend --lib --locked -- --ignored --exact --nocapture \
+            operations::backup::tests::the_lists_of_a_backup_take_what_the_guide_says
       - name: Bundle two stand-ins for the web client
         working-directory: rust/web
         run: |
+          echo '{"parts": [{"name": "stand-in", "version": "1", "license": "MIT", "texts": [0]}], "texts": ["MIT"]}' \
+            > "$RUNNER_TEMP/licences.json"
           for version in first next; do
             for entry in app guest; do
               mkdir -p "$RUNNER_TEMP/bindings/$version/$entry"
@@ -117,7 +122,7 @@ jobs:
               printf '\0asm\1\0\0\0' > "$RUNNER_TEMP/bindings/$version/$entry/app_bg.wasm"
             done
             cargo run --locked -q -p aulora-web-bundle -- "$RUNNER_TEMP/bindings/$version/app" \
-              "$RUNNER_TEMP/bindings/$version/guest" "$RUNNER_TEMP/web/$version"
+              "$RUNNER_TEMP/bindings/$version/guest" "$RUNNER_TEMP/licences.json" "$RUNNER_TEMP/web/$version"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

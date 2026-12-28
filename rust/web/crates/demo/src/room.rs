@@ -4,8 +4,8 @@ use aulora_api::{Command, Query};
 use aulora_storage::DraftSave;
 use aulora_web_client::StreamUpdate;
 use aulora_web_shell::{Feature, Place, Route, Shell, Storage, View};
-use aulora_web_ui::{Composer, Rows, Timeline};
-use leptos::{prelude::*, task::spawn_local};
+use aulora_web_ui::{Composer, Menu, MenuItem, Rows, Timeline};
+use leptos::{ev::MouseEvent, prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -129,12 +129,24 @@ fn room(shell: Shell, place: Place) -> impl IntoView {
             })
             .into_any()
     };
+    let menu = Menu::default();
+    let asked = move |event: MouseEvent| {
+        if let Some((_, row)) = rows.asked(&event) {
+            let items = ["Answer", "Forward", "Archive", "Forget"];
+            let items = items.map(|name| {
+                MenuItem::new(name, move || shell.say(format!("Chosen: {name}")))
+                    .danger(name == "Forget")
+            });
+            menu.open(&event, &row, "Actions", items.into());
+        }
+    };
     view! {
-        <div class="conversation">
+        <div class="conversation" on:contextmenu=asked>
             <header>
                 <h1>"#field-guide"</h1>
             </header>
             <Timeline rows label="Messages" row />
+            {menu.draw()}
             {composer(shell, rows)}
         </div>
     }

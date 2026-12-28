@@ -122,6 +122,18 @@ impl Detail {
         self.next = page.next;
     }
 
+    /// The server has this text of a comment and made this revision. Its event can come
+    /// later, or was here already.
+    pub fn comment_saved(&mut self, comment: &Id, body: &str, revision: i64) {
+        let mut all = self.comments.iter_mut();
+        if let Some(own) = all.find(|own| own.id == *comment)
+            && own.revision < revision
+        {
+            own.body = Some(body.to_owned());
+            own.revision = revision;
+        }
+    }
+
     pub fn comment_changed(&mut self, change: CommentChange) {
         let at = self.comments.iter().position(|own| own.id == change.id);
         let place = |comment: &Comment| (comment.at, comment.id.clone());
@@ -176,6 +188,7 @@ mod tests {
             body: Some(name.into()),
             at,
             updated_at: at,
+            revision: 0,
         }
     }
 
@@ -185,6 +198,22 @@ mod tests {
             comments: CommentPage { comments, next },
             activity: vec![],
         }
+    }
+
+    #[test]
+    fn an_answer_and_the_event_of_a_comment_come_in_any_order() {
+        let mut detail = Detail::new(snapshot(vec![comment("k1", 5)], None));
+        detail.comment_saved(&id("k1"), "mine", 1);
+        let own = &detail.comments()[0];
+        assert_eq!((own.body.as_deref(), own.revision), (Some("mine"), 1));
+        let mut newer = comment("k1", 5);
+        newer.revision = 3;
+        detail.comment_changed(CommentChange {
+            id: id("k1"),
+            comment: Some(newer.clone()),
+        });
+        detail.comment_saved(&id("k1"), "mine again", 2);
+        assert_eq!(detail.comments(), [newer]);
     }
 
     fn tick(id: &str) -> Change {

@@ -30,7 +30,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 | --- | --- | --- | --- |
 | Invite codes were stored as a plain SHA-256. Anyone with a copy of the database could check guesses of a typed code, such as `welcome-team`. | They are stored under a secret of the server, so a copy confirms nothing. Imported codes keep working. | Nobody. **Backups of 1.x still hold the plain hashes** of codes that work in 2.0. | After the move, revoke typed codes that are still open and make new ones, or let the old backups expire. Generated links and codes are too long to guess. |
 | Any signed-in owner session could promote or demote owners. | The session must have been confirmed in the last ten minutes. | Owners, who are asked for their password or second factor. | Nothing. |
-| Moving a channel needed `ManageChannels` in the channel only. | It is also needed in the target category, or in the workspace when moving out of all categories. | Managers of single categories. | Grant `ManageChannels` in both. |
+| Moving a channel needed `ManageChannels` in the channel only. | It is also needed in the target category, or in the workspace when moving out of all categories. So deleting a category with channels in it needs it in the workspace too. | Managers of single categories. | Grant `ManageChannels` in both. |
 | A role that an identity provider's group created started at the top. | It starts at the bottom. Neither has permissions. | New roles only. Existing ones keep their place. | Move the role up. |
 | Anyone with a link could look at an invite. | One has to sign in first, and guesses are limited. | People who open a link before they have an account. | Nothing. |
 | An allowlisted address was proven with an emailed code. | Verifying the account's address does the same. | People who join through the allowlist. | Nothing. |
@@ -75,10 +75,13 @@ These were checked because they may look like changes.
 | --- | --- | --- | --- |
 | The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
 | Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
+| `disablePipVideo` and `disableAutoDegrade` could only be set through the API. | The workspace settings have a switch for each: pictures in the small call window, and lowering video on a poor connection. The import takes both along. `disableNewCallTransport` is gone with direct calls. | Whoever manages the workspace | Turn one off only if that part has a fault. The apps follow at once |
+| One could make others' devices ring as often as one liked. | 10 calls in a row ring, and then 3 more each minute. Beyond that a call still starts and people can join it, but it rings nobody, and the person who started it is told so. Calls in voice channels ring nobody and don't count. | People who call very often | Nothing |
 | Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
 | Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
+| A picture of one's own could stand behind one in calls. | It still can. The desktop app doesn't bring it along, because 1.x keeps it to itself. The room is blurred until they choose it once more, and the settings say so. | People who had such a picture in the desktop app | Nothing |
 | A call could last without its media server. | It ends after five minutes, if neither the server nor any app in it reaches LiveKit. | People in a call during a long outage | Nothing |
 
 ### New
@@ -124,6 +127,7 @@ no moderators.
 | A lost answer to the transcriber ended that person's transcript. | The same lines again get the same answer. | People with a bad connection to the transcriber |
 | Someone in a timeout could ask for a summary. | They can only read. | People in a timeout |
 | A new summary that was stopped halfway hid the old one. | The old one stays. | Whoever asks for another summary |
+| Someone in the call could let a guest into an invite-only meeting with a link to the channel. | Such a guest needs a link to the meeting. | Whoever invites guests to meetings |
 | Turning guests off left them in the call. | They are out at once. | Guests in a call |
 | The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
 
@@ -137,6 +141,7 @@ no moderators.
 | Searching what was said in all transcripts | `ViewTranscripts` |
 | Exporting a transcript with its summary as Markdown | `ViewTranscripts` |
 | A notice when a meeting opens, when it is planned, changed or cancelled, and when someone knocks | Everyone it concerns, once notifications use it |
+| A note that belongs to a meeting, made and opened from the meeting's page. Everyone who may see notes can read it, and the button says so | `ViewNotes`, and `CreateNotes` for the first one |
 | A copy of a meeting in one's own calendar | Everyone who sees the meeting, once a calendar is connected |
 
 ### The same as 1.x
@@ -161,6 +166,7 @@ no moderators.
 | An account existed right after registration. | It exists after the mailed code. | New members | Mail must work |
 | Mail was optional. | Nobody but the owner can join until a relay accepted a test mail. | Operators | Set up SMTP or Resend and send the test |
 | STARTTLS was used if the relay offered it. | It is required, and a password is never sent without encryption. | Operators with an old or internal relay | `SMTP_TLS=implicit`, or `none` for an internal relay without a password |
+| A letter that the relay didn't take was gone. | It is tried for three to five hours, and a code or link that has ended meanwhile isn't sent. | People during an outage of the relay | Nothing |
 | Mail went through the SMTP gateway container. | The server speaks SMTP itself. | Operators | Remove `SMTP_GATEWAY_URL` and `SMTP_GATEWAY_TOKEN`. Set `SMTP_HOST` and the other `SMTP_` variables |
 | One database login did everything. | The tables belong to a second role. | Operators | Set `AULORA_MIGRATION_DATABASE_URL` |
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
@@ -188,9 +194,12 @@ Google Calendar is new in 2.0, so nothing changes there.
 | --- | --- | --- | --- |
 | Setup finished without mail. | It finishes once a relay has accepted a test mail. | Operators without a relay. | Set up any SMTP relay, or Resend. |
 | An update kept the server running, and only the web page could go back. | The server is away while it is backed up and updated. If the new version doesn't start, the old one and its data come back. | Everyone, for a few minutes. | Update at a quiet time. |
+| The beta channel took previews from the tags of the repository. | `AULORA_UPDATE_CHANNEL=beta` reads a signed page of its own. `import --old-env` offers to take the setting along. | Operators on the beta channel. | Nothing. |
 | Backups ran only with the `backups` profile, and a request from the app did nothing but leave a note. | They run by default, and the runner answers requests. | Operators, who need disk space for them. | `BACKUP_ENABLED=false`, or fewer with `BACKUP_RETENTION`. |
 | A restored server went on sending mail, notifications and webhooks. | It sends nothing until `aulora go-live`, and everyone signs in again. The same goes for a server whose public address changed. | Operators who restore or move a server. | Run `auloractl go-live` after checking it. |
 | A restore overwrote the database. | The old one is kept as the way back. As long as it is there, **deleted files stay in the storage, also after 30 days**. | Whoever deletes something after a restore. Owners get a mail after 14 days. | `auloractl restore --undo`, or `--forget` once nobody needs it. |
+| A restore brought back the tokens of AI clients that had been revoked. | It deletes them all, and names the bots and webhooks whose old tokens work again. | People who connected an AI client. | Connect it again. |
+| Retention counted every backup. | It counts only whole ones, and keeps the last one of each day for itself. Of the others it keeps as many again until a whole one follows. An empty server removes nothing from the second store, and no server removes another one's backups. | Operators, who can have nearly twice as many backups as before. | Lower `BACKUP_RETENTION`. Remove the backups of a server that is gone by hand. |
 | Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
 | After a change of the root key, old data kept the old one for good. | It is sealed again in the background, uploaded files too. `auloractl key remove` takes the old key out of the settings once nothing needs it. **Backups from before still do.** | Operators who change the key. Uploaded files take more space for a while. | Read [Changing the root key](../../rust/deploy/README.md#changing-the-root-key). |
 | The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
@@ -216,6 +225,16 @@ sign-in stops the move.
 | A profile picture or logo could be an SVG. | It is a PNG now, up to 512 pixels wide or high, and 1024 for the logo. Its words are set in DM Sans if they were text. One with letters outside the Latin alphabet, another picture in it or unusual parts stays an SVG, which can be saved but isn't shown. | People with such a picture. The report names each stored file and says what became of it. | Upload it again as PNG if it isn't shown or looks wrong. |
 | A mail with an invite could still be waiting. | Nobody sends it, and the list says so. | People who were invited shortly before the move. | Make a new invite, or finish the queue before the move. |
 | Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
+
+## Moving to the new app
+
+[The handoff](client-handoff.md) has what 1.9.2 leaves for 2.0, and how the apps read it.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| The apps could use a server at an address with a path, such as `https://example.com/team`, if a proxy was made for it. | A server has a host of its own, or a port. | People with such a workspace. The desktop names it and says to ask for the new address. | Give the server a host of its own before the move. |
+| The apps could use `http://` in the local network and over Tailscale. | Only for a server on the same device. Everything else needs `https://`. | The same | [Set up a certificate](../../rust/deploy/README.md#tls-and-addresses). |
+| Every version read its own store. | The desktop reads only what 1.9.2 has written down. | Whoever installs 2.0 by hand over an older app. The first page says how to get workspaces and unsent messages back. | Tell people to update to 1.9.2 first. |
 
 ## Chat
 
@@ -255,6 +274,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 ### The same as 1.x
 
 - A message can have 4,000 characters, counted in UTF-16 units, and ten attachments.
+- A reply that goes to the channel too gets there once the server has it, and not if it is refused. New: its files
+  go with it. 1.x left them out.
 - There is no slow mode, no forwarding and no retention for messages. Drafts stay on the device.
 - An edit notifies nobody. A moderator's edit or deletion of someone else's message is logged.
 - Threads are one level deep. `@everyone` doesn't work in threads and conversations.
@@ -280,7 +301,13 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 
 - A server's owner can't open a private file, and neither can an administrator.
 - Linking a file in a channel to Google Drive needs `ManageWorkspace`.
-- When the people who may use a linked file change, sync stops until somebody approves them.
+- When the people who may use a linked file change, sync stops until the person whose Google account it
+  uses agrees. That also counts for somebody who comes into a private channel, or gets more rights there.
+  A channel that is open to the whole workspace is agreed to as such, also for people who join later.
+- Somebody who has left the workspace can stay on a file's list. They have nothing from it, and the
+  others can still be added and removed.
+- One person has at most 4 of the 16 downloads and 2 of the 4 changes that the server does at once. A
+  download that takes nothing for 30 seconds ends, and an app goes on with it by itself.
 - A deleted file can be brought back for 30 days, by whoever may manage it.
 - Office files, PDFs, pictures and text can be edited on the server. When two people edit the same
   version, both changes are kept if they are in different places. Otherwise the second person is told
@@ -319,13 +346,18 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | Nobody was woken about a call that they had missed. | They are, unless they declined it. | People who are called | Nothing |
 | Do Not Disturb silenced only `@everyone` and `@here`. | The same, and people can choose more. | Nobody, until they choose | Nothing |
 | A failed push was tried again even if it may have arrived. | It is tried again only if it surely didn't. | Nobody is woken twice. In rare cases a wake is lost. | Nothing |
+| A browser's push address that never answered was asked for every message. | After three times in a row it gets nothing for 15 minutes. | People whose push service has trouble. They may miss notices for as long. | Nothing |
 | Pushes for ordinary messages weren't tried again, and dead addresses stayed. | They are tried for up to a day, and dead ones are removed. | People with a bad connection to their push service | Nothing |
 
 ### For you
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| Only mentions and threads were in a list, and each device knew for itself what it had announced. | Missed calls, meetings, cards, reviews and lost connections are in it, too. What was seen is the same on every device. | Everyone | Nothing |
+| Only mentions and threads were in a list, and each device knew for itself what it had announced. | Missed calls, meetings, cards, reviews, lost connections and notices about files are in it, too. What was seen is the same on every device. | Everyone | Nothing |
+| | Several missed calls of one person in one conversation are one entry with their number. | People who are called | Nothing |
+| | Reviews on GitHub are new only if someone was asked for that review. The rest of their queue is in the list, and is never new. | People who connected GitHub | Nothing |
+| | Someone at the door of a meeting stays new until a host lets them in or refuses. Nobody can mark that as seen. | Hosts of meetings | Nothing |
+| The list ended with the threads that the app had loaded. | Older ones can be loaded. Without a connection the last list is there and says how old it is, also after a restart. | Everyone | Nothing |
 | There was no list of missed calls or of cards. | It has the newest 200 entries for up to 90 days. After an import it is empty and fills with what happens from then on. Mentions and threads come from their own marks, so what was unread before the move still is. | Everyone, on the first day | Nothing |
 
 ### Preferences
@@ -346,6 +378,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | The search looked only at the first 500 members. | It looks at all of them. | Larger workspaces | Nothing |
 | Someone in a timeout could change their bio, avatar and status text. | They can't. The choice between online, idle, Do Not Disturb and invisible still works. | People in a timeout | Nothing |
 | The apps couldn't change the account's name. | They can. It needs `ChangeOwnNickname`, like the nickname. | People who want another name | Nothing |
+| If someone changed the same private note on two devices, the last one won, and the other words were gone. | The second device sees both and chooses. | People who write notes on several devices | Nothing |
 | A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 
@@ -373,6 +406,7 @@ Nobody loses a note or a revision that they could read.
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | Search looked at the newest 300 notes and didn't say so. | It goes on to older notes page by page, and says when there are more. | People with over 300 notes find more. | Nothing. |
+| When two people renamed or moved the same folder, or changed the same tag, the later one won without a word. | The later one is told, and sees what the other one did first. | People who arrange folders and tags together. | Nothing. |
 | Saving a note without a change added a revision. | It doesn't. | Readers of a history. | Nothing. |
 | The history came with the text of all its revisions. | It is a list, and each revision is read by its number. | Scripts that read it. | Nothing. |
 
@@ -383,6 +417,17 @@ A search still finds whole words and the start of words only, and all bodies sta
 Board and note limits are those of 1.x. They count characters where 1.x counted UTF-16 units, so a text
 with emoji can be longer. A request that saves a note may have 1 MB, so that 100,000 characters fit in
 every script. The same goes for one that saves the files of a bot. All others keep the limit of 256 KB.
+
+**For each account**, with all its devices and programs. 1.x had none of these. They are far above normal use;
+[`usage.rs`](../../rust/backend/src/usage.rs) says how the numbers came about.
+
+| What | Limit | What happens then |
+| --- | --- | --- |
+| Changes of any kind | 1,000 at once, and 10 more each second | The app waits a moment and tries again by itself |
+| Requests at the database at the same time | 6 | The others wait their turn |
+| Open connections, one for each device and tab | 64 | The next one is refused until another closes |
+| Channels, boards and other things that all its devices follow together | 5,000 | The next one is followed later |
+| Wrong passwords for one account | 10 from one network and 2 more each minute. 200 from everywhere, and 20 more each minute | People wait. **A stranger can't lock somebody out**, unless they have many networks |
 
 ## Bots and webhooks
 
@@ -401,7 +446,10 @@ every script. The same goes for one that saves the files of a bot. All others ke
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | After a token was changed or revoked, the bot could go on for up to an hour. | Its sessions end at once. | Nobody with a working program. The SDKs get a new session by themselves. | Nothing. |
+| Whoever managed bots could give any of them a new token or new code, and read through it. | Only someone who can read every channel that the bot reads can do that, read its log, or let it read more. Owners are no exception. Revoking, switching off and deleting always work. | Managers of bots that are in channels which they can't read. | Limit the bot to channels that they can read, or let someone do it who reads all of them. |
+| After a bot got a new token, it went on in its conversations. | It leaves those that the person who changed it isn't in, and the conversation says so. The same goes for a new program. | People who write to bots. | Write to the bot again. That begins a new conversation. |
 | Any channel ID could be put into a bot's list. | Only channels that one sees. Those already in the list can stay. | Managers of bots outside a private channel. | Someone in the channel adds it. |
+| Every member could ask for the names of all webhooks. | They get those of channels that they see. | Nobody who only reads messages. A webhook that moved to a hidden channel has no name in its old one. | Nothing. |
 | A bot's list of channels had their overrides and people. | It hasn't. | Bots that read them. | Nothing. |
 | Logs showed what a program printed. | Values of its variables and Aulora's tokens are blacked out. | People who print secrets to look at them. | Nothing. |
 
@@ -449,4 +497,5 @@ The key, the requests, the signed answers, who counts and what an expired licens
 | The panel said nothing about a failed validation until the old one had expired. | It says at once what went wrong. | Owners | Nothing |
 | An answer that a license had expired could show as a connection problem. | It shows as expired. | Owners of an expired license | Renew it |
 | The last report of a month could be sent before the month's last message was stored. | It waits five minutes. | Nobody | Nothing |
+| Months that were refused every time could keep newer ones from being reported. | Each month has its turn. | Nobody so far | Nothing |
 | With more than 24 licenses over time, the newest ones weren't reported. | Finished licenses no longer take a place. | Nobody so far | Nothing |

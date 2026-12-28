@@ -97,6 +97,18 @@ pub(crate) fn query(unicode: &dyn Unicode, text: &str) -> BTreeSet<Term> {
     terms
 }
 
+/// Whether a text has every word that is sought, by the rules of [`Store::search`]. For a text
+/// that can be newer than the index.
+///
+/// [`Store::search`]: crate::Store::search
+pub fn matches(unicode: &dyn Unicode, text: &str, sought: &str) -> bool {
+    let words = words(unicode, text);
+    query(unicode, sought).iter().all(|term| {
+        let longer = |word: &String| term.prefix && word.starts_with(&term.text);
+        words.contains(&term.text) || words.iter().any(longer)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,12 +119,7 @@ mod tests {
     }
 
     fn found(text: &str, sought: &str) -> bool {
-        let words = words(&UnicodeTables, text);
-        query(&UnicodeTables, sought).iter().all(|term| {
-            words
-                .iter()
-                .any(|w| *w == term.text || (term.prefix && w.starts_with(&term.text)))
-        })
+        matches(&UnicodeTables, text, sought)
     }
 
     #[test]

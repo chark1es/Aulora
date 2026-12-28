@@ -93,8 +93,9 @@ impl Page {
         }
     }
 
-    /// Goes up when [`Page::title`] or [`Page::body`] change by anything but typing. Only
-    /// then a field has to take the new text over.
+    /// Goes up when [`Page::title`] or [`Page::body`] change, also by typing. A field has to
+    /// take the new text over then, but for the one that someone typed in: another view of
+    /// the same note would otherwise write its older text over this one.
     pub fn version(&self) -> u64 {
         self.version
     }

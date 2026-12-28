@@ -199,6 +199,7 @@ pub fn call(room: &GuestRoom, version: i64) -> Call {
         room: room.room,
         started_at: room.started_at,
         ringing: vec![],
+        unrung: false,
         sharer: sharer.map(|one| user(one.own, &one.identity)),
         participants: people.collect(),
         alone_deadline: None,
