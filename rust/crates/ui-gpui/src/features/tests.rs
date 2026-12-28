@@ -365,6 +365,51 @@ fn a_restart_follows_each_routes_policy() {
     });
 }
 
+/// Its IDs are names, and it doesn't say what a restart does with them.
+struct Names;
+impl Feature for Names {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: "names",
+            name: "Names",
+            glyph: "side",
+        }
+    }
+    fn title(&self, _: &Route) -> Option<SharedString> {
+        Some("Names".into())
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let opened = Rc::default();
+        let dirty = Rc::default();
+        let id = "names";
+        Boards { id, opened, dirty }.open(route, host, cx)
+    }
+}
+
+#[test]
+fn a_name_in_a_route_stays_out_of_the_file() {
+    let mut rig = rig();
+    register(Names);
+    let secret = "names/repository/ridge-line~maps_2.0";
+    for place in [&format!("{secret}?at=ridge-line"), "names"] {
+        rig.follow(&format!("aulora://open/RS/{place}")).unwrap();
+    }
+    let (s, tab) = (rig.s.clone(), rig.active());
+    let saved = rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let at = |s: &str| resolve(&s.parse().unwrap()).unwrap();
+            let history = (vec![at("names"), at(secret)], vec![at(secret)]);
+            s.views.history.insert(tab, history);
+            s.snapshot(cx).unwrap()
+        })
+    });
+    assert!(!saved.contains("ridge"), "{saved}");
+    assert!(saved.contains(" names:false:"), "{saved}");
+    // A window of this app still gets the page itself.
+    let whole = rig.v.update(|_, cx| s.read(cx).window_layout(cx).unwrap());
+    assert!(whole.contains(secret), "{whole}");
+}
+
 #[test]
 fn a_discarded_tab_leaves_the_rest_of_its_window_alone() {
     let mut rig = rig();

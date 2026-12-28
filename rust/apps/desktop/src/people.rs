@@ -6,8 +6,8 @@ mod transfers;
 pub use self::transfers::{NO_DIALOG, Picture, Saving};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
-    read,
+    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Standing, Status, Step, Told, Trouble,
+    explain, read,
 };
 use aulora_api::{
     Id,
@@ -328,6 +328,7 @@ impl People {
                 for_you: account.waiting().for_you,
                 unread: account.waiting().activity,
                 live: true,
+                member: account.lists.standing() != Standing::Outside,
                 account: Some(profile::Account {
                     name: me
                         .map_or(account.host(), |me| me.name.as_str())

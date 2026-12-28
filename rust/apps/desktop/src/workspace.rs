@@ -12,7 +12,7 @@ use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Place, Screen},
     kit::{self, Kind},
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, SharedString, Stateful, Subscription, Window, div, prelude::*,
@@ -40,6 +40,10 @@ impl Feature for WorkspaceFeature {
             Some("search") => Some(SEARCH.into()),
             Some(_) => None,
         }
+    }
+    /// The IDs are those of channels, or words that everybody has.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
         let account = self.0.read(cx).account(server);

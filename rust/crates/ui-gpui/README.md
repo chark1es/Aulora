@@ -52,8 +52,12 @@ register(Board { /* … */ });
 - **Calls.** The app that runs a call says so with `Shell::show_call`, every second and in any window: all of
   them show it, and the tray and the menus follow. Mute, Deafen and Leave come back as a `CallRequest` event
   of the shell where they were chosen, also from the tray without a window. The shell changes nothing by itself.
-- **Restart.** `Feature::restore` says whether a tab reopens on the same object
-  (the default), on the feature's home, or not at all. A tab that moves to
+- **Restart.** `Feature::restore` says whether a tab reopens on the same object,
+  on the feature's home (the default), or not at all. The file with the open tabs
+  isn't sealed, so `Restore::Reopen` is only for routes whose ID tells nothing by
+  itself, such as one that the server made. The name of a repository does, and so
+  would an address or a date of birth. Signing out and losing the workspace take a
+  server's tabs out of that file. A tab that moves to
   another window keeps its object either way. Rights can change while
   the app is closed, so the server must be asked again before a screen shows
   anything. If the reader may not see an object, show the same screen as for one
