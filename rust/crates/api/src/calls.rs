@@ -399,6 +399,13 @@ requests! { Query:
     GetCall("calls.get") -> Call {
         call: Id,
     }
+    /// The accounts that were put out of this call and not let in again. Whoever may use
+    /// [`RemoveFromCall`] there may ask, and gets the same refusals. Someone in it can have
+    /// a role that is too high for the asker. Guests aren't in it, because they knock
+    /// again. Empty once the call has ended. Ask again after each change of the call.
+    GetRemoved("calls.removed") -> Vec<Id> {
+        call: Id,
+    }
     /// A query and not a command, because the server keeps the answers of commands.
     GetGrant("calls.grant") -> Granted {
         call: Id,

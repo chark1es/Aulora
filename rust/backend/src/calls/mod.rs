@@ -76,6 +76,7 @@ pub fn module() -> Module {
         .command::<api::Silence>()
         .command::<api::RemoveFromCall>()
         .query::<api::GetCall>()
+        .query::<api::GetRemoved>()
         .query::<api::GetGrant>()
         .query::<api::GetRelay>()
         .routes(
