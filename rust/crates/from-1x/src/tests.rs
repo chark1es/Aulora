@@ -19,7 +19,7 @@ impl Room {
     fn open(&self) -> Past {
         let places = Places {
             data: Some(self.0.join("theirs")),
-            web: Some(self.0.join("web")),
+            web: Some(self.0.join(places::ID)),
         };
         Past::open(&self.0.join("ours"), &places).unwrap()
     }
@@ -166,7 +166,7 @@ fn an_older_app_without_files_is_noticed() {
     assert!(!past.is_unlisted() && past.workspaces().is_empty());
     assert_eq!(past.work().count(), 0);
     let _ = fs::remove_dir_all(room.0.join("ours"));
-    fs::create_dir_all(room.0.join("web")).unwrap();
+    fs::create_dir_all(room.0.join(places::ID)).unwrap();
     assert!(room.open().is_unlisted());
     // Somebody went back, and 1.x was updated there. Its first list was cut off.
     room.leave("profiles.json", "{");
@@ -177,7 +177,7 @@ fn an_older_app_without_files_is_noticed() {
     assert!(!past.is_unlisted());
     // A list that can't be read says that 1.x was here, too.
     let _ = fs::remove_dir_all(room.0.join("ours"));
-    let _ = fs::remove_dir_all(room.0.join("web"));
+    let _ = fs::remove_dir_all(room.0.join(places::ID));
     room.leave("profiles.json", "{");
     let mut past = room.open();
     assert!(past.is_unlisted());
@@ -256,9 +256,9 @@ fn what_somebody_chose_is_offered_once() {
 fn fill_stores(room: &Room) -> Vec<PathBuf> {
     let places = Places {
         data: None,
-        web: Some(room.0.join("web")),
+        web: Some(room.0.join(places::ID)),
     };
-    let stores = places.stores();
+    let stores: Vec<_> = places.stores().into_iter().map(|one| one.path).collect();
     for store in &stores {
         fs::create_dir_all(store).unwrap();
         fs::write(store.join("messages"), "Slate").unwrap();
@@ -342,13 +342,26 @@ fn the_store_of_the_earlier_app_goes_with_its_last_account() {
     room.leave("recovery.json", snapshot(mira));
     let stores = fill_stores(&room);
     // On Linux the files of 2.0 are in the same folder.
-    let own = room.0.join("web/2");
+    let own = room.0.join(places::ID).join("2");
     fs::create_dir_all(&own).unwrap();
     let mut past = room.open();
     let how = past.forget(&id("mira"), "https://a.example.com", true);
     assert_eq!(how.unwrap(), Removal::Later, "it runs");
     assert_eq!(past.work().count(), 0);
     assert!(stores.iter().all(|store| store.exists()));
+    if cfg!(target_os = "linux") {
+        // Nobody knows its names for certain there.
+        let how = past.forget(&id("mira"), "https://a.example.com", false);
+        assert_eq!(how.unwrap(), Removal::Shared);
+        assert!(stores.iter().all(|store| store.exists()));
+        assert_eq!(theirs(&room, "recovery.json")["accounts"], json!([]));
+        // Everything else is the same once they are known.
+        past.stores.iter_mut().for_each(|store| store.sure = true);
+        past.save().unwrap();
+        past.forget_again(false).unwrap();
+        assert!(stores.iter().all(|store| !store.exists()) && own.exists());
+        return;
+    }
     // At the next start it doesn't. An earlier try came only half way.
     let left = stores[0].with_file_name(format!(
         "{}.gone",
@@ -382,4 +395,39 @@ fn what_nobody_can_read_or_whoever_comes_back_loses_nothing() {
     let mut past = room.open();
     past.forget_again(false).unwrap();
     assert_eq!(texts(past.work_of(&id("mira"))), ["Slate"]);
+}
+
+/// Somebody can keep these folders elsewhere and link to them. That isn't ours to remove.
+#[cfg(unix)]
+#[test]
+fn a_link_is_neither_followed_nor_removed() {
+    let room = Room::new("gone-link");
+    let elsewhere = room.0.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("store")).unwrap();
+    let web = room.0.join(places::ID);
+    std::os::unix::fs::symlink(&elsewhere, &web).unwrap();
+    let gone = [Gone::new("mira", "https://a.example.com")];
+    room.leave("recovery.json", snapshot(json!([])));
+    let nobody = json!({"format": "aulora-profile-handoff", "version": 1, "activeAddress": null,
+        "profiles": []});
+    room.leave("profiles.json", nobody.to_string());
+    let files = room.0.join("theirs/migration/v1");
+    for path in [web.clone(), web.join("store")] {
+        let folder = web.clone();
+        let store = Store {
+            folder,
+            path,
+            sure: true,
+        };
+        assert_eq!(remove(&gone, Some(&files), &[store]), Removal::Shared);
+        assert!(web.is_symlink() && elsewhere.join("store").is_dir());
+    }
+    // A folder of another name isn't theirs either.
+    let store = Store {
+        folder: elsewhere.clone(),
+        path: elsewhere.join("store"),
+        sure: true,
+    };
+    assert_eq!(remove(&gone, Some(&files), &[store]), Removal::Shared);
+    assert!(elsewhere.join("store").is_dir());
 }

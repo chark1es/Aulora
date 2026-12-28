@@ -11,11 +11,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::read::{Found, MOST_WORK, MOST_WORKSPACES, bytes, is};
+use crate::{
+    places::{ID, Store},
+    read::{Found, MOST_WORK, MOST_WORKSPACES, bytes, is},
+};
 
 /// An account that was deleted. Our file says only what is needed to know it again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Gone {
+pub struct Gone {
     user: String,
     address: String,
 }
@@ -51,7 +54,7 @@ pub enum Removal {
     /// 1.x runs, a file can't be read, or the system refuses. The next start tries again.
     Later,
     /// 1.x has a single store for everybody who used it here, and it isn't certain that nobody
-    /// else did. So that one stays, and the files of 1.x have nothing of the account.
+    /// else did, or that the store is the one of 1.x. So that one stays, and the files of 1.x have nothing of the account.
     Shared,
 }
 
@@ -72,9 +75,11 @@ impl Removal {
     }
 }
 
-/// Removes these accounts from the files in `theirs`, and from the `stores` if nobody else can
-/// have anything there.
-pub(crate) fn remove(gone: &[Gone], theirs: Option<&Path>, stores: &[PathBuf]) -> Removal {
+/// Removes these accounts from the files of 1.x in the folder `theirs`, and removes the `stores`
+/// if nobody else can have anything there. [`Past::forget`](crate::Past::forget) calls it. A
+/// phone calls it too, without stores, for the files that 1.x itself has there. 1.x must not run
+/// meanwhile.
+pub fn remove(gone: &[Gone], theirs: Option<&Path>, stores: &[Store]) -> Removal {
     let Some(theirs) = theirs else {
         return Removal::Done;
     };
@@ -102,8 +107,13 @@ pub(crate) fn remove(gone: &[Gone], theirs: Option<&Path>, stores: &[PathBuf]) -
     let (Ok(work), Ok(workspaces)) = (work, workspaces) else {
         return Removal::Later;
     };
-    if !stores.iter().any(|one| one.exists() || aside(one).exists()) {
+    let stores = stores.iter().filter(|store| store.exists());
+    let stores: Vec<_> = stores.collect();
+    if stores.is_empty() {
         return Removal::Done;
+    }
+    if !stores.iter().all(|store| store.is_theirs()) {
+        return Removal::Shared;
     }
     // 1.x lists everybody who has something unsent, and every workspace. Without a list nobody
     // knows, and then it is somebody else's too.
@@ -112,11 +122,34 @@ pub(crate) fn remove(gone: &[Gone], theirs: Option<&Path>, stores: &[PathBuf]) -
     }
     let mut how = Removal::Done;
     for store in stores {
-        if discard(store).is_err() {
+        if discard(&store.path).is_err() {
             how = Removal::Later;
         }
     }
     how
+}
+
+fn is_folder(path: &Path) -> bool {
+    // It says what a link is, and not what it leads to.
+    fs::symlink_metadata(path).is_ok_and(|about| about.is_dir())
+}
+
+impl Store {
+    /// All of it, or what an earlier time has left.
+    fn exists(&self) -> bool {
+        let is_there = |path: &Path| fs::symlink_metadata(path).is_ok();
+        is_there(&self.path) || is_there(&aside(&self.path))
+    }
+
+    /// Whether this is what 1.x made, and nothing that somebody has put or linked there.
+    fn is_theirs(&self) -> bool {
+        let named = self.folder.file_name().is_some_and(|name| name == ID);
+        // The folder itself can have been moved aside already.
+        let whole = self.path == self.folder;
+        let folder = is_folder(&self.folder) || whole && is_folder(&aside(&self.path));
+        let link = fs::symlink_metadata(&self.path).is_ok_and(|about| about.is_symlink());
+        self.sure && named && folder && !link
+    }
 }
 
 /// One of 1.x's files, with a list in it.

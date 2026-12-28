@@ -21,12 +21,11 @@ mod places;
 mod read;
 
 use choices::Choices;
-use gone::Gone;
 use read::Found;
 pub use {
     choices::{Part, Theme},
-    gone::Removal,
-    places::Places,
+    gone::{Gone, Removal, remove},
+    places::{Places, Store},
     read::{State, Work, Workspace},
 };
 
@@ -63,7 +62,7 @@ pub struct Past {
     choices: Choices,
     /// The folder with 1.x's files, and what its web view keeps.
     theirs: Option<PathBuf>,
-    stores: Vec<PathBuf>,
+    stores: Vec<Store>,
 }
 
 impl Past {
@@ -247,7 +246,9 @@ impl Past {
     }
 
     /// Goes on with what [`Past::forget`] couldn't remove, and removes what 1.x has written
-    /// again since then. Call it once after each start, away from the interface too.
+    /// again since then. Call it once after each start, away from the interface too, and only
+    /// after [`Past::returned`] for everybody who is signed in: an account that was perhaps
+    /// deleted can still be there, and would lose what is left.
     ///
     /// # Errors
     ///
@@ -289,7 +290,7 @@ impl Past {
         if runs {
             return Ok(Removal::Later);
         }
-        let how = gone::remove(&self.kept.gone, self.theirs.as_deref(), &self.stores);
+        let how = remove(&self.kept.gone, self.theirs.as_deref(), &self.stores);
         if how == Removal::Done {
             self.kept.gone.clear();
             self.save()?;

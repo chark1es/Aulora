@@ -18,8 +18,9 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 | `chosen(part)` | 2.0 has saved this, or has a choice of its own. Until then it is offered again after each start |
 | `done(key)` | Somebody has taken it over, or doesn't want to see it any more |
 | `forget(user, address, runs)` | Somebody deleted this account. Removes what 1.x has of it. `Removal::words` says what is left |
-| `forget_again(runs)` | The same once after each start, for what couldn't be removed before |
 | `returned(user)` | Somebody is signed in there, so the account isn't deleted. Nothing more of it is removed |
+| `forget_again(runs)` | Once after each start, for what couldn't be removed before. **Call `returned` for everybody who is signed in first,** or an account that is still there loses what is left |
+| `remove(gone, folder, &[])` | The same for one folder with 1.x's files, for a phone that has a copy of them |
 
 ## What to hold to
 
@@ -39,12 +40,13 @@ Signing out and a session that ends change nothing here. After a deletion in 2.0
 - **1.x has one web view store for everybody who used it on this computer.** One account can't be taken out of it. It
   goes only if 1.x's own two files are there and name nobody else. Whoever used 1.x here before, has nothing unsent and
   had the same workspace isn't in them: they lose a sign-in and a copy of what the server has.
+- It has to be 1.x's own folder, by its exact name. A link is neither followed nor removed.
+- **On Linux the store stays,** and `Removal::words` says so. There it shares a folder with 1.x's files and with 2.0,
+  and nobody has seen the names of its parts on a computer with 1.x. Once somebody has, set `sure` in `places.rs`.
 - While 1.x runs, nothing is removed, because it would write everything again. The app finds out whether it does. It
   tries again at each start.
-- On a phone each account has keys of its own in 1.x's storage, so the app removes those itself. `Places::web` is
-  nothing there.
-
-The names of the store's folders on Linux come from the sources of the web view, and not from a computer with 1.x.
+- On a phone each account has keys of its own in 1.x's storage, and the app removes those itself. `Places::web` only
+  says there that 1.x was here, and nothing in it is touched.
 
 People who never started 1.9.2 have neither file, and `is_unlisted` says so. What they wrote and never sent is then in the
 old app's web view, which only 1.x can show. If they go back and 1.x gets updated, the list is found at the next start.
