@@ -48,6 +48,9 @@ function address() {
   return own.address;
 }
 
+/** LiveKit's own client, as Aulora 1.x has it, to compare with. */
+const THEIRS = join(here, "../../../../apps/web/node_modules/livekit-client/dist/livekit-client.esm.mjs");
+
 export class Stage {
   /** Everybody in the trial: their room and what their next grants are. */
   #people = new Map();
@@ -241,8 +244,11 @@ export class Stage {
     }
     const path = url.pathname === "/" ? "/page.html" : url.pathname;
     const engine = path.match(/^\/engine\/([\w.]+)$/);
-    const file = engine ? join(this.dist, engine[1]) : join(here, path);
-    if (!engine && !["/page.html", "/page.js"].includes(path)) return reply.writeHead(404).end();
+    const theirs = path === "/livekit-client.mjs";
+    const file = engine ? join(this.dist, engine[1]) : theirs ? THEIRS : join(here, path);
+    if (!engine && !theirs && !["/page.html", "/page.js"].includes(path)) {
+      return reply.writeHead(404).end();
+    }
     try {
       const body = readFileSync(file);
       reply.writeHead(200, {

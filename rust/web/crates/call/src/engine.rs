@@ -465,6 +465,7 @@ impl Engine {
                 (sending.sid, sending.info) = (sid, info);
                 let quiet = !sending.is_on() || muted.contains(&sending.source);
                 let state = signal::mute(&sending.sid, quiet);
+                sending.keep_size().await;
                 self.post(&state);
                 return self.offer(false).await;
             }

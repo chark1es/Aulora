@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent]
+        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent, firefox-share, chromium-share]
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:

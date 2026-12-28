@@ -367,7 +367,9 @@ const scenarios = {
       .catch(explained(room, "a", "b", "share", false));
     const took = Date.now() - began;
     // It is there to be read, and a small one can't be.
-    if (took > 8_000) throw new Error(`the screen was in its whole size only after ${took} ms`);
+    if (took > 8_000) {
+      throw new Error(`the screen was in its whole size only after ${took} ms`);
+    }
     await room.hears("a", ["b", "d"]);
     // The sound goes on while the picture is out of sight.
     await room.show("a", "b", "share", 0, 0);
@@ -735,6 +737,41 @@ const silent = {
   },
 };
 
+/**
+ * What each thing that the engine does for a shared screen is worth, and what
+ * LiveKit's own client does. It decides nothing.
+ */
+const SHARE = 16_000;
+const shares = {
+  async "a screen from LiveKit's own client"(room) {
+    const who = [room.id("a"), room.id("b")];
+    await room.enter(["a"], { allow: who });
+    stage.expect(who[1], room.name);
+    await room.show("a", "b", "share", 1920, 1080);
+    const seen = room.do("a", "follows", who[1], SHARE);
+    await room.seats.get("a").run("lets_them_share", who[1], 1920, 1080);
+    return (await seen).join("\n");
+  },
+};
+for (const [what, lacks] of [
+  ["from ours", []],
+  ["that may lose its size", ["keep"]],
+  ["without a hint", ["hint"]],
+  ["without a hint, and that may lose its size", ["hint", "keep"]],
+  ["without a scale", ["scale"]],
+  ["without pictures that can be left out", ["steps"]],
+  ["with nothing of it", ["hint", "keep", "scale", "steps"]],
+]) {
+  shares[`a screen ${what}`] = async (room) => {
+    await room.enter(["a", "b"]);
+    await room.seats.get("b").run("lacks", lacks);
+    await room.show("a", "b", "share", 1920, 1080);
+    const seen = room.do("a", "follows", room.id("b"), SHARE);
+    await room.color("b", "share", 1920, 1080);
+    return (await seen).join("\n");
+  };
+}
+
 /** Not every browser has a picker that a test can use, so these are told apart. */
 const extras = {
   async "the browser's own picker"(room) {
@@ -823,6 +860,8 @@ try {
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
+    : names[0].endsWith("-share")
+    ? Object.entries(shares)
     : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
   const began = Date.now();
   /** Why the last scenarios failed, without who and how much. */
@@ -839,7 +878,7 @@ try {
       continue;
     }
     // Only a browser that was started for it promises a picker.
-    const optional = name in extras && !names.includes("chromium-picker");
+    const optional = (name in extras && !names.includes("chromium-picker")) || name in shares;
     const runs = [];
     for (let round = 1; round <= (optional ? 1 : rounds); round += 1) {
       runs.push(await attempt(name, scenario, round));
