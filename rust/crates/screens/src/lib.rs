@@ -353,7 +353,6 @@ impl Client {
                 self.follow(told);
             }
         }
-        self.follow_choice();
         self.check_rest();
         self.check_call();
         out.append(&mut self.owed);

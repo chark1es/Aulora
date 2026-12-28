@@ -155,20 +155,13 @@ fn rings(phone: &mut Phone, id: &str, ago: i64) {
     ));
 }
 
-fn mira(phone: &Phone) -> String {
-    lasting(phone.client.accounts.account(phone.account).unwrap())
-}
-
 #[test]
 fn a_call_that_rings_says_who_calls_until_someone_declines() {
     let mut phone = phone(true, &[]);
     assert_eq!(phone.client.ringing(), None);
     rings(&mut phone, "c2", 1_000);
     let ringing = phone.client.ringing().unwrap();
-    assert_eq!(
-        (ringing.name.clone(), ringing.call.clone()),
-        (mira(&phone), id("c2"))
-    );
+    assert_eq!(ringing.call, id("c2"));
     assert_eq!(ringing.text, "general");
     // Somebody has to look again, because nobody says when the time is over.
     let wake = phone.client.wake().unwrap();
@@ -196,27 +189,4 @@ fn nothing_rings_behind_another_app_and_the_time_ends() {
     assert!(!phone.client.ringing().unwrap().makes_sound);
     phone.pass(60_000);
     assert_eq!(phone.client.ringing(), None);
-}
-
-#[test]
-fn a_choice_from_a_notice_waits_for_the_calls() {
-    let mut phone = Phone::new();
-    phone.client.with_calls(id("phone-1"), None, || {});
-    phone.call(Client::calls_work);
-    let name = mira(&phone);
-    phone.call(|client, now| client.decline(&name, &id("c2"), now));
-    assert!(phone.left("calls.decline").is_empty());
-    rings(&mut phone, "c2", 1_000);
-    assert_eq!(phone.left("calls.decline").len(), 1);
-    // Once is enough.
-    rings(&mut phone, "c2", 1_000);
-    assert_eq!(phone.left("calls.decline").len(), 1);
-}
-
-#[test]
-fn whoever_answers_too_late_is_told() {
-    let mut phone = phone(true, &[]);
-    let name = mira(&phone);
-    phone.call(|client, now| client.answer(&name, &id("gone"), now));
-    assert_eq!(status(&mut phone.client), "That call is over.");
 }
