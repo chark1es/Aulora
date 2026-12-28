@@ -7,7 +7,7 @@ use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
 
 use crate::{
-    account,
+    account, arriving,
     asking::{Ask, Pick},
     board,
     calling::Act,
@@ -38,6 +38,10 @@ pub enum Kind {
     Name,
     Code,
     Invite,
+    /// From the installer of a new server.
+    SetupToken,
+    /// The name of a new workspace.
+    Workspace,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
     /// The same for cards on every board.
@@ -59,6 +63,8 @@ impl Kind {
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
+            Self::SetupToken => "Setup token",
+            Self::Workspace => "Name of the workspace",
             Self::Search => "Search messages",
             Self::SearchCards => "Search cards",
             Self::SearchNotes => "Search notes",
@@ -89,7 +95,10 @@ impl Kind {
 
     /// Whether the app may put it back into its field after a rotation.
     fn may_stay(self) -> bool {
-        matches!(self, Self::Address | Self::Email | Self::Name)
+        matches!(
+            self,
+            Self::Address | Self::Email | Self::Name | Self::Workspace
+        )
     }
 }
 
@@ -182,6 +191,8 @@ pub enum Action {
     Pick(u64, Box<Pick>),
     /// One of those, by its place.
     Chosen(usize),
+    /// Something about coming to 2.0, in the workspace of this account if someone is in one.
+    Arriving(Option<u64>, arriving::Does),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +245,8 @@ pub enum Spot {
     ForYou(u64),
     /// Where something from another app goes.
     Sharing,
+    /// Unsent messages of 1.x: this account's, or everybody's.
+    Earlier(Option<u64>),
 }
 
 impl Spot {
@@ -250,6 +263,7 @@ impl Spot {
             | Self::Members(number)
             | Self::Threads(number)
             | Self::ForYou(number) => Some(number),
+            Self::Earlier(number) => number,
         }
     }
 }
@@ -282,6 +296,10 @@ pub struct Shape {
     pub day: Option<String>,
     /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
     pub emojis: bool,
+    /// Another number once the client itself has put something into a field, such as from a link.
+    /// It is another screen then, and its fields begin with
+    /// [`Client::typed`](crate::Client::typed) again.
+    pub filled: u64,
     /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
     pub call: bool,
 }

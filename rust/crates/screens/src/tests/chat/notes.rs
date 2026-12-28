@@ -173,10 +173,10 @@ impl Phone {
 
     /// Somebody else saved this.
     fn saved(&mut self, seq: i64, note: &Note) {
-        self.changed(seq, &note.summary.id, Some(note.summary.clone()));
+        self.note_changed(seq, &note.summary.id, Some(note.summary.clone()));
     }
 
-    fn changed(&mut self, seq: i64, note: &Id, summary: Option<NoteSummary>) {
+    fn note_changed(&mut self, seq: i64, note: &Id, summary: Option<NoteSummary>) {
         let change = NoteChange {
             id: note.clone(),
             note: summary,
@@ -190,7 +190,7 @@ impl Phone {
     }
 
     /// Taps the row with this title.
-    fn tap(&mut self, title: &str) {
+    pub(super) fn tap(&mut self, title: &str) {
         let rows = view(&mut self.client).rows;
         let row = rows.iter().find(|row| row.title == title);
         let row = row.unwrap_or_else(|| panic!("no {title}: {rows:?}"));
@@ -606,7 +606,7 @@ fn a_note_that_someone_deletes_keeps_the_words_of_whoever_writes() {
     phone.begin(&a);
     let paper = paper("a");
     phone.typed(&paper, 1, "maps and rope");
-    phone.changed(11, &id("a"), None);
+    phone.note_changed(11, &id("a"), None);
     let page = phone.sheet(&paper);
     let labels: Vec<&str> = page.buttons.iter().map(|own| own.label.as_str()).collect();
     assert_eq!(labels, ["Make a new note of it", "Copy", "Discard"]);

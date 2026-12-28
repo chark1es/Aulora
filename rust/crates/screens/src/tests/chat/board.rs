@@ -225,11 +225,6 @@ impl Phone {
         self.hear(Server::Failed { op, error });
     }
 
-    fn tap(&mut self, title: &str) {
-        let (action, _) = self.row(title).tap.expect("a row that does something");
-        self.act(&action);
-    }
-
     fn writes_in(&mut self, text: &Text, typed: &str, is_composing: bool) {
         let (account, paper) = (self.account, Paper::Board(text.clone()));
         let end = typed.encode_utf16().count();

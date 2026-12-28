@@ -340,6 +340,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             | Told::Answer { .. }
             | Told::Fetched { .. }
             | Told::Returned { .. }
+            | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold => {}
         }

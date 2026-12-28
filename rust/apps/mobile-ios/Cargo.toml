@@ -37,6 +37,7 @@ aulora-api = { path = "../../crates/api" }
 aulora-api = { path = "../../crates/api" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
+aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
 aulora-client-notices = { path = "../../crates/notices" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-screens = { path = "../../crates/screens" }
@@ -154,6 +155,7 @@ features = [
     "block2",
     "NSArray",
     "NSAttributedString",
+    "NSBundle",
     "NSData",
     "NSDate",
     "NSDateFormatter",
@@ -173,6 +175,7 @@ features = [
     "NSProcessInfo",
     "NSProgress",
     "NSRange",
+    "NSSet",
     "NSString",
     "NSTimeZone",
     "NSURL",
@@ -266,6 +269,7 @@ features = [
     "UINavigationBarAppearance",
     "UINavigationController",
     "UINavigationItem",
+    "UIOpenURLContext",
     "UIOrientation",
     "UIPasteboard",
     "UIPopoverPresentationController",

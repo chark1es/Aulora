@@ -8,6 +8,7 @@ desktop has its own screens.
 | --- | --- |
 | [`Client`](src/lib.rs) | Runs `aulora-account`, goes where that leads, and describes the lists |
 | [`enter`](src/enter.rs) | The steps of adding a workspace, and what their buttons mean |
+| [`arriving`](src/arriving/mod.rs) | What 1.x has left on this phone, links that open the app, and the way to a newer version |
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
@@ -32,6 +33,7 @@ desktop has its own screens.
 | [`pins`](src/pins.rs) | The pinned messages of a conversation |
 | [`threads`](src/threads.rs) | The threads that someone follows |
 | [`tuning`](src/tuning.rs) | What someone chose for calls on this phone, and what the app keeps of it |
+| [`review`](src/review.rs) | A workspace without a server, for whoever reviews the app for a store |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`account`](src/account/mod.rs), [`setting`](src/setting.rs) | One's own account, and the state of all settings |
 | [`log`](src/log.rs) | What went wrong on this phone |
@@ -50,6 +52,36 @@ An app tells the client what happened, carries out what it returns, and draws wh
 `place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
 
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
+
+## Coming to 2.0
+
+**What 1.x has left.** Start a [`Disk`](src/arriving/disk.rs) with the app. It works in a thread of its own:
+
+1. When it wakes the main thread, hand `Disk::found()` to `Client::found_past`.
+2. Call `Disk::look()` whenever the app comes to the front. A phone that nobody has unlocked yet can't read the store of
+   1.x, and then this asks again.
+3. Pass `Hint::Leave1x` on to `Disk::leave()`.
+
+The workspaces of 1.x stand by name where someone adds one, and below those where they are signed in. Its unsent messages
+stand in a list, for everybody before the sign-in, and for one person in their workspace. **None is ever sent by itself.**
+
+| A message goes from the list | When |
+| --- | --- |
+| "Put into the conversation" | Once this phone's store has the text as a draft. If it can't keep it, the message stays |
+| "Don't show again" | After a question |
+
+1.x's sign-ins go from the phone once someone has seen every message in full, copied it or put it away. Without any
+message, that is at once.
+
+**Links.** Hand every address that opens the app to `returned`. `aulora://connect?server=…` fills in the address of a
+server, and `aulora://invite/<code>` the field for an invite. Any app can open one, so it never goes on by itself. An
+invite belongs to the first account that it can be for, and is gone when that one signs out.
+
+**For the review of a store.** Whoever enters `demo.aulora.example` as the address, and then any email and password, gets
+a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
+screens, and nothing for it reaches the network. An app needs no code for this. It has no files to add and no calls.
+
+**A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 
 ## Conversations
 
@@ -137,7 +169,7 @@ An app also does this:
 | `Hint::Authenticator` | Open the address in an app for codes, or say that there is none |
 | `Hint::Picture` | Let someone choose one picture, make it ready with `chores::portrait` in a thread of its own, and hand it to `Client::portrait` |
 | A provider's page was closed | Call `Client::visit_closed` |
-| At the start, after an update from 1.x | Hand the text of `choices.json` to `Client::sounds_from_1x` until `Client::has_sounds_of_1x` is true, which it is from the next start on |
+| At the start, after an update from 1.x | Hand the `choices` of `Disk::found` to `Client::choices_from_1x`, at every start and also if there are none. It passes them on to the sounds and to the calls. Call `Disk::took_choices` only if it returns true |
 | At the start | Say with `Client::version` which version this is, for a copy of the error log |
 
 The error log only takes words that stand in the code, names of questions and commands, and numbers. So no message, name,

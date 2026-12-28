@@ -167,6 +167,13 @@ pub enum Hint {
     KeepCalls(String),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
+    /// Open this app's page in the phone's store.
+    Store,
+    /// Nobody needs the sign-ins of 1.x any more, nor its unsent messages if `messages` says
+    /// so. It is for [`Disk::leave`](crate::arriving::Disk::leave).
+    Leave1x {
+        messages: bool,
+    },
 }
 
 /// Names a row while its message is there, with something that differs when it does.

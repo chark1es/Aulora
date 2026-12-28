@@ -1142,6 +1142,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-from-1x-phone"
+version = "0.1.0"
+dependencies = [
+ "aulora-from-1x",
+ "md-5 0.10.6",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-google-drive"
 version = "0.1.0"
 dependencies = [
@@ -1261,6 +1271,7 @@ dependencies = [
  "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
+ "aulora-from-1x-phone",
  "aulora-media",
  "aulora-screens",
  "aulora-storage",
@@ -1285,6 +1296,7 @@ dependencies = [
  "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
+ "aulora-from-1x-phone",
  "aulora-media",
  "aulora-screens",
  "aulora-storage",
@@ -1480,6 +1492,8 @@ dependencies = [
  "aulora-client-notes",
  "aulora-client-notices",
  "aulora-conversation",
+ "aulora-from-1x",
+ "aulora-from-1x-phone",
  "aulora-media",
  "aulora-notebook",
  "aulora-notices",

@@ -532,7 +532,9 @@ impl Part for Desks {
                     })
                 })
             }
-            Told::Fetched { .. } | Told::Unsaved | Told::Untold => Outcome::default(),
+            Told::Fetched { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => {
+                Outcome::default()
+            }
         }
     }
 

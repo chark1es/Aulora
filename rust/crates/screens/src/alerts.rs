@@ -709,7 +709,8 @@ impl Client {
 
     /// What someone sees now. No notice comes for that.
     fn in_front(&self) -> Vec<Front> {
-        let covered = self.accounts.enter().is_some() || self.is_sharing();
+        let covered =
+            self.accounts.enter().is_some() || self.is_sharing() || self.arriving.is_covering();
         let Some(account) = self.panes.here().copied().filter(|_| !covered) else {
             return vec![];
         };
@@ -750,6 +751,7 @@ impl Client {
                 let numbers = alerts.reach.whose(&self.accounts, &server);
                 // Until the server has said what it is about.
                 if let [only] = numbers[..] {
+                    self.arriving.uncover();
                     self.panes.go(Some(only));
                 }
                 alerts.going.clone_from(&wake);
@@ -793,6 +795,7 @@ impl Client {
     fn go_to(&mut self, account: u64, place: &Place, now: Now) -> Vec<Do> {
         self.notice = None;
         self.sharing = None;
+        self.arriving.uncover();
         if self.accounts.enter().is_some() {
             // Someone was adding a workspace, which would cover it.
             self.owed.extend(self.accounts.cancel());

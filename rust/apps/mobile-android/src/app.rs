@@ -18,9 +18,11 @@ use std::{
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
 use aulora_calls::MakeHosts;
+use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
     Client, TURN,
+    arriving::Disk,
     board::{Wall, Walled},
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
@@ -90,6 +92,8 @@ const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
 const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
+/// Where people get a newer version, as in 1.x.
+const STORE: &str = "https://play.google.com/store/apps/details?id=dev.spwnd.aulora";
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
@@ -118,6 +122,8 @@ pub struct App {
     /// Nothing here waits for them. They have threads of their own.
     stores: RefCell<Stores<PhoneKeys>>,
     files: Files,
+    /// What 1.x has left on this phone. Nothing without a folder for what this app keeps.
+    past: Option<Disk>,
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
@@ -291,6 +297,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         net,
         stores: RefCell::new(stores),
         files,
+        past: past(env, folder.as_deref())?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
         stage: RefCell::default(),
@@ -428,6 +435,18 @@ fn emojis(env: &mut Env) -> Result<Support> {
 fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
     let text = env.new_string(text)?;
     Ok(paint.has_glyph(env, &text)? && paint.measure_text(env, &text)? < width * 1.5)
+}
+
+/// Looks for what 1.x has left. This app took its place, so it has the same folders, beside the
+/// one for what stays out of backups. A push can start the app without a window. Then the sign-ins
+/// of 1.x go too if nothing is unsent, because nobody has to see anything before that.
+fn past(env: &mut Env, folder: Option<&Path>) -> Result<Option<Disk>> {
+    let Some((folder, all)) = folder.and_then(|folder| Some((folder, folder.parent()?))) else {
+        return Ok(None);
+    };
+    let store = OldStore::of_android(&all.join("databases"));
+    let wake = net::waker(env, net::NEWS)?;
+    Ok(Some(Disk::start(store, all.join("files"), folder, wake)))
 }
 
 /// For photos while they are being taken. What an earlier run left goes.
@@ -586,6 +605,13 @@ impl App {
         self.windows.borrow().last().cloned()
     }
 
+    /// Has 1.x's sign-ins removed, and our copy of its messages if nobody needs it any more.
+    fn leave_1x(&self, messages: bool) {
+        if let Some(past) = &self.past {
+            past.leave(messages);
+        }
+    }
+
     fn draw(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let view = self.client.borrow_mut().view();
         self.view.replace(view.clone());
@@ -603,6 +629,8 @@ impl App {
                     // Whoever listens hears who comes and goes.
                     Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                     Hint::KeepCalls(text) => self.keep_calls(&text),
+                    // Nobody has to see this, and it isn't said again in this run.
+                    Hint::Leave1x { messages } => self.leave_1x(messages),
                     hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
                     _ => {}
                 }
@@ -627,6 +655,7 @@ impl App {
                 | Hint::Save { .. }
                 | Hint::Choose(..)
                 | Hint::Shared(_)
+                | Hint::Store
                 | Hint::Tick
                 | Hint::Microphone
                 | Hint::Camera => {
@@ -634,6 +663,7 @@ impl App {
                 }
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                 Hint::KeepCalls(text) => self.keep_calls(&text),
+                Hint::Leave1x { messages } => self.leave_1x(messages),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
@@ -706,6 +736,13 @@ impl App {
                 Hint::Camera => {
                     call::ask_for_camera(env, self, activity)?;
                     continue;
+                }
+                Hint::Store => {
+                    if open_page(env, activity.as_ref(), STORE).is_ok() {
+                        continue;
+                    }
+                    env.exception_clear();
+                    NO_BROWSER.to_owned()
                 }
                 Hint::Save {
                     account,
@@ -1331,6 +1368,7 @@ impl App {
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let stored = self.stores.borrow().events();
         let files = self.files.events();
+        let left = self.past.as_ref().and_then(Disk::found);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         let heard = notices::take();
@@ -1358,6 +1396,14 @@ impl App {
             has_more = more;
             for event in stored {
                 todo.extend(client.stored(event, now));
+            }
+            if let Some(left) = left {
+                todo.extend(client.found_past(left.past, now));
+                let (more, is_done) = client.choices_from_1x(left.choices.as_deref(), now);
+                todo.extend(more);
+                if let Some(past) = self.past.as_ref().filter(|_| is_done) {
+                    past.took_choices();
+                }
             }
             for done in files {
                 if let Done::Shown(account, load, picture) = done {
@@ -1391,6 +1437,9 @@ impl App {
             drop(self.field.take());
         }
         self.asked.set(None);
+        if let Some(past) = self.past.as_ref().filter(|_| shown) {
+            past.look();
+        }
         self.run(env, |client, now| client.shown(shown, now))?;
         if !shown {
             return Ok(());

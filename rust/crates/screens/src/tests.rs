@@ -233,6 +233,9 @@ fn at_the_ways() -> Client {
     let out = go(&mut client, &[(Kind::Address, "chat.example.org")]);
     let gate = open_gate(&out);
     let out = client.handle(gate, NOW);
+    let (ticket, _) = only(&out, "/v2/setup");
+    let setup = json!({"claimed": true, "complete": true});
+    let out = client.handle(reply(ticket, 200, setup), NOW);
     let (ticket, _) = only(&out, "/v2/auth/methods");
     let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
         "providers": [{"id": "google", "name": "Google"}]});

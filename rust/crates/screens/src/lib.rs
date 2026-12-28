@@ -8,6 +8,7 @@
 pub mod account;
 pub mod alerts;
 pub mod apart;
+pub mod arriving;
 pub mod asking;
 mod before;
 pub mod board;
@@ -35,6 +36,7 @@ mod pins;
 pub mod prose;
 mod reach;
 pub mod reacting;
+pub mod review;
 mod rooms;
 mod rows;
 mod searches;
@@ -66,6 +68,7 @@ pub use aulora_client_avatars as avatars;
 pub use self::rooms::Errand;
 use self::{
     alerts::Alerts,
+    arriving::Arriving,
     asking::{Ask, Pick},
     calling::Calling,
     chat::{Hint, Room},
@@ -74,6 +77,7 @@ use self::{
     log::Log,
     panes::Panes,
     reacting::Emojis,
+    review::Review,
     rooms::Rooms,
     sections::{Outcome, Sections},
     sharing::Sharing,
@@ -145,6 +149,8 @@ enum Pane {
     Licence(usize),
     /// Something of the notes.
     Notes(notes::Pane),
+    /// Unsent messages of 1.x, or one of them.
+    Earlier(arriving::At),
     /// Whether something should happen. Neither this nor the next one is ever in a file.
     #[serde(skip)]
     Ask(Box<Ask>),
@@ -177,6 +183,7 @@ impl Pane {
             | Self::ForYou
             | Self::Licences
             | Self::Licence(_)
+            | Self::Earlier(_)
             | Self::Ask(_)
             | Self::Pick(_) => false,
         }
@@ -288,6 +295,9 @@ pub struct Client {
     calling: Calling,
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
+    arriving: Arriving,
+    /// The server of the offline demo. It does nothing until someone enters its address.
+    review: Review,
     /// The accounts that still write something down after [`Client::pause`].
     resting: BTreeSet<u64>,
     /// Someone waits for [`Hint::Rested`].
@@ -344,6 +354,8 @@ impl Client {
             lasts: BTreeMap::new(),
             calling: Calling::default(),
             sharing: None,
+            arriving: Arriving::default(),
+            review: Review::default(),
             resting: BTreeSet::new(),
             pauses: false,
             rescued: vec![],
@@ -355,9 +367,11 @@ impl Client {
         (this, first)
     }
 
-    /// Which version of the app this is, for a copy of the error log.
-    pub fn version(&mut self, version: &str) {
+    /// Which version of the app this is, for a copy of the error log, and to compare with what a
+    /// server recommends.
+    pub fn version(&mut self, version: &'static str) {
         self.log.version(version);
+        self.arriving.own = version;
     }
 
     /// Lets the accounts decide, and then goes where that leads.
@@ -400,13 +414,31 @@ impl Client {
                 if let Some(calls) = &mut self.calling.calls {
                     out.extend(calls.told(&told, &mut self.accounts, now));
                 }
+                self.told_arriving(&told, now);
                 self.follow(told);
             }
         }
         self.check_rest();
         self.check_call();
+        self.check_arriving();
         out.append(&mut self.owed);
+        self.ask_demo(out, now);
         self.log.sent(out);
+    }
+
+    /// The offline demo answers at once, so nothing for it ever reaches the network.
+    fn ask_demo(&mut self, out: &mut Vec<Do>, now: Now) {
+        let asks: Vec<Do> = out.extract_if(.., |one| self.review.takes(one)).collect();
+        if asks.is_empty() {
+            return;
+        }
+        for ask in asks {
+            for event in self.review.carry_out(ask, now) {
+                out.extend(self.accounts.handle(event, now));
+            }
+        }
+        // What came of that can lead to more questions.
+        self.settled(out, now);
     }
 
     /// Passes on what a section wants, and returns what is for the network.
@@ -504,6 +536,10 @@ impl Client {
                     let outcome = self.sections.notes.back(accounts, account, backs, now);
                     self.take(outcome)
                 }
+                Backs::Arriving(looked) => {
+                    self.looked(&looked);
+                    vec![]
+                }
                 Backs::Settings(Some(back)) => {
                     let desks = &mut self.sections.setting;
                     let outcome = desks.back(&mut self.accounts, account, *back, now);
@@ -583,8 +619,8 @@ impl Client {
                 }
             }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
-            // Whoever waits for it has heard it.
-            Told::Returned { .. } => {}
+            // Both are for `arriving`.
+            Told::Returned { .. } | Told::Version { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
@@ -660,6 +696,7 @@ impl Client {
     /// Shows the first step of adding a workspace, which covers everything else.
     fn begin(&mut self) {
         self.typed = Typed::default();
+        self.arriving.begin();
         self.has_others = !self.accounts.all().is_empty();
         self.owed.extend(self.accounts.begin());
     }
@@ -741,6 +778,11 @@ impl Client {
     pub fn typed(&self, kind: Kind) -> &str {
         match self.accounts.enter() {
             Some(_) => self.typed.get(kind),
+            None if kind == Kind::Invite => {
+                let here = self.panes.here();
+                let invite = here.and_then(|here| self.arriving.invite_of(*here));
+                invite.unwrap_or_default()
+            }
             None => "",
         }
     }
@@ -828,6 +870,10 @@ impl Client {
                 };
                 self.panes.push(*account, Pane::Room(room));
                 return vec![];
+            }
+            Action::Arriving(account, does) => {
+                self.remember(typed);
+                return self.do_arriving(*account, does, typed, now);
             }
             Action::ShareIn(account, channel) => {
                 return self.share_in(*account, channel, now);
@@ -970,6 +1016,9 @@ impl Client {
             self.notice = None;
             return true;
         }
+        if self.leave_earlier() {
+            return true;
+        }
         if self.accounts.enter().is_some() {
             if let Some(out) = self.accounts.back() {
                 self.owed.extend(out);
@@ -982,6 +1031,11 @@ impl Client {
             return true;
         }
         self.notice = None;
+        if self.is_too_old() {
+            // Whatever else is open there can't be seen.
+            self.panes.go(None);
+            return true;
+        }
         self.panes.back()
     }
 
@@ -1010,8 +1064,8 @@ impl Client {
         if let Some(view) = self.choosing_place(self.notice.clone()) {
             return Some(view);
         }
-        if let Some(enter) = self.accounts.enter() {
-            return Some(enter::view(enter, self.has_others, self.authority));
+        if let Some(view) = self.earlier().or_else(|| self.entering()) {
+            return Some(view);
         }
         let here = self.panes.here().copied();
         let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
@@ -1019,7 +1073,8 @@ impl Client {
         };
         let number = account.number;
         let notice = self.notice.clone();
-        if let Some(pane) = self.panes.top().cloned() {
+        let is_open = !self.arriving.is_too_old(number);
+        if let Some(pane) = self.panes.top().filter(|_| is_open).cloned() {
             return self.opened(number, &pane, notice);
         }
         self.first(number, notice)
@@ -1027,7 +1082,7 @@ impl Client {
 
     /// The first screen of a workspace.
     fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
-        let several = self.accounts.all().len() > 1;
+        let several = self.has_several();
         let calls = self.in_calls(number);
         let above = self.above_channels(number);
         let account = self.accounts.account(number)?;
@@ -1042,6 +1097,10 @@ impl Client {
             self.authority,
         );
         self.dress(number, &mut view);
+        // Last, because it can take the place of all that.
+        if let Some(account) = self.accounts.account(number) {
+            self.arriving.on_first_screen(account, &mut view);
+        }
         Some(view)
     }
 
@@ -1059,9 +1118,8 @@ impl Client {
             return None;
         }
         let sharing = self.choosing_place(self.notice.clone());
-        let enter = self.accounts.enter();
-        let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
-        let cover = sharing.or(enter);
+        let cover = sharing.or_else(|| self.earlier());
+        let cover = cover.or_else(|| self.entering());
         let here = self.panes.here().copied();
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
@@ -1074,7 +1132,11 @@ impl Client {
             });
         };
         let number = account.number;
-        let panes = self.panes.open(&number).to_vec();
+        let panes = if self.arriving.is_too_old(number) {
+            vec![]
+        } else {
+            self.panes.open(&number).to_vec()
+        };
         let own = notice.clone().filter(|_| panes.is_empty());
         let mut screens: Vec<View> = self.first(number, own).into_iter().collect();
         for (at, pane) in panes.iter().enumerate() {
@@ -1148,6 +1210,7 @@ impl Client {
             }
             Pane::Delete(..) => chat::deleting(),
             Pane::Notes(_) => return None,
+            Pane::Earlier(at) => self.arriving.page(Some(account), at, notice),
             Pane::Ask(ask) => asking::question(ask),
             Pane::Pick(pick) => asking::choices(pick),
             Pane::Emoji(..) => reacting::view(notice),
@@ -1161,6 +1224,11 @@ impl Client {
                 chat::rescued(&words.join("\n\n"))
             }
         })
+    }
+
+    /// Whether there is another workspace to go to.
+    fn has_several(&self) -> bool {
+        self.accounts.all().len() > 1 || self.arriving.has_workspaces()
     }
 
     fn workspaces(&self, notice: Option<String>) -> View {
@@ -1180,6 +1248,8 @@ impl Client {
             face: workspace_face(account),
             ..Row::default()
         });
+        let mut rows: Vec<Row> = rows.collect();
+        self.arriving.below_workspaces(&mut rows);
         View {
             shape: Shape {
                 title: "Workspaces".into(),
@@ -1193,7 +1263,7 @@ impl Client {
             },
             status: notice,
             busy: false,
-            rows: rows.collect(),
+            rows,
         }
     }
 
@@ -1357,10 +1427,7 @@ fn joining(account: &Account, authority: &'static str) -> View {
     });
     if let Some(found) = listed.filter(|found| !found.email_verified) {
         let address = found.email_hint.as_deref().unwrap_or("your address");
-        text += &format!(
-            "\n\nWithout an invite, {address} may join once it is confirmed. You can do that in a \
-             browser."
-        );
+        text += &format!("\n\nWithout an invite, {address} may join once it is confirmed.");
     }
     let mut buttons = vec![];
     if !banned {
@@ -1368,6 +1435,10 @@ fn joining(account: &Account, authority: &'static str) -> View {
     }
     if open {
         buttons.push(Button::other(Action::Join, "Join without one"));
+    }
+    if listed.is_some_and(|found| !found.email_verified) {
+        let mail = Action::Arriving(Some(account.number), arriving::Does::MailCode);
+        buttons.push(Button::other(mail, "Confirm by mail"));
     }
     buttons.push(Button::other(
         Action::OpenAccount(account.number),
