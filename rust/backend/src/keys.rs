@@ -1,5 +1,8 @@
 //! The server's encryption keys, from the version registry in Postgres.
-use crate::{Outbound, Request, Settings};
+use crate::{
+    Outbound, Request, Settings, State,
+    waiting::{FIRST, longer},
+};
 use anyhow::{Context, anyhow, bail};
 use aulora_crypto::{
     BoxFuture, Error as KeyError, HttpClient, HttpRequest, HttpResponse, KeyState, Keyring,
@@ -7,7 +10,7 @@ use aulora_crypto::{
     Status, StoreError, TransportFailed, VersionRecord, rotate,
 };
 use sqlx::PgPool;
-use std::{fmt, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 /// For one request to a key manager, with its redirects.
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -93,7 +96,7 @@ impl fmt::Display for Away {
 
 impl std::error::Error for Away {}
 
-fn may_pass(error: &KeyError) -> bool {
+pub(crate) fn may_pass(error: &KeyError) -> bool {
     let KeyError::KeyUnavailable { cause, .. } = error else {
         return false;
     };
@@ -154,10 +157,68 @@ fn usable(ring: &Keyring, active: &str) -> anyhow::Result<()> {
         }
         bail!("the active encryption key can't be used: {why}");
     }
-    for (_, error) in older {
-        eprintln!("an older encryption key can't be used: {error}");
+    for (version, error) in older {
+        let why = explain(Some(version.provider), error);
+        eprintln!(
+            "encryption key version {} can't be used: {why}",
+            version.version
+        );
     }
     Ok(())
+}
+
+/// The versions that may come back, each with the reason why it is missing.
+fn missing(ring: &Keyring) -> BTreeMap<String, String> {
+    let versions = ring.readiness().into_iter();
+    versions
+        .filter_map(|version| match &version.state {
+            KeyState::Blocked(e) if may_pass(e) => {
+                let why = explain(Some(version.provider), e);
+                Some((version.version, why))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Keeps trying to get the older keys whose manager is away, until each is here
+/// or known to be lost. What they sealed can then be read without a restart.
+/// `settings` must have the real client, also on a server that is held.
+pub(crate) async fn open_missing(state: State, settings: Settings) {
+    let mut away = missing(state.keys());
+    let Ok(providers) = providers(&settings) else {
+        return;
+    };
+    let registry = PgRegistry(state.pool().clone());
+    let mut delay = FIRST;
+    while !away.is_empty() {
+        tokio::time::sleep(delay).await;
+        delay = longer(delay);
+        if state.pool().is_closed() {
+            return;
+        }
+        let Ok(mut records) = registry.list().await else {
+            continue;
+        };
+        records.retain(|record| away.contains_key(&record.version));
+        state.keys().retry(&providers, &records).await;
+        let still = missing(state.keys());
+        for key in state.keys().readiness() {
+            let Some(before) = away.get(&key.version) else {
+                continue;
+            };
+            let version = &key.version;
+            match (still.get(version), &key.state) {
+                (Some(why), _) if why == before => {}
+                (Some(why), _) => eprintln!("encryption key version {version} is away: {why}"),
+                (None, KeyState::Blocked(e)) => {
+                    eprintln!("encryption key version {version} can't be used: {e}");
+                }
+                (None, _) => eprintln!("encryption key version {version} is there"),
+            }
+        }
+        away = still;
+    }
 }
 
 /// Sends the requests of key managers like every other outbound request.

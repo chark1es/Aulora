@@ -5,7 +5,11 @@ use super::{
     relay::{self, Address, LiveKit},
     store::Store,
 };
-use crate::{Outbound, Request, State, keys::explain, mail};
+use crate::{
+    Outbound, Request, State,
+    keys::{explain, may_pass},
+    mail,
+};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
@@ -137,8 +141,13 @@ fn encryption(state: &State) -> Vec<Finding> {
                 "encryption key",
                 Level::Broken,
                 format!(
-                    "{name} can't be used: {}. What it sealed can't be read until it can",
-                    explain(Some(key.provider), &e)
+                    "{name} can't be used: {}. What it sealed can't be read until it can{}",
+                    explain(Some(key.provider), &e),
+                    if may_pass(&e) {
+                        ". The server keeps trying"
+                    } else {
+                        ""
+                    }
                 ),
             ),
         }

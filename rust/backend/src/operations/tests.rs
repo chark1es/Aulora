@@ -4,7 +4,10 @@ use super::{backup, database, host, jobs, restore::sealed_versions};
 use crate::support::{Fixture, KEY, call, server_with};
 use crate::{
     Clock, Ctx, Env, HttpClient, Outbound, Reply, Request, Result, Sending, Settings, State,
-    access, execute, installation, keys::Away, modules, start, start_serving, view::query,
+    access, execute, installation,
+    keys::{self, Away},
+    modules, start, start_serving,
+    view::query,
 };
 use aulora_api::{
     Code, Command, Id, Query,
@@ -132,6 +135,35 @@ struct Vault {
     status: u16,
 }
 
+impl Vault {
+    fn closed(status: u16) -> Arc<Self> {
+        let open = AtomicBool::new(false);
+        Arc::new(Self { open, status })
+    }
+}
+
+impl Installation {
+    fn with_vault(&self, vault: &Arc<Vault>) -> Settings {
+        let settings = self.settings("https://team.example");
+        Settings {
+            env: settings
+                .env
+                .with("AULORA_EKM_PROVIDER", "vault")
+                .with("AULORA_EKM_KEY_ID", "aulora-kek")
+                .with("AULORA_KEK_WRAPPED", "vault:v1:synthetic")
+                .with("VAULT_ADDR", "https://vault.example")
+                .with("VAULT_TOKEN", "synthetic"),
+            outbound: Outbound::new(vault.clone()),
+            ..settings
+        }
+    }
+
+    async fn connect(&self) -> PgPool {
+        let server = database::Connection::from_env(&self.env, "DATABASE_URL").unwrap();
+        server.pool().await.unwrap()
+    }
+}
+
 impl HttpClient for Vault {
     fn send(&self, _: Request) -> Sending<'_> {
         let open = self.open.load(Ordering::SeqCst);
@@ -151,38 +183,18 @@ async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
     let Some(place) = installation().await else {
         return;
     };
-    let vault = |status| {
-        let open = AtomicBool::new(false);
-        Arc::new(Vault { open, status })
-    };
-    let settings = |vault: &Arc<Vault>| Settings {
-        env: place
-            .env
-            .clone()
-            .with("AULORA_EKM_PROVIDER", "vault")
-            .with("AULORA_EKM_KEY_ID", "aulora-kek")
-            .with("AULORA_KEK_WRAPPED", "vault:v1:synthetic")
-            .with("VAULT_ADDR", "https://vault.example")
-            .with("VAULT_TOKEN", "synthetic"),
-        outbound: Outbound::new(vault.clone()),
-        ..place.settings("https://team.example")
-    };
-    let connect = async || {
-        let server = database::Connection::from_env(&place.env, "DATABASE_URL").unwrap();
-        server.pool().await.unwrap()
-    };
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = free.local_addr().unwrap().to_string();
     drop(free);
 
-    let refusing = settings(&vault(403));
-    let pool = connect().await;
+    let refusing = place.with_vault(&Vault::closed(403));
+    let pool = place.connect().await;
     let ended = start_serving(&pool, &refusing, modules, &address).await;
     let error = format!("{:#}", ended.err().unwrap());
     assert!(error.contains("status 403"), "{error}");
 
-    let sealed = vault(503);
-    let settings = settings(&sealed);
+    let sealed = Vault::closed(503);
+    let settings = place.with_vault(&sealed);
     let get = async |path: &str| {
         let reply = reqwest::get(format!("http://{address}{path}")).await.ok()?;
         Some((reply.status().as_u16(), reply.text().await.ok()?))
@@ -204,7 +216,7 @@ async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
             without_keys: true,
             ..settings.clone()
         };
-        let own = connect().await;
+        let own = place.connect().await;
         let (_, state) = start(own.clone(), command, modules()).await.unwrap();
         assert_eq!(state.keys().active_version(), None);
         own.close().await;
@@ -220,10 +232,58 @@ async fn a_sealed_vault_is_waited_for_and_a_wrong_token_is_not() {
 
     // The same with a key that is in use already.
     sealed.open.store(false, Ordering::SeqCst);
-    let again = connect().await;
+    let again = place.connect().await;
     let error = start(again.clone(), settings.clone(), modules()).await;
     assert!(error.err().unwrap().is::<Away>());
     again.close().await;
+    pool.close().await;
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_key_in_a_sealed_vault_comes_back_without_a_restart() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let vault = Vault::closed(503);
+    vault.open.store(true, Ordering::SeqCst);
+    let context = || aulora_crypto::Context::new("test").record("1");
+    let first = place.connect().await;
+    let settings = place.with_vault(&vault);
+    let (_, state) = start(first.clone(), settings, modules()).await.unwrap();
+    let old = state.keys().seal_string(&context(), "old data").unwrap();
+    first.close().await;
+    let pool = place.connect().await;
+    // Version 2 is local, and version 1 stays in Vault.
+    let mut settings = place.with_vault(&vault);
+    settings.env = settings
+        .env
+        .with("AULORA_EKM_PROVIDER", "local")
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2")
+        .with(
+            "AULORA_RETIRED_KEYS",
+            r#"{"1": {"AULORA_EKM_PROVIDER": "vault"}}"#,
+        );
+    keys::rotate_now(&pool, &settings).await.unwrap();
+
+    vault.open.store(false, Ordering::SeqCst);
+    let (_, state) = start(pool.clone(), settings, modules()).await.unwrap();
+    let ring = state.keys();
+    assert_eq!(ring.active_version().as_deref(), Some("2"));
+    let new = ring.seal_string(&context(), "new data").unwrap();
+    assert!(ring.open_string(&context(), &old).is_err());
+
+    vault.open.store(true, Ordering::SeqCst);
+    let opened = async {
+        while ring.open_string(&context(), &old).is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let opened = tokio::time::timeout(Duration::from_secs(20), opened).await;
+    opened.expect("version 1 never came back");
+    assert_eq!(ring.open_string(&context(), &old).unwrap(), "old data");
+    assert_eq!(ring.open_string(&context(), &new).unwrap(), "new data");
+    assert_eq!(ring.active_version().as_deref(), Some("2"));
     pool.close().await;
     place.remove().await;
 }
