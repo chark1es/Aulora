@@ -1109,6 +1109,11 @@ impl Files {
         step.says.extend([Say::Sources, Say::Added]);
     }
 
+    /// The largest file that the server takes, once it has said so.
+    pub(crate) fn largest(&self) -> Option<u64> {
+        self.largest
+    }
+
     pub(crate) fn sources(&self) -> impl Iterator<Item = &str> {
         let picked = self.files.iter().filter_map(|file| file.picked.as_ref());
         picked.map(|picked| picked.source.as_str())

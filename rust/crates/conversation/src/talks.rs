@@ -853,6 +853,12 @@ impl Talks {
         })
     }
 
+    /// The largest file that the server takes. It is asked with the first one that someone adds,
+    /// and whatever is larger fails with words about it.
+    pub fn largest(&self) -> Option<u64> {
+        self.files.largest()
+    }
+
     /// All that is still needed, by [`Picked::source`]. Complete after [`Say::Sources`].
     pub fn sources(&self) -> impl Iterator<Item = &str> {
         self.files.sources()

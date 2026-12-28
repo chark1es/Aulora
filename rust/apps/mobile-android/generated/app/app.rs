@@ -172,6 +172,11 @@ jni::bind_java_type! {
             name = "nativeOnDestroy",
             fn = callbacks::main::on_destroy,
         },
+        static extern fn on_activity_result {
+            sig = (session: jlong, owner: MainActivity, code: jint, result: jint, intent: Intent),
+            name = "nativeOnActivityResult",
+            fn = callbacks::main::on_activity_result,
+        },
         static extern fn dump {
             sig = (session: jlong, owner: MainActivity, writer: PrintWriter),
             name = "nativeDump",

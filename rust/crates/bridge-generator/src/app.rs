@@ -126,6 +126,15 @@ const STUBS: &[Stub] = &[
             step("onStart", &[]),
             step("onStop", &[]),
             step("onDestroy", &[]),
+            // What someone picked in another app.
+            step(
+                "onActivityResult",
+                &[
+                    pass(INT, "code"),
+                    pass(INT, "result"),
+                    pass(INTENT, "intent"),
+                ],
+            ),
             event(
                 "dump",
                 &[

@@ -10,7 +10,8 @@ use std::{
 use aulora_account::{Accounts, Bytes, Do, Now};
 use aulora_api::{Id, attachments::Variant, chat::Message};
 use aulora_client_files::pages::Column;
-use aulora_conversation::{About, Added, Going as Way, Part, Picked, Read, Slot, Step, Talks};
+use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks};
+pub use aulora_conversation::{Part, Picked, Read};
 
 pub use crate::words::{clean, size};
 use crate::{
@@ -286,6 +287,12 @@ impl Client {
         self.rooms.owner(account)
     }
 
+    /// The largest file that this account's server takes. Nothing until it has said so, which
+    /// it does after the first [`Client::attach`].
+    pub fn largest(&self, account: u64) -> Option<u64> {
+        self.rooms.talks(account)?.largest()
+    }
+
     fn files(
         &mut self,
         account: u64,
@@ -388,6 +395,11 @@ impl Client {
     /// Nobody wants the rest any more.
     pub fn stop(&mut self, account: u64, load: u64) {
         self.rooms.stop(account, load);
+    }
+
+    /// Says on whatever is open what became of saving a file, which only the app knows.
+    pub fn inform(&mut self, text: &str) {
+        self.tell(text);
     }
 
     /// Whether anything is still being sent or loaded.
