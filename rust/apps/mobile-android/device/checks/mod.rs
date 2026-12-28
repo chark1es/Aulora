@@ -1,4 +1,5 @@
-//! One file for each part of the M7 trial, [`server`] and [`boards`] for the app with a real server,
+//! One file for each part of the M7 trial, [`server`], [`boards`], [`people`] and [`meetings`] for the
+//! app with a real server,
 //! and [`call`] for calls, which only a build with LiveKit has.
 
 mod accessibility;
@@ -6,6 +7,7 @@ mod audio;
 mod boards;
 mod call;
 mod lifecycle;
+mod meetings;
 mod people;
 mod reopen;
 mod server;
@@ -77,6 +79,14 @@ const SERVER: &[(&str, Check)] = &[
     (
         "boards: a lost board goes, and the words for it stay",
         boards::loses_it,
+    ),
+    (
+        "meetings: one comes, changes and goes, in the calendar too",
+        meetings::comes_and_goes,
+    ),
+    (
+        "meetings: one is planned, and a draft survives a restart",
+        meetings::plans,
     ),
     ("server: signing out leaves nothing", server::signs_out),
     (

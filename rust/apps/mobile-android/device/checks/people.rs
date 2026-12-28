@@ -24,7 +24,7 @@ const HIDDEN: &str = "Hidden and archived";
 const SWITCH: &str = "android.widget.Switch";
 
 /// Scrolls a screen with fields until this is in view, down first and then up.
-fn reach(phone: &Phone, label: &str) -> Outcome {
+pub(super) fn reach(phone: &Phone, label: &str) -> Outcome {
     for way in [ACTION_SCROLL_FORWARD, ACTION_SCROLL_BACKWARD] {
         for _ in 0..8 {
             if phone.shows(label)? {

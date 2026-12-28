@@ -9,6 +9,8 @@ mod boards;
 #[cfg(target_os = "ios")]
 mod check;
 #[cfg(target_os = "ios")]
+mod meetings;
+#[cfg(target_os = "ios")]
 mod notes;
 #[cfg(target_os = "ios")]
 mod phone;
