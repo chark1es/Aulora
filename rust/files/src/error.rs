@@ -34,6 +34,9 @@ pub enum Error {
     Store(#[from] StoreError),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// The server around the log could not answer.
+    #[error("host: {0}")]
+    Host(String),
     #[error("migration: {0}")]
     Migrate(String),
 }

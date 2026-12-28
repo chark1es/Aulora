@@ -15,9 +15,18 @@ The owner authorised starting this server work before Checkpoint B
 ([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
 here counts as an M0d pass.
 
-This crate is a workspace of its own with its own lockfile, because `rust/`'s
-manifest, lockfile, server and crates are inputs to a recorded latency series.
-The M0d slices join the server once, at the end.
+This crate is a workspace of its own with its own lockfile and CI, so that its
+tests run without the rest of the server. The server uses it as a library:
+[`rust/backend/src/files`](../backend/src/files/README.md) mounts the log and Drive
+sync as one of its modules.
+
+**The host.** Who may use a file, how a name is stored and who is told of a change
+is not the log's to say. It asks a [`Host`](src/host.rs), inside its own
+transactions. With the default feature `standalone` that is the benchmark server's
+members and sessions with a list of grants, on which the tests here run. The 2.0
+server turns the feature off and brings its own. Both apply the same
+[tables](migrations/0001_files.sql), whose names all start with `file`, because
+they share a schema with every other feature of the server.
 
 [plan]: ../../docs/rust-redesign/architecture.md#authoritative-office-and-pdf-revisions
 [decision]: ../../docs/rust-redesign/architecture.md#m0d-early-start-23-december-2026
@@ -54,17 +63,18 @@ Times are milliseconds from an injected clock.
 
 | Table | Holds |
 | --- | --- |
-| `files`, `file_grants` | A file's workspace, name and format; who reads and who edits |
-| `objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
-| `revisions`, `revision_parents` | Immutable history. A trigger refuses updates and deletes |
-| `object_refs` | The revisions whose bytes are retained |
+| `files` | A file's workspace, format, and its name as the host stores it |
+| `file_grants` | Who reads and who edits. The host's: [standalone.sql](migrations/standalone.sql) here, and a table of the server's own there |
+| `file_objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
+| `file_revisions`, `file_parents` | Immutable history. A trigger refuses updates and deletes |
+| `file_object_refs` | The revisions whose bytes are retained |
 | `file_heads` | One head and generation per file; the row every change to that file's log locks |
-| `conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
-| `save_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
+| `file_conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
+| `file_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
 | `file_streams`, `file_events` | Per-file sequence and events |
 | `file_jobs` | Stale-editor alerts |
-| `expiries`, `holds` | Retention log; protection hooks |
-| `gate`, `backups` | Restore switch; backups in progress |
+| `file_expiries`, `file_holds` | Retention log; protection hooks |
+| `file_gate`, `file_backups` | Restore switch; backups in progress |
 
 ## Log invariants
 
@@ -171,13 +181,13 @@ deadlocks up to ten times with jitter and the same IDs.
 2. The gate, shared.
 3. Policy and resource rows: `sessions`, `members`, `files` (inserted here for a
    new file), `file_grants`.
-4. `file_heads`, by file ID. Taking it bumps `generation`. `conflicts` and
-   `holds` are only changed under it.
+4. `file_heads`, by file ID. Taking it bumps `generation`. `file_conflicts` and
+   `file_holds` are only changed under it.
 5. Link rows, by ID: [`drive_links`](sync/README.md#schema), then a link's
    `drive_jobs`, then `drive_cursors`. A transaction that only adds to a link's
    [ledger](sync/README.md#two-workers-and-the-ledger) takes the gate and then
    the link, before its first row.
-6. `objects` rows, by ascending key.
+6. `file_objects` rows, by ascending key.
 7. `file_streams`, by ascending `(workspace, stream_id)`.
 
 The rows a command needs are known from its input, so the set never expands.

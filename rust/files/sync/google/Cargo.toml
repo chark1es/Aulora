@@ -7,7 +7,7 @@ publish = false
 # The Drive API v3 behind the engine's `Drive` trait. It has run against a fake of
 # Google's HTTP API only: see README.md for what a live account still has to show.
 [dependencies]
-aulora-sync = { path = ".." }
+aulora-sync = { path = "..", default-features = false }
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }

@@ -169,11 +169,11 @@ async fn a_restore_ends_every_stage_for_good() {
         files.upload(&mira, stage, &content).await,
         Err(Error::StageLost)
     );
-    let states = "SELECT DISTINCT state FROM objects WHERE save_id='unfinished'";
+    let states = "SELECT DISTINCT state FROM file_objects WHERE save_id='unfinished'";
     let state: String = sqlx::query_scalar(states).fetch_one(&pool).await.unwrap();
     assert_eq!(state, "void");
     for back in ["staged", "verified", "live"] {
-        let change = format!("UPDATE objects SET state='{back}' WHERE state='void'");
+        let change = format!("UPDATE file_objects SET state='{back}' WHERE state='void'");
         assert!(sqlx::query(&change).execute(&pool).await.is_err(), "{back}");
     }
     backup.drop_all(pool).await;
@@ -184,7 +184,7 @@ async fn a_live_system_is_not_mistaken_for_a_restored_one() {
     let env = Env::new().await;
     let backup = env.files.begin_backup().await.unwrap();
     assert_is!(env.files.verify_restore().await, Err(Error::Invalid(_)));
-    let open = "SELECT count(*) FROM backups WHERE finished_at IS NULL";
+    let open = "SELECT count(*) FROM file_backups WHERE finished_at IS NULL";
     assert_eq!(env.count(open).await, 1);
     env.files.finish_backup(backup).await.unwrap();
     env.drop_database().await;
@@ -221,7 +221,7 @@ async fn a_missing_key_or_altered_object_is_refused() {
     files.mark_restored().await.unwrap();
     let store = s3(&backup.bucket);
     let keys: Vec<String> =
-        sqlx::query_scalar("SELECT object_key FROM object_refs ORDER BY object_key")
+        sqlx::query_scalar("SELECT object_key FROM file_object_refs ORDER BY object_key")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -269,7 +269,7 @@ async fn a_restore_another_run_finished_changes_nothing() {
     let stage = staged(&env.files, &mira, &command, &pdf("live")).await;
     pause.release();
     assert_is!(within(late).await.unwrap(), Err(Error::Invalid(_)));
-    let open = "SELECT count(*) FROM backups WHERE finished_at IS NULL";
+    let open = "SELECT count(*) FROM file_backups WHERE finished_at IS NULL";
     assert_eq!(env.count(open).await, 1, "the new backup was ended");
     let published = env.files.publish(&mira, &command, Some(&stage)).await;
     assert!(published.is_ok(), "the new stage was voided: {published:?}");
@@ -283,7 +283,7 @@ async fn a_restore_marked_anew_refuses_the_older_run() {
     env.files.mark_restored().await.unwrap();
     pause.release();
     assert_is!(within(late).await.unwrap(), Err(Error::Invalid(_)));
-    let marked = "SELECT count(*) FROM gate WHERE restored AND NOT writes_open";
+    let marked = "SELECT count(*) FROM file_gate WHERE restored AND NOT writes_open";
     assert_eq!(env.count(marked).await, 1, "the older run reopened");
     env.files.verify_restore().await.unwrap();
     env.drop_database().await;

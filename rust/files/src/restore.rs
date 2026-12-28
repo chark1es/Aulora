@@ -17,7 +17,7 @@ impl<S: ObjectStore> Files<S> {
     /// the gate, which only a successful `verify_restore` opens again.
     pub async fn mark_restored(&self) -> Result<(), Error> {
         sqlx::query(
-            "UPDATE gate SET writes_open=false, restored=true,
+            "UPDATE file_gate SET writes_open=false, restored=true,
              restore_generation=restore_generation+1",
         )
         .execute(&self.pool)
@@ -30,7 +30,7 @@ impl<S: ObjectStore> Files<S> {
     /// system it would end running backups.
     pub async fn verify_restore(&self) -> Result<Restored, Error> {
         let (marked, generation) =
-            sqlx::query_as::<_, (bool, i64)>("SELECT restored,restore_generation FROM gate")
+            sqlx::query_as::<_, (bool, i64)>("SELECT restored,restore_generation FROM file_gate")
                 .fetch_one(&self.pool)
                 .await?;
         if !marked {
@@ -44,8 +44,8 @@ impl<S: ObjectStore> Files<S> {
 
     async fn verify_referenced(&self) -> Result<usize, Error> {
         let referenced = sqlx::query_as::<_, (String, String, Vec<u8>, i64)>(
-            "SELECT DISTINCT o.key, o.file_id, v.digest, v.length FROM object_refs r
-             JOIN revisions v ON v.id=r.revision_id JOIN objects o ON o.key=r.object_key
+            "SELECT DISTINCT o.key, o.file_id, v.digest, v.length FROM file_object_refs r
+             JOIN file_revisions v ON v.id=r.revision_id JOIN file_objects o ON o.key=r.object_key
              ORDER BY o.key",
         )
         .fetch_all(&self.pool)
@@ -66,7 +66,7 @@ impl<S: ObjectStore> Files<S> {
         // Before changing anything: another run may have finished and reopened,
         // or the database may have been marked again.
         let ours_still = sqlx::query_scalar::<_, bool>(
-            "SELECT restored AND restore_generation=$1 FROM gate FOR UPDATE",
+            "SELECT restored AND restore_generation=$1 FROM file_gate FOR UPDATE",
         )
         .bind(generation)
         .fetch_one(&mut *db)
@@ -74,22 +74,22 @@ impl<S: ObjectStore> Files<S> {
         if !ours_still {
             return Err(Error::Invalid("this restore run was superseded"));
         }
-        sqlx::query("UPDATE objects SET state='void' WHERE state IN ('staged','verified')")
+        sqlx::query("UPDATE file_objects SET state='void' WHERE state IN ('staged','verified')")
             .execute(&mut *db)
             .await?;
         let adopted = sqlx::query(
-            "INSERT INTO objects(key,file_id,state,lease_until)
+            "INSERT INTO file_objects(key,file_id,state,lease_until)
              SELECT key,'','void',0 FROM unnest($1::text[]) AS key
              ON CONFLICT (key) DO NOTHING",
         )
         .bind(known)
         .execute(&mut *db)
         .await?;
-        sqlx::query("UPDATE backups SET finished_at=$1 WHERE finished_at IS NULL")
+        sqlx::query("UPDATE file_backups SET finished_at=$1 WHERE finished_at IS NULL")
             .bind(self.clock.now_ms())
             .execute(&mut *db)
             .await?;
-        sqlx::query("UPDATE gate SET writes_open=true, restored=false")
+        sqlx::query("UPDATE file_gate SET writes_open=true, restored=false")
             .execute(&mut *db)
             .await?;
         self.probe("restore_reconciling").await;

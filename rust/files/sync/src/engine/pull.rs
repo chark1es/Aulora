@@ -19,7 +19,7 @@ use crate::{
     },
     store::{self, JobKind, Link, LinkState, NewJob, Source},
 };
-use aulora_files::{Attach, Hold, Holder, Import, ObjectStore, Receipt, Step};
+use aulora_files::{Attach, Hold, Holder, Host, Import, ObjectStore, Receipt, Step};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
@@ -40,6 +40,7 @@ pub(super) struct Remote {
 
 /// What an import's transaction writes besides the revision.
 pub(super) struct Imported<'a> {
+    pub host: &'a dyn Host,
     pub link: &'a Link,
     pub generation: i64,
     pub remote: &'a Remote,
@@ -67,7 +68,7 @@ impl Imported<'_> {
             let missing = Error::Invalid("an edit kept beside the head opens a branch");
             let conflict = receipt.conflict.ok_or(missing)?;
             store::diverge(db, link, conflict, &side, self.remote.head.version, self.at).await?;
-            super::notice::tell_of_conflict(db, link, drive, self.at).await?;
+            super::notice::tell_of_conflict(self.host, db, link, drive, self.at).await?;
             if link.copy_of.is_none() {
                 queue_copy(db, &link.id, self.at).await?;
             }
@@ -89,7 +90,7 @@ impl Attach for Imported<'_> {
                 .map_err(log_error)?;
             // Whoever may read the file, and whether the grant may be used, can
             // change while the bytes come. The next attempt says what did.
-            let refused = barred(db, &now).await.map_err(log_error)?;
+            let refused = barred(self.host, db, &now).await.map_err(log_error)?;
             let halted = now.state == LinkState::Stopped;
             let side = |link: &Link| link.against().0.drive_revision.clone();
             let moved = side(&now) != side(self.link);
@@ -188,7 +189,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if now.state == LinkState::Stopped {
             return Ok(Pulled::Finished);
         }
-        if let Some(why) = barred(&mut db, &now).await? {
+        if let Some(why) = barred(self.files.host(), &mut db, &now).await? {
             self.stop(claim, why).await?;
             return Ok(Pulled::Finished);
         }
@@ -398,7 +399,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         aulora_files::release_in(&mut db, &link.file, Hold::CommonBase, &link.id).await?;
         aulora_files::hold_in(&mut db, &link.file, aulora, Hold::CommonBase, &link.id).await?;
         let now = store::lock_link(&mut db, &link.id, claim.generation).await?;
-        if now.state == LinkState::Stopped || barred(&mut db, &now).await?.is_some() {
+        if now.state == LinkState::Stopped
+            || barred(self.files.host(), &mut db, &now).await?.is_some()
+        {
             db.rollback().await?;
             return Ok(false);
         }
@@ -439,6 +442,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             base: link.pair.revision,
         };
         let attach = Imported {
+            host: self.files.host(),
             link,
             generation: claim.generation,
             remote,

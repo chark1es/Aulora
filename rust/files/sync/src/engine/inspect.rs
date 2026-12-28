@@ -113,7 +113,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Outcome::Again(self.now() + 1000));
         }
         let mut db = self.pool.acquire().await?;
-        let refused = barred(&mut db, link).await?;
+        let refused = barred(self.files.host(), &mut db, link).await?;
         drop(db);
         let budget = claim.budget(Phase::Job);
         let refused = match refused {

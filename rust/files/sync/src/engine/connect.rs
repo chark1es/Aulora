@@ -83,7 +83,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     async fn own_grant(&self, actor: &Actor, grant: &str) -> Result<(String, bool), Error> {
-        actor.verify(&self.pool).await?;
+        self.files.verify(actor).await?;
         sqlx::query_as::<_, (String, bool)>(
             "SELECT account,revoked FROM drive_grants WHERE id=$1 AND member=$2",
         )

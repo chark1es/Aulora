@@ -48,10 +48,10 @@ fn revision((id, author, digest, length, created_at, parents, retained): Revisio
 }
 
 const REVISION: &str = "SELECT v.id, v.author, v.digest, v.length, v.created_at,
-    ARRAY(SELECT parent_id FROM revision_parents p WHERE p.revision_id=v.id
+    ARRAY(SELECT parent_id FROM file_parents p WHERE p.revision_id=v.id
           ORDER BY parent_id) AS parents,
-    EXISTS (SELECT FROM object_refs r WHERE r.revision_id=v.id) AS retained
-    FROM revisions v WHERE v.file_id=$1";
+    EXISTS (SELECT FROM file_object_refs r WHERE r.revision_id=v.id) AS retained
+    FROM file_revisions v WHERE v.file_id=$1";
 
 /// History pages hold this many revisions.
 const PAGE: i64 = 100;
@@ -83,7 +83,7 @@ impl<S: ObjectStore> Files<S> {
 
     pub async fn head(&self, actor: &Actor, file: &str) -> Result<Revision, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.access(&mut db, file, false).await?;
+        self.reader(&mut db, actor, file, false).await?;
         let head = sqlx::query_scalar("SELECT revision_id FROM file_heads WHERE file_id=$1")
             .bind(file)
             .fetch_one(&mut *db)
@@ -98,7 +98,7 @@ impl<S: ObjectStore> Files<S> {
         revision: i64,
     ) -> Result<Revision, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.access(&mut db, file, false).await?;
+        self.reader(&mut db, actor, file, false).await?;
         one(&mut db, file, revision).await
     }
 
@@ -110,7 +110,7 @@ impl<S: ObjectStore> Files<S> {
         after: i64,
     ) -> Result<Vec<Revision>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.access(&mut db, file, false).await?;
+        self.reader(&mut db, actor, file, false).await?;
         let query = format!("{REVISION} AND v.id>$2 ORDER BY v.id LIMIT $3");
         let rows = sqlx::query_as::<_, RevisionRow>(&query)
             .bind(file)
@@ -123,9 +123,9 @@ impl<S: ObjectStore> Files<S> {
 
     pub async fn conflicts(&self, actor: &Actor, file: &str) -> Result<Vec<Conflict>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.access(&mut db, file, false).await?;
+        self.reader(&mut db, actor, file, false).await?;
         let rows = sqlx::query_as::<_, (i64, i64, i64, Option<String>)>(
-            "SELECT id,base,tip,branch FROM conflicts WHERE file_id=$1 AND resolved_by IS NULL
+            "SELECT id,base,tip,branch FROM file_conflicts WHERE file_id=$1 AND resolved_by IS NULL
              ORDER BY id",
         )
         .bind(file)
@@ -143,24 +143,25 @@ impl<S: ObjectStore> Files<S> {
     /// The actor's own alerts for files they can still read.
     pub async fn alerts(&self, actor: &Actor) -> Result<Vec<Alert>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        let workspace = actor.live(&mut db, false).await?;
+        self.host.live(&mut db, actor, false).await?;
         let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
-            "SELECT j.id,j.file_id,j.revision_id,j.conflict_id FROM file_jobs j
-             JOIN files f ON f.id=j.file_id AND f.workspace=$2
-             JOIN file_grants g ON g.file_id=j.file_id AND g.member=j.member
-             WHERE j.member=$1 AND g.revoked_at IS NULL ORDER BY j.id",
+            "SELECT id,file_id,revision_id,conflict_id FROM file_jobs WHERE member=$1 ORDER BY id",
         )
         .bind(&actor.member)
-        .bind(&workspace)
         .fetch_all(&mut *db)
         .await?;
-        let alert = |(id, file_id, revision_id, conflict_id)| Alert {
-            id,
-            file_id,
-            revision_id,
-            conflict_id,
-        };
-        Ok(rows.into_iter().map(alert).collect())
+        let mut alerts = Vec::new();
+        for (id, file_id, revision_id, conflict_id) in rows {
+            if self.host.reads(&mut db, &file_id, &actor.member).await? {
+                alerts.push(Alert {
+                    id,
+                    file_id,
+                    revision_id,
+                    conflict_id,
+                });
+            }
+        }
+        Ok(alerts)
     }
 
     /// A revision's bytes, verified against its digest before the first chunk.
@@ -171,10 +172,10 @@ impl<S: ObjectStore> Files<S> {
         revision: i64,
     ) -> Result<ByteStream<S>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.access(&mut db, file, false).await?;
+        self.reader(&mut db, actor, file, false).await?;
         let meta = one(&mut db, file, revision).await?;
         let key = sqlx::query_scalar::<_, String>(
-            "SELECT object_key FROM object_refs WHERE revision_id=$1",
+            "SELECT object_key FROM file_object_refs WHERE revision_id=$1",
         )
         .bind(revision)
         .fetch_optional(&mut *db)
@@ -182,7 +183,10 @@ impl<S: ObjectStore> Files<S> {
         .ok_or(Error::Gone)?;
         drop(db);
         Ok(ByteStream {
-            data: self.load(&key, file, &meta.digest, meta.length).await?.0,
+            data: self
+                .load(&key, file, &meta.digest, meta.length)
+                .await?
+                .bytes,
             sent: 0,
             files: self.clone(),
             actor: actor.clone(),
@@ -211,13 +215,32 @@ impl<S> std::fmt::Debug for ByteStream<S> {
 }
 
 impl<S: ObjectStore> ByteStream<S> {
+    /// The length of the whole revision, or of the part that [`range`](Self::range)
+    /// left.
+    pub fn len(&self) -> usize {
+        self.data.len() - self.sent
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Only the bytes from `start` up to `end`, before any was taken.
+    pub fn range(mut self, start: usize, end: usize) -> Self {
+        self.data.truncate(end);
+        self.sent = start.min(self.data.len());
+        self
+    }
+
     /// The next chunk, after checking that access still holds.
     pub async fn next(&mut self) -> Result<Option<&[u8]>, Error> {
         if self.sent >= self.data.len() {
             return Ok(None);
         }
         let mut db = tx::snapshot(&self.files.pool).await?;
-        self.actor.access(&mut db, &self.file, false).await?;
+        self.files
+            .reader(&mut db, &self.actor, &self.file, false)
+            .await?;
         let start = self.sent;
         self.sent = self.data.len().min(start + CHUNK);
         Ok(Some(&self.data[start..self.sent]))

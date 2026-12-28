@@ -181,8 +181,8 @@ const UNMATCHED: &str = "SELECT revision_id FROM drive_revisions WHERE link_id=$
 /// Every Aulora revision of the file, with whether its bytes are kept.
 async fn kept(world: &World) -> HashMap<i64, (Vec<u8>, bool)> {
     let rows: Vec<(i64, Vec<u8>, bool)> = sqlx::query_as(
-        "SELECT v.id, v.digest, EXISTS (SELECT FROM object_refs r WHERE r.revision_id=v.id)
-         FROM revisions v WHERE v.file_id=$1",
+        "SELECT v.id, v.digest, EXISTS (SELECT FROM file_object_refs r WHERE r.revision_id=v.id)
+         FROM file_revisions v WHERE v.file_id=$1",
     )
     .bind(&world.file)
     .fetch_all(&world.base.pool)
@@ -374,7 +374,7 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
             continue;
         };
         let (queued, imported): (i64, bool) = sqlx::query_as(
-            "SELECT p.queued_revision, EXISTS (SELECT FROM revisions v
+            "SELECT p.queued_revision, EXISTS (SELECT FROM file_revisions v
                WHERE v.id=p.queued_revision AND v.save_id LIKE 'sync:%')
              FROM drive_pushes p JOIN drive_sessions s ON s.operation=p.operation WHERE s.id=$1",
         )

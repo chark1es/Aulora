@@ -3,9 +3,9 @@
 
 use crate::{
     Actor, Choice, Command, Error, Files, ObjectStore, Receipt, Resolve, Side,
-    auth::Access,
+    auth::Allowed,
     commit::Publication,
-    log::{Append, event, lock_head, set_head},
+    log::{Append, lock_head, set_head},
     tx,
 };
 use sqlx::PgConnection;
@@ -17,8 +17,8 @@ struct Kept {
     length: i64,
 }
 
-const KEPT: &str = "SELECT r.object_key, v.digest, v.length FROM object_refs r
-    JOIN revisions v ON v.id=r.revision_id WHERE r.revision_id=$1 AND r.file_id=$2";
+const KEPT: &str = "SELECT r.object_key, v.digest, v.length FROM file_object_refs r
+    JOIN file_revisions v ON v.id=r.revision_id WHERE r.revision_id=$1 AND r.file_id=$2";
 
 async fn kept(db: &mut PgConnection, file: &str, revision: i64) -> Result<Kept, Error> {
     sqlx::query_as::<_, (String, Vec<u8>, i64)>(KEPT)
@@ -67,7 +67,7 @@ impl<S: ObjectStore> Files<S> {
             return Ok(None);
         };
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.editor(&mut db, &resolve.file, false).await?;
+        self.editor(&mut db, actor, &resolve.file, false).await?;
         let other = sides(resolve, fork.keep).1;
         let source = kept(&mut db, &resolve.file, other).await?;
         drop(db);
@@ -79,7 +79,7 @@ impl<S: ObjectStore> Files<S> {
                 source.length,
             )
             .await?
-            .0;
+            .bytes;
         Ok(Some(bytes))
     }
 
@@ -88,11 +88,11 @@ impl<S: ObjectStore> Files<S> {
         db: &mut PgConnection,
         publication: &Publication<'_>,
         command: &Resolve,
-        access: &Access,
+        access: &Allowed,
     ) -> Result<Receipt, Error> {
         let head = lock_head(db, &command.file).await?;
         let tip = sqlx::query_scalar::<_, i64>(
-            "SELECT tip FROM conflicts WHERE id=$1 AND file_id=$2 AND resolved_by IS NULL
+            "SELECT tip FROM file_conflicts WHERE id=$1 AND file_id=$2 AND resolved_by IS NULL
              FOR UPDATE",
         )
         .bind(command.conflict)
@@ -113,7 +113,7 @@ impl<S: ObjectStore> Files<S> {
         };
         let revision = self.append(db, publication, &new).await?;
         set_head(db, &command.file, revision).await?;
-        sqlx::query("UPDATE conflicts SET resolved_by=$1 WHERE id=$2")
+        sqlx::query("UPDATE file_conflicts SET resolved_by=$1 WHERE id=$2")
             .bind(revision)
             .bind(command.conflict)
             .execute(&mut *db)
@@ -155,7 +155,7 @@ impl<S: ObjectStore> Files<S> {
         };
         let mut keys = vec![chosen.object_key.clone()];
         keys.extend(staged.map(|s| s.key.clone()));
-        sqlx::query("SELECT 1 FROM objects WHERE key=ANY($1) ORDER BY key FOR UPDATE")
+        sqlx::query("SELECT 1 FROM file_objects WHERE key=ANY($1) ORDER BY key FOR UPDATE")
             .bind(keys)
             .execute(&mut *db)
             .await?;
@@ -196,7 +196,7 @@ impl<S: ObjectStore> Files<S> {
     async fn resolved_events(
         &self,
         db: &mut PgConnection,
-        access: &Access,
+        access: &Allowed,
         command: &Resolve,
         revision: i64,
         fork: &Option<(String, i64)>,
@@ -213,7 +213,8 @@ impl<S: ObjectStore> Files<S> {
         }
         events.sort_unstable_by_key(|e| e.0);
         for (file, kind, revision, conflict) in events {
-            event(db, workspace, file, kind, revision, conflict).await?;
+            self.event(db, workspace, file, kind, revision, conflict)
+                .await?;
         }
         Ok(())
     }

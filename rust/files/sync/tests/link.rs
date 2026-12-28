@@ -44,7 +44,7 @@ both!(
             .unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(world.head_bytes().await, pdf("synthetic-P"));
-        let held = "SELECT count(*) FROM holds WHERE holder=$1 AND reason='common_base'";
+        let held = "SELECT count(*) FROM file_holds WHERE holder=$1 AND reason='common_base'";
         assert_eq!(world.count(held).await, 1);
         // Its history is in the ledger before the pair's head read (R12).
         world.check().await;

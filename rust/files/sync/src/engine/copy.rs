@@ -45,8 +45,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn run_copy(&self, claim: &Claim) -> Result<Outcome, Error> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
-        let refused = unusable(&mut db, &link).await?;
-        let copy = store::find_copy(&mut db, &link.id).await?;
+        let refused = unusable(self.files.host(), &mut db, &link).await?;
+        let copy = store::find_copy(self.files.host(), &mut db, &link.id).await?;
         drop(db);
         // Once somebody has decided, a copy is no more use.
         let open = link.divergence.as_ref();
@@ -107,7 +107,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let held = format!("copy:{}", link.id);
         aulora_files::hold_in(&mut db, &link.file, copy.revision, hold, &held).await?;
         store::lock_link(&mut db, &link.id, claim.generation).await?;
-        store::journal_copy(&mut db, &link.id, &copy).await?;
+        store::journal_copy(self.files.host(), &mut db, &link.id, &copy).await?;
         self.commit(db, "journal the copy").await?;
         Ok(copy)
     }
@@ -239,6 +239,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             size: bytes.len() as u64,
         };
         let new = NewLink {
+            host: self.files.host(),
             id: &id,
             pick: &pick,
             drive_id: None,

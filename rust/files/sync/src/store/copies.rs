@@ -1,6 +1,7 @@
 //! The conflicted copy: the file, its link, and who may see it.
 
 use crate::Error;
+use aulora_files::Host;
 use sqlx::PgConnection;
 
 /// The one conflicted copy of a link.
@@ -13,24 +14,31 @@ pub(crate) struct Copy {
     pub link: Option<String>,
 }
 
-pub(crate) async fn find_copy(db: &mut PgConnection, link: &str) -> Result<Option<Copy>, Error> {
+pub(crate) async fn find_copy(
+    host: &dyn Host,
+    db: &mut PgConnection,
+    link: &str,
+) -> Result<Option<Copy>, Error> {
     let row = sqlx::query_as::<_, (String, String, i64, Option<i64>, Option<String>)>(
         "SELECT drive_file,name,revision,created_at,copy_link FROM drive_copies WHERE link_id=$1",
     )
     .bind(link)
     .fetch_optional(db)
     .await?;
-    let copy = |(drive_file, name, revision, created, link): (_, _, _, Option<i64>, _)| Copy {
+    let Some((drive_file, name, revision, created, link)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Copy {
         drive_file,
-        name,
+        name: host.open(&name)?,
         revision,
         created: created.is_some(),
         link,
-    };
-    Ok(row.map(copy))
+    }))
 }
 
 pub(crate) async fn journal_copy(
+    host: &dyn Host,
     db: &mut PgConnection,
     link: &str,
     copy: &Copy,
@@ -38,7 +46,7 @@ pub(crate) async fn journal_copy(
     sqlx::query("INSERT INTO drive_copies(link_id,drive_file,name,revision) VALUES ($1,$2,$3,$4)")
         .bind(link)
         .bind(&copy.drive_file)
-        .bind(&copy.name)
+        .bind(host.seal(&copy.name)?)
         .bind(copy.revision)
         .execute(db)
         .await?;

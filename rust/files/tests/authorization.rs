@@ -42,8 +42,8 @@ async fn reads_denied(env: &Env, actor: &Actor, file: &str, revision: i64) {
 }
 
 async fn untouched(env: &Env) {
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 3);
-    assert_eq!(env.count("SELECT count(*) FROM save_receipts").await, 3);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 3);
+    assert_eq!(env.count("SELECT count(*) FROM file_receipts").await, 3);
     assert_eq!(env.stored().await.len(), 3);
 }
 
@@ -70,7 +70,7 @@ async fn outsiders_learn_nothing() {
         denied(env.files.create(&actor, create, &pdf("take")).await);
     }
     // Stages for the refused creates are all that was added.
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 3);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 3);
     assert_eq!(env.count("SELECT count(*) FROM files").await, 1);
     env.drop_database().await;
 }
@@ -115,7 +115,7 @@ async fn access_revoked_between_staging_and_publishing_stops_the_save() {
             .await
             .unwrap();
     }
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 1);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 1);
     env.drop_database().await;
 }
 
@@ -324,7 +324,7 @@ async fn a_closed_gate_stops_every_change() {
     let files = &env.files;
     let stage = files.stage(&mira, &command, &pdf("next")).await.unwrap();
     let backup = files.begin_backup().await.unwrap();
-    sqlx::query("UPDATE gate SET writes_open=false")
+    sqlx::query("UPDATE file_gate SET writes_open=false")
         .execute(&env.pool)
         .await
         .unwrap();

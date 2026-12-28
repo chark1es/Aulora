@@ -1,5 +1,5 @@
-//! The one guarded commit. Lock order: receipt, gate, sessions, members,
-//! files, grants, file heads by ID, objects by key, streams by ID.
+//! The one guarded commit. Lock order: receipt, gate, the host's policy rows,
+//! files, file heads by ID, objects by key, streams by ID.
 
 use crate::{
     Actor, Attach, Capture, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt,
@@ -294,7 +294,7 @@ impl<S: ObjectStore> Files<S> {
             return Ok(None);
         };
         // Authorize first, so that a refused actor learns nothing.
-        actor.editor(&mut db, command.file(), false).await?;
+        self.editor(&mut db, actor, command.file(), false).await?;
         if !command.is_payload(&found.payload, actor, publication.content()) {
             return Err(Error::Reused);
         }

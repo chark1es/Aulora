@@ -273,7 +273,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             "SELECT l.id, h.revision_id FROM drive_links l JOIN file_heads h USING (file_id)
              WHERE h.revision_id<>l.pair_revision AND drive_state(l.id)='active'
              AND (l.copy_of IS NULL OR EXISTS (SELECT FROM drive_divergences d
-               JOIN conflicts c ON c.id=d.conflict_id WHERE d.link_id=l.copy_of
+               JOIN file_conflicts c ON c.id=d.conflict_id WHERE d.link_id=l.copy_of
                AND d.closed_at IS NULL AND c.resolved_by IS NULL)) AND NOT EXISTS
              (SELECT FROM drive_jobs j WHERE j.link_id=l.id AND j.kind='push' AND
               (j.state='queued' OR (j.state='paused' AND j.queued=h.revision_id)))

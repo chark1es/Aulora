@@ -116,7 +116,7 @@ async fn hangs_right(
     let pool = &world.base.pool;
     let id = &row.revision;
     let parents: Vec<i64> =
-        sqlx::query_scalar("SELECT parent_id FROM revision_parents WHERE revision_id=$1")
+        sqlx::query_scalar("SELECT parent_id FROM file_parents WHERE revision_id=$1")
             .bind(row.captured)
             .fetch_all(pool)
             .await
@@ -133,7 +133,7 @@ async fn hangs_right(
         );
     }
     let open: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM conflicts WHERE branch=$1 AND base=$2")
+        sqlx::query_scalar("SELECT count(*) FROM file_conflicts WHERE branch=$1 AND base=$2")
             .bind(&row.branch)
             .bind(row.base)
             .fetch_one(pool)

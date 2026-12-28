@@ -23,6 +23,7 @@ pub use engine::{
 };
 pub use store::{JobKind, LinkState};
 
+#[cfg(feature = "standalone")]
 use sqlx::PgPool;
 
 #[derive(Debug, thiserror::Error)]
@@ -40,7 +41,11 @@ pub enum Error {
     Invalid(&'static str),
 }
 
-/// Apply the sync tables on top of the file log's schema, once.
+/// The sync tables. They go on top of the file log's.
+pub const SCHEMA: &str = include_str!("../migrations/0001_sync.sql");
+
+/// Apply the log's standalone schema and the sync tables, once.
+#[cfg(feature = "standalone")]
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     aulora_files::migrate(pool).await?;
     let mut tx = aulora_files::tx::read_committed(pool).await?;
@@ -51,9 +56,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
         .fetch_one(&mut *tx)
         .await?;
     if !applied {
-        sqlx::raw_sql(include_str!("../migrations/0001_sync.sql"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())

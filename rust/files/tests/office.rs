@@ -100,8 +100,8 @@ async fn ten_saves_of_the_budget_each_make_one_new_head() {
         round(&env, &mira, number).await;
     }
     let heads = env.count("SELECT count(*) FROM file_heads").await;
-    let revisions = env.count("SELECT count(*) FROM revisions").await;
-    let conflicts = env.count("SELECT count(*) FROM conflicts").await;
+    let revisions = env.count("SELECT count(*) FROM file_revisions").await;
+    let conflicts = env.count("SELECT count(*) FROM file_conflicts").await;
     assert_eq!((heads, revisions, conflicts), (10, 20, 0));
     env.consistent().await;
     env.drop_database().await;
