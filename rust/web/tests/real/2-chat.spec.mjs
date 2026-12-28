@@ -919,7 +919,7 @@ test("whoever loses a channel can copy what they hadn't sent", async ({
   const again = await theo.open("/people");
   const words = again.getByRole("group", { name: "What you wrote" });
   await expect(words).toHaveText(["half a thought", "a message that waits"]);
-  await expect(again.getByText(/^You can't open the channel where you wrote this/)).toBeVisible();
+  await expect(again.getByText(/^You can't open the place where you wrote this/)).toBeVisible();
   // They stay while the reader goes elsewhere, and go when the reader says so.
   await again.getByRole("link", { name: "Notes", exact: true }).filter({ visible: true }).click();
   await expect(heading(again)).toHaveText("Notes");
@@ -930,6 +930,53 @@ test("whoever loses a channel can copy what they hadn't sent", async ({
   await again.reload();
   await expect(heading(again)).toHaveText("Notes");
   await expect(words).toHaveCount(0);
+});
+
+test("a change to a sent message waits until it is saved, and isn't lost with the channel", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("half-changed", [theo]);
+  await theo.say(id, "Meet at the bridge");
+  await theo.say(id, "Bring a rope");
+  const page = await theo.open(`/chat/${id}`);
+  const field = page.getByRole("dialog", { name: "Edit message" }).getByRole("textbox", { name: "Text" });
+  const earlier = page.getByText(/^You began this change earlier/);
+  await choose(page, "Meet at the bridge", "Edit");
+  await field.fill("Meet at the mill");
+  // Closing the dialog, or the page, doesn't end it.
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  await page.reload();
+  await expect(row(page, "Meet at the bridge")).toBeVisible();
+  // Each message has its own.
+  await choose(page, "Bring a rope", "Edit");
+  await expect(field).toHaveValue("Bring a rope");
+  await expect(earlier).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await choose(page, "Meet at the bridge", "Edit");
+  await expect(field).toHaveValue("Meet at the mill");
+  await expect(earlier).toBeVisible();
+  await page.getByRole("button", { name: "Discard my changes" }).click();
+  await expect(field).toHaveValue("Meet at the bridge");
+  await field.fill("Meet at the ford");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(field).toHaveCount(0);
+  await expect(row(page, "Meet at the ford")).toBeVisible();
+  // Nothing is left of what was saved.
+  await page.reload();
+  await choose(page, "Meet at the ford", "Edit");
+  await expect(field).toHaveValue("Meet at the ford");
+  await expect(earlier).toHaveCount(0);
+
+  await field.fill("Meet at the old mill");
+  await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
+  await expect(page.getByRole("group", { name: "What you wrote" })).toHaveText(
+    "Meet at the old mill",
+  );
+  await expect(field).toHaveCount(0);
 });
 
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {

@@ -1,6 +1,6 @@
 //! What people say about a card, and what happened to it.
 use crate::{
-    card::{COMMENT, Whole, draft_place},
+    card::Whole,
     tools::{Tool, dialog},
 };
 use aulora_api::{
@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
-use aulora_web_shell::{Draft, Route};
+use aulora_web_shell::{Rewrite, Route};
 use aulora_web_ui::{Composer, Confirm, Dialog, For, Show, TextArea};
 use aulora_web_workspace::{Naming, Suggestions, named, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
@@ -142,12 +142,7 @@ fn too_long(text: &str) -> Option<String> {
 #[component]
 fn Write(whole: Whole) -> impl IntoView {
     let shell = whole.open.shell;
-    let place = whole.card.with_untracked(|card| {
-        let card = card.as_ref()?;
-        Some(draft_place(&card.board, &card.summary.id, COMMENT))
-    });
-    let (stream, slot) = place.unwrap_or_default();
-    let draft = Draft::new(shell, stream, slot);
+    let draft = whole.draft("comment", "Comment on", None);
     let problem = RwSignal::new(None::<String>);
     let busy = StoredValue::new(false);
     let node = NodeRef::<Textarea>::new();
@@ -248,52 +243,71 @@ pub fn EditDialog(
     editing: RwSignal<Option<Comment>>,
     open: RwSignal<bool>,
 ) -> impl IntoView {
-    let shell = whole.open.shell;
-    let text = RwSignal::new(String::new());
-    let problem = RwSignal::new(None::<String>);
-    let before = move || editing.with(|own| own.as_ref().and_then(|own| own.body.clone()));
-    Effect::new(move |_| {
-        if editing.with(Option::is_some) {
-            text.set(before().unwrap_or_default());
-            problem.set(None);
-        }
-    });
     Effect::new(move |_| {
         if !open.get() {
             editing.set(None);
         }
     });
-    shell.protect(Signal::derive(move || {
-        open.get() && text.with(|text| before().as_ref() != Some(text))
-    }));
+    view! {
+        <Dialog open title="Edit the comment">
+            <EditForm whole editing open />
+        </Dialog>
+    }
+}
+
+/// It is kept like a draft until it is saved or discarded.
+#[component]
+fn EditForm(
+    whole: Whole,
+    editing: RwSignal<Option<Comment>>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let shell = whole.open.shell;
+    let Some(own) = editing.get_untracked() else {
+        return ().into_any();
+    };
+    let draft = whole.draft(&format!("edit:{}", own.id), "Change to a comment on", None);
+    let rewrite = Rewrite::new(draft, own.body.unwrap_or_default());
+    let id = StoredValue::new(own.id);
+    let problem = RwSignal::new(None::<String>);
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let body = text.with_untracked(|text| trimmed(text).to_owned());
+        let body = rewrite.text.with_untracked(|text| trimmed(text).to_owned());
         if let Some(long) = too_long(&body) {
             problem.set(Some(long));
             return;
         }
-        let Some(own) = editing.get_untracked() else {
-            return;
-        };
-        let comment = own.id;
+        problem.set(None);
+        let (comment, saved) = (id.get_value(), rewrite.when_saved());
         run(shell, EditComment { comment, body }, move |()| {
+            saved();
             open.try_set(false);
         });
     };
     view! {
-        <Dialog open title="Edit the comment">
-            <form on:submit=save>
-                <TextArea label="Comment" value=text />
-                <p class="problem" role="alert">
-                    {move || problem.get()}
-                </p>
+        <form on:submit=save>
+            {rewrite
+                .is_restored
+                .then(|| {
+                    view! { <p class="hint">"You began this change earlier. It isn't saved yet."</p> }
+                })}
+            <TextArea label="Comment" value=rewrite.text />
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+            <div class="actions">
                 <button class="button primary" type="submit">
                     "Save"
                 </button>
-            </form>
-        </Dialog>
+                <Show when=move || rewrite.is_changed.get()>
+                    <button class="button" type="button" on:click=move |_| rewrite.discard()>
+                        "Discard my changes"
+                    </button>
+                </Show>
+            </div>
+        </form>
     }
+    .into_any()
 }
 
 #[component]

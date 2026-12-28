@@ -123,8 +123,9 @@ Use these from the features that are there already:
 | [`for_members`](features/workspace/src/lib.rs) | Draws a view for members, and the way in for everyone else |
 
 The server's rights decide what is offered. When it takes a channel away, the open view closes, and its
-messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
-the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
+messages, search index, drafts and unsent messages leave the store at once. The same goes for a board.
+What somebody wrote there and didn't send is [shown to them](crates/shell/src/rescue.rs) once, to copy. A
+stream that ends because the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
 ## Other servers
 
@@ -204,7 +205,7 @@ the message that quotes it.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
-  changed it, their text stands beside it.
+  changed it, their text stands beside it. A change to a comment or a message is a draft too.
 
 ## Notes
 

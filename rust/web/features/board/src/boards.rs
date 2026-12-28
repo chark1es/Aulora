@@ -1,5 +1,5 @@
 //! The boards that someone may open.
-use crate::search::Search;
+use crate::{card::board_stream, search::Search};
 use aulora_api::{
     Id,
     access::Permission,
@@ -34,6 +34,10 @@ pub fn boards(shell: Shell) -> AnyView {
             match update {
                 StreamUpdate::Snapshot { data, .. } => {
                     if let Ok(found) = Vec::<BoardSummary>::deserialize(data) {
+                        // Finds what was lost while this browser was closed.
+                        let all: Vec<String> =
+                            found.iter().map(|board| board_stream(&board.id)).collect();
+                        shell.retain("board:", &all.iter().map(String::as_str).collect());
                         list.set(Some(found));
                     }
                 }
@@ -41,6 +45,9 @@ pub fn boards(shell: Shell) -> AnyView {
                     data: Some(data), ..
                 } => {
                     if let Ok(change) = BoardChange::deserialize(data) {
+                        if change.board.is_none() {
+                            shell.purge(&[board_stream(&change.id).as_str()]);
+                        }
                         list.update(|list| {
                             if let Some(list) = list {
                                 received(list, change);
@@ -48,7 +55,10 @@ pub fn boards(shell: Shell) -> AnyView {
                         });
                     }
                 }
-                StreamUpdate::Closed(_) => closed.set(true),
+                StreamUpdate::Closed(_) => {
+                    shell.retain("board:", &BTreeSet::new());
+                    closed.set(true);
+                }
                 _ => {}
             }
         })));

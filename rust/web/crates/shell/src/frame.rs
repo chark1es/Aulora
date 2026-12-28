@@ -1,6 +1,7 @@
 use crate::{
     Part, Place, Server, Shell, Storage, ThemePicker, View, initials,
     part::{load_all, piece},
+    rescue::Rescued,
     shell::Phase,
     tips::tips,
 };
@@ -160,7 +161,7 @@ fn leaving(shell: Shell) -> AnyView {
     .into_any()
 }
 
-/// What [`Shell::tell`] said, and what the reader wrote in a channel that they lost, wherever
+/// What [`Shell::tell`] said, and what the reader wrote in a place that they lost, wherever
 /// they are.
 fn told(shell: Shell) -> impl IntoView {
     let (told, rescued) = (shell.told(), shell.rescued());
@@ -176,8 +177,9 @@ fn told(shell: Shell) -> impl IntoView {
     let words = move || {
         let words = rescued.get();
         (!words.is_empty()).then(|| {
-            let words = words.into_iter().map(|text| {
+            let words = words.into_iter().map(|Rescued { place, text }| {
                 view! {
+                    {(!place.is_empty()).then(|| view! { <p class="hint">{place}</p> })}
                     <pre class="code" tabindex="0" role="group" aria-label="What you wrote">
                         {text}
                     </pre>
@@ -185,7 +187,7 @@ fn told(shell: Shell) -> impl IntoView {
             });
             view! {
                 <p>
-                    "You can't open the channel where you wrote this any more. Copy what you need, because it isn't stored."
+                    "You can't open the place where you wrote this any more. Copy what you need, because it isn't stored."
                 </p>
                 {words.collect_view()}
             }

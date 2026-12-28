@@ -1,4 +1,8 @@
-use crate::{Kept, Servers, Shared, View, worker::Worker};
+use crate::{
+    Kept, Servers, Shared, View,
+    rescue::{self, Rescued},
+    worker::Worker,
+};
 use aulora_api::{Config, Id};
 use aulora_storage::{Account, Store, Window};
 use aulora_web_client::{
@@ -81,9 +85,9 @@ pub struct Shell {
     announcement: Shared<String>,
     saving: Shared<Saving>,
     told: RwSignal<Option<String>>,
-    /// What this person wrote in channels that they can't open any more. It is only here, until
+    /// What this person wrote in places that they can't open any more. It is only here, until
     /// they have copied what they need.
-    rescued: RwSignal<Vec<String>>,
+    rescued: RwSignal<Vec<Rescued>>,
     /// The server needs a newer client than this one.
     pub(crate) outdated: RwSignal<bool>,
     /// Connected before.
@@ -296,7 +300,7 @@ impl Shell {
         self.told
     }
 
-    pub(crate) fn rescued(&self) -> RwSignal<Vec<String>> {
+    pub(crate) fn rescued(&self) -> RwSignal<Vec<Rescued>> {
         self.rescued
     }
 
@@ -412,24 +416,35 @@ impl Shell {
     }
 
     /// Deletes what was stored for streams that this account may not read any
-    /// more. Whatever this person wrote in a channel and didn't send is shown to them, so that
-    /// they can copy it. An unfinished purge keeps a stream hidden and runs again later.
+    /// more. Whatever this person wrote there and didn't send is shown to them, so that they can
+    /// copy it. An unfinished purge keeps a stream hidden and runs again later.
     pub fn purge(&self, streams: &[&str]) {
         let Some(local) = self.local() else { return };
         let ((mut words, messages), purged) =
-            local.with(|store| (unsent(store, streams), store.purge(streams)));
+            local.with(|store| (rescue::unsent(store, streams), store.purge(streams)));
         let is_shown = |id: &String| messages.iter().any(|(own, _)| own == id);
         let others = purged.operations.iter().filter(|id| !is_shown(id)).count();
-        words.extend(messages.into_iter().map(|(_, body)| body));
-        if !words.is_empty() {
-            self.rescued.update(|all| all.extend(words));
-        }
+        words.extend(messages.into_iter().map(|(_, message)| message));
+        self.show_rescued(words);
         match others {
             0 => {}
             1 => self.tell("An unsent message was deleted, because you can't open its channel."),
             n => self.tell(format!(
                 "{n} unsent messages were deleted, because you can't open their channels."
             )),
+        }
+    }
+
+    /// The same for the drafts in one part of a stream, such as a card of a board: those whose
+    /// slots begin with `prefix`. They need a name: see [`Draft::named`](crate::Draft::named).
+    pub fn hand_back(&self, stream: &str, prefix: &str) {
+        let Some(local) = self.local() else { return };
+        self.show_rescued(local.with(|store| rescue::take(store, stream, prefix)));
+    }
+
+    fn show_rescued(&self, words: Vec<Rescued>) {
+        if !words.is_empty() {
+            self.rescued.update(|all| all.extend(words));
         }
     }
 
@@ -649,24 +664,6 @@ impl Shell {
             }
         });
     }
-}
-
-/// What was written in these channels and not sent: the drafts, and the words of each message
-/// that waits or failed, with its ID.
-fn unsent(store: &Store, streams: &[&str]) -> (Vec<String>, Vec<(String, String)>) {
-    let is_channel = |stream: &&&str| stream.starts_with("chat:");
-    let channels: Vec<&str> = streams.iter().filter(is_channel).copied().collect();
-    let has_words = |text: &String| !text.trim().is_empty();
-    let drafts = channels.iter();
-    let drafts = drafts.flat_map(|stream| store.drafts(stream).unwrap_or_default());
-    let messages = store.operations().unwrap_or_default().into_iter();
-    let messages = messages.filter(|one| channels.contains(&one.stream.as_str()));
-    let messages = messages.filter_map(|one| {
-        let saved: serde_json::Value = serde_json::from_slice(&one.payload).ok()?;
-        let body = saved["args"]["body"].as_str()?.to_owned();
-        has_words(&body).then_some((one.id, body))
-    });
-    (drafts.filter(has_words).collect(), messages.collect())
 }
 
 /// Keeps the page above an on-screen keyboard. Phones shrink only the visible

@@ -1,4 +1,5 @@
 //! One open board: its stream, and what someone does with it.
+use crate::card::board_stream;
 use aulora_api::{
     Id,
     board::{Board, BoardSnapshot, CardChange, CardSummary, ColumnOrder, UpdateBoard},
@@ -35,7 +36,7 @@ impl Open {
             behind: RwSignal::new(false),
             subscription: StoredValue::new_local(None),
         };
-        let stream = format!("board:{id}");
+        let stream = board_stream(id);
         let subscription = shell
             .live()
             .subscribe(&stream, move |update| open.hear(update));

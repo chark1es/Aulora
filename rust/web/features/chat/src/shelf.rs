@@ -11,6 +11,7 @@ use aulora_api::{
 use aulora_client_chat::track::{quote_of, searchable};
 use aulora_storage::{Change, Collection, Document, Edge, Event, Record, SearchText};
 use aulora_web_client::decode;
+use aulora_web_shell::clear_draft;
 use aulora_web_storage::Local;
 
 /// Its records' positions are the places where complete history begins.
@@ -20,6 +21,11 @@ const FLOOR: Collection = match Collection::custom(16) {
 };
 /// The first messages on screen after a start.
 const FIRST: usize = 100;
+
+/// Where another text for a message is among the drafts of its channel.
+pub fn edit_slot(message: &Id) -> String {
+    format!("edit:{message}")
+}
 
 fn text(message: &Message) -> Option<SearchText> {
     Some(SearchText {
@@ -87,6 +93,9 @@ pub fn snapshot(local: &Local, stream: &str, head: i64, found: &ChannelSnapshot)
 pub fn event(local: &Local, stream: &str, seq: i64, message: Option<&Message>) {
     let changes = message.map(|m| change(m, seq)).into_iter().collect();
     let _ = local.with(|store| store.apply(stream, &[Event { seq, changes }]));
+    if let Some(gone) = message.filter(|message| message.deleted_at.is_some()) {
+        local.with(|store| clear_draft(store, stream, &edit_slot(&gone.id)));
+    }
 }
 
 /// Keeps a page that joins what is kept already. The server read it when the
