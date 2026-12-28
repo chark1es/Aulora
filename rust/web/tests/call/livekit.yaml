@@ -7,11 +7,10 @@ rtc:
   tcp_port: 7881
   udp_port: 7882
   use_external_ip: false
-  # LiveKit opens a socket on every interface, names each one with
-  # `--node-ip`, and
-  # keeps one of them by chance. If that is Docker's, its packets come from
-  # another address than it says, and a relay drops them. A deployment doesn't need
-  # this: LiveKit has only one interface in its container.
+  # LiveKit opens a socket on every interface, names each one with `--node-ip`,
+  # and keeps one of them by chance. If that is Docker's, its packets come from
+  # another address than it says, and a relay drops them. In a deployment, LiveKit
+  # has only one interface in its container.
   ips:
     includes: [ADDRESS/32]
 room:
