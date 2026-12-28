@@ -361,6 +361,8 @@ impl Handle for ArchiveNote {
 impl Handle for DeleteNote {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         enter(ctx, Permission::DeleteNotes).await?;
+        // Meetings first, as when one gets its note.
+        crate::meetings::without_note(ctx, &self.note).await?;
         let gone = sqlx::query("DELETE FROM notes WHERE id = $1")
             .bind(self.note.as_str())
             .execute(ctx.db())

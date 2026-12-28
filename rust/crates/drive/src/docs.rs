@@ -8,7 +8,8 @@ use aulora_api::{
     Failure, Id,
     documents::{Content, Edits},
     files::{
-        EditedGoogle, GoogleContent, GoogleKind, GoogleTab, OpenGoogle, OpenedGoogle, ReadGoogle,
+        EditedGoogle, GoogleContent, GoogleKind, GoogleTab, GoogleView, OpenGoogle, OpenedGoogle,
+        ReadGoogle,
     },
 };
 use aulora_client_edit::structure::{is_structure, waits};
@@ -19,7 +20,7 @@ use aulora_client_files::{
 
 use crate::{
     Fresh, Now, Rescued, Say,
-    file::EDITS_SLOT,
+    file::{EDITS_SLOT, UNSENT},
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     words::{refusal, typed},
@@ -52,6 +53,17 @@ pub struct Cells {
     pub count: (u32, u32),
 }
 
+/// All of a document at once, to look at.
+#[derive(Default)]
+struct All {
+    here: Option<view::Overview>,
+    /// One that is on its way. It takes the place of the other as a whole.
+    next: Option<view::Overview>,
+    /// As that of a [`Doc`].
+    round: u64,
+    problem: Option<String>,
+}
+
 /// An open Google document.
 pub struct Doc {
     id: Id,
@@ -60,8 +72,9 @@ pub struct Doc {
     fresh: Fresh,
     /// The tab that somebody chose.
     tab: Option<String>,
-    /// Another reading has another number. An answer to an older one doesn't count.
-    round: u32,
+    /// Another reading has another number, also after the document was closed. An answer to an
+    /// older one doesn't count.
+    round: u64,
     /// The last one that is here as a whole.
     reading: Option<view::Google>,
     /// One that is on its way. It takes the place of the other as a whole.
@@ -72,6 +85,7 @@ pub struct Doc {
     /// Those that were asked for last.
     asked: Cells,
     problem: Option<String>,
+    all: All,
     session: Option<Session>,
     /// What each revision has become by a save from here alone.
     own: BTreeMap<String, String>,
@@ -154,6 +168,23 @@ impl Doc {
         self.problem.as_deref()
     }
 
+    /// The document as a whole, as far as somebody has asked for it.
+    pub fn overview(&self) -> Option<&view::Overview> {
+        self.all.here.as_ref()
+    }
+
+    /// Whether a newer one is on its way, and why it didn't come.
+    pub fn overview_state(&self) -> (bool, Option<&str>) {
+        (self.all.next.is_some(), self.all.problem.as_deref())
+    }
+
+    /// Whether the document has changed since [`overview`](Self::overview) was written.
+    pub fn is_overview_old(&self) -> bool {
+        let shown = self.overview().and_then(view::Overview::modified_at);
+        let now = self.opened.as_ref().map(|it| it.file.modified_at);
+        shown.zip(now).is_some_and(|(shown, now)| shown < now)
+    }
+
     pub fn saving(&self) -> State {
         self.session.as_ref().map_or(State::Saved, Session::state)
     }
@@ -193,7 +224,7 @@ impl Doc {
         if !hub.is_online() {
             return;
         }
-        self.round += 1;
+        self.round = hub.number();
         let (doc, round) = (self.id.clone(), self.round);
         self.problem = None;
         if self.is_sheet() {
@@ -233,7 +264,7 @@ impl Doc {
 }
 
 /// It is no stream of the server's. The device keeps what was typed under this name.
-fn stream(doc: &Id) -> String {
+pub(crate) fn stream(doc: &Id) -> String {
     format!("google:{doc}")
 }
 
@@ -271,6 +302,7 @@ impl Docs {
                 shown: FIRST_CELLS,
                 asked: FIRST_CELLS,
                 problem: None,
+                all: All::default(),
                 session: None,
                 own: BTreeMap::new(),
                 leaves: None,
@@ -301,8 +333,9 @@ impl Docs {
     pub fn close(&mut self, id: &Id) {
         if let Some(doc) = self.open.get_mut(id) {
             doc.views = doc.views.saturating_sub(1);
-            if doc.views == 0 && doc.leaves.is_some() {
-                doc.leaves = Some(0);
+            if doc.views == 0 {
+                doc.all = All::default();
+                doc.leaves = doc.leaves.map(|_| 0);
             }
         }
         self.sweep(id);
@@ -352,13 +385,67 @@ impl Docs {
         let cells = Cells { at, count };
         if let Some(question) = doc.ask_cells(cells) {
             doc.asked = cells;
-            doc.round += 1;
+            doc.round = hub.number();
             let asked = Asked::Cells {
                 doc: id.clone(),
                 round: doc.round,
             };
             hub.send(question, asked);
         }
+    }
+
+    /// Reads all of it, unless that is on its way.
+    pub fn show_all(&mut self, hub: &mut Hub, id: &Id) {
+        let Some(doc) = self.open.get_mut(id) else {
+            return;
+        };
+        if doc.all.next.is_some() || doc.fresh.is_gone() || !hub.is_online() {
+            return;
+        }
+        let reading = view::Overview::new(id.clone());
+        doc.all.round = hub.number();
+        doc.all.problem = None;
+        if let Some(question) = reading.next() {
+            let (doc, round) = (id.clone(), doc.all.round);
+            hub.send(question, Asked::Overview { doc, round });
+        }
+        doc.all.next = Some(reading);
+        hub.say(Say::Doc(id.clone()));
+    }
+
+    pub fn overview(
+        &mut self,
+        hub: &mut Hub,
+        id: &Id,
+        round: u64,
+        answer: Result<GoogleView, Failure>,
+    ) {
+        let Some(doc) = self.open.get_mut(id).filter(|doc| doc.all.round == round) else {
+            return;
+        };
+        let Some(mut reading) = doc.all.next.take() else {
+            return;
+        };
+        match answer.map(|part| reading.take(part)) {
+            Ok(Ok(Step::Done)) => doc.all.here = Some(reading),
+            Ok(Ok(Step::More | Step::Again)) => match reading.next() {
+                Some(question) => {
+                    doc.all.next = Some(reading);
+                    let doc = id.clone();
+                    hub.send(question, Asked::Overview { doc, round });
+                }
+                None => doc.all.problem = Some(BUSY.into()),
+            },
+            Ok(Err(_)) => doc.all.problem = Some(ODD.into()),
+            Err(why) if is_gone(&why) => {
+                // A look says whether it is.
+                doc.all.problem = Some(refusal(&why));
+                doc.looking = false;
+                doc.look(hub);
+            }
+            Err(why) => doc.all.problem = Some(refusal(&why)),
+        }
+        hub.say(Say::Doc(id.clone()));
     }
 
     pub fn opened(
@@ -405,7 +492,7 @@ impl Docs {
         &mut self,
         hub: &mut Hub,
         id: &Id,
-        round: u32,
+        round: u64,
         answer: Result<GoogleContent, Failure>,
         now: Now,
     ) {
@@ -437,7 +524,7 @@ impl Docs {
         &mut self,
         hub: &mut Hub,
         id: &Id,
-        round: u32,
+        round: u64,
         answer: Result<GoogleContent, Failure>,
         now: Now,
     ) {
@@ -643,8 +730,11 @@ impl Docs {
         let Some(doc) = self.open.get_mut(id) else {
             return;
         };
-        let text = doc.unsaved().map(|edits| typed(&edits)).unwrap_or_default();
-        if !text.is_empty() {
+        let text = doc.unsaved().map(|edits| typed(&edits));
+        if text.as_ref().is_some_and(|text| text.trim().is_empty()) {
+            hub.tell(UNSENT);
+        }
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
             let name = doc.opened.as_ref().and_then(|it| it.file.name.clone());
             hub.rescue(Rescued {
                 file: id.clone(),
@@ -656,7 +746,8 @@ impl Docs {
         (doc.opened, doc.cells) = (None, None);
         (doc.reading, doc.next) = (None, None);
         (doc.session, doc.leaves, doc.look_at) = (None, None, None);
-        doc.round += 1;
+        // An answer that is still on its way belongs to nothing.
+        (doc.all, doc.round) = (All::default(), 0);
         doc.fresh = Fresh::Gone(why.to_owned());
         hub.say(Say::Doc(id.clone()));
         self.sweep(id);

@@ -199,13 +199,14 @@ pub fn rights(
 ) {
     for (group, rights) in words::RIGHTS {
         form.muted(group);
-        for (permission, words) in rights {
+        for (permission, label) in rights {
             let permission = *permission;
             let can = may(view, form.cx, |rights| may_give(rights, permission));
             let one = Permissions::of(&[permission]);
             let id = format!("right.{permission:?}");
             let on = now.contains(permission);
-            form.switch(&id, *words, "", on, can, move |view, on, cx| {
+            let note = words::about_right(permission).unwrap_or_default();
+            form.switch(&id, *label, note, on, can, move |view, on, cx| {
                 let next = if on { now.with(one) } else { now.without(one) };
                 view.write(Field::Rights, next.bits().to_string(), cx);
             });
@@ -255,7 +256,8 @@ pub fn people(view: &mut View, form: &mut Form) {
         let detail = member.map(|member| standing(member, &roles, now));
         let to = Page::Person(person.user.clone());
         let detail = detail.unwrap_or_default();
-        form.link(person.user.as_str(), name_of(person), detail, to);
+        let face = form.face(view, &person.user, 9);
+        form.link_with(face, person.user.as_str(), name_of(person), detail, to);
     }
     form.more(view, &question);
 }
@@ -283,7 +285,7 @@ pub fn person(view: &mut View, id: &Id, form: &mut Form) {
     };
     let name = name_of(&profile.person);
     form.section("Who it is");
-    form.text(name.clone());
+    form.whose(view, id, name.clone());
     if let Some(bio) = &profile.bio {
         form.text(bio.clone());
     }
@@ -575,12 +577,14 @@ fn explained(view: &mut View, form: &mut Form, id: &Id) {
     }
 }
 
-const EXPIRES: [(&str, &str); 4] = [
+const EXPIRES: [(&str, &str); 5] = [
     ("day", "After a day"),
     ("week", "After a week"),
     ("month", "After 30 days"),
+    ("date", "After a day that you choose"),
     ("never", "Never"),
 ];
+const SHOWN: [(&str, &str); 3] = [("active", "Active"), ("ended", "Ended"), ("all", "All")];
 const INVITES: [(&str, &str); 3] = [
     ("link", "A link"),
     ("email", "A mail to one address"),
@@ -604,10 +608,30 @@ pub fn invites(view: &mut View, form: &mut Form) {
     form.section("Invites");
     let question = Invites { before: None };
     if let Some(invites) = form.list(view, &question) {
+        let shown = view.picked("invites.shown").unwrap_or("active").to_owned();
+        form.choice(
+            "invites.shown",
+            "Which ones",
+            &SHOWN,
+            &shown,
+            Ok(()),
+            |view, value, cx| {
+                view.pick("invites.shown", value.to_owned(), cx);
+            },
+        );
+        let fits = |invite: &&Invite| match &*shown {
+            "all" => true,
+            "ended" => invite.status != InviteStatus::Active,
+            _ => invite.status == InviteStatus::Active,
+        };
+        let fitting: Vec<&Invite> = invites.iter().filter(fits).collect();
         if invites.is_empty() {
             form.muted("Nobody has made one yet.");
+        } else if fitting.is_empty() {
+            // Older ones can be further down in the list.
+            form.muted("None of those that are loaded here.");
         }
-        for invite in &invites {
+        for invite in fitting {
             row_of(view, form, invite, ends);
         }
         form.more(view, &question);
@@ -630,24 +654,27 @@ pub fn invites(view: &mut View, form: &mut Form) {
                 },
             );
             let by = called(view, &one.added_by, form.cx);
-            let detail = format!("Added by {by}, {}", moment(one.added_at));
-            form.row(one.id.as_str(), one.pattern, detail, vec![remove]);
+            let mut detail = vec![format!("Added by {by}, {}", moment(one.added_at))];
+            detail.extend(one.note);
+            form.row(
+                one.id.as_str(),
+                one.pattern,
+                detail.join(" · "),
+                vec![remove],
+            );
         }
     }
     if makes.is_ok() {
         let add: Act = Rc::new(|view, w, cx| {
             let pattern = view.take("pattern", w, cx);
-            change(
-                view,
-                AllowAddress {
-                    pattern,
-                    note: None,
-                },
-                cx,
-            );
+            let note = view.take("pattern.note", w, cx);
+            let note = Some(note).filter(|note| !note.trim().is_empty());
+            change(view, AllowAddress { pattern, note }, cx);
         });
         let label = "Address, or a domain such as @example.com";
         form.own(view, "pattern", label, Some(add.clone()));
+        let label = "Why it is here, for others who manage invites";
+        form.own(view, "pattern.note", label, Some(add.clone()));
         form.main("allow", "Add", true, add);
     }
 }
@@ -676,6 +703,7 @@ fn new_invite(view: &mut View, form: &mut Form) {
             view.pick("expires", value.to_owned(), cx);
         },
     );
+    let by_date = expires == "date";
     let make: Act = Rc::new(|view, _, cx| {
         let kind = match view.picked("invite") {
             Some("email") => InviteKind::Email,
@@ -695,6 +723,14 @@ fn new_invite(view: &mut View, form: &mut Form) {
             Err(problem) => return view.say(problem, cx),
         };
         let now = view.server_time(cx);
+        let last = day(&view.value("last-day", cx), true);
+        if view.picked("expires") == Some("date") {
+            match last {
+                None => return view.say("Write the last day like 2026-12-28.", cx),
+                Some(end) if end <= now => return view.say("That day is over already.", cx),
+                Some(_) => {}
+            }
+        }
         let text = |key: &str| Some(view.value(key, cx)).filter(|text| !text.trim().is_empty());
         let new = NewInvite {
             kind,
@@ -703,6 +739,7 @@ fn new_invite(view: &mut View, form: &mut Form) {
             expires: match view.picked("expires") {
                 Some("day") => Expiry::At(now + DAY),
                 Some("month") => Expiry::At(now + 30 * DAY),
+                Some("date") => last.map_or(Expiry::Week, Expiry::At),
                 Some("never") => Expiry::Never,
                 _ => Expiry::Week,
             },
@@ -713,6 +750,10 @@ fn new_invite(view: &mut View, form: &mut Form) {
             settings.invite(accounts, new, now)
         });
     });
+    if by_date {
+        let label = "The last day that it works, such as 2026-12-28";
+        form.own(view, "last-day", label, Some(make.clone()));
+    }
     if kind == "code" {
         form.own(
             view,
@@ -830,7 +871,7 @@ pub fn bans(view: &mut View, form: &mut Form) {
                 change(view, Unban { user }, cx);
             },
         );
-        form.row(ban.user.as_str(), name, detail.join(" · "), vec![lift]);
+        form.person(view, &ban.user, name, detail.join(" · "), vec![lift]);
     }
     form.more(view, &question);
 }

@@ -15,6 +15,7 @@ use aulora_media::{
     share::ShareHost,
     video::covers::Own,
 };
+use aulora_ui_connections::{Hosted, Waiting};
 use aulora_ui_gpui::{
     CallRequest, CallState, Shell,
     diagnostics::{Level, record},
@@ -41,6 +42,7 @@ mod cover;
 mod float;
 mod page;
 mod pictures;
+mod removed;
 mod share;
 #[cfg(test)]
 mod tests;
@@ -116,6 +118,19 @@ pub struct Asks {
     pub title: SharedString,
 }
 
+struct Guests {
+    account: u64,
+    hosted: Hosted,
+    waiting: Entity<Waiting>,
+    _follows: Subscription,
+}
+
+struct Written {
+    account: u64,
+    call: Id,
+    transcript: Id,
+}
+
 /// The call that someone is in, for every window, the tray and the menus, and those that ring.
 pub struct Calling {
     people: Entity<People>,
@@ -145,6 +160,10 @@ pub struct Calling {
     refused: Option<SharedString>,
     /// The meeting that the present call belongs to.
     meeting: Option<(Id, SharedString)>,
+    /// Whose guests these are, and who of them waits.
+    guests: Option<Guests>,
+    /// The last transcript of the present call, or of the one that was before.
+    written: Option<Written>,
     /// A meeting to go to, once they agree to leave the call that they are in.
     asks: Option<Asks>,
     /// The small window that stays on top.
@@ -199,6 +218,8 @@ impl Calling {
                 met: HashSet::new(),
                 refused: None,
                 meeting: None,
+                guests: None,
+                written: None,
                 asks: None,
                 above: None,
                 file,
@@ -234,6 +255,8 @@ impl Calling {
             .update(cx, |pictures, cx| pictures.follow(call, cx));
         self.look_for_rings(cx);
         self.look_for_meeting(cx);
+        self.look_for_guests(cx);
+        self.look_for_transcript();
         if !self.is_busy() {
             self.asks = None;
         }
@@ -338,6 +361,84 @@ impl Calling {
         });
     }
 
+    /// A call can become that of a meeting while it goes on, and then it has other guests.
+    fn look_for_guests(&mut self, cx: &mut Context<Self>) {
+        let found = self.now.as_ref().and_then(|(number, view)| {
+            let call = view.call.as_ref()?;
+            let id = Id::new(call.id.0.as_str())?;
+            let hosted = match &self.meeting {
+                Some((meeting, _)) => Hosted::Meeting(meeting.clone()),
+                None => Hosted::Channel {
+                    channel: Id::new(call.channel.as_ref()?.0.as_str())?,
+                    call: id.clone(),
+                },
+            };
+            Some((*number, id, hosted))
+        });
+        let known = self.guests.as_ref();
+        let known = known.map(|guests| (guests.account, &guests.hosted));
+        if known == found.as_ref().map(|(number, _, hosted)| (*number, hosted)) {
+            return;
+        }
+        self.guests = found.map(|(account, call, hosted)| {
+            let waiting = cx.new(|cx| Waiting::new(account, call, cx));
+            Guests {
+                _follows: cx.observe(&waiting, |_, _, cx| cx.notify()),
+                account,
+                hosted,
+                waiting,
+            }
+        });
+    }
+
+    /// The call or the meeting whose guests this person may bring or answer for.
+    fn hosted(&self, cx: &App) -> Option<&Hosted> {
+        let guests = self.guests.as_ref()?;
+        let concerns = guests.waiting.read(cx).concerns();
+        concerns.then_some(&guests.hosted)
+    }
+
+    /// The transcript stays after the call, because that is when people read it.
+    fn look_for_transcript(&mut self) {
+        let Some((account, view)) = &self.now else {
+            return;
+        };
+        let Some(call) = view
+            .call
+            .as_ref()
+            .and_then(|call| Id::new(call.id.0.as_str()))
+        else {
+            return;
+        };
+        let about = view.transcription.as_ref();
+        if let Some(transcript) = about.and_then(|about| Id::new(about.transcript.0.as_str())) {
+            self.written = Some(Written {
+                account: *account,
+                call,
+                transcript,
+            });
+        } else if self.written.as_ref().is_some_and(|it| it.call != call) {
+            self.written = None;
+        }
+    }
+
+    /// The transcript of the present or the last call of this account.
+    fn written(&self, account: u64) -> Option<&Id> {
+        let written = self.written.as_ref().filter(|it| it.account == account);
+        written.map(|it| &it.transcript)
+    }
+
+    fn put_away_transcript(&mut self, cx: &mut Context<Self>) {
+        self.written = None;
+        cx.notify();
+    }
+
+    /// Says that guests wait, while some do.
+    fn guests_wait(&self, cx: &App) -> Option<SharedString> {
+        let words = self.guests.as_ref()?.waiting.read(cx).words()?;
+        Some(format!("{words}.").into())
+    }
+
     fn look_for_refusal(&mut self, cx: &mut Context<Self>) {
         let Some(number) = self.now.as_ref().map(|(number, _)| *number) else {
             self.refused = None;
@@ -395,6 +496,7 @@ impl Calling {
                     let counted = this.update(cx, |this, cx| {
                         this.look_for_rings(cx);
                         this.look_for_meeting(cx);
+                        this.look_for_guests(cx);
                         cx.notify();
                     });
                     if counted.is_err() {

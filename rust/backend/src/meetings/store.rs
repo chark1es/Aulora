@@ -9,7 +9,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    access::EVERYONE,
+    access::{Addon, EVERYONE},
     meetings::{DEFAULT_DURATION, Meeting, MeetingStatus},
 };
 use aulora_crypto::{Context, scope};
@@ -34,10 +34,12 @@ pub(super) struct Row {
     pub status: MeetingStatus,
     /// Its newest call, which may have ended.
     pub call: Option<Id>,
+    pub note: Option<Id>,
 }
 
 const ROW: &str = "SELECT m.id, m.title, m.description, m.starts_at, m.duration_minutes,
-    m.lead_minutes, m.channel_id, m.invite_only, m.locked, m.created_by, m.status, m.call_id
+    m.lead_minutes, m.channel_id, m.invite_only, m.locked, m.created_by, m.status, m.call_id,
+    m.note_id
     FROM meetings m";
 
 pub(super) fn status_name(status: MeetingStatus) -> &'static str {
@@ -73,6 +75,7 @@ fn row(raw: PgRow) -> Result<Row> {
             _ => return Err(anyhow::anyhow!("a stored state of a meeting is unknown").into()),
         },
         call: maybe("call_id")?,
+        note: maybe("note_id")?,
     })
 }
 
@@ -339,6 +342,8 @@ pub(super) async fn show(
     let mut lists = invited(db, &ids).await?;
     let calls: Vec<Id> = rows.iter().filter_map(|row| row.call.clone()).collect();
     let live = calls::live_among(db, &calls).await?;
+    let notes = viewer.has(Permission::ViewNotes)
+        && access::settings(db).await?.addons.contains(&Addon::Notes);
     let channels: HashMap<Id, Permissions> = access::visible_channels(db, &viewer.user, now)
         .await?
         .into_iter()
@@ -394,6 +399,7 @@ pub(super) async fn show(
             hosts: hosts && row.is_live(),
             early: (administrator || admitted) && row.is_live(),
             copied: has(&row.id, true),
+            note: row.note.filter(|_| notes),
             channel: row.channel,
             created_by: row.created_by,
             call: row.call.filter(|call| live.contains(call)),
