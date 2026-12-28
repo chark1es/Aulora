@@ -819,7 +819,9 @@ fn someone_chooses_what_is_behind_them(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn someone_puts_their_own_picture_behind_them(cx: &mut TestAppContext) {
-    let mut stage = Stage::new(cx);
+    let mut stage = Stage::starts(cx);
+    let left = json!({"backgroundEffect": "blur"});
+    stage.finds(Some(&choices(&left)), cx);
     stage.sees("Join the call in voice", cx);
     stage.choose("Join the call in voice", cx);
     stage.choose("More about sound and camera", cx);
@@ -831,6 +833,7 @@ fn someone_puts_their_own_picture_behind_them(cx: &mut TestAppContext) {
         let chosen = stage.folder.0.join("lake.png");
         cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
     };
+    stage.sees("it stayed there", cx);
     fs::write(&chosen, "no picture").unwrap();
     pick(&stage, cx);
     stage.sees("This picture can’t be read", cx);
@@ -841,6 +844,7 @@ fn someone_puts_their_own_picture_behind_them(cx: &mut TestAppContext) {
         .unwrap();
     pick(&stage, cx);
     stage.sees("My own picture", cx);
+    assert!(!stage.page(cx).contains("it stayed there"));
     let now = settings(&stage, cx);
     assert_eq!(now.background_effect, BackgroundEffect::Image);
     assert_eq!(now.background_image, "custom");

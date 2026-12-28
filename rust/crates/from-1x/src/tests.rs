@@ -250,4 +250,11 @@ fn what_somebody_chose_is_offered_once() {
     let mut past = room.open();
     past.chosen(Part::Voice).unwrap();
     assert_eq!(room.open().voice(), None, "it is asked once");
+    assert!(!room.open().was_blurred());
+    // This is about something that stayed there, so it holds after that too.
+    for (effect, blurred) in [("blur", true), ("image", false), ("none", false)] {
+        chose["voice"] = json!({"backgroundEffect": effect});
+        room.leave("choices.json", chose.to_string());
+        assert_eq!(room.open().was_blurred(), blurred, "{effect}");
+    }
 }

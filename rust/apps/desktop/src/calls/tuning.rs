@@ -1,6 +1,7 @@
 //! How someone sounds and looks in calls, with the names, limits and defaults of 1.x. Every
 //! change counts at once, also in the present call.
 use super::page::CallsView;
+use aulora_from_1x::Past;
 use aulora_media::{
     settings::{BackgroundEffect, BlurStrength, CameraResolution, Settings, Suppression},
     video::covers::{COVERS, OWN},
@@ -216,6 +217,13 @@ impl CallsView {
         };
         let id = self.id("tuning.behind.note");
         all.push(kit::note(self.host.colors(cx), id, note).into_any_element());
+        // 1.x hands over a blur for both, so nobody knows whether there was one.
+        let past = self.people.read(cx).past();
+        if !has_own && past.is_some_and(Past::was_blurred) {
+            let note = "If you had a picture of your own in the earlier app, it stayed there. Choose it once more.";
+            let id = self.id("tuning.behind.past");
+            all.push(kit::note(self.host.colors(cx), id, note).into_any_element());
+        }
         let add = "Use a picture of mine…";
         let add = self.act(
             "tuning.behind.add",
