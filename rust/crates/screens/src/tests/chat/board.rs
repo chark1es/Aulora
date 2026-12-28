@@ -357,7 +357,7 @@ fn a_notice_about_a_card_leads_to_it_on_its_board() {
         board: Some(id("b")),
         card: id("c1"),
     };
-    let touch = Action::GoTo(phone.account, place);
+    let touch = Action::GoTo(phone.account, place, String::new());
     // Whoever can't see boards finds it in the list at least.
     phone.may_on_boards("noAccess", &[]);
     phone.act(&touch);
@@ -453,6 +453,8 @@ fn two_people_write_the_same_title() {
     let paper = phone.page_of(&text);
     let labels: Vec<&str> = paper.buttons.iter().map(|one| one.label.as_str()).collect();
     assert_eq!(labels, ["Use mine", "Use theirs"]);
+    // Return would press a main one.
+    assert!(paper.buttons.iter().all(|button| !button.main));
     assert!(phone.left("board.update_card").is_empty());
     phone.act(&paper.buttons[0].action);
     let sent = &phone.left("board.update_card")[0]["args"];

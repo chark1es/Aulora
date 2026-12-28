@@ -210,6 +210,25 @@ fn a_note_survives_the_end_of_the_app() {
 }
 
 #[test]
+fn a_note_from_another_device_is_never_replaced_by_a_key() {
+    let paper = Paper::People(Text::Note(id("theo")));
+    let mut phone = Phone::new();
+    phone.people(Of::Note(id("theo")));
+    phone.answer(NOTE, Value::Null);
+    phone.put(&paper, 0, "Moves in May");
+    phone.pass(400);
+    let mut phone = phone.again();
+    phone.people(Of::Note(id("theo")));
+    let other = json!({"about": "theo", "body": "Moves in June", "updatedAt": 5});
+    phone.answer(NOTE, other);
+    let page = phone.sheet(&paper);
+    assert_eq!(page.fields[0].theirs.as_deref(), Some("Moves in June"));
+    let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
+    assert_eq!(labels, ["Use mine", "Use the other one"]);
+    assert!(page.buttons.iter().all(|button| !button.main));
+}
+
+#[test]
 fn a_ban_asks_first_and_takes_the_reason_along() {
     let mut phone = Phone::new();
     phone.may(&[Permission::Ban], &[]);

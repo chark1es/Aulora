@@ -208,7 +208,8 @@ pub enum Action {
 pub struct Button {
     pub action: Action,
     pub label: String,
-    /// There is one at most, and it stands out.
+    /// There is one at most, and it stands out. The keyboard can press it, so it is never the
+    /// one that replaces what somebody else wrote.
     pub main: bool,
     /// It takes something away, or can't be undone. Red, and the keyboard never presses it.
     pub is_danger: bool,

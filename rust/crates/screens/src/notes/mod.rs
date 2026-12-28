@@ -118,11 +118,16 @@ pub enum Act {
     File(Id, Option<Id>),
     Tag(Id, Id, bool),
     Archive(Id, bool),
-    MoveFolder(Id, Option<Id>),
+    /// The folder, its revision as the person sees it, and where it goes.
+    MoveFolder(Id, i64, Option<Id>),
     /// For the tag that someone names, `#rrggbb`.
     Color(String),
     /// Makes or changes what someone gave a name to.
     Make,
+    /// The same, in place of what somebody else changed meanwhile.
+    UseMine,
+    /// Leaves it as somebody else changed it.
+    UseTheirs,
     /// Someone is done with writing. Leaving the screen does the same.
     Done(Id),
     KeepMine(Id),
