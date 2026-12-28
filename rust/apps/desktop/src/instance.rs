@@ -24,6 +24,9 @@ const MAX_MESSAGE: usize = MAX_LINK + 64;
 const PATIENCE: Duration = Duration::from_millis(500);
 /// How long to wait for the answer. A stuck sender can be before this one.
 const ANSWER: Duration = Duration::from_millis(1500);
+/// How long to look whether the app has handled a message. It can be busy, for
+/// instance with opening its first window, and handles it then.
+const HANDLED: Duration = Duration::from_millis(300);
 /// How long to try before going on without the first app.
 const GIVE_UP: Duration = Duration::from_secs(3);
 
@@ -167,9 +170,17 @@ fn receive(mut stream: TcpStream, token: &str, events: &Sender<Event>) -> io::Re
     } else {
         Event::Open(link.to_owned())
     };
-    events
-        .send_blocking(event)
-        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    let closing = || io::Error::from(io::ErrorKind::BrokenPipe);
+    events.send_blocking(event).map_err(|_| closing())?;
+    // The app closes the channel when it begins to end, and whatever is still
+    // in it then is lost.
+    let sent = Instant::now();
+    while !events.is_empty() && sent.elapsed() < HANDLED {
+        if events.is_closed() {
+            return Err(closing());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     stream.write_all(b"ok\n")
 }
 
@@ -328,6 +339,23 @@ mod tests {
         let (events, _received) = unbounded();
         let next = start(&scratch.0, link, events).unwrap();
         assert!(matches!(next, Start::First(_)));
+    }
+
+    #[test]
+    fn a_link_that_the_closing_app_never_opens_is_not_taken() {
+        let scratch = Scratch::new("ending");
+        let (_lock, received) = scratch.first();
+        let ending = thread::spawn(move || {
+            while received.is_empty() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            // It begins to end with the link still waiting.
+            received.close();
+            received
+        });
+        let link = Some("aulora://open/RS/drive");
+        assert!(hand_over(&scratch.0.join("instance"), link).is_err());
+        assert_eq!(ending.join().unwrap().len(), 1);
     }
 
     #[test]

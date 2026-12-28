@@ -321,6 +321,13 @@ fn main() {
                 cx,
             );
         }
+        // A link that comes now has to start the next app instead.
+        let ending = received.clone();
+        cx.on_app_quit(move |_| {
+            ending.close();
+            async {}
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Ok(event) = received.recv().await {
                 cx.update(|cx| desktop.handle(event, cx));
