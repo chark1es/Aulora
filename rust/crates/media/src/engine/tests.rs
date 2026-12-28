@@ -15,6 +15,11 @@ use crate::{
 
 const DECODES: [VideoCodec; 3] = [VideoCodec::Vp8, VideoCodec::Vp9, VideoCodec::Av1];
 
+/// As the server makes them: nobody can read an account out of it.
+fn identity(user: &str, generation: Generation) -> SeatIdentity {
+    SeatIdentity(format!("r{}{generation}", user.len()))
+}
+
 /// A server with one call, "c1", between us and Ana.
 #[derive(Default)]
 struct Server {
@@ -46,13 +51,13 @@ impl Server {
         let row = |user: &str, generation, client: Option<&str>| Participant {
             user: user.into(),
             generation,
+            identity: identity(user, generation),
             client: client.map(Into::into),
-            guest_name: None,
+            guest: None,
             joined_at: 0,
             media: MediaFlags::default(),
             silenced: false,
             rights: None,
-            decodes: Some(DECODES.to_vec()),
         };
         CallSnapshot {
             id: "c1".into(),
@@ -71,6 +76,7 @@ impl Server {
             alone_deadline: None,
             alone_timeout_seconds: None,
             ended_because: None,
+            codecs: DECODES.to_vec(),
             report: false,
             server_now: 1_000,
         }
@@ -461,10 +467,7 @@ fn plain() -> Settings {
 
 fn ana() -> TrackKey {
     TrackKey {
-        seat: SeatIdentity {
-            user: "ana".into(),
-            generation: 1,
-        },
+        seat: identity("ana", 1),
         source: Source::Camera,
     }
 }
@@ -476,7 +479,7 @@ fn a_call_from_joining_to_leaving() {
         rig.join().await;
         let room = Arc::clone(&rig.room);
         rig.seen("speech", || *room.voice.lock().unwrap() > 0).await;
-        assert_eq!(room.admitted.lock().unwrap().len(), 1);
+        assert!(room.admitted.lock().unwrap().contains(&identity("ana", 1)));
         let view = rig.until("speaking", |view| {
             view.participants.iter().any(|p| p.is_self && p.speaking)
         });
@@ -639,7 +642,8 @@ fn a_running_share_moves_to_vp8_for_someone_who_needs_it() {
         let mut call = rig.server.call(2);
         let mut safari = call.participants[1].clone();
         safari.user = "sam".into();
-        safari.decodes = Some(vec![VideoCodec::Vp8, VideoCodec::H264]);
+        safari.identity = SeatIdentity("another".into());
+        call.codecs = vec![VideoCodec::Vp8];
         call.participants.push(safari);
         rig.server.tell(call);
         rig.until("moving", |view| view.sharing_codec == Some(VideoCodec::Vp8))
@@ -953,5 +957,24 @@ fn quitting_while_joining_gives_the_seat_back() {
         drop(engine);
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert_eq!(server.count("leave c1 1"), 1);
+    });
+}
+
+#[test]
+fn a_share_goes_no_lower_than_the_newcomer_needs() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(Settings {
+            screen_codec: crate::settings::ShareCodec::Av1,
+            ..plain()
+        });
+        rig.join().await;
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("AV1", |view| view.sharing_codec == Some(VideoCodec::Av1))
+            .await;
+        let mut call = rig.server.call(2);
+        call.codecs = vec![VideoCodec::Vp8, VideoCodec::Vp9];
+        rig.server.tell(call);
+        rig.until("VP9", |view| view.sharing_codec == Some(VideoCodec::Vp9))
+            .await;
     });
 }

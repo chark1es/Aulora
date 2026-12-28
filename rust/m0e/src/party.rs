@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use aulora_media::{
     audio::{Unprocessed, device::Broken},
     camera::{CameraHost, NoEffects},
-    control::{CallControl, JoinTarget, SeatIdentity},
+    control::{CallControl, JoinTarget},
     engine::{CallView, Command, Engine, Hosts, Phase, TileKey},
     livekit::LiveKitTransport,
     settings::{Settings, Suppression},
@@ -107,10 +107,7 @@ impl Party {
             .iter()
             .find(|participant| participant.row.user.0 == user)?;
         Some(TrackKey {
-            seat: SeatIdentity {
-                user: row.row.user.clone(),
-                generation: row.row.generation,
-            },
+            seat: row.row.identity.clone(),
             source,
         })
     }

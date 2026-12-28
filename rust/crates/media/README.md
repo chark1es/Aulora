@@ -82,7 +82,7 @@ the same between starts.
 
 | Method | On the server |
 | --- | --- |
-| `join` | `calls.start` for a channel, `calls.join` for a call. `Off` is `Unavailable`, and a denied request is `Forbidden` |
+| `join` | `calls.start` for a channel, `calls.join` for a call, both with `decodes`. `Off` is `Unavailable`, and a denied request is `Forbidden` |
 | `grant` | The query `calls.grant`, with `calls.relay` for `relays`. `Taken` is `SeatTaken`, `Gone` is `Forbidden`, `Off` is `Unavailable` |
 | `leave`, `decline`, `stay` | `calls.leave`, `calls.decline`, `calls.stay` |
 | `end` | `calls.end` |
@@ -92,9 +92,12 @@ the same between starts.
 
 - No answer from the server is always `Unreachable`, which the engine tries again.
 - `Call.room` is `room_generation`. Times are the server's, in milliseconds.
-- The server has no list of codecs yet, so `decodes` is `None`. **Every share is then
-  sent in VP8,** which is less sharp than VP9. Without a list, some browsers would see
-  nothing.
+- `Call.codecs` is what everyone in the call can show, and a share uses nothing else.
+  Leave out names that the engine doesn't have.
+- `Participant.identity` is who a seat is in LiveKit. **Pass it on as it is.** Nobody
+  is heard whose identity isn't in the newest call.
+- A server from before these two fields has the function `calls::identity` for the
+  second, and only VP8 for the first.
 - Nothing here logs a token. Install the app's logger as `logging::Quiet(logger)`: it
   also cuts tokens and passwords out of what LiveKit's SDK says.
 

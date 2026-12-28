@@ -78,13 +78,13 @@ below GitHub's six hours; the jobs stop after three.
    the desktop targets and remove the two blocked components.
 
 `webrtc.py TARGET DIRECTORY --without-h264` fetches it for a local build. The
-crate notices such an archive from its `args.gn` and then never sends H.264, also
-for a stored setting that asks for it.
+engine never sends H.264, whichever build it links, because the server doesn't offer
+it to a call.
 
 **The server has to agree.** Without H.264, Windows and Linux can't decode it, so
 nobody in the room may send it. Leave H.264 and H.265 out of LiveKit's
 `room.enabled_codecs`, as
-[LiveKit's settings](internals.md#livekits-settings) do. LiveKit then moves a
+[LiveKit's settings](internals.md#settings-of-livekit) do. LiveKit then moves a
 browser that prefers H.264 to VP8.
 
 ## Do VP8, VP9 and AV1 cover everything?
@@ -107,9 +107,8 @@ our own rooms this has no effect as long as the server's list leaves H.264 out.
 
 **Safari before 16 can't show VP9, and Safari may not show AV1.** LiveKit's
 browser SDK can send a second VP8 copy for such viewers, and the Rust SDK can't.
-So the engine sends a share in VP8 as soon as someone in the call can't show its
-codec. Each client says what it can show when it joins, and the server passes that
-on in the roster.
+So each client says what it can show when it joins, the server keeps the list that
+everyone in the call shares, and a share uses only what is in it.
 
 These are findings from the specifications and source. No browser has joined a
 room with this engine yet.
@@ -127,8 +126,8 @@ LiveKit's SDK has these hardware encoders, whichever libwebrtc it links:
 
 - **By default nothing gets slower.** Cameras use VP8 and shares VP9, and the
   SDK encodes both in software on every desktop, with or without H.264.
-- What goes away is the *option* of a hardware H.264 share, which matters most
-  for a 1440p or 4K share at 60 frames on a laptop. Those would stay in software,
+- What is gone is the *option* of a hardware H.264 share, which 1.x had. It matters
+  most for a 1440p or 4K share at 60 frames on a laptop. Those would stay in software,
   with more processor use, heat and battery drain. The size of that isn't known:
   it has to be measured on real machines in M0e.
 - Receiving is the same: VP8, VP9 and AV1 are decoded in software today.

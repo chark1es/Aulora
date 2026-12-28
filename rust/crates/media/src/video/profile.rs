@@ -62,33 +62,19 @@ pub struct ShareProfile {
     pub codec: VideoCodec,
 }
 
-/// The codec for a share that everyone can see: the preferred one, or VP8 as soon
-/// as one participant can't show that. Every WebRTC browser can show VP8.
-///
-/// `ours` is what this build decodes. A Mac could encode H.264 without being
-/// able to count on others showing it, so what we can't decode we don't send.
-pub fn share_codec<'a>(
-    chosen: ShareCodec,
-    ours: &[VideoCodec],
-    others: impl IntoIterator<Item = Option<&'a [VideoCodec]>>,
-) -> VideoCodec {
+/// The codec for a share: the chosen one if everyone in the call can show it,
+/// then VP9, then VP8, which everyone can.
+pub fn share_codec(chosen: ShareCodec, shown: &[VideoCodec]) -> VideoCodec {
     let chosen = match chosen {
-        // Keeps text sharp for its size.
-        ShareCodec::Auto | ShareCodec::Vp9 => VideoCodec::Vp9,
         ShareCodec::Av1 => VideoCodec::Av1,
-        ShareCodec::H264 => VideoCodec::H264,
+        // VP9 keeps text sharp for its size. H.264 is a setting of 1.x that the
+        // server doesn't offer any more.
+        ShareCodec::Auto | ShareCodec::Vp9 | ShareCodec::H264 => VideoCodec::Vp9,
     };
-    let wanted = if ours.contains(&chosen) {
-        chosen
-    } else {
-        VideoCodec::Vp9
-    };
-    let shows = |decodes: Option<&[VideoCodec]>| decodes.is_some_and(|all| all.contains(&wanted));
-    if others.into_iter().all(shows) {
-        wanted
-    } else {
-        VideoCodec::Vp8
-    }
+    [chosen, VideoCodec::Vp9]
+        .into_iter()
+        .find(|codec| shown.contains(codec))
+        .unwrap_or(VideoCodec::Vp8)
 }
 
 pub fn share_profile(
@@ -141,33 +127,22 @@ mod tests {
     }
 
     #[test]
-    fn a_share_uses_vp8_as_soon_as_one_viewer_needs_it() {
-        use VideoCodec::{Av1, H264, Vp8, Vp9};
-        let ours = [Vp8, Vp9, Av1];
-        let desktop = Some(&ours[..]);
-        // What LiveKit's browser SDK allows Safari before 16.
-        let old_safari = Some(&[Vp8, H264][..]);
-        let no_av1 = Some(&[Vp8, Vp9][..]);
-        for (chosen, others, codec) in [
-            (ShareCodec::Auto, vec![], Vp9),
-            (ShareCodec::Auto, vec![desktop, no_av1], Vp9),
-            (ShareCodec::Auto, vec![desktop, old_safari], Vp8),
-            (ShareCodec::Auto, vec![desktop, None], Vp8),
-            (ShareCodec::Av1, vec![desktop], Av1),
-            (ShareCodec::Av1, vec![desktop, no_av1], Vp8),
-            // This build can't decode H.264, so it doesn't send it either.
-            (ShareCodec::H264, vec![desktop], Vp9),
-            (ShareCodec::H264, vec![old_safari], Vp8),
-        ] {
-            assert_eq!(
-                share_codec(chosen, &ours, others.clone()),
-                codec,
-                "{chosen:?} for {others:?}"
-            );
+    fn a_share_uses_the_best_that_everyone_can_show() {
+        use VideoCodec::{Av1, Vp8, Vp9};
+        let cases: [(ShareCodec, &[VideoCodec], VideoCodec); 7] = [
+            (ShareCodec::Auto, &[Vp8, Vp9, Av1], Vp9),
+            (ShareCodec::H264, &[Vp8, Vp9, Av1], Vp9),
+            (ShareCodec::Av1, &[Vp8, Vp9, Av1], Av1),
+            (ShareCodec::Av1, &[Vp8, Vp9], Vp9),
+            (ShareCodec::Auto, &[Vp8], Vp8),
+            // With a phone in the call. AV1 only for who asked for it, because it
+            // costs the sender far more.
+            (ShareCodec::Auto, &[Vp8, Av1], Vp8),
+            (ShareCodec::Auto, &[], Vp8),
+        ];
+        for (chosen, shown, codec) in cases {
+            assert_eq!(share_codec(chosen, shown), codec, "{chosen:?} in {shown:?}");
         }
-        let with_h264 = [Vp8, Vp9, Av1, H264];
-        let others = [old_safari, Some(&with_h264[..])];
-        assert_eq!(share_codec(ShareCodec::H264, &with_h264, others), H264);
     }
 
     #[test]

@@ -36,6 +36,27 @@ pub struct LiveKit {
     pub secret: String,
 }
 
+/// One claim of a member's seat. A real server hides the account. Here it can be
+/// read back, for programs that share a room but no server.
+pub struct Seat {
+    user: UserId,
+    generation: Generation,
+}
+
+impl Seat {
+    fn identity(&self) -> SeatIdentity {
+        SeatIdentity(format!("{}#{}", self.user, self.generation))
+    }
+
+    fn parse(identity: &str) -> Option<Self> {
+        let (user, generation) = identity.rsplit_once('#')?;
+        Some(Self {
+            user: user.into(),
+            generation: generation.parse().ok()?,
+        })
+    }
+}
+
 impl LiveKit {
     /// The defaults are the public credentials of the test server's
     /// configuration, which works for nothing else.
@@ -61,7 +82,7 @@ impl LiveKit {
     /// A token for one seat. `life` may be zero, for one that has expired.
     pub fn token(&self, room: &str, seat: &SeatIdentity, life: Duration) -> String {
         AccessToken::with_api_key(&self.key, &self.secret)
-            .with_identity(&seat.to_string())
+            .with_identity(&seat.0)
             .with_ttl(life)
             .with_grants(VideoGrants {
                 room_join: true,
@@ -155,23 +176,28 @@ impl Server {
                 .map(|(user, (generation, client, media))| Participant {
                     user: user.clone(),
                     generation: *generation,
+                    identity: Seat {
+                        user: user.clone(),
+                        generation: *generation,
+                    }
+                    .identity(),
                     client: (user == viewer).then(|| client.clone()),
-                    guest_name: None,
+                    guest: None,
                     joined_at: *generation,
                     media: *media,
                     silenced: false,
                     rights: None,
-                    decodes: Some(if state.only_vp8.contains(user) {
-                        vec![VideoCodec::Vp8]
-                    } else {
-                        DECODES.to_vec()
-                    }),
                 })
                 .collect(),
             sharer: None,
             alone_deadline: None,
             alone_timeout_seconds: None,
             ended_because: None,
+            codecs: if state.seats.keys().any(|user| state.only_vp8.contains(user)) {
+                vec![VideoCodec::Vp8]
+            } else {
+                DECODES.to_vec()
+            },
             report: false,
             server_now: now_ms(),
         }
@@ -188,12 +214,12 @@ impl Server {
         }
     }
 
-    fn grant(&self, state: &mut State, seat: &SeatIdentity) -> Grant {
+    fn grant(&self, state: &mut State, seat: &Seat) -> Grant {
         state.grants += 1;
         let room = format!("m0e-{}-{}", self.call, state.room_generation);
         Grant {
             url: self.livekit.url.clone(),
-            token: self.livekit.token(&room, seat, TOKEN_LIFE),
+            token: self.livekit.token(&room, &seat.identity(), TOKEN_LIFE),
             generation: seat.generation,
             room_generation: state.room_generation,
             expires_at: now_ms() + TOKEN_LIFE.as_millis() as u64,
@@ -203,7 +229,8 @@ impl Server {
     }
 
     /// Ejects a seat and refuses every token it was given before now.
-    async fn eject(&self, room: &str, seat: &SeatIdentity) {
+    async fn eject(&self, room: &str, seat: &Seat) {
+        let identity = seat.identity();
         // LiveKit refuses tokens from before this second, so one made in the
         // current second needs the next.
         let options = RemoveParticipantOptions {
@@ -212,10 +239,10 @@ impl Server {
         let removed = self
             .livekit
             .rooms()
-            .remove_participant_with_options(room, &seat.to_string(), options)
+            .remove_participant_with_options(room, &identity.0, options)
             .await;
         if let Err(error) = removed {
-            eprintln!("removing {seat} failed: {error}");
+            eprintln!("removing {identity} failed: {error}");
         }
     }
 
@@ -237,8 +264,7 @@ impl Server {
             seat
         };
         if let Some((generation, ..)) = seat {
-            self.eject(&self.room(), &SeatIdentity { user, generation })
-                .await;
+            self.eject(&self.room(), &Seat { user, generation }).await;
         }
     }
 
@@ -251,7 +277,7 @@ impl Server {
                 let mut state = self.state();
                 let mut seats: BTreeMap<_, _> = present
                     .iter()
-                    .filter_map(|row| SeatIdentity::parse(&row.identity))
+                    .filter_map(|row| Seat::parse(&row.identity))
                     .map(|seat| {
                         let row = (seat.generation, "elsewhere".into(), MediaFlags::default());
                         (seat.user, row)
@@ -287,12 +313,12 @@ pub struct Control {
 }
 
 impl Control {
-    fn holds(&self, state: &State, seat: Generation) -> Result<SeatIdentity, Refusal> {
+    fn holds(&self, state: &State, seat: Generation) -> Result<Seat, Refusal> {
         if state.shut_out.contains(&self.user) {
             return Err(Refusal::Forbidden);
         }
         match state.seats.get(&self.user) {
-            Some((generation, ..)) if *generation == seat => Ok(SeatIdentity {
+            Some((generation, ..)) if *generation == seat => Ok(Seat {
                 user: self.user.clone(),
                 generation: seat,
             }),
@@ -340,7 +366,7 @@ impl CallControl for Control {
         };
         drop(state);
         let room = server.room();
-        let old = held.map(|(generation, ..)| SeatIdentity {
+        let old = held.map(|(generation, ..)| Seat {
             user: self.user.clone(),
             generation,
         });

@@ -11,7 +11,8 @@ use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 macro_rules! id {
-    ($($name:ident),+) => {$(
+    ($($(#[$note:meta])* $name:ident),+) => {$(
+        $(#[$note])*
         #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(pub String);
         impl fmt::Display for $name {
@@ -23,35 +24,16 @@ macro_rules! id {
     )+};
 }
 id!(CallId, ChannelId, UserId, ClientId);
+id! {
+    /// Who a seat is in LiveKit. The server chooses it, and it says nothing about
+    /// the account, so it is only ever compared. The engine plays media only from
+    /// identities in the newest roster: a seat that was taken over or removed is
+    /// never heard, even while its token lives.
+    SeatIdentity
+}
 
 /// Counts the times a member's seat in a call changed hands. It only grows.
 pub type Generation = u64;
-
-/// Who a LiveKit participant is: a member (or guest session) and which of their
-/// seats. The server writes it as the token's identity, and the engine plays
-/// media only from identities that the current roster lists. A seat that was
-/// taken over or removed is therefore never heard, even while its token lives.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SeatIdentity {
-    pub user: UserId,
-    pub generation: Generation,
-}
-
-impl fmt::Display for SeatIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}#{}", self.user, self.generation)
-    }
-}
-
-impl SeatIdentity {
-    pub fn parse(text: &str) -> Option<Self> {
-        let (user, generation) = text.rsplit_once('#')?;
-        (!user.is_empty()).then_some(Self {
-            user: user.into(),
-            generation: generation.parse().ok()?,
-        })
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallKind {
@@ -71,7 +53,6 @@ pub enum VideoCodec {
     Vp8,
     Vp9,
     Av1,
-    H264,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,13 +147,16 @@ pub struct MediaFlags {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Participant {
+    /// The account, or for a guest their session.
     pub user: UserId,
     pub generation: Generation,
+    pub identity: SeatIdentity,
     /// Which client holds the seat. The server fills it in only on the
     /// viewer's own row.
     pub client: Option<ClientId>,
-    /// A guest's name. Members' names come from the member list.
-    pub guest_name: Option<String>,
+    /// Only for a guest: the name that they typed. Members' names come from the
+    /// member list.
+    pub guest: Option<String>,
     pub joined_at: u64,
     pub media: MediaFlags,
     /// A moderator took the microphone away. Only a moderator gives it back, and
@@ -180,9 +164,6 @@ pub struct Participant {
     pub silenced: bool,
     /// Only on the viewer's own row. It can change during a call.
     pub rights: Option<Rights>,
-    /// What this participant's client said it can show when it joined. `None`
-    /// from a client that didn't say, which then gets VP8.
-    pub decodes: Option<Vec<VideoCodec>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +197,9 @@ pub struct CallSnapshot {
     pub alone_deadline: Option<u64>,
     pub alone_timeout_seconds: Option<u32>,
     pub ended_because: Option<EndedBecause>,
+    /// What everyone in it can show. It changes as people come and go, and VP8 is
+    /// always in it.
+    pub codecs: Vec<VideoCodec>,
     /// The server can't reach LiveKit and asks who still can.
     pub report: bool,
     /// The server's clock when it made this, to place the deadline on ours.
@@ -262,7 +246,7 @@ pub enum ServerEvent {
 pub trait CallControl: Send + Sync + 'static {
     /// Takes the seat, leaving any other call this client is in. Refuses with
     /// [`Refusal::Elsewhere`] unless `takeover` is set. `decodes` is what this
-    /// client can show, for [`Participant::decodes`].
+    /// client can show, for [`CallSnapshot::codecs`].
     fn join(
         &self,
         target: JoinTarget,
@@ -296,18 +280,6 @@ pub trait CallControl: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn seat_identities_round_trip() {
-        let seat = SeatIdentity {
-            user: "guest#42".into(),
-            generation: 7,
-        };
-        assert_eq!(SeatIdentity::parse(&seat.to_string()), Some(seat));
-        for text in ["", "user", "#3", "user#", "user#x", "user#-1"] {
-            assert_eq!(SeatIdentity::parse(text), None, "{text}");
-        }
-    }
 
     #[test]
     fn a_printed_grant_has_no_token() {

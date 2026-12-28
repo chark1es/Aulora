@@ -125,10 +125,7 @@ impl ParticipantView {
             Source::Camera if self.is_self => TileKey::OwnCamera,
             Source::Share if self.is_self => TileKey::OwnShare,
             source => TileKey::Remote(TrackKey {
-                seat: SeatIdentity {
-                    user: self.row.user.clone(),
-                    generation: self.row.generation,
-                },
+                seat: self.row.identity.clone(),
                 source,
             }),
         }
@@ -193,7 +190,7 @@ pub struct CallView {
     /// The microphone is really being sent now.
     pub transmitting: bool,
     pub sharing_sound: Option<SystemAudio>,
-    /// What our share is sent in. VP8 once anyone needs it.
+    /// What our share is sent in: something that everyone here can show.
     pub sharing_codec: Option<VideoCodec>,
     pub quality: Option<Quality>,
     pub reduction: Stage,
@@ -1124,10 +1121,10 @@ impl Driver {
     }
 
     fn apply_volumes(&self) {
-        for seat in self.session.admitted() {
-            if let Some(volume) = self.volumes.get(&seat.user) {
+        for row in self.session.others() {
+            if let Some(volume) = self.volumes.get(&row.user) {
                 let track = TrackKey {
-                    seat,
+                    seat: row.identity.clone(),
                     source: Source::Microphone,
                 };
                 self.shared.mixer.set_line_volume(track, *volume);
@@ -1343,7 +1340,7 @@ impl Driver {
         self.share_known = false;
         self.media.sharing = true;
         self.share_source = Some(source);
-        self.share_codec = self.common_codec();
+        self.share_codec = share_codec(self.settings.screen_codec, self.codecs());
         let (link, request) = (self.link, self.share_request);
         let profile = self.share_profile();
         let audio = self.settings.stream_audio
@@ -1369,33 +1366,25 @@ impl Driver {
         )
     }
 
-    /// The best codec that everyone in the call can show.
-    fn common_codec(&self) -> VideoCodec {
-        let others = self
-            .session
-            .call()
-            .into_iter()
-            .flat_map(|call| &call.participants)
-            .filter(|row| row.user != self.user)
-            .map(|row| row.decodes.as_deref());
-        let ours = self.hosts.transport.decodes();
-        share_codec(self.settings.screen_codec, &ours, others)
+    /// What everyone in the call can show.
+    fn codecs(&self) -> &[VideoCodec] {
+        self.session.call().map_or(&[][..], |call| &call.codecs[..])
     }
 
-    /// Moves a running share to VP8 when someone joins who can't show it. It
-    /// stays there until the share ends: each move interrupts the picture for a
-    /// moment, and people come and go.
+    /// Moves a running share to another codec when someone comes who can't show
+    /// it. It never moves back: each move interrupts the picture for a moment,
+    /// and people come and go.
     fn follow_viewers(&mut self) {
         if !self.media.sharing
             || self.share_codec == VideoCodec::Vp8
-            || self.common_codec() == self.share_codec
+            || self.codecs().contains(&self.share_codec)
         {
             return;
         }
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        self.share_codec = VideoCodec::Vp8;
+        self.share_codec = share_codec(self.settings.screen_codec, self.codecs());
         let (link, request) = (self.link, self.share_request);
         let profile = self.share_profile();
         self.in_order(
@@ -1539,9 +1528,7 @@ impl Driver {
                     self.speaking
                 } else {
                     speaking.iter().any(|track| {
-                        track.source == Source::Microphone
-                            && track.seat.user == row.user
-                            && track.seat.generation == row.generation
+                        track.source == Source::Microphone && track.seat == row.identity
                     })
                 };
                 ParticipantView {

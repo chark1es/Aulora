@@ -3,17 +3,22 @@ use crate::control::{CallKind, MediaFlags, Rights};
 
 const SERVER: u64 = 1_000_000;
 
+/// As the server makes them: nobody can read an account out of it.
+fn identity(user: &str, generation: Generation) -> SeatIdentity {
+    SeatIdentity(format!("r{}{generation}", user.len()))
+}
+
 fn row(user: &str, generation: Generation, client: Option<&str>) -> Participant {
     Participant {
         user: user.into(),
         generation,
+        identity: identity(user, generation),
         client: client.map(Into::into),
-        guest_name: None,
+        guest: None,
         joined_at: SERVER,
         media: MediaFlags::default(),
         silenced: false,
         rights: None,
-        decodes: None,
     }
 }
 
@@ -32,6 +37,7 @@ fn call(version: u64, participants: Vec<Participant>) -> CallSnapshot {
         alone_deadline: None,
         alone_timeout_seconds: None,
         ended_because: None,
+        codecs: vec![],
         report: false,
         server_now: SERVER,
     }
@@ -458,11 +464,7 @@ fn ringing_shows_until_answered_and_can_be_declined() {
 #[test]
 fn only_seats_in_the_roster_are_admitted() {
     let (mut session, _) = live();
-    let seat = |user: &str, generation| SeatIdentity {
-        user: user.into(),
-        generation,
-    };
-    assert_eq!(session.admitted(), [seat("ana", 1)]);
+    assert_eq!(session.admitted(), [identity("ana", 1)]);
     session.server(
         ServerEvent::Call(call(
             2,
@@ -470,5 +472,5 @@ fn only_seats_in_the_roster_are_admitted() {
         )),
         0,
     );
-    assert_eq!(session.admitted(), [seat("ana", 2)]);
+    assert_eq!(session.admitted(), [identity("ana", 2)]);
 }

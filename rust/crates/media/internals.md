@@ -54,10 +54,11 @@ the directory that it prints.
 - Three poor samples in a row (about nine seconds) halve the camera, and three
   more turn it off. It never steps up by itself. *Undo* restores it and stops
   this for the call.
-- Cameras are always VP8. Shares are VP9, or AV1 or H.264 by setting, as long as
-  everyone in the call can show that. Otherwise they are VP8, also when someone
-  joins in the middle: the picture stops for a moment, but the capture goes on. A
-  share that moved to VP8 stays there until it ends.
+- Cameras are always VP8. Shares are VP9, or AV1 by setting, as long as everyone in
+  the call can show that. Otherwise they are VP9 or VP8, also when someone joins in the
+  middle: the picture stops for a moment, but the capture goes on. A share never
+  moves back up until it ends. H.264 is never sent, and its setting from 1.x counts as
+  automatic.
 - A share stops when the connection has to be rebuilt, because on Wayland
   starting it again would ask the person again.
 - If a background effect can't run, the camera stays off. Sending the room
@@ -71,7 +72,7 @@ the directory that it prints.
 - What LiveKit doesn't take is `Problem::NotSent`, and is sent again every 3 seconds.
 - Quitting in the middle of a join gives the seat back as soon as it arrives.
 
-## LiveKit's settings
+## Settings of LiveKit
 
 [The server's README](../../backend/src/calls/README.md#what-livekit-needs) has what
 it needs itself, such as `token_revocation`. The engine adds these, checked against

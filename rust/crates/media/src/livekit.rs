@@ -68,14 +68,12 @@ pub struct LiveKitTransport {
 
 impl Transport for LiveKitTransport {
     fn decodes(&self) -> Vec<control::VideoCodec> {
-        use control::VideoCodec::{Av1, H264, Vp8, Vp9};
+        use control::VideoCodec::{Av1, Vp8, Vp9};
         // LiveKit builds libwebrtc without VP9 for phones.
         if cfg!(any(target_os = "android", target_os = "ios")) {
             vec![Vp8, Av1]
-        } else if cfg!(webrtc_without_h264) {
-            vec![Vp8, Vp9, Av1]
         } else {
-            vec![Vp8, Vp9, Av1, H264]
+            vec![Vp8, Vp9, Av1]
         }
     }
 
@@ -261,7 +259,7 @@ fn is_sound(source: Source) -> bool {
 
 fn key(participant: &RemoteParticipant, publication: &RemoteTrackPublication) -> Option<TrackKey> {
     Some(TrackKey {
-        seat: SeatIdentity::parse(participant.identity().as_str())?,
+        seat: participant.identity().as_str().into(),
         source: source_of(publication.source())?,
     })
 }
@@ -591,7 +589,6 @@ impl Connection for Joined {
                     control::VideoCodec::Vp8 => VideoCodec::VP8,
                     control::VideoCodec::Vp9 => VideoCodec::VP9,
                     control::VideoCodec::Av1 => VideoCodec::AV1,
-                    control::VideoCodec::H264 => VideoCodec::H264,
                 },
                 video_encoding: Some(VideoEncoding {
                     max_bitrate: profile.bitrate,
@@ -962,14 +959,6 @@ mod tests {
     fn the_build_says_what_it_can_show() {
         let decodes = LiveKitTransport::default().decodes();
         assert!(decodes.contains(&control::VideoCodec::Vp8));
-        assert_eq!(
-            decodes.contains(&control::VideoCodec::H264),
-            !cfg!(any(
-                webrtc_without_h264,
-                target_os = "android",
-                target_os = "ios"
-            ))
-        );
     }
 
     fn picture(width: u32, height: u32) -> (usize, Vec<u8>) {

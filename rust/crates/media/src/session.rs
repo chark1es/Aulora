@@ -234,17 +234,17 @@ impl Session {
         (left > 0 && left <= ALONE_WARNING_MS).then_some(left)
     }
 
-    /// The seats whose media may be played: everyone in the roster but us.
-    pub fn admitted(&self) -> Vec<SeatIdentity> {
+    /// Everyone in the call but us.
+    pub fn others(&self) -> impl Iterator<Item = &Participant> {
         self.call()
             .into_iter()
             .flat_map(|call| &call.participants)
             .filter(|row| row.user != self.user)
-            .map(|row| SeatIdentity {
-                user: row.user.clone(),
-                generation: row.generation,
-            })
-            .collect()
+    }
+
+    /// The seats whose media may be played.
+    pub fn admitted(&self) -> Vec<SeatIdentity> {
+        self.others().map(|row| row.identity.clone()).collect()
     }
 
     // What the person does.

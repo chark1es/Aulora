@@ -104,10 +104,7 @@ async fn refused(livekit: &LiveKit, what: &str, token: String) -> Result<(), Str
 /// Proves that the server's TURN relay gives out addresses.
 pub async fn turn() -> Result<(), String> {
     let livekit = LiveKit::from_env();
-    let seat = SeatIdentity {
-        user: "turn".into(),
-        generation: 1,
-    };
+    let seat = SeatIdentity("turn#1".into());
     let token = livekit.token("m0e-turn", &seat, Duration::from_secs(60));
     let address = check_relay(&livekit.url, &token).await?;
     println!("ok: TURN gave us {address}");
@@ -118,10 +115,7 @@ pub async fn run(relay: bool, container: Option<String>) -> Result<(), String> {
     let livekit = LiveKit::from_env();
     let server = Server::new(livekit.clone(), CALL, 0);
     // Expires while the rest runs.
-    let nobody = SeatIdentity {
-        user: "late".into(),
-        generation: 1,
-    };
+    let nobody = SeatIdentity("late#1".into());
     let expired = livekit.token(&server.room(), &nobody, Duration::ZERO);
     let expired_at = Instant::now();
     let party = |name: &str, client: &str, hz, rgb| {
