@@ -51,6 +51,21 @@ test.describe("without a service worker", () => {
     await expect(heading(page)).toBeFocused();
   });
 
+  test("a part that was cut off while it was loaded ahead comes when it is needed", async ({
+    owner,
+  }) => {
+    const { context } = owner;
+    await stage(context, "lose", { file: "part-settings", cut: true });
+    const gone = context.waitForEvent("requestfailed", (one) => one.url().includes("part-settings"));
+    const page = await owner.open("/chat");
+    await gone;
+    await stage(context, "lose");
+    await rail(page).getByRole("link", { name: "Settings" }).click();
+    // Nobody has to try again by hand.
+    await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
+    await expect(failed(page)).toHaveCount(0);
+  });
+
   // As while a server is replaced: the page arrives, and its files don't. Each
   // in a new browser, because one that has the files doesn't ask for them.
   for (const [file, text] of [
