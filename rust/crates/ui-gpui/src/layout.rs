@@ -377,6 +377,10 @@ impl Render for Shell {
         if let Some(phrase) = self.trace.as_mut().and_then(trace::Trace::phrase) {
             self.open_find(Some(phrase.into()), w, cx);
         }
+        if self.has_cover() {
+            dialog::hold_focus(w, cx);
+            return self.cover_page(w, cx).into_any_element();
+        }
         let marker = self.begin_frame(w, cx);
         let body = self.workspace_body(width, w, cx);
         self.application(body, w, cx)

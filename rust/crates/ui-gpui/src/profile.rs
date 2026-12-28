@@ -4,6 +4,7 @@
 //! registers with [`features::register`], one at a time.
 use super::*;
 use aulora_workspace::valid_id;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Presence {
@@ -45,7 +46,21 @@ pub struct Server {
     /// Shows real data. Sample screens never open on such a server: a feature
     /// that isn't registered says that it isn't available yet.
     pub live: bool,
+    /// Who is signed in there, if that isn't [`Profile::account`]. One server's
+    /// name for someone is never shown on another.
+    pub account: Option<Account>,
 }
+
+/// Stands for a server while nobody is signed in to any. No server can have this ID.
+static NOBODY: LazyLock<Server> = LazyLock::new(|| Server {
+    id: "".into(),
+    name: "Aulora".into(),
+    monogram: "".into(),
+    for_you: 0,
+    unread: false,
+    live: true,
+    account: None,
+});
 
 impl Server {
     /// The name with what waits there, for readers.
@@ -83,8 +98,6 @@ pub struct Profile {
 /// A profile the shell can't show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadProfile {
-    /// The shell always shows one server.
-    NoServer,
     /// Missing, repeated or not usable in a link.
     ServerId,
 }
@@ -102,6 +115,7 @@ impl Default for Profile {
                 for_you: if i == 1 { 2 } else { 0 },
                 unread: i == 2,
                 live: false,
+                account: None,
             });
         let badge = |id: &'static str, count, label: &'static str| {
             let label = label.into();
@@ -125,6 +139,20 @@ impl Default for Profile {
 }
 
 impl Profile {
+    /// Nobody is signed in to a server. Cover the window with [`Shell::set_cover`]
+    /// meanwhile, since it has nothing to show.
+    pub fn nobody() -> Self {
+        Self {
+            account: Account {
+                name: "".into(),
+                presence: Presence::Offline,
+            },
+            servers: vec![],
+            slots: vec![],
+            badges: HashMap::new(),
+        }
+    }
+
     /// Where everything of this server is kept, for as long as the app runs.
     /// `None` if the account isn't signed in to it.
     pub(super) fn slot(&self, id: &str) -> Option<usize> {
@@ -143,9 +171,6 @@ impl Profile {
     }
 
     fn check(&self) -> Result<(), BadProfile> {
-        if self.servers.is_empty() {
-            return Err(BadProfile::NoServer);
-        }
         let mut seen = std::collections::HashSet::new();
         let good = |server: &Server| valid_id(&server.id) && seen.insert(server.id.clone());
         if self.servers.iter().all(good) {
@@ -159,9 +184,15 @@ impl Profile {
 impl Shell {
     pub(super) fn server_info<'a>(&self, cx: &'a App) -> &'a Server {
         let profile = self.profile.read(cx);
-        // A profile always has a server. Another window can have signed out of
-        // this one a moment ago.
-        profile.at(self.server).unwrap_or(&profile.servers[0])
+        // Another window can have signed out of this one a moment ago.
+        let shown = profile.at(self.server).or(profile.servers.first());
+        shown.unwrap_or(&NOBODY)
+    }
+
+    /// Who is signed in to the server that is shown.
+    pub(super) fn account<'a>(&self, cx: &'a App) -> &'a Account {
+        let own = self.server_info(cx).account.as_ref();
+        own.unwrap_or(&self.profile.read(cx).account)
     }
 
     /// Where the shown server stands among the others.
@@ -191,6 +222,10 @@ impl Shell {
             if !slots.contains(&server.id) {
                 slots.push(server.id.clone());
             }
+        }
+        // Nobody's slot, while there is no server.
+        if profile.servers.is_empty() && !slots.contains(&NOBODY.id) {
+            slots.push(NOBODY.id.clone());
         }
         // Before any window draws the new servers.
         self.fit_servers(slots.len(), cx);
@@ -245,16 +280,24 @@ impl Shell {
     fn leave_servers(&mut self, count: usize, cx: &mut Context<Self>) {
         let profile = self.profile.read(cx);
         let gone: Vec<_> = (0..count).filter(|it| profile.at(*it).is_none()).collect();
-        let next = profile.shown().next().map(|(slot, _)| slot);
+        // What was on screen when the app ended comes first, once it is there.
+        let wanted = self.wanted.as_ref().and_then(|id| profile.slot(id));
+        let first = profile.shown().next().map(|(slot, _)| slot);
+        let nobody = || profile.slots.iter().position(|id| *id == NOBODY.id);
+        let next = wanted.or(first).or_else(nobody);
         if gone.contains(&self.server)
             && let Some(next) = next
+            && next != self.server
         {
+            if wanted.is_some() {
+                self.wanted = None;
+            }
             // A menu or a question can be about what goes now.
             self.popup = None;
             self.show_server(next, cx);
             self.arrived = true;
         }
-        for slot in gone {
+        for slot in gone.into_iter().filter(|slot| *slot != self.server) {
             self.forget_server(slot, cx);
         }
     }
@@ -270,6 +313,7 @@ impl Shell {
         }
         // Its saved tabs can still wait for room.
         let id = self.profile.read(cx).slots[slot].clone();
+        debug_assert_ne!(slot, self.server);
         self.absent
             .retain(|line| line.split(' ').next() != Some(&*id));
         self.copies.forget(slot);

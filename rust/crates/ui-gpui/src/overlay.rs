@@ -118,6 +118,8 @@ enum Action {
     Edit(context::Edit),
     UseTheme(Theme),
     Unread,
+    /// Only the app can do it.
+    Ask(AccountRequest),
     Fixture,
 }
 #[derive(Clone)]
@@ -255,7 +257,7 @@ impl Shell {
             self.open_menu(menu, None, w, cx)
         }
     }
-    fn account_items() -> Vec<Item> {
+    fn account_items(&self, cx: &App) -> Vec<Item> {
         use self::Action::*;
         [
             "Set a status message",
@@ -272,9 +274,23 @@ impl Shell {
         .chain([
             Item::new("Show server list", Setting),
             Item::new("Settings", Self::feature_action("settings")),
-            Item::new("Sign out", Fixture),
         ])
+        .chain(self.own_items(cx))
         .collect()
+    }
+    /// What someone can do with the account that they have on the server shown.
+    fn own_items(&self, cx: &App) -> Vec<Item> {
+        if !self.server_info(cx).live {
+            return vec![Item::new("Sign out", Action::Fixture)];
+        }
+        let mut items = vec![];
+        if let action @ Action::Route(_) = Self::feature_action("account") {
+            items.push(Item::new("Account and devices", action));
+        }
+        if self.server_info(cx).account.is_some() {
+            items.push(Item::new("Sign out", Action::Ask(AccountRequest::SignOut)));
+        }
+        items
     }
     /// Opens a registered feature's home, if this build has it.
     fn feature_action(id: &str) -> Action {
@@ -337,11 +353,11 @@ impl Shell {
                 .shown()
                 .map(|(i, server)| Item::new(server.name.clone(), Server(i)))
                 .chain([
-                    Item::new("Join or create a server", Fixture),
+                    Item::new("Join or create a server", Ask(AccountRequest::Add)),
                     Item::new("Jump to any server or conversation", Jump),
                 ])
                 .collect(),
-            Menu::Account => Self::account_items(),
+            Menu::Account => self.account_items(cx),
             Menu::Compose(_) => [
                 "Upload a file",
                 "Share from Drive",
@@ -621,6 +637,7 @@ impl Shell {
             Action::Split(tab, left) => self.split_beside(tab, left, w, cx),
             Action::ToPane(tab, left) => self.move_to_pane(tab, left, w, cx),
             Action::Quit => cx.emit(QuitRequested),
+            Action::Ask(request) => cx.emit(request),
             Action::CopyLink(tab) => self.copy_link(tab, cx),
             Action::Close(tab) => self.command(Command::Close(tab), w, cx),
             Action::Edit(edit) => edit.run(w, cx),

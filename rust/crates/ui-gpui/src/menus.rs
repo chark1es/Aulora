@@ -195,7 +195,7 @@ impl Shell {
     pub fn menu_state(&self, cx: &App) -> MenuState {
         MenuState {
             call: self.call_state(cx),
-            tab_open: !self.detached,
+            tab_open: !self.detached && !self.has_cover(),
         }
     }
 

@@ -499,7 +499,7 @@ impl Shell {
     }
 }
 
-mod keys;
+pub(super) mod keys;
 mod leave;
 pub use keys::{CloseRequested, QuitRequested};
 use leave::Leaving;

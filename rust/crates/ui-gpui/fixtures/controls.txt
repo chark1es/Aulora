@@ -63,7 +63,7 @@ RS|Tab|FC|selected|Ridgeline Studio
 NB|Tab|FC|unselected|North Bay, 2 mentions
 OT|Tab|FC|unselected|Open Trail, unread
 FW|Tab|FC|unselected|Fieldwork
-Join or create a server|Button|F|-
+Join or create a server|Button|FC|-
 [sections]
 Chat & Calls|Tab|FC|$section.Chat|Chat and Calls, 4 for you, more unread
 Meetings|Tab|FC|$section.Meetings|Meetings, Roadmap sync starts at 11:00

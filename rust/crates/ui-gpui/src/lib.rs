@@ -5,6 +5,8 @@ mod assets;
 mod board;
 mod chat;
 mod commands;
+mod cover;
+pub use cover::AccountRequest;
 pub mod diagnostics;
 mod dialog;
 #[cfg(target_os = "linux")]
@@ -17,6 +19,7 @@ mod fields;
 pub use fields::Field;
 mod fixture;
 mod input;
+pub mod kit;
 mod layout;
 mod lookup;
 mod menus;
@@ -271,6 +274,11 @@ pub struct Shell {
     /// Another server took the place of one that has gone, which the window's
     /// title and focus don't know yet.
     arrived: bool,
+    /// Covers everything that this window shows.
+    cover: Option<cover::Cover>,
+    /// The server that was on screen when the app ended, until someone is signed
+    /// in to it again.
+    wanted: Option<SharedString>,
     /// The key is being held down, so this is a repeat of it.
     held: bool,
     /// The system draws the window's buttons, as macOS does.
@@ -417,6 +425,8 @@ impl Shell {
             arrow_pane: false,
             refocus: false,
             arrived: false,
+            cover: None,
+            wanted: None,
             held: false,
             system_buttons: false,
             openers: Self::menu_handles(cx),

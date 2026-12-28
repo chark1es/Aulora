@@ -14,7 +14,7 @@ impl EventEmitter<CloseRequested> for Shell {}
 
 /// The keys as the registry writes them. macOS sets the function modifier for
 /// the arrow, page and F keys by itself, and only for them is it ignored.
-fn chord(key: &str, m: Modifiers) -> Option<Chord> {
+pub(crate) fn chord(key: &str, m: Modifiers) -> Option<Chord> {
     if m.function && key.chars().count() == 1 {
         return None;
     }
@@ -80,7 +80,7 @@ impl Shell {
     }
     /// Runs a command whose key was pressed. False if it does nothing here, so
     /// that the key goes on to what has focus.
-    fn run(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn run(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let number = |prefix: &str| -> Option<usize> { id.strip_prefix(prefix)?.parse().ok() };
         if let Some(n) = number("tab-") {
             self.select_visible(Some(n - 1), w, cx);
@@ -168,6 +168,13 @@ impl Shell {
     /// open menu closes first (I-4). A question holds everything but Quit,
     /// which brings that question to the front.
     pub fn run_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.has_cover() {
+            // The question holds everything but Quit here as well.
+            if !w.has_active_prompt() || id == "quit" {
+                self.run_covered(id, w, cx);
+            }
+            return;
+        }
         // The microphone can't wait for an answer.
         if matches!(id, "mute" | "deafen") {
             if self.call_state(cx).active {
@@ -287,6 +294,9 @@ impl Shell {
         // Before anything else that Escape closes.
         if key == "escape" && transfer::cancel(w, cx) {
             return cx.stop_propagation();
+        }
+        if self.has_cover() {
+            return self.cover_key(key, m, w, cx);
         }
         let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)

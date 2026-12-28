@@ -10,6 +10,7 @@ fn live(id: &'static str, name: &'static str) -> Server {
         for_you: 0,
         unread: false,
         live: true,
+        account: None,
     }
 }
 fn label(v: &mut VisualTestContext, id: &str) -> String {
@@ -165,7 +166,6 @@ fn a_profile_that_would_mix_up_servers_is_refused() {
         })
     };
     let refused = Err(BadProfile::ServerId);
-    assert_eq!(set(&mut v, &|all| all.clear()), Err(BadProfile::NoServer));
     assert_eq!(set(&mut v, &|all| all[1].id = "a b".into()), refused);
     assert_eq!(set(&mut v, &|all| all[1].id = "RS".into()), refused);
     assert_eq!(set(&mut v, &|all| all.push(live("x", "X"))), Ok(()));

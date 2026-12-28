@@ -71,6 +71,9 @@ pub(super) fn badge(colors: Colors, count: u32) -> Div {
 /// A picture with a dot that has a shape of its own for each state, so that
 /// it doesn't take the color to tell them apart.
 pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::Presence) -> Div {
+    presence_of(colors, avatar(name, units).into_any_element(), units, state)
+}
+fn presence_of(colors: Colors, face: AnyElement, units: u16, state: profile::Presence) -> Div {
     use profile::Presence::{Away, DoNotDisturb, Offline, Online};
     let dot = div()
         .absolute()
@@ -84,7 +87,7 @@ pub(super) fn presence(colors: Colors, name: &str, units: u16, state: profile::P
     div()
         .relative()
         .size(s(units))
-        .child(avatar(name, units))
+        .child(face)
         .child(match state {
             Offline => dot.child(
                 div()
@@ -274,6 +277,23 @@ impl Shell {
             x.bg(c(colors.surface_2))
         })
     }
+    /// Who is signed in to the server that is shown, and how they are.
+    pub(super) fn face(&self, units: u16, cx: &App) -> Div {
+        let colors = self.colors();
+        let account = self.account(cx);
+        if self.server_info(cx).account.is_none() {
+            return presence(colors, "eli", units, account.presence);
+        }
+        let first = account.name.chars().next();
+        let letter = first.map(|it| it.to_uppercase().to_string());
+        let face = row()
+            .size(s(units))
+            .justify_center()
+            .rounded_full()
+            .bg(c(colors.surface_3))
+            .child(bold(letter.unwrap_or_default()));
+        presence_of(colors, face.into_any_element(), units, account.presence)
+    }
     fn history_button(&self, forward: bool, cx: &Context<Self>) -> Control {
         let colors = self.colors();
         let (name, glyph) = if forward {
@@ -343,6 +363,17 @@ impl Shell {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseRequested))),
         );
         buttons
+    }
+    /// The title bar of a window that shows only its cover.
+    pub(super) fn bare_chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
+        row()
+            .h(s(12))
+            .flex_none()
+            .border_b_1()
+            .border_color(c(self.colors().border))
+            .text_color(c(self.colors().text_muted))
+            .child(drag())
+            .children(self.window_buttons(w, cx))
     }
     pub(super) fn chrome(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors();
@@ -466,7 +497,8 @@ impl Shell {
                         icon(colors, "plus")
                             .size(s(5))
                             .group_hover("icon-button", |x| x.text_color(c(colors.text))),
-                    ),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccountRequest::Add))),
             )
     }
     /// What waits in a feature. The sample's numbers are for its first server.
@@ -580,7 +612,7 @@ impl Shell {
             .child(
                 self.opener(
                     control(colors, "account", {
-                        let account = &self.profile.read(cx).account;
+                        let account = self.account(cx);
                         let presence = account.presence.name();
                         format!("{}, {presence}. Account and status", account.name)
                     }),
@@ -589,10 +621,7 @@ impl Shell {
                 )
                 .size(s(9))
                 .debug_selector(|| "account".into())
-                .child({
-                    let state = self.profile.read(cx).account.presence;
-                    presence(colors, "eli", 9, state)
-                }),
+                .child({ self.face(9, cx) }),
             )
     }
     fn return_to_call(&self, cx: &Context<Self>) -> Control {

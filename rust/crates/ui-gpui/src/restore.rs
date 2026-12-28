@@ -308,7 +308,12 @@ impl Shell {
             Reader::Window => None,
         };
         let keep = |tab: Tab| kept.as_ref().is_none_or(|kept| kept.contains(&tab));
-        let mut out = format!("v1 {} {}", id(self.server)?, self.server_list);
+        // While nobody is signed in, the file goes on naming what waits for them.
+        let waits = || self.absent.first()?.split(' ').next();
+        let shown = id(self.server).or(self.wanted.clone());
+        let shown = shown.or_else(|| Some(waits()?.to_owned().into()));
+        let shown = shown.unwrap_or(NOBODY.into());
+        let mut out = format!("v1 {shown} {}", self.server_list);
         let mut trees = self.trees();
         if reader != Reader::Window && trees.len() > MAX_SERVERS {
             // The one on screen, and those with something open.
@@ -318,11 +323,14 @@ impl Shell {
         let mut lines = trees.len();
         let open: HashSet<_> = trees.iter().filter_map(|tree| id(tree.0)).collect();
         for (server, workspace, ratio, empty) in trees {
+            let Some(code) = id(server) else {
+                continue;
+            };
             let mut leaves = workspace.root().leaves().into_iter();
             if !empty && !leaves.all(|leaf| keep(leaf.active())) {
                 continue;
             }
-            write!(out, "\n{} {ratio} ", id(server)?).ok()?;
+            write!(out, "\n{code} {ratio} ").ok()?;
             if empty {
                 out.push('-');
             } else {
@@ -421,6 +429,11 @@ impl Shell {
             return false;
         };
         self.absent = saved.absent;
+        let shown = data.split_whitespace().nth(1).filter(|id| *id != NOBODY);
+        self.wanted = shown
+            .filter(|id| self.server_index(id, cx).is_none())
+            .map(|id| id.to_owned().into());
+        self.server_list = saved.server_list;
         let Some(current) = saved.current else {
             // Nobody is signed in to any of them yet. They open when someone is.
             return true;
@@ -429,7 +442,6 @@ impl Shell {
         self.mru.clear();
         self.open_saved(saved.tabs, cx);
         self.server = current;
-        self.server_list = saved.server_list;
         let selected = saved.sessions.remove(&self.server).unwrap();
         self.sessions = saved.sessions;
         self.workspace = selected.workspace;
@@ -520,6 +532,9 @@ impl Shell {
     }
 }
 
+/// In place of a server that was on screen, if nobody was signed in to any.
+const NOBODY: &str = "-";
+
 struct WindowLayout {
     /// `None` if none of the servers is there.
     current: Option<usize>,
@@ -550,7 +565,8 @@ impl WindowLayout {
         if header.next()? != "v1" {
             return None;
         }
-        let current = server(header.next()?);
+        let code = header.next()?;
+        let current = server(code);
         let mut full = Vec::new();
         let server_list = header.next()?.parse().ok()?;
         if header.next().is_some() {
@@ -640,7 +656,8 @@ impl WindowLayout {
             // Without the one that was on screen, the first one takes its place.
             _ => sessions.keys().min().copied(),
         };
-        (current.is_some() || !absent.is_empty()).then_some(Self {
+        let something = current.is_some() || !absent.is_empty();
+        (something || code == NOBODY).then_some(Self {
             current,
             server_list,
             sessions,

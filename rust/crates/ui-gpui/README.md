@@ -100,7 +100,13 @@ a time:
   what belongs to a server that goes is forgotten at once. Ask about
   `Shell::unsaved_on` before someone signs out. A server marked `live` never shows
   a sample screen. A feature that
-  isn't registered says there that it isn't available yet.
+  isn't registered says there that it isn't available yet. `Server::account` is who
+  is signed in there.
+- **Nobody is signed in** after `Shell::leave_sample`, until a profile has servers.
+  A window has nothing to show then, so cover it: `Shell::set_cover` puts a view over
+  everything, and nothing reaches what is behind it. [`kit`](src/kit.rs) and
+  [`Field`](src/fields.rs) have the parts for such a page. The menus ask the app to add
+  a server or to sign out with an `AccountRequest`.
 - **A registered feature** brings its own data for its screens.
 
 Sample servers keep their sample screens for as long as a feature isn't registered.
