@@ -51,13 +51,14 @@ test.describe("without a service worker", () => {
     await expect(heading(page)).toBeFocused();
   });
 
-  // As while a server is replaced: the page arrives, and its files don't.
-  test("a page without its scripts offers to load again", async ({ owner, page }) => {
-    const again = page.getByRole("link", { name: "Reload" });
-    for (const [file, text] of [
-      ["app-boot.", "This is taking long. Reload the page if nothing happens."],
-      [".wasm", "Aulora couldn't be loaded. Check your connection, then reload."],
-    ]) {
+  // As while a server is replaced: the page arrives, and its files don't. Each
+  // in a new browser, because one that has the files doesn't ask for them.
+  for (const [file, text] of [
+    ["app-boot.", "This is taking long. Reload the page if nothing happens."],
+    [".wasm", "Aulora couldn't be loaded. Check your connection, then reload."],
+  ]) {
+    test(`a page without ${file} offers to load again`, async ({ owner, page }) => {
+      const again = page.getByRole("link", { name: "Reload" });
       await stage(owner.context, "lose", { file });
       await page.goto(`${SITE}/chat?from=mail`);
       // The first one appears by itself after a while.
@@ -67,8 +68,8 @@ test.describe("without a service worker", () => {
       await again.click();
       await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible();
       await expect(again).toHaveCount(0);
-    }
-  });
+    });
+  }
 
   test("the page for signing in is a part too", async ({ owner, page }) => {
     await stage(owner.context, "lose", { file: "part-sign_in" });

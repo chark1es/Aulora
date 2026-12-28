@@ -3,7 +3,7 @@
 use crate::{account, with_proof};
 use aulora_api::{Id, identity::Return};
 use aulora_web_client::{Origin, sign_in::PendingVisit};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Serialize, de::DeserializeOwned};
 use std::cell::RefCell;
@@ -13,6 +13,7 @@ use wasm_bindgen::JsValue;
 /// whoever is signed in. The way back looks the same for both.
 pub(crate) const SIGN_IN: &str = "aulora.visit";
 const CONNECT: &str = "aulora.connect";
+const FAILED: &str = "The visit to the provider didn't work. Try again.";
 
 thread_local! {
     /// The address that this page began at, if it had a secret in it.
@@ -102,23 +103,43 @@ pub(crate) fn connect(shell: Shell, provider: &str) {
     }
 }
 
-/// Back from the provider, with someone signed in. Another tab can have changed
-/// who that is.
-pub(crate) fn finish(shell: Shell, user: &Id) {
+/// Someone is signed in, so a visit that was to sign in is over. It would sign
+/// its person in as soon as this one signs out. One that was to connect a
+/// provider goes on, in its part.
+pub(crate) fn settle(shell: Shell, visit: Part) {
+    let storage = window().session_storage().ok().flatten();
+    let connects = storage.is_some_and(|storage| {
+        let _ = storage.remove_item(SIGN_IN);
+        matches!(storage.get_item(CONNECT), Ok(Some(_)))
+    });
+    if !connects {
+        arrived("/");
+        return;
+    }
+    spawn_local(async move {
+        match visit().await {
+            Some(finish) => {
+                let _ = finish(shell, None);
+            }
+            None => shell.tell(FAILED),
+        }
+    });
+}
+
+/// Back from the provider that someone wanted to connect. Another tab can have
+/// changed who is signed in.
+pub fn finish_visit(shell: Shell) {
     let address = arrived("/");
-    // A visit that was to sign in is over. It would sign its person in as soon
-    // as this one signs out.
-    let _ = remembered::<PendingVisit>(SIGN_IN);
     let Some((own, visit)) = remembered::<(Id, PendingVisit)>(CONNECT) else {
         return;
     };
     let Some(address) = address else { return };
-    if own != *user {
+    if shell.user().get_untracked().as_ref() != Some(&own) {
         shell.tell("The provider wasn't connected, because someone else is signed in now.");
         return;
     }
     let Some(result) = visit.connect(&address, now()) else {
-        shell.tell("The visit to the provider didn't work. Try again.");
+        shell.tell(FAILED);
         return;
     };
     let request = match result {
