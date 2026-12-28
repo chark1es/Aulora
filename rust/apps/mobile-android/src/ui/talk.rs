@@ -289,6 +289,14 @@ impl Talk {
         Ok(position.and_then(|position| self.app.said(&self.room, position)))
     }
 
+    /// Shows what somebody can do with the message that they meant.
+    fn choose(&self, env: &mut Env, view: &View, meant: Meant) -> Result<()> {
+        match self.meant(env, view, meant)? {
+            Some(said) => self.does(env, &said, Does::Choose),
+            None => Ok(()),
+        }
+    }
+
     /// The message that somebody meant who touched this view. New ones move the others up all the
     /// time. Nothing if it is gone.
     fn meant(&self, env: &mut Env, view: &View, meant: Meant) -> Result<Option<Said>> {
@@ -732,14 +740,10 @@ impl Screen for Talk {
         match id {
             SEND_BUTTON => self.app.send(env, &self.room),
             CANCEL_BUTTON => self.app.cancel(env, &self.room),
+            ROW => self.choose(env, view, meant),
             // Whoever hits a part of a message that has just moved didn't aim at that part. What
             // they can do with the message is never wrong, and nothing happens yet.
-            _ if id == ROW || (is_part && !meant.counts_parts()) => {
-                match self.meant(env, view, meant)? {
-                    Some(said) => self.does(env, &said, Does::Choose),
-                    None => Ok(()),
-                }
-            }
+            _ if is_part && !meant.counts_parts() => self.choose(env, view, meant),
             ATTACH_BUTTON => self.app.attach(env, &Goal::Message(self.room.clone())),
             ALSO_SWITCH => {
                 let is_on = self.also.get().unwrap_or_default();

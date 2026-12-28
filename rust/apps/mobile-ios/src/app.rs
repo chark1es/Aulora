@@ -552,8 +552,7 @@ fn is_open(open: &Open, hint: &Hint) -> bool {
 
 pub fn wall(account: u64, board: &Id) -> Option<Wall> {
     let app = running()?;
-    let wall = app.client.borrow_mut().wall(account, board);
-    wall
+    app.client.borrow_mut().wall(account, board)
 }
 
 /// One card of a board.

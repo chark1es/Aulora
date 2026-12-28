@@ -1,14 +1,15 @@
 name: Rust PDF pages in depth
 
 # What takes too long or says too little for every push: real files beside another program's
-# pages, and a long run with damaged files. Weekly, or by hand.
+# pages, and long runs with damaged files, for the process that draws and for our own engine
+# that marks. Weekly, or by hand. The job `result` says how the damaged files went.
 on:
   schedule:
     - cron: "41 2 * * 6"
   workflow_dispatch:
     inputs:
       seconds:
-        description: Seconds of damaged files
+        description: Seconds of damaged files, from 60 to 18000
         default: "7200"
 
 concurrency:
@@ -80,6 +81,11 @@ jobs:
         env:
           HOW_LONG: ${{ inputs.seconds || '7200' }}
         run: |
+          # The job has 340 minutes, and what is cut off says nothing.
+          if ! [[ "$HOW_LONG" =~ ^[0-9]{2,5}$ ]] || (( 10#$HOW_LONG < 60 || 10#$HOW_LONG > 18000 )); then
+            echo "::error::Seconds go from 60 to 18000, and not '${HOW_LONG//[^0-9]/}'"
+            exit 1
+          fi
           target/release/examples/long_fuzz target/release/aulora-pdf-worker "$AULORA_PDFIUM" "$HOW_LONG" found real/files/*.pdf | tee damaged.md
       - run: cat damaged.md >> "$GITHUB_STEP_SUMMARY"
         if: always()
@@ -92,3 +98,75 @@ jobs:
             rust/pdf-pages/found
             rust/pdf-pages/damaged.md
           if-no-files-found: ignore
+
+  # What reads a PDF on the server to list and write marks. It runs with a sanitizer, twice a
+  # week elsewhere, and here so that one start says all about damaged PDFs.
+  engine:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [file, content]
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-12-01
+      HOW_LONG: ${{ inputs.seconds }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-fuzz@0.13.1
+      - run: |
+          if ! [[ "$HOW_LONG" =~ ^[0-9]{2,5}$ ]] || (( 10#$HOW_LONG < 60 || 10#$HOW_LONG > 18000 )); then
+            echo "::error::Seconds go from 60 to 18000"
+            exit 1
+          fi
+          ./fuzz.sh pdf "$HOW_LONG" "$TARGET"
+      # Synthetic by construction: the fuzzer made them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: engine-${{ matrix.target }}
+          path: rust/files/pdf/fuzz/artifacts
+          if-no-files-found: ignore
+
+  result:
+    needs: [real, damaged, engine]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DAMAGED: ${{ needs.damaged.result }}
+      ENGINE: ${{ needs.engine.result }}
+      REAL: ${{ needs.real.result }}
+      BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
+      COMMIT: ${{ github.sha }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - run: |
+          passed=yes
+          [[ "$DAMAGED" == success ]] || passed=no
+          # Weekly the engine runs in its own workflow.
+          [[ "$ENGINE" == success || ( "$BY_HAND" != true && "$ENGINE" == skipped ) ]] || passed=no
+          {
+            if [[ $passed == yes ]]; then echo "# Damaged PDFs: passed"; else echo "# Damaged PDFs: failed"; fi
+            echo
+            echo "Commit \`$COMMIT\`"
+            echo
+            echo "| What | Result |"
+            echo "| --- | --- |"
+            echo "| The process that draws pages | $DAMAGED |"
+            echo "| The engine that lists and writes marks | $ENGINE |"
+            echo "| Real files beside Poppler, which doesn't count here | $REAL |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ $passed == yes ]]
