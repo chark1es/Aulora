@@ -2,7 +2,7 @@
 
 What every client has to decide in the same way about messages. Pure functions over the wire types of
 [`aulora-api`](../api/src/chat.rs): no network, no views and no clock. The caller passes in the time.
-Only [`outbox`](src/outbox.rs) uses the [store](../storage), and it too is handed in.
+Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it too is handed in.
 
 | Module | What it decides |
 | --- | --- |
