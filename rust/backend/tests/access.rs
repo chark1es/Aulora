@@ -5,7 +5,7 @@ use aulora_api::{Client, Code, Command, Id, Query, Server, access::*};
 use aulora_backend::{Caller, Result, execute, modules, query, run_next};
 use serde_json::{Value, json};
 use std::time::Duration;
-use support::{Fixture, Socket, call, server};
+use support::{Fixture, Socket, call, server_with};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -39,7 +39,14 @@ async fn count(server: &Fixture, text: &str) -> i64 {
 /// `mod` one at 3, and `mira` and `theo` hold nothing. `stranger` has an
 /// account and isn't a member.
 async fn workspace() -> Option<Fixture> {
-    let server = server(modules()).await?;
+    // A relay is configured, so mail is queued. Nothing sends it here.
+    let server = server_with(modules(), |settings| {
+        settings.env = settings
+            .env
+            .with("SMTP_HOST", "mail.example.com")
+            .with("AULORA_EMAIL_FROM", "team@example.com");
+    })
+    .await?;
     for name in ["owner", "boss", "mod", "mira", "theo", "stranger"] {
         server.sign_in(name).await;
     }
@@ -948,7 +955,10 @@ async fn an_invite_works_as_often_as_it_says() {
         Code::NotFound
     );
 
-    // No code can be read back from anywhere in the database.
+    // No code can be read back from anywhere in the database, also not from
+    // the mail that waits to be sent.
+    let mails = "SELECT count(*) FROM jobs WHERE kind = 'mail.send'";
+    assert_eq!(count(&server, mails).await, 1);
     for code in ["Welcome-Team", "WE1C0METEAM", &link('b'), &link('d')] {
         let tables: Vec<String> =
             sqlx::query_scalar("SELECT tablename::text FROM pg_tables WHERE schemaname = 'public'")
@@ -1194,6 +1204,9 @@ async fn a_private_channel_belongs_to_its_people() {
     let seen = ask(&server, "mira", get(&channel)).await.unwrap();
     assert_eq!(seen.topic.as_deref(), Some("plans"));
     assert!(seen.private && seen.joined);
+    let readable =
+        "SELECT count(*) FROM channels WHERE name LIKE '%private%' OR topic LIKE '%plan%'";
+    assert_eq!(count(&server, readable).await, 0);
 
     let add = |user: &str| AddChannelMember {
         channel: channel.clone(),
@@ -1431,6 +1444,18 @@ async fn each_reader_follows_their_own_view_of_the_workspace() {
     let (_, data) = event(owner).await;
     let channel: Channel = serde_json::from_value(data.unwrap()).unwrap();
     assert_eq!(channel.name.as_deref(), Some("private"));
+
+    // A name that can't be opened doesn't close the workspace.
+    sql(
+        &server,
+        "UPDATE channels SET topic = 'damaged' WHERE private",
+    )
+    .await;
+    let page = ask(&server, "owner", Channels { after: None })
+        .await
+        .unwrap();
+    assert_eq!(page.channels.len(), 2);
+    assert!(page.channels.iter().all(|channel| channel.topic.is_none()));
 
     // Everyone's rights change, and each reader gets their own again.
     let deny = SetOverrides {

@@ -201,6 +201,7 @@ pub struct Module {
     pub(crate) streams: Vec<(&'static str, StreamEntry)>,
     pub(crate) jobs: Vec<(&'static str, JobEntry)>,
     pub(crate) cleanups: Vec<CleanupEntry>,
+    pub(crate) append_only: Vec<&'static str>,
     pub(crate) capabilities: Vec<&'static str>,
     pub(crate) routes: Option<Router<State>>,
 }
@@ -213,6 +214,12 @@ impl Module {
     /// change a migration that has been merged.
     pub fn migration(mut self, version: i64, name: &'static str, sql: &'static str) -> Self {
         self.migrations.push((version, name, sql));
+        self
+    }
+    /// The server may read this table and add to it, but never change a row.
+    /// It holds only where the server has a database role of its own.
+    pub fn append_only(mut self, table: &'static str) -> Self {
+        self.append_only.push(table);
         self
     }
     pub fn command<C: Handle>(mut self) -> Self {

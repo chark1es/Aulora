@@ -5,30 +5,16 @@ use super::{
     audit, change, member_changed, someone_changed,
     store::{self, look},
 };
-use crate::{Ctx, Error, Handle, Result};
+use crate::{Ctx, Error, Handle, Result, identity::confirmed};
 use aulora_api::{
     Code, Id,
     access::{Demote, Promote},
 };
 use serde_json::json;
 
-const CONFIRMED_MS: i64 = 10 * 60 * 1000;
-
-/// Refuses unless the caller signed in a moment ago. An unlocked computer must
-/// not be enough to give the workspace away.
-async fn confirmed(ctx: &mut Ctx) -> Result<()> {
-    let session = ctx.caller()?.session.clone();
-    let since = ctx.now - CONFIRMED_MS;
-    sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND created_at > $2")
-        .bind(session.as_str())
-        .bind(since)
-        .fetch_optional(ctx.db())
-        .await?
-        .map(|_| ())
-        .ok_or_else(Error::confirm)
-}
-
-/// Locks policy and checks that the caller is an owner who is really there.
+/// Locks policy and checks that the caller is an owner who proved a moment ago
+/// that it's them. An unlocked computer must not be enough to give the
+/// workspace away.
 async fn as_owner(ctx: &mut Ctx) -> Result<()> {
     let (user, now) = (ctx.user()?, ctx.now);
     change(ctx.db()).await?;

@@ -8,6 +8,7 @@ use serde_json::Value;
 pub mod access;
 mod frame;
 mod id;
+pub mod identity;
 pub use frame::{Client, Server};
 pub use id::Id;
 

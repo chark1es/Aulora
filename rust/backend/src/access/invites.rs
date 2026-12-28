@@ -6,7 +6,11 @@ use super::{
     store::{self, look},
     views,
 };
-use crate::{Answer, Ctx, Error, Handle, Result, State, View, limit, stored_id};
+use crate::{
+    Answer, Ctx, Error, Handle, Result, State, View, limit,
+    mail::{self, Letter},
+    stored_id,
+};
 use aulora_api::{
     Code, Id,
     access::{
@@ -161,6 +165,22 @@ async fn guess(state: &State, what: &str, user: &Id, now: i64) -> Result<()> {
     limit::take(&mut db, now, &format!("access.{what}:{user}"), 10, 1).await
 }
 
+/// Mails the invite. Refuses if the server can't send mail. The queued copy is
+/// sealed, because it holds the code.
+async fn send(ctx: &mut Ctx, to: &str, code: &str) -> Result<()> {
+    let workspace = workspace_name(ctx.db()).await?;
+    let origin = ctx.state.settings().origin.clone();
+    let letter = Letter::new(
+        to,
+        &format!("You're invited to {workspace}"),
+        &format!(
+            "You're invited to join {workspace} on Aulora.\n\n{origin}/invite/{code}\n\n\
+             The invite works once, for an account with this address."
+        ),
+    );
+    mail::enqueue(ctx, &letter).await
+}
+
 impl Handle for CreateInvite {
     async fn run(self, ctx: &mut Ctx) -> Result<Id> {
         let actor = manage(ctx, Permission::CreateInvites, &Scope::Workspace).await?;
@@ -240,6 +260,9 @@ impl Handle for CreateInvite {
         .bind(&note)
         .execute(ctx.db())
         .await?;
+        if let (InviteKind::Email, Some(to)) = (self.kind, &email) {
+            send(ctx, to, &shown).await?;
+        }
         let metadata = json!({
             "kind": kind, "maxUses": max_uses, "expiresAt": expires_at,
             "email": email, "note": note,

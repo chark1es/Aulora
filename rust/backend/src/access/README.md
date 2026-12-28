@@ -24,6 +24,8 @@ Who may do what in the workspace. The rules are those of 1.x
 - A timeout refuses everything except reading. An archived channel refuses new content.
 - Use `Permissions::has`, not `contains`. Only `has` knows about administrators.
 
+The names and topics of channels are sealed with `State::keys`, as in 1.x.
+
 Identity calls `may_register`, `account_created`, `email_changed`, `claim_owner` and
 `account_deleted`. Bots call `save_bot` and `remove_bot`. Attachments call `set_logo` after
 checking the file. A command that calls `account_deleted`, `save_bot` or `remove_bot` takes access

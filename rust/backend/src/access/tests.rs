@@ -5,8 +5,8 @@ mod support;
 use super::*;
 use crate::{Error, execute, modules};
 use aulora_api::access::{
-    Addon, BanUser, ChannelKind, CreateChannel, EVERYONE, Override, SetOverrides, SetPrivate,
-    Target, UpdateSettings,
+    Addon, BanUser, ChannelKind, CreateChannel, CreateInvite, EVERYONE, InviteKind, Override,
+    SetOverrides, SetPrivate, Target, UpdateSettings,
 };
 use aulora_api::{Code, Command};
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -22,8 +22,12 @@ fn code<T: std::fmt::Debug>(result: Result<T>) -> Code {
 }
 
 async fn start(env: &[(&str, &str)]) -> Option<Fixture> {
-    let env = crate::Env::new(env.iter().copied());
-    server_with(modules(), |settings| settings.env = env).await
+    server_with(modules(), |settings| {
+        for (name, value) in env {
+            settings.env = settings.env.with(name, value);
+        }
+    })
+    .await
 }
 
 async fn begin(server: &Fixture) -> Ctx {
@@ -45,7 +49,7 @@ async fn claimed(env: &[(&str, &str)]) -> Option<Fixture> {
     let server = start(env).await?;
     sign_up(&server, "owner", &[]).await.unwrap();
     let mut ctx = begin(&server).await;
-    claim_owner(&mut ctx, &id("owner")).await.unwrap();
+    claim_owner(&mut ctx, &id("owner"), "Team").await.unwrap();
     ctx.commit().await.unwrap();
     Some(server)
 }
@@ -103,7 +107,7 @@ async fn a_server_is_claimed_once_and_takes_accounts_by_its_settings() {
     // Two claims at once.
     let claim = async |name: &str| {
         let mut ctx = begin(&server).await;
-        claim_owner(&mut ctx, &id(name)).await?;
+        claim_owner(&mut ctx, &id(name), "Team").await?;
         ctx.commit().await
     };
     let (one, two) = tokio::join!(claim("a"), claim("b"));
@@ -115,6 +119,11 @@ async fn a_server_is_claimed_once_and_takes_accounts_by_its_settings() {
         .await
         .unwrap();
     assert_eq!(owners, 1);
+    let name: String = sqlx::query_scalar("SELECT name FROM workspace")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(name, "Team");
     may_register(&mut db, "a@example.com", 0).await.unwrap();
     sqlx::query("UPDATE workspace SET settings = $1")
         .bind(json!({"allowedEmailDomains": ["example.com"]}))
@@ -688,6 +697,23 @@ async fn owners_addons_the_logo_and_the_log_answer_other_features() {
         .await
         .unwrap();
     assert_eq!(logo.as_deref(), Some("file"));
+
+    // Without a relay an invite can't be mailed, so there is none.
+    let mailed = CreateInvite {
+        kind: InviteKind::Email,
+        code: "0123456789abcdef".repeat(3),
+        max_uses: None,
+        expires: Default::default(),
+        email: Some("sam@example.com".into()),
+        note: None,
+    };
+    let refused = run(&server, "owner", &mailed).await;
+    assert_eq!(code(refused), Code::Conflict);
+    let invites: i64 = sqlx::query_scalar("SELECT count(*) FROM invites")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(invites, 0);
 
     let mut ctx = begin(&server).await;
     audit(&mut ctx, "test.job", Some(&id("mira")), json!({"n": 1}))

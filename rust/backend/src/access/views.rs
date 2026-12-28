@@ -294,12 +294,8 @@ pub(super) async fn channels(
             id: place.id,
             kind: place.kind,
             category: place.category,
-            name: name
-                .map(|text| seal::open(state, seal::NAME, &text))
-                .transpose()?,
-            topic: topic
-                .map(|text| seal::open(state, seal::TOPIC, &text))
-                .transpose()?,
+            name: name.and_then(|text| seal::open(state, seal::NAME, &text)),
+            topic: topic.and_then(|text| seal::open(state, seal::TOPIC, &text)),
             position,
             private: place.private,
             archived: place.archived,

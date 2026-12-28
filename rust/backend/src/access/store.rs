@@ -390,7 +390,6 @@ pub(super) fn participates(member: &Member, now: i64) -> Result<()> {
 /// What the user can't see is `not_found`. What they see and may not do is
 /// `denied`. A timeout refuses everything but reading, and an archived channel
 /// refuses new content.
-#[allow(dead_code)] // The features that come next call it.
 pub(crate) async fn require(
     db: &mut PgConnection,
     user: &Id,
@@ -403,7 +402,6 @@ pub(crate) async fn require(
 }
 
 /// For what only owners may do.
-#[allow(dead_code)] // The identity package calls it.
 pub(crate) async fn require_owner(db: &mut PgConnection, user: &Id, now: i64) -> Result<()> {
     hold(db).await?;
     let member = look(db, user, &Scope::Workspace, now).await?;

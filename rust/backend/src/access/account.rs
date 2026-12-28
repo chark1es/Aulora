@@ -4,14 +4,14 @@ use super::{
     store::{self, bits, change},
     views,
 };
-use crate::{Cleanup, Ctx, Error, Result, new_id};
+use crate::{Cleanup, Ctx, Error, Result, identity::group_role_map, new_id};
 use aulora_api::{
     Code, Id,
     access::{EVERYONE, Permission},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What everyone may do in a new workspace, as in 1.x without its retired bit.
 const BASELINE: Permissions = Permissions::of(&[
@@ -41,7 +41,6 @@ pub(super) fn normal_email(email: &str) -> String {
 
 /// Whether someone may create an account with this address. Until the first
 /// owner has claimed the server nobody may, and the claim itself doesn't ask.
-#[allow(dead_code)] // The identity package calls it.
 pub(crate) async fn may_register(db: &mut PgConnection, email: &str, _now: i64) -> Result<()> {
     let refuse = |message: &str| Err(Error::new(Code::Denied, message));
     if !settings::claimed(db).await? {
@@ -75,7 +74,6 @@ async fn save_address(db: &mut PgConnection, user: &Id, email: &str, verified: b
 
 /// A new account. In an open workspace it becomes a member at once, with the
 /// roles that its identity provider's groups stand for.
-#[allow(dead_code)] // The identity package calls it.
 pub(crate) async fn account_created(
     ctx: &mut Ctx,
     user: &Id,
@@ -98,7 +96,11 @@ pub(crate) async fn account_created(
         )
         .await?;
     }
-    for name in role_names(ctx.state.env().get("OIDC_GROUP_ROLE_MAP"), groups) {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let map = group_role_map(ctx).await?;
+    for name in role_names(&map, groups) {
         let role = role_named(ctx, &name).await?;
         sqlx::query("INSERT INTO member_roles VALUES ($1, $2) ON CONFLICT DO NOTHING")
             .bind(user.as_str())
@@ -111,20 +113,13 @@ pub(crate) async fn account_created(
 
 /// The role names that the operator's map gives these groups. A group that the
 /// map doesn't name gives nothing.
-fn role_names(map: Option<&str>, groups: &[String]) -> BTreeSet<String> {
-    let map: Value = map
-        .and_then(|text| serde_json::from_str(text).ok())
-        .unwrap_or_default();
+fn role_names(map: &BTreeMap<String, Vec<String>>, groups: &[String]) -> BTreeSet<String> {
     groups
         .iter()
         .filter_map(|group| map.get(group))
-        .flat_map(|names| match names {
-            Value::Array(names) => names.iter().collect::<Vec<_>>(),
-            name => vec![name],
-        })
-        .filter_map(|name| Some(name.as_str()?.trim()))
-        .filter(|name| !name.is_empty() && *name != EVERYONE)
-        .map(str::to_owned)
+        .flatten()
+        .filter(|name| *name != EVERYONE)
+        .cloned()
         .collect()
 }
 
@@ -164,7 +159,6 @@ async fn role_named(ctx: &mut Ctx, name: &str) -> Result<String> {
 }
 
 /// Identity calls this when an address changes or becomes verified.
-#[allow(dead_code)] // The identity package calls it.
 pub(crate) async fn email_changed(
     ctx: &mut Ctx,
     user: &Id,
@@ -200,16 +194,18 @@ pub(super) async fn admit(ctx: &mut Ctx, user: &Id) -> Result<bool> {
     Ok(true)
 }
 
-/// The first owner takes an unclaimed server. A second claim is a conflict.
-#[allow(dead_code)] // The identity package calls it.
-pub(crate) async fn claim_owner(ctx: &mut Ctx, user: &Id) -> Result<()> {
+/// The first owner takes an unclaimed server and names the workspace. A second
+/// claim is a conflict.
+pub(crate) async fn claim_owner(ctx: &mut Ctx, user: &Id, workspace: &str) -> Result<()> {
     change(ctx.db()).await?;
     let now = ctx.now;
-    let claimed = sqlx::query("UPDATE workspace SET id = $1, claimed_at = $2 WHERE id IS NULL")
-        .bind(new_id(now).as_str())
-        .bind(now)
-        .execute(ctx.db())
-        .await?;
+    let claimed =
+        sqlx::query("UPDATE workspace SET id = $1, claimed_at = $2, name = $3 WHERE id IS NULL")
+            .bind(new_id(now).as_str())
+            .bind(now)
+            .bind(workspace)
+            .execute(ctx.db())
+            .await?;
     if claimed.rows_affected() == 0 {
         return Err(Error::conflict("This server already has an owner."));
     }
@@ -246,7 +242,6 @@ pub(super) async fn another_owner(db: &mut PgConnection, user: &Id) -> Result<bo
 /// Ends the membership of an account that is being deleted. It refuses for the
 /// last owner, so call it in the transaction of the deletion, which then rolls
 /// back as a whole. 1.x needed reservations and a repair job for this.
-#[allow(dead_code)] // The identity package calls it.
 pub(crate) async fn account_deleted(ctx: &mut Ctx, user: &Id) -> Result<()> {
     change(ctx.db()).await?;
     // From the row itself: identity may have disabled the account already.
@@ -367,16 +362,13 @@ mod tests {
 
     #[test]
     fn only_mapped_groups_give_roles() {
-        let map =
-            r#"{"eng": ["Engineering", " Staff "], "ops": "Staff", "x": 1, "y": ["everyone"]}"#;
-        let groups = ["eng", "ops", "x", "y", "admins"].map(String::from);
-        let names = role_names(Some(map), &groups);
-        assert_eq!(
-            names.into_iter().collect::<Vec<_>>(),
-            ["Engineering", "Staff"]
-        );
-        for map in [None, Some("not json"), Some("[]")] {
-            assert!(role_names(map, &groups).is_empty());
-        }
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let map = BTreeMap::from([
+            ("eng".to_owned(), list(&["Engineering", "Staff"])),
+            ("ops".to_owned(), list(&["Staff", EVERYONE])),
+        ]);
+        let names = role_names(&map, &list(&["eng", "ops", "admins"]));
+        assert_eq!(names, BTreeSet::from_iter(list(&["Engineering", "Staff"])));
+        assert!(role_names(&BTreeMap::new(), &list(&["eng"])).is_empty());
     }
 }
