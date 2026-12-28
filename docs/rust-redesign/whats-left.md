@@ -1,6 +1,7 @@
 # What's left in the Rust rebuild
 
-Updated 26 December 2026. Start here.
+Updated 28 December 2026. Start here.
+[The execution plan](execution.md) says who is building what right now.
 The full plan is in [the architecture decision](architecture.md), and every
 feature is listed in [the feature audit](feature-audit.md).
 
@@ -24,7 +25,7 @@ Convex. Nothing from the rebuild has shipped.
 | Board and Notes | Add, move and filter cards. Edit itinerary and packing entries, check off items. Changes last for the desktop session |
 | Calendar and Meetings | Inspect and add entries to a shared sample schedule. No invitations or provider sync |
 | For you and GitHub | Inbox links to chats and an expandable sample review queue. No GitHub account connection |
-| Drive | Integration paused |
+| Drive | Integration resumed 28 December, not connected yet |
 | [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, copying and editing local sends. Each device caches drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
 | Web | Not started |
 
@@ -37,7 +38,11 @@ Convex. Nothing from the rebuild has shipped.
 | File history, Office edits, PDF highlights | `rust/files` | Merged, not connected to the server or the app |
 | Drive sync, first part | `rust/files/sync` | Merged. Tested only against a fake Drive, never Google |
 
-## Paused: Drive and Microsoft
+## Drive and Microsoft
+
+**Owner decision, 28 December 2026.** Work resumes, as part of finishing every
+milestone through M10. See [the execution plan](execution.md). The pause below is history,
+and its notes on picking the work up again still apply.
 
 **Owner decision, 24 December 2026.** Drive and Microsoft integration is paused.
 It isn't cancelled. The merged code stays, and its tests still run in CI when
