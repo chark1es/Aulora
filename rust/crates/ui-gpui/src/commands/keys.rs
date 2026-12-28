@@ -155,7 +155,7 @@ impl Shell {
                 self.announce(settings::text_size_name(cx), cx);
             }
             "full-screen" => w.toggle_fullscreen(),
-            "settings" | "diagnostics" => self.open_feature(id, w, cx),
+            "settings" | "diagnostics" | "updates" => self.open_feature(id, w, cx),
             "quit" => cx.emit(QuitRequested),
             _ => return false,
         }

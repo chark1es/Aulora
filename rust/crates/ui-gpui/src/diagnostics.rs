@@ -128,7 +128,8 @@ impl Log {
         let mut report = format!(
             "Aulora diagnostics\nVersion {} on {} {}\n\
              Removed where recognized: addresses, links, file paths, IDs and keys\n\n{state}\n",
-            env!("CARGO_PKG_VERSION"),
+            // Packages name the version of the release.
+            option_env!("AULORA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             std::env::consts::OS,
             std::env::consts::ARCH,
         );

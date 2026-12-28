@@ -226,6 +226,16 @@ sign-in stops the move.
 | A mail with an invite could still be waiting. | Nobody sends it, and the list says so. | People who were invited shortly before the move. | Make a new invite, or finish the queue before the move. |
 | Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
 
+## Moving to the new app
+
+[The handoff](client-handoff.md) has what 1.9.2 leaves for 2.0, and how the apps read it.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| The apps could use a server at an address with a path, such as `https://example.com/team`, if a proxy was made for it. | A server has a host of its own, or a port. | People with such a workspace. The desktop names it and says to ask for the new address. | Give the server a host of its own before the move. |
+| The apps could use `http://` in the local network and over Tailscale. | Only for a server on the same device. Everything else needs `https://`. | The same | [Set up a certificate](../../rust/deploy/README.md#tls-and-addresses). |
+| Every version read its own store. | The desktop reads only what 1.9.2 has written down. | Whoever installs 2.0 by hand over an older app. The first page says how to get workspaces and unsent messages back. | Tell people to update to 1.9.2 first. |
+
 ## Chat
 
 ### Can surprise someone
