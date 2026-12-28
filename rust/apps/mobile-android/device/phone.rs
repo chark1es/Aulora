@@ -36,6 +36,7 @@ const KEYBOARD_ID: &str = "dev.spwnd.aulora.rustspike.device/.ScriptedKeyboard";
 pub const ACTION_FOCUS: jint = 0x1;
 pub const ACTION_CLICK: jint = 0x10;
 pub const ACTION_LONG_CLICK: jint = 0x20;
+pub const ACTION_EXPAND: jint = 0x4_0000;
 pub const ACTION_SCROLL_FORWARD: jint = 0x1000;
 pub const ACTION_SCROLL_BACKWARD: jint = 0x2000;
 pub const ACTION_SET_TEXT: jint = 0x20_0000;
@@ -611,12 +612,14 @@ impl Phone {
     pub fn counters_of(&self, activity: &str) -> Outcome<HashMap<String, u64>> {
         // Android 10 keeps a lock while it waits for the app to answer. If the app needs
         // that lock meanwhile, both wait until Android gives up, and then the app goes on.
+        // Asking again at once would take the lock before the app gets to it.
         let mut dump = String::new();
-        for _ in 0..3 {
+        for _ in 0..5 {
             dump = self.shell(&format!("dumpsys activity {activity}"))?;
             if !dump.contains("Failure while dumping the activity") {
                 break;
             }
+            sleep(Duration::from_millis(1_500));
         }
         let line = dump
             .lines()
