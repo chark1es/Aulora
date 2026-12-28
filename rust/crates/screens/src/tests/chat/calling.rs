@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::calling::{Act, Call, Person};
+use aulora_media::settings::BackgroundEffect;
 
 /// Mira's phone, on a server that has calls or doesn't, with these in the channel's call.
 fn phone(available: bool, people: &[&str]) -> Phone {
@@ -189,4 +190,75 @@ fn nothing_rings_behind_another_app_and_the_time_ends() {
     assert!(!phone.client.ringing().unwrap().makes_sound);
     phone.pass(60_000);
     assert_eq!(phone.client.ringing(), None);
+}
+
+/// What the app was told to write down, as it was the last time.
+fn kept(phone: &mut Phone) -> Option<String> {
+    let hints = phone.client.hints().into_iter();
+    let mut texts = hints.filter_map(|hint| match hint {
+        Hint::KeepCalls(text) => Some(text),
+        _ => None,
+    });
+    texts.next_back()
+}
+
+/// The page, after it was opened, with the switch in it.
+fn joins_muted(phone: &mut Phone) -> Row {
+    phone.act(&Action::OpenTuning(phone.account));
+    let page = view(&mut phone.client);
+    assert_eq!(page.shape.title, "Voice and video");
+    let row = page.rows.into_iter().find(|row| row.title == "Join muted");
+    row.unwrap()
+}
+
+#[test]
+fn whoever_wants_to_join_muted_says_it_once() {
+    let mut phone = phone(true, &[]);
+    let row = joins_muted(&mut phone);
+    assert_eq!((row.check, row.sign), (Some(false), Sign::Switch));
+    phone.act(&row.tap.unwrap().0);
+    let text = kept(&mut phone).unwrap();
+    assert_eq!(joins_muted(&mut phone).check, Some(true));
+    // Another start.
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(kept(&mut phone), None);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_still_hides_the_room() {
+    let mut phone = Phone::new();
+    let effect = |phone: &Phone| phone.client.call_settings().background_effect;
+    phone.client.use_call_settings(None);
+    assert_eq!(effect(&phone), BackgroundEffect::None);
+    phone.client.use_call_settings(Some(""));
+    assert_eq!(effect(&phone), BackgroundEffect::Blur);
+}
+
+#[test]
+fn choices_of_1x_count_once_and_replace_nothing_new() {
+    let old = json!({
+        "format": "aulora-choices-handoff", "version": 1,
+        "voice": {"joinMuted": true, "backgroundEffect": "blur"},
+    });
+    let old = old.to_string();
+    let mut phone = Phone::new();
+    assert!(!phone.client.calls_from_1x(&old));
+    assert!(phone.client.call_settings().join_muted);
+    // It is on the disk from the next start on, and then nobody reads the old file again.
+    let text = kept(&mut phone).unwrap();
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    assert!(phone.client.calls_from_1x(""));
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(kept(&mut phone), None);
+
+    // Somebody was faster. What hides their room comes along all the same.
+    let mut phone = Phone::new();
+    phone.act(&Action::Call(phone.account, Act::JoinMuted(false)));
+    assert!(!phone.client.calls_from_1x(&old));
+    let settings = phone.client.call_settings();
+    assert!(!settings.join_muted);
+    assert_eq!(settings.background_effect, BackgroundEffect::Blur);
 }

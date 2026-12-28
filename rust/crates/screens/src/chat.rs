@@ -152,6 +152,9 @@ pub enum Hint {
     /// A short vibration, because someone chose something. Never the only sign of it, and never
     /// for a long press, where the system does that.
     Tick,
+    /// Write this into a plain file of the app, in place of what was there, for
+    /// [`Client::use_call_settings`] at the next start. It has nothing that somebody wrote.
+    KeepCalls(String),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }

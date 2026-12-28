@@ -25,6 +25,7 @@ use aulora_media::{
 use crate::{
     Client, Pane,
     chat::Hint,
+    tuning::Tuning,
     view::{Action, Button, Face, Shape, View},
 };
 
@@ -50,6 +51,8 @@ pub enum Act {
     Dismiss,
     /// Puts a picture in front, or back.
     Pin(Tile),
+    /// Whether someone comes into every call with their microphone off.
+    JoinMuted(bool),
 }
 
 /// A call that someone hasn't answered yet. It lies over everything, in every workspace.
@@ -213,10 +216,10 @@ impl Call {
 #[derive(Default)]
 pub(crate) struct Calling {
     pub calls: Option<Calls>,
-    settings: Settings,
+    pub tuning: Tuning,
     stage: Stage,
     /// The system's answer, once it was asked.
-    microphone: Option<bool>,
+    pub microphone: Option<bool>,
     /// They want to be heard, and have to be asked first.
     wants: bool,
     /// The app has drawn the sentences about the transcript. They can only be read while the app
@@ -297,7 +300,7 @@ impl Client {
     }
 
     /// Says who came and went since the last look, and that this person is connected.
-    fn follow_people(&mut self) {
+    fn follow_seats(&mut self) {
         let view = self.calling.calls.as_ref().and_then(Calls::view);
         let Some((_, view)) = view.filter(|(_, view)| view.phase != Phase::Idle) else {
             self.calling.heard = None;
@@ -341,7 +344,7 @@ impl Client {
             None => vec![],
         };
         self.look_at_stage();
-        self.follow_people();
+        self.follow_seats();
         self.follow_notice();
         self.settled(&mut out, now);
         out
@@ -490,6 +493,7 @@ impl Client {
             Act::Join(channel) => self.join_call(account, channel),
             Act::Answer(call) => self.answer_call(account, call),
             Act::Decline(call) => self.decline_call(account, call),
+            Act::JoinMuted(on) => self.join_muted(*on),
             Act::Mute(true) => {
                 self.calling.wants = false;
                 self.order(account, Command::Mute(true));
@@ -538,12 +542,13 @@ impl Client {
 
     fn enter_call(&mut self, account: u64, target: JoinTarget) {
         // Everybody comes in muted. Whoever wants to be heard has to be asked first.
-        let joins_muted = self.calling.settings.join_muted;
+        let own = &self.calling.tuning.settings;
+        let joins_muted = own.join_muted;
         let settings = Settings {
             join_muted: true,
             // Nobody's camera turns on by itself on a phone.
             join_with_camera: false,
-            ..self.calling.settings.clone()
+            ..own.clone()
         };
         let Some(calls) = &mut self.calling.calls else {
             return;

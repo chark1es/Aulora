@@ -1,0 +1,147 @@
+//! What someone chose for calls on this phone, for every account: the page "Voice and video",
+//! and what the app keeps of it.
+//!
+//! The page has only what does something on a phone in this version. The system itself takes
+//! care of noise, echo and levels, and nobody can turn their camera on yet. What 1.x said about
+//! the camera is kept all the same, above all that someone hides what is behind them.
+
+use aulora_media::settings::Settings;
+use serde_json::{Value, json};
+
+use crate::{
+    Client,
+    calling::Act,
+    chat::Hint,
+    rows::List,
+    view::{Action, Shape, Sign, View},
+};
+
+/// What the app keeps, and how it got there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Tuning {
+    pub settings: Settings,
+    /// Someone chose something in this version, or 1.x's choices are in it. Without that, the
+    /// settings are only the defaults.
+    is_own: bool,
+    /// The choices of 1.x were looked at. That happens once.
+    has_1x: bool,
+    /// The same when the app started, so it is on the disk.
+    had_1x: bool,
+}
+
+impl Tuning {
+    fn read(kept: Option<&str>) -> Self {
+        let Some(kept) = kept else {
+            return Self::default();
+        };
+        let file: Value = serde_json::from_str(kept).unwrap_or_default();
+        let has_1x = file["hasChoicesOf1x"] == true;
+        Self {
+            settings: match &file["settings"] {
+                // It can have said that someone hides what is behind them.
+                Value::Null => Settings::unreadable(),
+                settings => Settings::from_json(&settings.to_string()),
+            },
+            is_own: file["isOwn"] != false,
+            has_1x,
+            had_1x: has_1x,
+        }
+    }
+
+    fn text(&self) -> String {
+        json!({
+            "settings": self.settings,
+            "isOwn": self.is_own,
+            "hasChoicesOf1x": self.has_1x,
+        })
+        .to_string()
+    }
+
+    /// What someone chose here stays. Only what hides the room comes from 1.x in any case,
+    /// because nothing here has asked them about that yet.
+    fn take_1x(&mut self, text: &str) {
+        let old = Settings::from_1x(text);
+        self.settings = if self.is_own {
+            Settings {
+                background_effect: old.background_effect,
+                background_blur: old.background_blur,
+                background_image: old.background_image,
+                background_shown: false,
+                ..self.settings.clone()
+            }
+        } else {
+            old
+        };
+        self.is_own = true;
+        self.has_1x = true;
+    }
+}
+
+impl Client {
+    /// What the app wrote down at the last [`Hint::KeepCalls`]. Nothing if there is no such
+    /// file, and an empty text if there is one that can't be read. Call it before anything
+    /// has happened.
+    pub fn use_call_settings(&mut self, kept: Option<&str>) {
+        self.calling.tuning = Tuning::read(kept);
+    }
+
+    /// What counts for calls on this phone.
+    pub fn call_settings(&self) -> &Settings {
+        &self.calling.tuning.settings
+    }
+
+    /// Takes what someone chose for calls in 1.x, from its `choices.json`, once. The text is
+    /// empty if the file can't be read. Returns whether the result was on the disk already when
+    /// the app started, so that nobody needs the old file for this any more.
+    // Whatever takes the sounds from the same file calls it too.
+    pub fn calls_from_1x(&mut self, text: &str) -> bool {
+        if !self.calling.tuning.has_1x {
+            self.calling.tuning.take_1x(text);
+            self.keep_tuning();
+        }
+        self.calling.tuning.had_1x
+    }
+
+    pub(crate) fn join_muted(&mut self, on: bool) {
+        self.calling.tuning.settings.join_muted = on;
+        self.calling.tuning.is_own = true;
+        self.keep_tuning();
+    }
+
+    fn keep_tuning(&mut self) {
+        let text = self.calling.tuning.text();
+        // Only the last one matters.
+        self.hints
+            .retain(|hint| !matches!(hint, Hint::KeepCalls(_)));
+        self.hints.push(Hint::KeepCalls(text));
+    }
+
+    pub(crate) fn tuning_view(&mut self, account: u64, notice: Option<String>) -> Option<View> {
+        let own = self.accounts.account(account)?;
+        let mut list = List::new(own, &mut self.numbers, "tuning".into());
+        list.heading("Joining");
+        let joins_muted = self.calling.tuning.settings.join_muted;
+        let turn = Action::Call(account, Act::JoinMuted(!joins_muted));
+        let detail = "Start every call with your microphone off";
+        let row = list.tap("join muted", "Join muted", detail, turn, "Change");
+        row.check = Some(joins_muted);
+        row.sign = Sign::Switch;
+        list.heading("Your voice");
+        if self.calling.microphone == Some(false) {
+            let detail = "Nobody can hear you until you allow it in this phone’s settings";
+            list.row("microphone", "The microphone isn’t allowed", detail);
+        }
+        let detail = "This phone reduces noise and echo, and keeps your level steady";
+        list.row("sound", "Noise and echo", detail);
+        Some(View {
+            shape: Shape {
+                title: "Voice and video".into(),
+                goes_back: true,
+                ..Shape::default()
+            },
+            status: notice,
+            busy: false,
+            rows: list.rows,
+        })
+    }
+}
