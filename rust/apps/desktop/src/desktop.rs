@@ -926,11 +926,7 @@ impl Desktop {
         if windows.is_empty() {
             if late {
                 // Nobody can be asked, so nobody waits for ever.
-                record(
-                    Level::Error,
-                    "storage",
-                    "gave up saving before the end".into(),
-                );
+                record(Level::Error, "storage", "gave up saving before the end");
                 self.give_up_saving();
             } else {
                 // Such as after quitting from the tray. The new window says it.
