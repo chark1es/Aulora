@@ -3,7 +3,8 @@ use crate::{
     drag::Drag,
     filter::FilterBar,
     model::Open,
-    tile::{Tile, focus_move},
+    panel::CardPanel,
+    tile::{Tile, focus_card, focus_move},
 };
 use aulora_api::{
     Id,
@@ -20,6 +21,21 @@ pub fn board(shell: Shell, place: Place, id: Id) -> AnyView {
     let drag = Drag::new(open);
     let filter = RwSignal::new(Filter::default());
     let moving = RwSignal::new(None::<Id>);
+    let route = place.route;
+    let card = Memo::new(move |_| match route.get() {
+        Route::Card { card, .. } => Some(card),
+        _ => None,
+    });
+    Effect::new(move |before: Option<Option<Id>>| {
+        let now = card.get();
+        // Back to where the reader came from.
+        if let (Some(Some(before)), None) = (before, &now)
+            && place.visible.get_untracked()
+        {
+            focus_card(&before);
+        }
+        now
+    });
     let title = Memo::new(move |_| open.read(|live| live.board().name.clone()));
     Effect::new(move |_| {
         title.track();
@@ -52,7 +68,7 @@ pub fn board(shell: Shell, place: Place, id: Id) -> AnyView {
             .into_any();
         }
         view! {
-            <div class="board">
+            <div class="board" class:split=move || card.get().is_some()>
                 <header>
                     <a class="back" href=Route::Boards.to_string()>
                         "All boards"
@@ -95,6 +111,10 @@ pub fn board(shell: Shell, place: Place, id: Id) -> AnyView {
                         <OneColumn open board=id.get_value() column=column.id drag filter moving />
                     </For>
                 </div>
+                {move || {
+                    let board = id.get_value();
+                    card.get().map(|card| view! { <CardPanel open board card moving /> })
+                }}
             </div>
             <MoveDialog open moving />
         }
@@ -155,12 +175,12 @@ fn OneColumn(
                     }}
                 </span>
             </h2>
-            <ol role="list" aria-labelledby=heading>
+            <ol role="list" aria-labelledby=heading.clone()>
                 <For each=move || cards.get().1 key=Clone::clone let(card)>
                     <Tile open board=board.get_value() card drag moving />
                 </For>
             </ol>
-            <NewCard open board=board.get_value() column />
+            <NewCard open board=board.get_value() column=id.get_value() />
         </section>
     }
 }

@@ -1,8 +1,13 @@
-//! The text of a message with its formatting.
+//! Texts with their formatting: messages, comments and longer documents.
+use crate::workspace;
 use aulora_api::{Id, chat::Mentions};
-use aulora_client_chat::{Block, Names, Span, markup::parse, mentions::Named};
+use aulora_client_chat::{
+    Block, Names, Span,
+    document::{self, Piece, Tick},
+    markup::parse,
+    mentions::Named,
+};
 use aulora_web_shell::Route;
-use aulora_web_workspace::workspace;
 use leptos::prelude::*;
 
 /// What the message mentions, under the names that they have now. Tracks them.
@@ -82,25 +87,104 @@ fn name(text: String, named: Named, me: Option<&Id>) -> AnyView {
     }
 }
 
-/// Draws a text. Tracks the names in it.
+/// Draws a message. Tracks the names in it.
 pub fn body(text: &str, mentions: &Mentions) -> AnyView {
+    named(text, &names_of(mentions))
+}
+
+/// Draws a text in which only these names are names.
+pub fn named(text: &str, names: &Names) -> AnyView {
     let me = workspace().shell().user().get();
-    parse(text, &names_of(mentions))
+    parse(text, names)
         .into_iter()
         .map(|block| match block {
-            Block::Code { text, .. } => {
-                // It scrolls sideways, so the keyboard has to reach it.
-                view! {
-                    <pre tabindex="0" role="group" aria-label="Code">
-                        <code>{text}</code>
-                    </pre>
-                }
-                .into_any()
-            }
+            Block::Code { text, .. } => code(text),
             Block::Paragraph(list) => {
                 view! { <p dir="auto">{spans(list, me.as_ref())}</p> }.into_any()
             }
         })
         .collect_view()
         .into_any()
+}
+
+fn code(text: String) -> AnyView {
+    // It scrolls sideways, so the keyboard has to reach it.
+    view! {
+        <pre tabindex="0" role="group" aria-label="Code">
+            <code>{text}</code>
+        </pre>
+    }
+    .into_any()
+}
+
+/// Draws a longer text, such as a note or the description of a card. Its
+/// headings begin below `level`. `on_tick` gets each click on a box, unless the
+/// reader may not change the text.
+pub fn document(text: &str, level: u8, on_tick: Option<Callback<Tick>>) -> AnyView {
+    document::parse(text)
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Heading { level: own, text } => heading(level + own, text),
+            Piece::Paragraph(text) => view! { <p dir="auto">{spans(text, None)}</p> }.into_any(),
+            Piece::Code { text, .. } => code(text),
+            Piece::Quote(text) => {
+                view! { <blockquote dir="auto">{spans(text, None)}</blockquote> }.into_any()
+            }
+            Piece::Divider => view! { <hr /> }.into_any(),
+            Piece::List { ordered, items } => {
+                let items = items
+                    .into_iter()
+                    .map(|item| line(item, on_tick))
+                    .collect_view();
+                if ordered {
+                    view! { <ol>{items}</ol> }.into_any()
+                } else {
+                    view! { <ul>{items}</ul> }.into_any()
+                }
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
+fn line(item: document::Item, on_tick: Option<Callback<Tick>>) -> AnyView {
+    let depth = item.depth.to_string();
+    let Some(tick) = item.tick else {
+        return view! {
+            <li dir="auto" style=("--depth", depth)>
+                {spans(item.text, None)}
+            </li>
+        }
+        .into_any();
+    };
+    view! {
+        <li class="ticked" style=("--depth", depth)>
+            <label class="toggle">
+                <input
+                    type="checkbox"
+                    autocomplete="off"
+                    prop:checked=tick.done
+                    disabled=on_tick.is_none()
+                    on:change=move |_| {
+                        if let Some(on_tick) = on_tick {
+                            on_tick.run(tick);
+                        }
+                    }
+                />
+                <span dir="auto">{spans(item.text, None)}</span>
+            </label>
+        </li>
+    }
+    .into_any()
+}
+
+/// A page has its own headings above these.
+fn heading(level: u8, text: Vec<Span>) -> AnyView {
+    let level = level.clamp(2, 6).to_string();
+    view! {
+        <p class="heading" role="heading" aria-level=level dir="auto">
+            {spans(text, None)}
+        </p>
+    }
+    .into_any()
 }

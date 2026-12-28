@@ -4,7 +4,7 @@ use aulora_api::{
     Id,
     board::{CardSummary, Priority},
 };
-use aulora_client_board::Step;
+use aulora_client_board::{Step, day::days_left};
 use aulora_web_shell::Route;
 use aulora_web_workspace::workspace;
 use js_sys::{Date, Object, Reflect};
@@ -22,27 +22,36 @@ pub fn priority_name(priority: Priority) -> &'static str {
     }
 }
 
-/// A day in the reader's language and time zone.
-pub fn day(at: i64) -> String {
+/// A day of a card in the reader's language. It is the same day everywhere.
+pub fn date(at: i64) -> String {
     let options = Object::new();
-    for (name, value) in [("day", "numeric"), ("month", "short")] {
+    for (name, value) in [("day", "numeric"), ("month", "short"), ("timeZone", "UTC")] {
         let _ = Reflect::set(&options, &name.into(), &value.into());
     }
     let date = Date::new(&(at as f64).into());
     String::from(date.to_locale_date_string("default", &options))
 }
 
-/// Puts the focus on the card's button for moving, wherever it is now.
-pub fn focus_move(id: &Id) {
+fn focus(id: &Id, part: &'static str) {
     let id = id.clone();
     request_animation_frame(move || {
         // An ID has only letters, digits, dashes and underscores.
-        let place = format!("[data-view]:not([inert]) [data-card=\"{id}\"] .move");
+        let place = format!("[data-view]:not([inert]) [data-card=\"{id}\"] {part}");
         let found = document().query_selector(&place).ok().flatten();
-        if let Some(button) = found {
-            let _ = button.unchecked_into::<HtmlElement>().focus();
+        if let Some(found) = found {
+            let _ = found.unchecked_into::<HtmlElement>().focus();
         }
     });
+}
+
+/// Puts the focus on the card's button for moving, wherever it is now.
+pub fn focus_move(id: &Id) {
+    focus(id, ".move");
+}
+
+/// The same for the card's title, which opens it.
+pub fn focus_card(id: &Id) {
+    focus(id, "a");
 }
 
 #[component]
@@ -65,8 +74,13 @@ pub fn Tile(open: Open, board: Id, card: Id, drag: Drag, moving: RwSignal<Option
     });
     let due = part(|card| {
         card.due_at
-            .map(|at| format!("Due {}", day(at)))
+            .map(|at| format!("Due {}", date(at)))
             .unwrap_or_default()
+    });
+    let late = Memo::new(move |_| {
+        let now = open.shell.live().server_time();
+        let due = summary.with(|card| card.as_ref()?.due_at);
+        due.is_some_and(|due| days_left(due, now) < 0)
     });
     let priority = part(|card| match card.priority {
         Priority::None => String::new(),
@@ -148,7 +162,10 @@ pub fn Tile(open: Open, board: Id, card: Id, drag: Drag, moving: RwSignal<Option
                 {labels}
             </ul>
             <p class="hint">{people}</p>
-            <div class="marks">{mark(priority)} {mark(due)} {mark(checklist)}</div>
+            <div class="marks">{mark(priority)} {mark(due)}
+                <Show when=move || late.get()>
+                    <span class="tag overdue">"Too late"</span>
+                </Show> {mark(checklist)}</div>
             <Show when=move || may_move.get()>
                 <button
                     class="move"

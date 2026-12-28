@@ -167,7 +167,7 @@ fn FirstMessage(message: Message) -> impl IntoView {
             <crate::row::Author user=message.author />
             <time datetime=crate::when::iso(message.at)>{crate::when::short(message.at)}</time>
         </div>
-        <div class="text">{move || crate::body::body(&text, &mentions)}</div>
+        <div class="text">{move || aulora_web_workspace::body(&text, &mentions)}</div>
     }
     .into_any()
 }

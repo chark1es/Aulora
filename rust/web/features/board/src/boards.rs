@@ -142,9 +142,10 @@ fn NewBoard(open: RwSignal<bool>, shell: Shell) -> impl IntoView {
             private,
             members: members.filter(|_| private).collect(),
         };
+        let from = shell.route().get_untracked();
         run(shell, command, move |id| {
             open.try_set(false);
-            shell.go(&Route::Board(id));
+            shell.follow(from.as_ref(), &Route::Board(id));
         });
     };
     view! {

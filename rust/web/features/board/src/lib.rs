@@ -1,13 +1,19 @@
-//! Boards: the list of them, one board with its columns, and moving cards by
-//! pointer, keys and menu. What a move means is decided in
-//! `aulora-client-board`, for every client.
+//! Boards: the list of them, one board with its columns, and one card beside
+//! it. What a move or a change means is decided in `aulora-client-board`, for
+//! every client.
 #![cfg(target_family = "wasm")]
 mod boards;
+mod card;
+mod checklist;
 mod columns;
+mod comments;
 mod drag;
+mod facts;
 mod filter;
 mod model;
+mod panel;
 mod tile;
+mod words;
 
 use aulora_api::access::{Addon, Permission};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
