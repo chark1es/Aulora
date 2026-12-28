@@ -24,6 +24,7 @@ aulora-storage = { path = "../crates/storage", default-features = false }
 aulora-tokens = { path = "../crates/tokens" }
 aulora-web-attachments = { path = "features/attachments" }
 aulora-web-board = { path = "features/board" }
+aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }
 aulora-web-chat = { path = "features/chat" }
 aulora-web-client = { path = "crates/client" }
