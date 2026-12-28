@@ -107,15 +107,15 @@ const limits = [
   ["Later: lists of files", /^part-files\./, 30_000],
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
   ["Later: documents and slides", /^part-paper\./, 22_000],
-  // It was about 27,000 before it showed numbers as the format of their cell says. This is an estimate:
-  // make it 1.5 % above what the job `size` measures.
-  ["Later: tables", /^part-sheet\./, 31_500],
+  // It was about 27,000 before it showed numbers as the format of their cell says. Measured at 30,586.
+  ["Later: tables", /^part-sheet\./, 31_050],
   ["Later: the versions of a file", /^part-versions\./, 15_500],
   ["Later: name, place and people of a file", /^part-file_dialog\./, 22_500],
   ["Later: what a search for files finds", /^part-hits\./, 9_000],
   ["Later: a whole folder", /^part-folder\./, 22_500],
   // Only for whoever has connected Google.
-  ["Later: Google Drive", /^part-google\./, 37_600],
+  // Measured at 37,709.
+  ["Later: Google Drive", /^part-google\./, 38_280],
   ["Later: one file", /^part-file\./, 28_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these

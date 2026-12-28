@@ -321,6 +321,8 @@ fn a_change_of_a_series_says_which_times_it_is_for() {
     );
     let start = json!({"at": NOW.unix + HOUR, "zone": "Etc/UTC"});
     assert_eq!(args["at"], start);
+    // One change leaves after the other, so the next one waits until the server has this.
+    phone.finish("calendar.update", json!({"id": "w1", "event": "Standup"}));
 
     phone.press("Delete");
     phone.press("All of them");

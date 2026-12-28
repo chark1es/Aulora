@@ -681,7 +681,8 @@ fn a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text(cx: &mut 
         },
     };
     let quarter = CellContent::Number(0.25);
-    let mut now = json!({"revision": 2, "parts": 1, "content": first});
+    let both = costs(&[("A1", "share"), ("A2", "25%")]);
+    let mut now = json!({"revision": 2, "parts": 1, "content": both});
     now["content"]["holds"]["formats"] = json!([{}, {"number": "0%"}]);
     now["content"]["holds"]["cells"][0]["cells"][1] =
         json!({"at": "A2", "holds": quarter, "result": null, "format": 1});
@@ -1826,7 +1827,7 @@ fn a_version_that_comes_meanwhile_is_compared_too(cx: &mut TestAppContext) {
     stage.answer_each("files/view", versions(&all), cx);
     says(
         &mut stage,
-        "Both versions have changed this. Choose one.",
+        "Both versions have changed this. Current: “blue”. Other: “green”. Nothing is chosen yet.",
         cx,
     );
     says(&mut stage, "One change has no choice yet.", cx);
@@ -2142,21 +2143,27 @@ fn a_sheet_that_is_here_as_a_whole_says_nothing_of_the_kind(cx: &mut TestAppCont
     assert!(!stage.page(cx).contains(SOME));
 }
 
+fn walk(revision: i64) -> Value {
+    let mut file = file(revision);
+    (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
+    json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []})
+}
+
+/// It has one page, which lies on its side in the file.
+fn walk_holds(revision: i64, annotations: &Value) -> Value {
+    json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
+        "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
+        "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
+}
+
+fn walk_pages() -> Value {
+    json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"})
+}
+
 #[gpui::test]
 fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
-    let opened = |revision: i64| {
-        let mut file = file(revision);
-        (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
-        json!({"file": file, "way": "edit_original", "reason": null,
-            "url": "/v2/files/content/a", "links": []})
-    };
-    // One page that lies on its side in the file.
-    let about = |revision: i64, annotations: Value| {
-        json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
-            "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
-            "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
-    };
-    let pages = json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"});
+    let pages = walk_pages();
     let words = "The lake";
     let boxes: Vec<[f32; 4]> = (0..words.chars().count())
         .map(|at| [10. + at as f32 * 5., 20., 15. + at as f32 * 5., 30.])
@@ -2165,9 +2172,9 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
 
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
-    stage.answer("files.open", &opened(1), cx);
+    stage.answer("files.open", &walk(1), cx);
     stage.answer("files/pages", &pages, cx);
-    stage.answer("files/view", &about(1, json!([])), cx);
+    stage.answer("files/view", &walk_holds(1, &json!([])), cx);
     stage.page(cx);
     stage.answer("files/page-text", &text, cx);
     says(&mut stage, "Page 1 of 1. The lake", cx);
@@ -2217,7 +2224,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/pages", &pages, cx);
     let note = json!([{"kind": "Text", "rect": null, "author": "Mira", "text": "Is it deep?",
         "name": "n1", "hidden": false}]);
-    stage.answer("files/view", &about(2, note), cx);
+    stage.answer("files/view", &walk_holds(2, &note), cx);
     says(&mut stage, "Mira, page 1", cx);
     assert!(!stage.page(cx).contains("saved yet"));
 
@@ -2241,18 +2248,22 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
         "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
     stage.answer("files/edit", &saved, cx);
     stage.answer("files/pages", &pages, cx);
-    stage.answer("files/view", &about(3, json!([])), cx);
+    stage.answer("files/view", &walk_holds(3, &json!([])), cx);
     says(&mut stage, "Nobody has marked anything on these pages.", cx);
     assert!(!stage.page(cx).contains("Make a copy with the marks"));
+}
 
-    // Somebody else has highlighted something, and a copy has that drawn into its pages.
+/// Somebody else has highlighted something, and a copy has that drawn into its pages.
+#[gpui::test]
+fn a_copy_of_a_pdf_has_its_marks_drawn_in(cx: &mut TestAppContext) {
+    let pages = walk_pages();
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
-    stage.answer("files.open", &opened(4), cx);
+    stage.answer("files.open", &walk(4), cx);
     stage.answer("files/pages", &pages, cx);
     let light = json!([{"kind": "Highlight", "rect": null, "author": "Theo", "text": null,
         "name": "h1", "hidden": false}]);
-    stage.answer("files/view", &about(4, light), cx);
+    stage.answer("files/view", &walk_holds(4, &light), cx);
     press_on(&stage, "Marks and comments", cx);
     press_on(&stage, "Make a copy with the marks drawn in", cx);
     stage.wait("the copy", cx, |this, _| {
