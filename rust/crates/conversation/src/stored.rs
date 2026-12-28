@@ -573,6 +573,33 @@ fn the_index_catches_up_and_then_reads_the_past() {
     assert!(!wants.contains(&Fill::Heads) && wake.is_some());
 }
 
+/// An older server refuses the question, and a request can get lost.
+#[test]
+fn without_word_of_what_is_new_the_index_goes_on() {
+    let channels = || vec![(id("c"), Some(5))];
+    let mut index = Index::default();
+    index.run(channels(), BTreeSet::new(), NOW);
+    let (wants, _) = index.headed(Err(refusal(Code::NotFound, None)), NOW);
+    assert_eq!(wants, [Fill::Follow(id("c"))]);
+
+    let mut index = Index::default();
+    let (wants, wake) = index.run(channels(), BTreeSet::new(), NOW);
+    assert_eq!(wants, [Fill::Heads]);
+    let at = |ticks| Now { ticks, ..NOW };
+    let end = wake.unwrap();
+    assert!(index.tick(at(end - 1)).0.is_empty());
+    // Whoever opens the search meanwhile doesn't make it wait longer.
+    assert!(
+        index
+            .run(channels(), BTreeSet::new(), at(end - 1))
+            .0
+            .is_empty()
+    );
+    assert_eq!(index.tick(at(end)).0, [Fill::Follow(id("c"))]);
+    // Its answer comes too late, and changes nothing.
+    assert!(index.headed(heads(100), at(end + 1)).0.is_empty());
+}
+
 #[test]
 fn a_result_that_was_changed_meanwhile_is_none_any_more() {
     let mut device = Device::new();

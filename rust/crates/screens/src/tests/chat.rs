@@ -462,6 +462,15 @@ fn the_index_is_filled_only_with_what_the_phone_can_spare() {
     phone.pass(SETTLE - 1);
     assert!(!reads(&mut phone));
     phone.pass(1);
+    // First it asks what is new. An older server doesn't know that question.
+    let ticket = {
+        let asked = sent(&phone.out);
+        let mut asked = asked.iter();
+        let asked = asked.find(|(_, path, _)| *path == "/v2/query/chat.heads");
+        asked.expect("the server is asked what is new").0
+    };
+    let refused = json!({"code": "not_found", "message": "Not here.", "retryAfterMs": null});
+    phone.call(|client, now| client.handle(reply(ticket, 404, refused), now));
     assert!(reads(&mut phone));
 
     // In the background nothing goes on, and nothing begins.
