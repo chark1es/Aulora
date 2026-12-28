@@ -949,11 +949,15 @@ impl Client {
             let Some(own) = self.accounts.account(account) else {
                 continue;
             };
-            if own.lists.standing() == Standing::Outside {
+            let is_in = own.lists.standing() != Standing::Outside;
+            if !is_in {
                 // Nothing of a file may stay in sight.
                 self.panes
                     .cut_in(&account, |pane| matches!(pane, crate::Pane::Drive(_)));
             }
+            out.extend(
+                self.with_desk(account, |desk, accounts| desk.belongs(accounts, is_in, now)),
+            );
             if let Some(desk) = self.sections.drive.of_mut(account) {
                 for gone in desk.closing() {
                     self.panes.cut_in(

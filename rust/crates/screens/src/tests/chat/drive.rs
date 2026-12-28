@@ -462,6 +462,90 @@ fn a_channel_shows_its_files_also_to_whoever_has_not_joined_it() {
     assert!(!can_add(&mut phone));
 }
 
+/// What the phone keeps, apart from what is this person's own.
+fn kept_streams(phone: &Phone) -> BTreeSet<String> {
+    let own = BTreeSet::from(["user:mira"]);
+    let stores = phone.stores.values();
+    stores
+        .flat_map(|(store, _)| store.unauthorized("", &own))
+        .collect()
+}
+
+/// A phone that has read a message and a list of files in this private channel, and a file.
+fn with_a_secret() -> Phone {
+    let mut phone = Phone::new();
+    let may = json!(Permissions::ALL.bits().to_string());
+    let [mut general, mut secret] =
+        [("general", 0), ("secret", 1)].map(|(name, position)| channel(name, "text", position));
+    general["permissions"] = may.clone();
+    secret["permissions"] = may;
+    secret["private"] = true.into();
+    phone.hear(snapshot("workspace", workspace(&[], &[general, secret])));
+    phone.act(&Action::OpenChannel(phone.account, id("secret")));
+    let window = Window {
+        messages: vec![Message {
+            channel: id("secret"),
+            ..message(1, "theo")
+        }],
+        older: false,
+        newer: false,
+    };
+    let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+    phone.hear(snapshot("chat:secret", data));
+    phone.drive(Act::Open(Of::List(Place::Channel(id("secret")))));
+    let mut plan = file("plan.txt", "text", "theo");
+    plan["place"] = json!({"kind": "channel", "id": "secret"});
+    phone.hear(snapshot(
+        "files:channel:secret",
+        page(std::slice::from_ref(&plan)),
+    ));
+    phone.press("plan.txt");
+    phone.answer(OPEN, opened(&plan));
+    phone.holds(&text("a secret"), 1);
+    phone.pass(5_000);
+    phone
+}
+
+#[test]
+fn whoever_was_removed_while_offline_keeps_nothing() {
+    let phone = with_a_secret();
+    assert!(!kept_streams(&phone).is_empty());
+    let mut phone = phone.again_without_network();
+    // The first answer says so, and there is no stream of the workspace that could end.
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(false, &[], false)));
+    phone.pass(5_000);
+    assert_eq!(kept_streams(&phone), BTreeSet::new());
+    let mut phone = phone.again_without_network();
+    let shown = format!("{:?}", view(&mut phone.client));
+    assert!(!shown.contains("secret") && !shown.contains("Ridgeline"));
+}
+
+#[test]
+fn a_private_channel_that_was_lost_while_offline_goes_with_all_that_was_in_it() {
+    let phone = with_a_secret();
+    let of_it = |phone: &Phone| {
+        let all = kept_streams(phone).into_iter();
+        all.filter(|own| own.contains("secret")).count()
+    };
+    assert!(of_it(&phone) >= 2, "the messages and the list of files");
+    let mut phone = phone.again_without_network();
+    assert!(titles(&mut phone.client).contains(&"secret".to_owned()));
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    let mut general = channel("general", "text", 0);
+    general["permissions"] = json!(Permissions::ALL.bits().to_string());
+    phone.hear(snapshot("workspace", workspace(&[], &[general])));
+    // One question about all kept files goes out with each connection.
+    assert!(phone.answer("/v2/query/files.readable", json!([])));
+    phone.pass(5_000);
+    let shown = titles(&mut phone.client);
+    assert!(shown.contains(&"general".to_owned()) && !shown.contains(&"secret".to_owned()));
+    assert_eq!(of_it(&phone), 0);
+    let kept = kept_streams(&phone);
+    assert!(!kept.iter().any(|own| own.contains("plan")), "{kept:?}");
+}
+
 #[test]
 fn a_file_that_was_read_opens_without_a_connection() {
     let mut phone = Phone::new();

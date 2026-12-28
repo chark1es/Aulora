@@ -196,6 +196,8 @@ pub(crate) struct Desk {
     pub(super) adding: Adding,
     /// The copies that an earlier run left are looked through.
     has_swept: bool,
+    /// This person isn't in the workspace any more, and nothing of its files is here.
+    has_left: bool,
     old: BTreeMap<(Id, i64), Reading>,
     channels: Vec<Id>,
     /// What someone changes, until the server has answered.
@@ -247,6 +249,7 @@ impl Desk {
             loads: Loads::default(),
             adding: Adding::default(),
             has_swept: false,
+            has_left: false,
             old: BTreeMap::new(),
             channels: vec![],
             acts: BTreeMap::new(),
@@ -699,6 +702,17 @@ impl Desk {
         self.has_swept = true;
         let sources = self.drive().sources().map(str::to_owned).collect();
         self.copying(Copying::KeepOnly(sources))
+    }
+
+    /// Whether this person is in the workspace now.
+    pub fn belongs(&mut self, accounts: &mut Accounts, is_in: bool, now: Now) -> Outcome {
+        // Before that nobody knows what there is.
+        if is_in || self.has_left || !self.drive().is_ready() {
+            self.has_left &= !is_in;
+            return Outcome::default();
+        }
+        self.has_left = true;
+        self.call(accounts, now, |drive, now| drive.leave(now))
     }
 
     // What an app loads.
