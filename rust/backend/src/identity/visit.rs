@@ -115,7 +115,7 @@ fn derived(purpose: &str, browser: &str, visit: &str) -> String {
 
 fn parse_challenge(text: &str) -> Option<Vec<u8>> {
     let lower = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-    if text.len() != 64 || !text.as_bytes().iter().all(|b| lower(b)) {
+    if text.len() != 64 || !text.as_bytes().iter().all(lower) {
         return None;
     }
     (0..32)
