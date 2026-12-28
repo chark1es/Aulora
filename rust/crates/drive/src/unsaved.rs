@@ -47,9 +47,13 @@ pub fn has_unsaved(store: &Store) -> Result<bool> {
     let files = waiting.edited.iter().map(keeps::stream);
     for stream in files.chain(waiting.docs.iter().map(docs::stream)) {
         match kept::<Draft>(store, &Slot::new(stream, EDITS_SLOT)) {
-            Ok(Some(draft)) if Session::restore(draft).draft().is_some() => return Ok(true),
+            Ok(Some(draft)) => {
+                if Session::restore(draft).draft().is_some() {
+                    return Ok(true);
+                }
+            }
             // Access to it has ended, and it is being erased.
-            Ok(_) | Err(Error::Denied) => {}
+            Ok(None) | Err(Error::Denied) => {}
             Err(_) => damaged = true,
         }
     }
