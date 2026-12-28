@@ -140,8 +140,8 @@ so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
 2. signs them as 1.x did, so that apps update in place. [What desktop packages need](desktop-packages.md),
 3. sets `"ready": true`. From then on a missing or an extra file stops the release.
 
-The web client has no artifact. It becomes part of the image `proxy`, in place of the two pages in
-`/srv/aulora`. Its worker sets `ready` when that is so.
+The web client has no artifact of its own. The job `web` builds it once, by the stage `web` of the
+[Dockerfile](../../rust/deploy/Dockerfile), and both processors' images `proxy` contain exactly those files.
 
 ## Notes for a version
 

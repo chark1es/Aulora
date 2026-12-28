@@ -58,7 +58,26 @@ STORES = {
 # The invitation that is built into every 1.x app.
 OLD_INVITATION = "https://testflight.apple.com/join/YUp4ugyv"
 # What a program contains beside crates. Pictures that the import draws have text.
-ASSETS = {"aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"}}
+ASSETS = {
+    "aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"},
+    "aulora-web": {
+        "DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt",
+        "Space Grotesk": "crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt",
+    },
+}
+# The web client is a workspace of its own, and its guest page a second program.
+WEB = {"aulora-web": ("aulora-web", "aulora-web-guest")}
+# What tools write into the client's scripts, under a licence of theirs.
+WRITTEN = {"aulora-web": [("wasm_split_cli_support", "0.2.5", "MIT OR Apache-2.0")]}
+# Crates that come without the text, by their repository or their name. The texts are those
+# of the repositories. For the last two there is none anywhere, only "MIT" and the authors.
+HELD = {
+    "https://github.com/leptos-rs/leptos": "leptos",
+    "https://github.com/rs-tml/rstml": "rstml",
+    "qrcodegen": "qrcodegen",
+    "erased": "erased",
+    "convert_case_extras": "convert_case_extras",
+}
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
 INDEX = "application/vnd.oci.image.index.v1+json"
 
@@ -294,9 +313,13 @@ def texts(package):
     folder = pathlib.Path(package["manifest_path"]).parent
     wanted = ("LICEN", "COPYING", "NOTICE", "UNLICEN", "COPYRIGHT")
     files = sorted(
-        path for path in folder.iterdir()
+        path for path in (folder.iterdir() if folder.is_dir() else ())
         if path.is_file() and path.name.upper().startswith(wanted)
     )
+    if not files and package["license"] == "MIT":
+        repository = (package.get("repository") or "").removesuffix(".git").rstrip("/")
+        name = HELD.get(repository) or HELD.get(package["name"])
+        files = [HERE.parent / f"licenses/web/{name}.txt"] if name else []
     return [path.read_text(errors="replace").strip() for path in files]
 
 
@@ -355,9 +378,9 @@ def bill(crates, package, version, checksums):
     }
 
 
-def locked():
+def locked(workspace):
     import tomllib
-    lock = tomllib.loads((RUST / "Cargo.lock").read_text())
+    lock = tomllib.loads((workspace / "Cargo.lock").read_text())
     return {(p["name"], p["version"]): p["checksum"] for p in lock["package"] if "checksum" in p}
 
 
@@ -365,18 +388,25 @@ def write_crates(package, out):
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     everything = {}
+    workspace = RUST / "web" if package in WEB else RUST
     for target in os.environ["TARGETS"].split():
         done = subprocess.run(
             ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
-            cwd=RUST, capture_output=True, text=True, check=True,
+            cwd=workspace, capture_output=True, text=True, check=True,
         )
-        for crate in shipped(json.loads(done.stdout), package):
-            everything[crate["name"], crate["version"], crate["source"]] = crate
+        metadata = json.loads(done.stdout)
+        for program in WEB.get(package, (package,)):
+            for crate in shipped(metadata, program):
+                everything[crate["name"], crate["version"], crate["source"] or ""] = crate
     crates = [everything[key] for key in sorted(everything, key=lambda key: key[:2])]
     third = [crate for crate in crates if crate["source"]]
     assets = [(name, (RUST / path).read_text()) for name, path in ASSETS.get(package, {}).items()]
-    (out / f"{package}-licenses.txt").write_text(notices(third, assets))
-    listed = bill(crates, package, os.environ["VERSION"], locked())
+    written = [
+        {"name": name, "version": version, "license": license, "manifest_path": str(HERE / "none/Cargo.toml")}
+        for name, version, license in WRITTEN.get(package, ())
+    ]
+    (out / f"{package}-licenses.txt").write_text(notices([*third, *written], assets))
+    listed = bill(crates, package, os.environ["VERSION"], locked(workspace))
     (out / f"{package}.cdx.json").write_text(json.dumps(listed, indent=1) + "\n")
     print(f"{package}: {len(third)} crates from others")
 
@@ -505,7 +535,7 @@ def assemble(given, out, facts, parts):
     for name in ("LICENSE", "NOTICE", "COMMERCIAL.md"):
         shutil.copyfile(ROOT / name, out / name)
     listed = sorted((given / "inventory").iterdir())
-    expected = {f"{p}{end}" for p in ("aulora-backend", "aulora-operator")
+    expected = {f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                 for end in ("-licenses.txt", ".cdx.json")}
     expected |= {f"aulora-{image}-{arch}.spdx.json" for image in IMAGES for arch in ARCHES}
     missing = expected - {path.name for path in listed}

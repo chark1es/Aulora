@@ -166,7 +166,7 @@ class Files(unittest.TestCase):
             (given / folder).mkdir(parents=True)
         for name in release.PROGRAMS:
             (given / "programs" / name).write_text(name)
-        names = [f"{p}{end}" for p in ("aulora-backend", "aulora-operator")
+        names = [f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                  for end in ("-licenses.txt", ".cdx.json")]
         names += [f"aulora-{i}-{a}.spdx.json" for i in release.IMAGES for a in release.ARCHES]
         for name in names:
@@ -246,6 +246,20 @@ class Files(unittest.TestCase):
             (folder / file).write_text(text)
         return {"name": name, "version": "1.0.0", "license": license, "source": "registry",
                 "manifest_path": str(folder / "Cargo.toml")}
+
+    def test_crates_without_a_text_get_that_of_their_repository(self):
+        for name in release.HELD.values():
+            text = (release.HERE.parent / f"licenses/web/{name}.txt").read_text()
+            self.assertIn("Permission is hereby granted, free of charge", text, name)
+        leptos = self.crate("leptos_dom", "MIT", {})
+        with self.assertRaises(Refused):
+            release.notices([leptos])
+        text = release.notices([{**leptos, "repository": "https://github.com/leptos-rs/leptos"}])
+        self.assertIn("Greg Johnston", text)
+        # Another licence can't be filled in like this.
+        other = self.crate("another", "ISC", {})
+        with self.assertRaises(Refused):
+            release.notices([{**other, "repository": "https://github.com/leptos-rs/leptos"}])
 
     def test_every_licence_is_there_once(self):
         apache = "Apache License\nVersion 2.0\nthe rest"
