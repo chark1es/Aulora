@@ -1,25 +1,46 @@
 //! Rows that scroll, some of them headings, and perhaps with a search above them.
 use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
 
-use aulora_screens::view::{Kind, Row, Typed, View};
+use aulora_screens::prose::{self, Prose};
+use aulora_screens::text::{Look, Mark};
+use aulora_screens::view::{Kind, Row, Sign, Typed, View};
+use aulora_tokens as tokens;
+use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::speech;
-use aulora_ui_uikit::theme::{color, label, string, text};
+use aulora_ui_uikit::theme::{Role, color, hex, label, string, text};
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{Bool, NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSIndexPath, NSInteger, ns_string};
+use objc2_foundation::{
+    NSArray, NSIndexPath, NSInteger, NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString,
+    ns_string,
+};
 use objc2_ui_kit::{
-    NSIndexPathUIKitAdditions, NSObjectUIAccessibility, UIAccessibilityTraitButton,
-    UIAccessibilityTraitHeader, UIAccessibilityTraitNone, UIFontTextStyleBody,
-    UIFontTextStyleHeadline, UIFontTextStyleSubheadline, UIListContentConfiguration,
+    NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSObjectUIAccessibility,
+    UIAccessibilityCustomAction, UIAccessibilityTraitButton, UIAccessibilityTraitHeader,
+    UIAccessibilityTraitNone, UIAccessibilityTraitSelected, UIAccessibilityTraitToggleButton,
+    UIButton, UIButtonType, UIColor, UIContextMenuConfiguration, UIEdgeInsets, UIFontTextStyleBody,
+    UIFontTextStyleHeadline, UIFontTextStyleSubheadline, UIFontTextStyleTitle2,
+    UIFontTextStyleTitle3, UIImage, UIImageView, UIListContentConfiguration,
     UINavigationItemSearchBarPlacement, UIScrollViewDelegate, UISearchController,
-    UISearchResultsUpdating, UITableView, UITableViewCell, UITableViewCellSelectionStyle,
-    UITableViewController, UITableViewDataSource, UITableViewDelegate, UITableViewStyle, UIView,
+    UISearchResultsUpdating, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
+    UITableViewCell, UITableViewCellSelectionStyle, UITableViewController, UITableViewDataSource,
+    UITableViewDelegate, UITableViewStyle, UIView,
 };
 
 use crate::app;
-use crate::message::when;
+use crate::message::{rich, when};
 use crate::screen::{self, Place};
+
+/// The least that a finger hits, in points.
+const TARGET: f64 = 44.;
+/// How large a person or a workspace is in a row, and how far one row is indented under another.
+const FACE: f64 = 36.;
+const STEP: f64 = 20.;
+/// Moves a line out of the screen.
+const FAR: f64 = 10_000.;
 
 pub struct ListIvars {
     /// What each row shows and means. Rows and taps both read it, and it only changes just
@@ -46,13 +67,7 @@ define_class!(
             if let Some(table) = self.tableView() {
                 table.setBackgroundColor(Some(&color(|p| p.surface_1)));
                 table.setSeparatorColor(Some(&color(|p| p.border)));
-                // SAFETY: a UITableViewCell class, as required.
-                unsafe {
-                    table.registerClass_forCellReuseIdentifier(
-                        Some(UITableViewCell::class()),
-                        ns_string!("row"),
-                    );
-                }
+                register(&table);
             }
             if let Some(kind) = self.search() {
                 self.add_search(kind);
@@ -106,9 +121,10 @@ define_class!(
 
         #[unsafe(method_id(tableView:cellForRowAtIndexPath:))]
         fn cell(&self, table: &UITableView, path: &NSIndexPath) -> Retained<UITableViewCell> {
-            let cell =
-                table.dequeueReusableCellWithIdentifier_forIndexPath(ns_string!("row"), path);
-            match self.row(path) {
+            let row = self.row(path);
+            let id = row.as_ref().map_or(ns_string!("row"), kind);
+            let cell = table.dequeueReusableCellWithIdentifier_forIndexPath(id, path);
+            match row {
                 Some(row) => fill(&cell, &row, self.mtm()),
                 None => {
                     let status = self.ivars().view.borrow().status.clone();
@@ -120,6 +136,21 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for List {
+        /// UIKit asks for a menu once someone has held a row for long enough. What a row has for
+        /// that is a screen, so there is no menu.
+        #[unsafe(method_id(tableView:contextMenuConfigurationForRowAtIndexPath:point:))]
+        fn held(
+            &self,
+            _: &UITableView,
+            path: &NSIndexPath,
+            _: NSPoint,
+        ) -> Option<Retained<UIContextMenuConfiguration>> {
+            if let Some(more) = self.row(path).and_then(|row| row.more) {
+                app::act(&more, &Typed::default());
+            }
+            None
+        }
+
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, true);
@@ -130,14 +161,65 @@ define_class!(
     }
 );
 
-/// Sets everything each time, because the cell may have been a row of another kind.
+/// A row is of one of two kinds, and a cell stays with its kind.
+pub fn kind(row: &Row) -> &'static NSString {
+    if row.prose.is_some() {
+        ns_string!("piece")
+    } else {
+        ns_string!("row")
+    }
+}
+
+/// Lets a table make both kinds of cells.
+pub fn register(table: &UITableView) {
+    for kind in [ns_string!("row"), ns_string!("piece")] {
+        // SAFETY: a UITableViewCell class, as required.
+        unsafe {
+            table.registerClass_forCellReuseIdentifier(Some(UITableViewCell::class()), kind);
+        }
+    }
+}
+
+/// Sets everything each time, because the cell may have been another row.
 pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
-    // A paragraph of a longer text has no title.
+    let when = row.at.map(when);
+    match &row.prose {
+        Some(prose) => {
+            content.setAttributedText(Some(&piece(&row.detail, prose)));
+            // The pieces of a text belong together, so no lines are between them.
+            cell.setSeparatorInset(UIEdgeInsets {
+                top: 0.,
+                left: FAR,
+                bottom: 0.,
+                right: 0.,
+            });
+        }
+        None => name(&content, row, when.as_deref()),
+    }
+    let margins = content.directionalLayoutMargins();
+    let goes_on = row.prose.as_ref().is_some_and(|prose| prose.goes_on);
+    content.setDirectionalLayoutMargins(NSDirectionalEdgeInsets {
+        top: if goes_on { 0. } else { margins.top },
+        leading: margins.leading + f64::from(row.depth) * STEP,
+        ..margins
+    });
+    let is_coming = lead(&content, row);
+    // Such a row is drawn again when the picture is there.
+    cell.setTag(NSInteger::from(is_coming));
+    cell.setAccessoryView(beside(row, mtm).as_deref());
+    let does = row.tap.as_ref().map(|(_, does)| string(does));
+    finish(cell, &content, does.is_some());
+    speak(cell, row, when.as_deref(), mtm);
+    cell.setAccessibilityHint(does.as_deref(), mtm);
+}
+
+/// The words of a row that isn't a piece of a text.
+fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
+    // A paragraph has no title.
     let filled = |text: &str| (!text.is_empty()).then(|| string(text));
     content.setText(filled(&row.title).as_deref());
-    let when = row.at.map(when);
-    let detail = match &when {
+    let detail = match when {
         Some(when) => format!("{when} · {}", row.detail),
         None => row.detail.clone(),
     };
@@ -151,39 +233,257 @@ pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
         )
     };
     let title = content.textProperties();
-    if row.is_heading {
-        text(&title, headline, 0, |p| p.text_muted);
+    let style = if row.is_heading || row.badge.is_some() {
+        headline
     } else {
-        let style = if row.badge.is_some() { headline } else { body };
-        text(&title, style, 0, |p| p.text);
-    }
-    let badge = row.badge.as_ref().map(|badge| {
-        // Only new messages are a dot, and what is for this person has a number.
-        let words = string(badge.count.as_deref().unwrap_or("•"));
-        let label = label(&words, headline, 1, |p| p.accent_text, mtm);
-        label.sizeToFit();
-        label
-    });
-    cell.setAccessoryView(badge.as_deref().map(|badge| badge as &UIView));
-    // The badge is only a number to look at.
-    let spoken = row.spoken();
-    let spoken = when.map_or(spoken.clone(), |when| format!("{spoken}, {when}"));
-    cell.setAccessibilityLabel(Some(&string(&spoken)), mtm);
+        body
+    };
+    let ink: Role = match (row.is_heading, row.is_danger) {
+        (true, _) => |p| p.text_muted,
+        (false, true) => |p| p.danger,
+        (false, false) => |p| p.text,
+    };
+    text(&title, style, 0, ink);
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted
     });
+}
+
+/// A piece of a longer text.
+fn piece(words: &str, prose: &Prose) -> Retained<NSMutableAttributedString> {
     // SAFETY: constants on every iOS.
-    let traits = unsafe {
-        match (&row.tap, row.is_heading) {
-            (Some(_), _) => UIAccessibilityTraitButton,
-            (None, true) => UIAccessibilityTraitHeader,
-            (None, false) => UIAccessibilityTraitNone,
-        }
+    let (body, first, second, other) = unsafe {
+        (
+            UIFontTextStyleBody,
+            UIFontTextStyleTitle2,
+            UIFontTextStyleTitle3,
+            UIFontTextStyleHeadline,
+        )
     };
-    let does = row.tap.as_ref().map(|(_, does)| string(does));
-    finish(cell, &content, does.is_some());
+    let mut style = body;
+    let mut ink: Role = |p| p.text;
+    let mut sign = String::new();
+    let mut whole = None;
+    match &prose.kind {
+        prose::Kind::Heading(level) => {
+            whole = Some(Look::Bold);
+            style = match level {
+                1 => first,
+                2 => second,
+                _ => other,
+            };
+        }
+        prose::Kind::Paragraph => {}
+        prose::Kind::Code => whole = Some(Look::Code),
+        prose::Kind::Item(dot) if dot.is_empty() => {}
+        prose::Kind::Item(dot) => sign = format!("{dot} "),
+        prose::Kind::Quote => {
+            sign = "│ ".into();
+            ink = |p| p.text_muted;
+        }
+        prose::Kind::Divider => {
+            sign = "⸻".into();
+            ink = |p| p.text_muted;
+        }
+        // A sign too, because a color alone doesn't tell everyone.
+        prose::Kind::Added => {
+            sign = "+ ".into();
+            ink = |p| p.success;
+        }
+        prose::Kind::Removed => {
+            sign = "− ".into();
+            ink = |p| p.danger;
+        }
+    }
+    let after = sign.encode_utf16().count();
+    let all = format!("{sign}{words}");
+    let to = all.encode_utf16().count();
+    // An outer one comes before those inside it.
+    let whole = whole.map(|look| Mark {
+        from: after,
+        to,
+        look,
+    });
+    let inner = prose.marks.iter().map(|mark| Mark {
+        from: mark.from + after,
+        to: mark.to + after,
+        look: mark.look.clone(),
+    });
+    let marks: Vec<Mark> = whole.into_iter().chain(inner).collect();
+    rich(&all, &marks, ink, style)
+}
+
+fn symbol(name: &NSString) -> Option<Retained<UIImage>> {
+    UIImage::systemImageNamed(name)
+}
+
+/// What stands before the words. True if a picture of it is still coming.
+fn lead(content: &UIListContentConfiguration, row: &Row) -> bool {
+    let look = content.imageProperties();
+    if let Some(face) = &row.face {
+        let (image, is_coming) = app::face(face, FACE);
+        content.setImage(Some(&image));
+        look.setReservedLayoutSize(NSSize::new(FACE, FACE));
+        return is_coming;
+    }
+    match (row.check, row.sign) {
+        (Some(true), Sign::Tick) => {
+            content.setImage(symbol(ns_string!("checkmark.square.fill")).as_deref());
+            look.setTintColor(Some(&color(|p| p.accent_text)));
+        }
+        (Some(false), Sign::Tick) => {
+            content.setImage(symbol(ns_string!("square")).as_deref());
+            look.setTintColor(Some(&color(|p| p.text_muted)));
+        }
+        _ => {
+            if let Some(own) = row.color.as_deref().and_then(hex) {
+                content.setImage(symbol(ns_string!("circle.fill")).as_deref());
+                look.setTintColor(Some(&own));
+            }
+        }
+    }
+    false
+}
+
+/// What stands at the end of a row. None of it is an element of its own for VoiceOver, because
+/// the row says it, and does it.
+fn beside(row: &Row, mtm: MainThreadMarker) -> Option<Retained<UIView>> {
+    let mut all: Vec<Retained<UIView>> = vec![];
+    // SAFETY: a constant on every iOS.
+    let headline = unsafe { UIFontTextStyleHeadline };
+    let is_ticked = row.check.is_some() && row.sign == Sign::Tick;
+    // Its place at the front can be taken.
+    let own = row
+        .color
+        .as_deref()
+        .filter(|_| row.face.is_some() || is_ticked);
+    if let Some(own) = own.and_then(hex) {
+        all.push(glyph(ns_string!("circle.fill"), &own, mtm));
+    }
+    if let Some(badge) = &row.badge {
+        // Only new messages are a dot, and what is for this person has a number.
+        let words = string(badge.count.as_deref().unwrap_or("•"));
+        let badge = label(&words, headline, 1, |p| p.accent_text, mtm);
+        all.push(Retained::into_super(badge));
+    }
+    match (row.check, row.sign) {
+        (Some(true), Sign::One) => {
+            let ink = color(|p| p.accent_text);
+            all.push(glyph(ns_string!("checkmark"), &ink, mtm));
+        }
+        (Some(is_on), Sign::Switch) => {
+            let switch = UISwitch::new(mtm);
+            switch.setOn(is_on);
+            switch.setOnTintColor(Some(&color(|p| p.accent)));
+            // A tap goes to the row, which comes back with the new value.
+            switch.setUserInteractionEnabled(false);
+            all.push(Retained::into_super(Retained::into_super(switch)));
+        }
+        _ => {}
+    }
+    if let Some(more) = &row.more {
+        let more = more.clone();
+        let run = move || app::act(&more, &Typed::default());
+        let tap = action("", Some("ellipsis"), run, mtm);
+        let button = UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
+        for side in [button.widthAnchor(), button.heightAnchor()] {
+            side.constraintGreaterThanOrEqualToConstant(TARGET)
+                .setActive(true);
+        }
+        all.push(Retained::into_super(Retained::into_super(button)));
+    }
+    if all.is_empty() {
+        return None;
+    }
+    let bar = UIStackView::new(mtm);
+    bar.setAlignment(UIStackViewAlignment::Center);
+    bar.setSpacing(f64::from(tokens::space(2)));
+    for one in &all {
+        bar.addArrangedSubview(one);
+    }
+    // A cell takes the size that this has, and doesn't ask for one.
+    let size = bar.systemLayoutSizeFittingSize(NSSize::new(0., 0.));
+    bar.setFrame(NSRect::new(NSPoint::new(0., 0.), size));
+    bar.setAccessibilityElementsHidden(true, mtm);
+    Some(Retained::into_super(bar))
+}
+
+fn glyph(name: &NSString, ink: &UIColor, mtm: MainThreadMarker) -> Retained<UIView> {
+    let image = UIImageView::new(mtm);
+    image.setImage(symbol(name).as_deref());
+    image.setTintColor(Some(ink));
+    Retained::into_super(image)
+}
+
+/// What VoiceOver says and does for a whole row.
+fn speak(cell: &UITableViewCell, row: &Row, when: Option<&str>, mtm: MainThreadMarker) {
+    let spoken = row.spoken();
+    // A mere line between others is passed over.
+    cell.setAccessibilityElementsHidden(spoken.is_empty(), mtm);
+    let spoken = when.map_or(spoken.clone(), |when| format!("{spoken}, {when}"));
+    cell.setAccessibilityLabel(Some(&string(&spoken)), mtm);
+    // SAFETY: constants on every iOS.
+    let (button, header, none, turns, chosen) = unsafe {
+        (
+            UIAccessibilityTraitButton,
+            UIAccessibilityTraitHeader,
+            UIAccessibilityTraitNone,
+            UIAccessibilityTraitToggleButton,
+            UIAccessibilityTraitSelected,
+        )
+    };
+    let mut traits = match (&row.tap, row.is_heading) {
+        (Some(_), _) => button,
+        (None, true) => header,
+        (None, false) => none,
+    };
+    let mut value = None;
+    match (row.check, row.sign) {
+        (Some(true), Sign::One) => traits |= chosen,
+        // VoiceOver makes "on" and "off" of these.
+        (Some(is_on), Sign::Switch) => {
+            traits |= turns;
+            value = Some(if is_on { "1" } else { "0" });
+        }
+        (Some(is_ticked), Sign::Tick) => {
+            value = Some(if is_ticked { "ticked" } else { "not ticked" });
+        }
+        (Some(false), Sign::One) | (None, _) => {}
+    }
     cell.setAccessibilityTraits(traits, mtm);
-    cell.setAccessibilityHint(does.as_deref(), mtm);
+    cell.setAccessibilityValue(value.map(string).as_deref(), mtm);
+    let more = row.more.as_ref().map(|more| {
+        let more = more.clone();
+        let run = RcBlock::new(move |_: NonNull<UIAccessibilityCustomAction>| {
+            app::act(&more, &Typed::default());
+            Bool::YES
+        });
+        // SAFETY: a valid block, which UIKit copies and calls on the main thread.
+        let more = unsafe {
+            UIAccessibilityCustomAction::initWithName_actionHandler(
+                mtm.alloc(),
+                ns_string!("More"),
+                RcBlock::as_ptr(&run),
+            )
+        };
+        NSArray::from_retained_slice(&[more])
+    });
+    cell.setAccessibilityCustomActions(more.as_deref(), mtm);
+}
+
+/// Has the rows drawn again that still waited for a picture.
+pub fn paint(table: &UITableView) {
+    let Some(seen) = table.indexPathsForVisibleRows() else {
+        return;
+    };
+    let waits = |path: &Retained<NSIndexPath>| {
+        let cell = table.cellForRowAtIndexPath(path);
+        cell.is_some_and(|cell| cell.tag() == 1)
+    };
+    let paths: Vec<_> = seen.to_vec().into_iter().filter(waits).collect();
+    if !paths.is_empty() {
+        table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&paths));
+    }
 }
 
 /// The row that says what is happening.
@@ -194,7 +494,11 @@ fn say(cell: &UITableViewCell, status: &str, mtm: MainThreadMarker) {
     let body = unsafe { UIFontTextStyleBody };
     text(&content.textProperties(), body, 0, |p| p.accent_text);
     cell.setAccessoryView(None);
+    cell.setTag(0);
+    cell.setAccessibilityElementsHidden(false, mtm);
     cell.setAccessibilityLabel(None, mtm);
+    cell.setAccessibilityValue(None, mtm);
+    cell.setAccessibilityCustomActions(None, mtm);
     finish(cell, &content, false);
     // SAFETY: a constant on every iOS.
     cell.setAccessibilityTraits(unsafe { UIAccessibilityTraitNone }, mtm);
@@ -280,6 +584,9 @@ impl List {
             return false;
         }
         if old == *view {
+            if let Some(table) = self.tableView().filter(|_| self.isViewLoaded()) {
+                paint(&table);
+            }
             return true;
         }
         self.ivars().view.replace(view.clone());
