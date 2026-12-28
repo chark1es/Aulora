@@ -195,7 +195,7 @@ fn a_pull_request_shows_its_text_its_talk_and_its_changes() {
     // As everywhere in Aulora, a link never hides where it leads.
     let link = rows.iter().find(|row| row.detail.contains("a.example"));
     let link = link.unwrap();
-    assert_eq!(link.detail, "[notes](https://a.example/n)");
+    assert_eq!(link.detail, "notes (https://a.example/n)");
     phone.client.hints();
     phone.act(&link.tap.clone().unwrap().0);
     let open = Hint::Open("https://a.example/n".into());

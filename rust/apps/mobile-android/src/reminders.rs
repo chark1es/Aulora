@@ -27,8 +27,10 @@ const LATER: &str = "later ";
 const EXTRA: &str = "reminder";
 const STARTED: &str = "android.intent.action.BOOT_COMPLETED";
 const FILE: &str = "reminders";
+/// What the key is called in Android's key store.
+const KEY: &str = "aulora.reminders.v1";
 const OWN: Sealing<'static> = Sealing {
-    key: "aulora.reminders.v1",
+    key: KEY,
     purpose: b"aulora reminders v1",
 };
 
