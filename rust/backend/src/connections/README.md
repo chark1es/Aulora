@@ -103,7 +103,7 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 | Operations | `connections::setup(state, db)` says for each service whether it is `Ready`, `Incomplete` or `Off`, with a sentence. `operations::examine` asks it, so `auloractl check` and the owner's overview show them |
 | Notifications | Fill in `seams::review_requested` and `seams::connection_lost`. Read the entry with `github::waiting` |
 | Meetings | `calendar::put_meeting(ctx, user, &meeting)` for each person who wants a copy, and `calendar::drop_meeting`. Show `COPY_NOTICE` to whoever puts a meeting into their calendar. An event has `meeting` if it is such a copy, so show it once |
-| Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Joined in [`seams.rs`](seams.rs) when the server has the two settings. An account that is deleted ends its links through the files' own `Cleanup`. The picked files are in `connection_picks` |
+| Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Joined in [`seams.rs`](seams.rs) when the server has the two settings. An account that is deleted ends its links through the files' own `Cleanup`. The picked files are in `connection_picks` for a day, see [`picks.rs`](picks.rs) |
 | Import | A row of `kanbanGithub` becomes a connection with its ID and time, `service = 'github'`, `lost = 'retired'` and no tokens. The person connects again |
 
 ## Decisions

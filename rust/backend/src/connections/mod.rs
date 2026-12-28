@@ -2,6 +2,7 @@
 //! asked for, kept, refreshed, lost and given back. See the README.
 mod app;
 mod grant;
+mod picks;
 mod provider;
 mod revoke;
 pub(crate) mod seams;
@@ -12,6 +13,7 @@ mod visit;
 pub(crate) use app::setup;
 pub(crate) use aulora_api::connections::Access;
 pub(crate) use grant::{Answer, Token, Trouble, Whose, call, still};
+pub(crate) use picks::{PICKED_MS, Pick, picks, require_pick};
 pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 
 use crate::{
@@ -428,7 +430,8 @@ impl Job for Prune {
             .bind(run.state.now() - 7 * DAY_MS)
             .execute(run.state.pool())
             .await?;
-        Ok(())
+        let mut db = run.state.pool().acquire().await?;
+        picks::forget(&mut db, run.state.now()).await
     }
 }
 

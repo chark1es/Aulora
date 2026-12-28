@@ -11,8 +11,10 @@ mod grants;
 mod host;
 mod keep;
 mod list;
+mod picked;
 mod restore;
 mod rights;
+mod search;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -76,6 +78,7 @@ pub fn module() -> Module {
         .command::<api::Delete>()
         .command::<api::Undelete>()
         .query::<api::List>()
+        .query::<api::Search>()
         .query::<api::Open>()
         .query::<api::History>()
         .query::<api::Conflicts>()
