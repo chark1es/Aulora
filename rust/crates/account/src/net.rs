@@ -146,12 +146,13 @@ impl Server {
     }
 
     /// Runs one live connection until it ends. Closes it once nobody can send any more
-    /// frames.
+    /// frames. `received` gets each frame with its size in bytes, and ends the connection with
+    /// false.
     pub async fn live(
         &self,
         token: &Secret,
         mut frames: UnboundedReceiver<String>,
-        received: impl Fn(Frame),
+        received: impl Fn(Frame, usize) -> bool,
     ) -> End {
         let Ok(mut request) = self.origin.socket().into_client_request() else {
             return End::Closed(None);
@@ -195,8 +196,10 @@ impl Server {
                 message = socket.next() => match message {
                     Some(Ok(Message::Text(text))) => {
                         // A frame from a newer server that this can't read is skipped.
-                        if let Ok(frame) = serde_json::from_str(&text) {
-                            received(frame);
+                        if let Ok(frame) = serde_json::from_str(&text)
+                            && !received(frame, text.len())
+                        {
+                            return End::Closed(None);
                         }
                     }
                     Some(Ok(Message::Close(_)) | Err(_)) | None => return End::Closed(None),

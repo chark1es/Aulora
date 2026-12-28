@@ -15,7 +15,7 @@ use aulora_client_connections::{
 };
 use aulora_web_shell::Route;
 use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle};
-use aulora_web_workspace::{PeoplePicker, workspace};
+use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
 
@@ -277,7 +277,7 @@ fn invitations(fields: Fields) -> AnyView {
         <Show when=move || people.with(|people| !people.is_empty())>
             <p>"Invited: " {named}</p>
         </Show>
-        <PeoplePicker chosen=people />
+        {choose_people(people, false)}
     }
     .into_any()
 }

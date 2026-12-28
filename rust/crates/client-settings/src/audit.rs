@@ -71,6 +71,10 @@ pub fn details(entry: &AuditEntry, speaker: &impl Speaker) -> Vec<String> {
         _ => vec![],
     };
     let rest = all.iter().filter(|(key, _)| *key != "from" && *key != "to");
+    let mut rest: Vec<_> = rest.collect();
+    // How a map is ordered depends on what else is built with it.
+    rest.sort_unstable_by_key(|(key, _)| *key);
+    let rest = rest.into_iter();
     lines.extend(rest.map(|(key, value)| line(key, value, speaker)));
     lines
 }

@@ -1,0 +1,821 @@
+//! What a document holds, on screen: its lines or its tables, and changing one of them. An open
+//! file and an open Google document share it.
+
+use std::{
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::Range,
+};
+
+use aulora_api::documents::{Content, Edits};
+use aulora_client_edit::{
+    format::{self, Marks, Toggle},
+    look::{
+        Line, Look, Spot, Table, cell_change, letters, line_change, lines, meant, name_of, tables,
+    },
+    structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
+};
+use aulora_ui_gpui::{
+    Field,
+    features::Host,
+    kit::{self, Kind},
+};
+use gpui::{
+    AnyElement, App, Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role,
+    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    uniform_list,
+};
+
+const FINISH: &str = "Finish the line that you are changing first.";
+
+/// The content as a view draws it. It stays until the next version is here as a whole.
+pub struct Held {
+    /// Which version it is.
+    pub version: String,
+    pub lines: Vec<Line>,
+    pub tables: Vec<Table>,
+    pub content: Content,
+}
+
+impl Held {
+    pub fn new(version: String, content: &Content) -> Self {
+        Self {
+            version,
+            lines: lines(content),
+            tables: tables(content),
+            content: content.clone(),
+        }
+    }
+}
+
+/// A line or a cell that someone changes.
+pub enum Editing {
+    Line(Spot, Field),
+    /// Of the table that is shown.
+    Cell(usize, usize, Field),
+    /// The name of a new sheet, or another one for the sheet that is shown.
+    Sheet(bool, Field),
+}
+
+impl Editing {
+    fn field(&self) -> &Field {
+        match self {
+            Self::Line(_, field) | Self::Cell(_, _, field) | Self::Sheet(_, field) => field,
+        }
+    }
+}
+
+/// The cells of a large table that are drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub rows: Range<usize>,
+    pub columns: Range<usize>,
+}
+
+/// What a view has of a document.
+pub struct Paper {
+    pub held: Option<Held>,
+    editing: Option<Editing>,
+    /// What stood in the line or the cell before.
+    before: String,
+    /// The slide whose options are open, counted from zero.
+    slide: Option<usize>,
+    /// The table that is shown.
+    pub table: usize,
+    /// Nothing for a table that is here as a whole.
+    pub part: Option<Part>,
+    /// What is saved reads differently than what is held.
+    is_old: bool,
+    /// Somebody changes how the line looks that they are at, so it stays open.
+    stays: bool,
+    scroll: ScrollHandle,
+    /// Of a table, or of the lines of a text.
+    rows: UniformListScrollHandle,
+}
+
+impl Paper {
+    pub fn new() -> Self {
+        Self {
+            held: None,
+            editing: None,
+            before: String::new(),
+            slide: None,
+            table: 0,
+            part: None,
+            is_old: false,
+            stays: false,
+            scroll: ScrollHandle::new(),
+            rows: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        (self.held, self.editing, self.is_old) = (None, None, false);
+        self.stays = false;
+    }
+
+    /// The document reads differently now. What is held goes, but not under somebody who types
+    /// into a line of it.
+    pub fn grows_old(&mut self, cx: &App) {
+        if self.is_changing(cx) {
+            self.is_old = true;
+        } else {
+            self.held = None;
+        }
+    }
+
+    /// Takes a new version. What somebody types into a line belongs to the old one, so ask
+    /// [`is_changing`](Self::is_changing) first.
+    pub fn take(&mut self, held: Held) {
+        self.table = self.table.min(held.tables.len().saturating_sub(1));
+        // The same line is still open if it reads the same there.
+        let table = held.tables.get(self.table);
+        let same = |editing: &Editing| match editing {
+            Editing::Line(spot, _) => {
+                let mut lines = held.lines.iter();
+                lines.any(|line| line.spot == Some(*spot) && line.text == self.before)
+            }
+            Editing::Cell(row, column, _) => {
+                let cell = table.and_then(|table| table.get(*row, *column));
+                cell.map_or("", |cell| cell.typed.as_str()) == self.before
+            }
+            Editing::Sheet(..) => false,
+        };
+        let stays = std::mem::take(&mut self.stays);
+        self.editing = self.editing.take().filter(|own| stays && same(own));
+        (self.held, self.is_old, self.slide) = (Some(held), false, None);
+    }
+
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub fn rows(&self) -> &UniformListScrollHandle {
+        &self.rows
+    }
+
+    /// Goes on by a page with Page Up and Page Down, and with the arrow keys by some lines.
+    fn turn(&self, key: &str) -> bool {
+        let in_rows = self.held.as_ref().is_some_and(|held| {
+            matches!(
+                held.content,
+                Content::Text(_) | Content::Grid(_) | Content::Workbook(_)
+            )
+        });
+        let scroll = if in_rows {
+            self.rows.0.borrow().base_handle.clone()
+        } else {
+            self.scroll.clone()
+        };
+        let (page, end) = (scroll.bounds().size.height, scroll.max_offset().y);
+        let mut offset = scroll.offset();
+        offset.y = match key {
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "up" => offset.y + kit::space(10),
+            "down" => offset.y - kit::space(10),
+            "home" => px(0.),
+            "end" => -end,
+            _ => return false,
+        }
+        .clamp(-end, px(0.));
+        scroll.set_offset(offset);
+        true
+    }
+
+    pub fn is_changing(&self, cx: &App) -> bool {
+        self.editing.is_some() && !(self.stays && self.typed(cx).is_none())
+    }
+
+    fn shown(&self) -> Option<&Table> {
+        self.held.as_ref()?.tables.get(self.table)
+    }
+
+    /// What somebody has typed into a line or a cell and not finished. Nothing else has it.
+    pub fn typed(&self, cx: &App) -> Option<String> {
+        let value = self.editing.as_ref()?.field().value(cx);
+        (*value != *self.before).then(|| value.to_string())
+    }
+
+    /// Another number for other words, and 0 for none.
+    pub fn revision(&self, cx: &App) -> u64 {
+        self.typed(cx).map_or(0, |typed| {
+            let mut hasher = DefaultHasher::new();
+            typed.hash(&mut hasher);
+            hasher.finish().max(1)
+        })
+    }
+}
+
+/// A screen that can hold something which is nowhere else, such as a line that somebody types.
+pub trait Works {
+    /// As [`Screen::revision`](aulora_ui_gpui::features::Screen::revision): 0 if there is nothing.
+    fn revision(&self, cx: &App) -> u64;
+}
+
+fn marked<T: Styled>(text: T, marks: Marks) -> T {
+    let text = if marks.bold {
+        text.font_weight(gpui::FontWeight::BOLD)
+    } else {
+        text
+    };
+    let text = if marks.italic { text.italic() } else { text };
+    let text = if marks.underline {
+        text.underline()
+    } else {
+        text
+    };
+    if marks.strike {
+        text.line_through()
+    } else {
+        text
+    }
+}
+
+/// A view that shows a [`Paper`].
+pub trait Shows: Sized + 'static {
+    fn at(&self) -> &Host;
+    /// The ID of a control.
+    fn part(&self, name: &str) -> SharedString;
+    fn paper(&self) -> &Paper;
+    fn paper_mut(&mut self) -> &mut Paper;
+    /// What the document is called.
+    fn title(&self, cx: &App) -> String;
+    fn may_change(&self, cx: &App) -> bool;
+    /// Whether what is on screen is the newest version, with everything saved, so that rows,
+    /// slides and the like can be added and moved.
+    fn may_restructure(&self, cx: &App) -> bool;
+    /// Hands a change to the shared state, which keeps it from then on.
+    fn send(&mut self, edits: Edits, cx: &mut Context<Self>) -> Result<(), String>;
+    fn complain(&mut self, why: String);
+    /// Takes a newer version if there is one.
+    fn caught_up(&mut self, cx: &mut Context<Self>);
+    /// What has the keyboard while nothing in the document has it.
+    fn rest(&self) -> FocusHandle;
+
+    fn press(
+        &self,
+        name: &str,
+        words: impl Into<SharedString>,
+        enabled: bool,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let colors = self.at().colors(cx);
+        kit::button(colors, self.part(name), words, Kind::Other, enabled).when(enabled, |x| {
+            x.on_click(cx.listener(move |this, _, w, cx| act(this, w, cx)))
+        })
+    }
+
+    fn enter_line(&mut self, spot: Spot, text: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let field = Field::text(self.part("line"), "Text of this line", 6, cx);
+        self.enter(Editing::Line(spot, field), text.to_owned(), w, cx);
+    }
+
+    fn enter_cell(&mut self, row: usize, column: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.paper().shown() else {
+            return;
+        };
+        let cell = table.get(row, column);
+        let typed = cell.map(|cell| cell.typed.clone()).unwrap_or_default();
+        let label = format!("Content of {}", name_of(row, column));
+        let field = Field::line(self.part("cell"), label, cx);
+        self.enter(Editing::Cell(row, column, field), typed, w, cx);
+    }
+
+    fn enter(&mut self, editing: Editing, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        let field = editing.field();
+        field.set_value(text.clone(), cx);
+        w.focus(&field.focus_handle(cx), cx);
+        let paper = self.paper_mut();
+        (paper.editing, paper.before) = (Some(editing), text);
+        cx.notify();
+    }
+
+    /// Takes over what is in the field, and shows it at once. The server's own view of it comes
+    /// with the next version.
+    fn finish(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let paper = self.paper_mut();
+        let (Some(editing), Some(held)) = (paper.editing.take(), &paper.held) else {
+            return;
+        };
+        let value = editing.field().value(cx).to_string();
+        if let Editing::Sheet(new, _) = &editing {
+            let shown = held.tables.get(paper.table);
+            let name = shown.map(|table| table.name.as_str()).unwrap_or_default();
+            let edits = if *new {
+                add_sheet(&held.content, name, &value).map(Some)
+            } else {
+                rename_sheet(&held.content, name, &value)
+            };
+            let sent = match edits {
+                Ok(Some(edits)) => self.send(edits, cx),
+                Ok(None) => Ok(()),
+                Err(why) => Err(why.to_owned()),
+            };
+            if let Err(why) = sent {
+                self.paper_mut().editing = Some(editing);
+                self.complain(why);
+                cx.notify();
+                return;
+            }
+            self.put_down(w, cx);
+            return;
+        }
+        let edits = match &editing {
+            Editing::Sheet(..) => None,
+            Editing::Line(spot, _) => {
+                let line = held.lines.iter().find(|line| line.spot == Some(*spot));
+                line.and_then(|line| line_change(*spot, &line.text, &value))
+            }
+            Editing::Cell(row, column, _) => {
+                let table = held.tables.get(paper.table);
+                table.and_then(|it| cell_change(&held.content, it, (*row, *column), &value))
+            }
+        };
+        if let Some(edits) = edits {
+            if let Err(why) = self.send(edits, cx) {
+                // What was typed stays in the field.
+                self.paper_mut().editing = Some(editing);
+                self.complain(why);
+                cx.notify();
+                return;
+            }
+            self.paper_mut().put(&editing, value);
+        }
+        self.put_down(w, cx);
+    }
+
+    /// Nobody types into a line any more, so a newer version can be shown.
+    fn put_down(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let rest = self.rest();
+        w.focus(&rest, cx);
+        let paper = self.paper_mut();
+        if paper.is_old {
+            paper.clear();
+        }
+        self.caught_up(cx);
+        cx.notify();
+    }
+
+    /// Whether somebody types into a line, and is told to finish it before the rest changes.
+    fn is_busy(&mut self, cx: &mut Context<Self>) -> bool {
+        let typed = self.paper().typed(cx).is_some();
+        if typed {
+            self.complain(FINISH.into());
+            cx.notify();
+        }
+        typed
+    }
+
+    /// Nothing of what is in the field is taken over.
+    fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.paper_mut().editing = None;
+        self.put_down(w, cx);
+    }
+
+    /// Adds, moves or deletes something. It shows once it is saved.
+    fn restructure(&mut self, edits: Edits, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        match self.send(edits, cx) {
+            Ok(()) => {
+                let paper = self.paper_mut();
+                (paper.editing, paper.slide) = (None, None);
+                self.put_down(w, cx);
+            }
+            Err(why) => {
+                self.complain(why);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Changes how the line or the cell looks that somebody is at. They stay there.
+    fn restyle(&mut self, edits: Edits, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        match self.send(edits, cx) {
+            Ok(()) => self.paper_mut().stays = true,
+            Err(why) => self.complain(why),
+        }
+        cx.notify();
+    }
+
+    fn enter_sheet(&mut self, new: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let shown = self.paper().shown().map(|table| table.name.clone());
+        let text = shown.filter(|_| !new).unwrap_or_default();
+        let label = if new {
+            "Name of the new sheet"
+        } else {
+            "New name of the sheet"
+        };
+        let field = Field::line(self.part("sheet-name"), label, cx);
+        self.enter(Editing::Sheet(new, field), text, w, cx);
+    }
+
+    /// Whether a key was for the line or the cell that somebody changes.
+    fn paper_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let stroke = &event.keystroke;
+        if stroke.modifiers != Modifiers::default() {
+            return false;
+        }
+        let editing = self.paper().editing.as_ref();
+        let Some(field) = editing.map(|it| it.field().clone()) else {
+            // Page keys work from everywhere on the page, and the others only from itself.
+            let key = stroke.key.as_str();
+            let turns = key.starts_with("page") || self.rest().is_focused(w);
+            let turned = turns && self.paper().turn(key);
+            if turned {
+                cx.notify();
+            }
+            return turned;
+        };
+        if !field.focus_handle(cx).is_focused(w) || field.is_composing(cx) {
+            return false;
+        }
+        match stroke.key.as_str() {
+            "enter" if !event.is_held => self.finish(w, cx),
+            "escape" => self.leave(w, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    // What is drawn.
+
+    fn field_row(&self, field: &Field, w: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.at().colors(cx);
+        div()
+            .flex()
+            .items_end()
+            .gap_2()
+            .w_full()
+            .child(div().flex_1().child(field.show(colors, w, cx)))
+            .child(self.press("take", "Change", true, cx, Self::finish))
+            .child(self.press("leave", "Cancel", true, cx, Self::leave))
+    }
+
+    /// What can be done with the place that somebody is at.
+    fn offers(&self, all: Vec<Offer>, cx: &Context<Self>) -> Div {
+        let may = self.may_restructure(cx);
+        let all = all.into_iter().map(|Offer { key, words, edits }| {
+            self.press(&format!("do.{key}"), words, may, cx, move |this, w, cx| {
+                this.restructure(edits.clone(), w, cx);
+            })
+        });
+        div().flex().flex_wrap().gap_2().py_2().children(all)
+    }
+
+    /// How the place looks that somebody is at. What is on stands out.
+    fn styles(&self, all: Vec<Toggle>, cx: &Context<Self>) -> Div {
+        let colors = self.at().colors(cx);
+        let may = self.may_restructure(cx);
+        let all = all.into_iter().map(|Toggle { offer, on }| {
+            let kind = if on { Kind::Main } else { Kind::Other };
+            let id = self.part(&format!("look.{}", offer.key));
+            kit::button(colors, id, offer.words, kind, may)
+                .aria_selected(on)
+                .when(may, |x| {
+                    x.on_click(cx.listener(move |this, _, _, cx| {
+                        this.restyle(offer.edits.clone(), cx);
+                    }))
+                })
+        });
+        div().flex().flex_wrap().gap_2().py_2().children(all)
+    }
+
+    fn drawn_lines(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let may = self.may_change(cx);
+        let row = |(at, line): (usize, &Line)| self.drawn_line(at, line, may, w, cx);
+        let id = self.part("document");
+        div()
+            .id(id.clone())
+            .accessibility_id(id)
+            .role(Role::Document)
+            .aria_label(self.title(cx))
+            .track_scroll(&self.paper().scroll)
+            .size_full()
+            .overflow_y_scroll()
+            .p_6()
+            .children(held.lines.iter().enumerate().map(row))
+            .into_any_element()
+    }
+
+    fn drawn_line(
+        &self,
+        at: usize,
+        line: &Line,
+        may: bool,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = self.at().colors(cx);
+        if let (Some(Editing::Line(spot, field)), Some(own)) = (&self.paper().editing, line.spot)
+            && *spot == own
+        {
+            let held = self.paper().held.as_ref();
+            let all = held.map(|held| at_line(&held.content, own));
+            return div()
+                .w_full()
+                .child(self.field_row(field, w, cx))
+                .children(held.map(|held| self.styles(format::at_line(&held.content, own), cx)))
+                .child(self.offers(all.unwrap_or_default(), cx))
+                .into_any_element();
+        }
+        if let (Look::Slide(number), true) = (line.look, may) {
+            return self.drawn_slide(number - 1, &line.text, cx);
+        }
+        let id = self.part(&format!("line.{at}"));
+        let words = if line.text.is_empty() {
+            "Empty line"
+        } else {
+            line.text.as_str()
+        };
+        let look = |x: Stateful<Div>| match line.look {
+            Look::Heading(level) => x
+                .font_weight(gpui::FontWeight::BOLD)
+                .when(level == 1, |x| x.text_xl()),
+            Look::Slide(_) => x
+                .mt_4()
+                .text_size(kit::small())
+                .text_color(kit::color(colors.text_muted)),
+            Look::Item(level) => x.pl(kit::space(4 * (u16::from(level) + 1))),
+            Look::Cell => x
+                .pl_2()
+                .border_l_1()
+                .border_color(kit::color(colors.border)),
+            Look::Missing => x.text_color(kit::color(colors.text_muted)),
+            Look::Plain => x,
+        };
+        let shown = match line.look {
+            Look::Item(_) => format!("• {}", line.text),
+            Look::Missing => format!("[{}]", line.text),
+            _ => line.text.clone(),
+        };
+        let changes = may && line.locked.is_none();
+        let row: Stateful<Div> = match line.spot.filter(|_| changes) {
+            Some(spot) => {
+                let text = line.text.clone();
+                kit::entry(colors, id, format!("Change: {words}")).on_click(cx.listener(
+                    move |this, _, w, cx| {
+                        this.enter_line(spot, &text, w, cx);
+                    },
+                ))
+            }
+            // Whoever can't change it still has to find it.
+            None => {
+                let line_of = div().id(id.clone()).accessibility_id(id).px_2();
+                match line.look {
+                    Look::Heading(level) => line_of
+                        .role(Role::Heading)
+                        .aria_level(usize::from(level.max(1))),
+                    Look::Slide(_) => line_of.role(Role::Heading).aria_level(2),
+                    _ => line_of.role(Role::Paragraph),
+                }
+                .aria_label(words.to_owned())
+            }
+        };
+        let locked = line.locked.clone().filter(|_| may);
+        div()
+            .w_full()
+            .child(marked(look(row), line.marks).child(shown))
+            .children(locked.map(|why| {
+                let id = self.part(&format!("line.{at}.why"));
+                kit::note(colors, id, format!("Can’t be changed here: {why}")).px_2()
+            }))
+            .into_any_element()
+    }
+
+    /// The heading of a slide, with what can be done with it if somebody has opened that.
+    fn drawn_slide(&self, slide: usize, words: &str, cx: &Context<Self>) -> AnyElement {
+        let colors = self.at().colors(cx);
+        let open = self.paper().slide == Some(slide);
+        let button = kit::button(
+            colors,
+            self.part(&format!("slide.{slide}")),
+            words.to_owned(),
+            Kind::Quiet,
+            true,
+        )
+        .aria_label(format!("Options for {words}"))
+        .aria_expanded(open)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let paper = this.paper_mut();
+            paper.slide = (paper.slide != Some(slide)).then_some(slide);
+            cx.notify();
+        }));
+        let held = self.paper().held.as_ref().filter(|_| open);
+        let all = held.map(|held| at_slide(&held.content, slide));
+        div()
+            .w_full()
+            .mt_4()
+            .child(div().flex().child(button))
+            .children(all.map(|all| self.offers(all, cx)))
+            .into_any_element()
+    }
+
+    /// What can be done with the sheet that is shown.
+    fn drawn_sheet(&self, held: &Held, table: &Table, cx: &Context<Self>) -> Option<Div> {
+        let is_book = matches!(held.content, Content::Workbook(_));
+        if !is_book || !self.may_change(cx) {
+            return None;
+        }
+        let may = self.may_restructure(cx);
+        let name = |key: &str, words: &'static str, new: bool| {
+            self.press(key, words, may, cx, move |this, w, cx| {
+                this.enter_sheet(new, w, cx);
+            })
+        };
+        Some(
+            self.offers(at_sheet(&held.content, &table.name), cx)
+                .child(name("sheet.add", "Add a sheet", true))
+                .child(name("sheet.name", "Rename this sheet", false)),
+        )
+    }
+
+    fn drawn_table(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let colors = self.at().colors(cx);
+        let paper = self.paper();
+        let Some(table) = held.tables.get(paper.table) else {
+            let words = kit::status(colors, self.part("body"), "There is nothing in it.", false);
+            return div().p_6().child(words).into_any_element();
+        };
+        let sheets: Vec<_> = held
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, table)| !table.name.is_empty())
+            .map(|(at, table)| {
+                self.press(
+                    &format!("sheet.{at}"),
+                    table.name.clone(),
+                    true,
+                    cx,
+                    move |this, _, cx| {
+                        if this.is_busy(cx) {
+                            return;
+                        }
+                        let paper = this.paper_mut();
+                        (paper.table, paper.editing) = (at, None);
+                        cx.notify();
+                    },
+                )
+                .aria_selected(at == paper.table)
+            })
+            .collect();
+        let field = match &paper.editing {
+            Some(Editing::Cell(row, column, field)) => {
+                let place = (*row, *column);
+                let all = at_cell(&held.content, table, place);
+                let row = self.field_row(field, w, cx);
+                let looks = format::at_cell(&held.content, table, place);
+                Some(
+                    div()
+                        .w_full()
+                        .child(row)
+                        .child(self.styles(looks, cx))
+                        .child(self.offers(all, cx)),
+                )
+            }
+            Some(Editing::Sheet(_, field)) => Some(self.field_row(field, w, cx)),
+            _ => None,
+        };
+        let part = paper.part.clone().unwrap_or_else(|| {
+            // An empty row at the end takes something new.
+            let grows = matches!(held.content, Content::Workbook(_)) && self.may_change(cx);
+            Part {
+                rows: 0..table.rows.len() + usize::from(grows),
+                columns: 0..table.columns.max(1),
+            }
+        });
+        let cut = (table.cut && paper.part.is_none()).then(|| {
+            kit::note(
+                colors,
+                self.part("cut"),
+                "This table is larger than what is shown here. Save it to see all.",
+            )
+        });
+        let Part { rows, columns } = part;
+        let (from, wide) = (rows.start, columns.clone());
+        let list = uniform_list(
+            self.part("cells"),
+            rows.len(),
+            cx.processor(move |this: &mut Self, range: Range<usize>, _, cx| {
+                range
+                    .map(|row| this.table_row(from + row, wide.clone(), cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&paper.rows);
+        let heads = columns.clone().map(|column| {
+            div()
+                .flex_none()
+                .w(kit::space(30))
+                .px_2()
+                .text_size(kit::small())
+                .child(letters(column))
+        });
+        let id = self.part("grid");
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .when(sheets.len() > 1, |x| {
+                x.child(div().flex().flex_wrap().gap_1().children(sheets))
+            })
+            .children(self.drawn_sheet(held, table, cx))
+            .children(cut)
+            .children(field)
+            .child(
+                div()
+                    .id(id.clone())
+                    .accessibility_id(id)
+                    .role(Role::Table)
+                    .aria_label(format!("Table {}", table.name))
+                    .aria_row_count(rows.len())
+                    .aria_column_count(columns.len())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .child(div().flex().flex_none().pl(kit::space(12)).children(heads))
+                    .child(list.flex_1()),
+            )
+            .into_any_element()
+    }
+
+    fn table_row(&self, row: usize, columns: Range<usize>, cx: &Context<Self>) -> Div {
+        let colors = self.at().colors(cx);
+        let line = div().flex().h(kit::space(8));
+        let number = div()
+            .flex_none()
+            .w(kit::space(12))
+            .text_size(kit::small())
+            .child((row + 1).to_string());
+        let may = self.may_change(cx);
+        let Some(table) = self.paper().shown() else {
+            return line;
+        };
+        let cells = columns.map(|column| {
+            let cell = table.get(row, column).cloned().unwrap_or_default();
+            let name = name_of(row, column);
+            let note = cell.note.as_ref().map(|note| format!(". {note}"));
+            let spoken = format!("{name}: {}{}", cell.shown, note.unwrap_or_default());
+            let has_note = cell.note.is_some();
+            let own = kit::frame(colors, self.part(&format!("cell.{name}")), spoken)
+                .role(if may { Role::GridCell } else { Role::Cell })
+                .aria_row_index(row + 1)
+                .aria_column_index(column + 1)
+                .flex_none()
+                .w(kit::space(30))
+                .h_full()
+                .px_2()
+                .justify_start()
+                .border_1()
+                .border_color(kit::color(colors.border))
+                .overflow_hidden()
+                .child(marked(div().truncate(), cell.marks).child(cell.shown.clone()))
+                .when(has_note, |x| x.child("*"));
+            own.when(may && !cell.locked, |x| {
+                x.on_click(cx.listener(move |this, _, w, cx| this.enter_cell(row, column, w, cx)))
+            })
+        });
+        line.child(number).children(cells)
+    }
+}
+
+impl Paper {
+    /// Shows what somebody has changed before the server has said what it comes to.
+    fn put(&mut self, editing: &Editing, value: String) {
+        let Some(held) = &mut self.held else { return };
+        match editing {
+            Editing::Line(spot, _) => {
+                let line = held.lines.iter_mut().find(|line| line.spot == Some(*spot));
+                if let Some(line) = line {
+                    line.text = value;
+                }
+            }
+            // It shows once the server has it.
+            Editing::Sheet(..) => {}
+            Editing::Cell(row, column, _) => {
+                let Some(table) = held.tables.get_mut(self.table) else {
+                    return;
+                };
+                let mut cell = table.get(*row, *column).cloned().unwrap_or_default();
+                cell.shown.clone_from(&value);
+                let is_book = matches!(held.content, Content::Workbook(_));
+                cell.holds = is_book.then(|| meant(&value));
+                (cell.typed, cell.note) = (value, None);
+                table.put(*row, *column, cell);
+            }
+        }
+    }
+}

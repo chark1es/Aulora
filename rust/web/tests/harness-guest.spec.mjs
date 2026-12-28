@@ -108,6 +108,10 @@ test("the page is a program of its own and keeps the code to itself", async ({ p
   page.on("request", (request) => requests.push(request));
   await open(page);
   expect(page.url()).not.toContain("agu_");
+  // In another tab, or it would take the form away.
+  const licences = page.getByRole("link", { name: "Licences" });
+  await expect(licences).toHaveAttribute("href", "/licences.html");
+  await expect(licences).toHaveAttribute("target", "_blank");
   expect(requests.some((request) => request.url().includes("agu_"))).toBe(false);
   // Nothing of the client was loaded, and nothing is kept for others to find.
   expect(requests.some((request) => /assets\/(app|part)/.test(request.url()))).toBe(false);

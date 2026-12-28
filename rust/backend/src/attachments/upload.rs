@@ -422,6 +422,7 @@ pub(super) async fn remove(db: &mut PgConnection, ids: &[String], now: i64) -> R
         .bind(ids)
         .execute(&mut *db)
         .await?;
+    store::released(db, ids).await?;
     doom(db, &keys, now).await
 }
 

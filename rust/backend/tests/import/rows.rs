@@ -320,6 +320,13 @@ async fn a_bot_that_ran_in_the_old_server_is_named() {
     let digest = workspace().write(&world.directory);
     let report = world.import(&rehearsal(&digest)).await.unwrap();
     has(&report, "noted", "bots", "b1", "stands still");
+    assert!(
+        report
+            .to_string()
+            .contains("stand still after the move: 1.")
+    );
+    // Neither is a switch that an owner had turned.
+    has(&report, "noted", "instanceSettings", "is1", "stay off");
     // It is news and no fault.
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");

@@ -36,7 +36,7 @@ pub use error::Error;
 pub use format::Format;
 pub use host::{Access, Change, Host, NewFile};
 pub use policy::{Clock, Policy, SystemClock};
-pub use read::{Alert, ByteStream, Conflict, Revision};
+pub use read::{Alert, ByteStream, Conflict, PartStream, Revision};
 pub use receipt::Receipt;
 pub use restore::{Loss, Restored, mark_restored};
 pub use retention::{Expired, Hold, hold_in, lock_file, release_in};

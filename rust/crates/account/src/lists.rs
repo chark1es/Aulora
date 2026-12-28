@@ -10,8 +10,10 @@ use aulora_api::{
         Access, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page, Permission,
         Preference, Role, UserSnapshot, Workspace, WorkspaceSnapshot,
     },
+    bots::Author,
     people::{MAX_LOOKUP, Person},
 };
+use aulora_client_chat::authors::{self, Authors, Kind};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -38,6 +40,8 @@ pub enum Need {
     Channels(u32, Option<Id>),
     /// More conversations.
     Directs(u32, Option<Cursor>),
+    /// What all bots or webhooks are called. Not all of them are members.
+    Authors(Kind),
     Names(Vec<Id>),
     /// How someone who is outside can get in.
     Joining,
@@ -86,6 +90,8 @@ pub struct Lists {
     preferences: BTreeMap<Id, Preference>,
     /// `None` for someone who has no name any more.
     names: BTreeMap<Id, Option<String>>,
+    /// Webhooks and deleted bots, which are no members. Nobody can name them in a message.
+    authors: Authors,
     /// Names that were asked for.
     asked: BTreeSet<Id>,
     /// Grows whenever someone's name is another one.
@@ -151,6 +157,7 @@ impl Lists {
             // Who changed before it is unknown, so ask for everyone again.
             PEOPLE => {
                 self.asked.clear();
+                self.authors.refresh();
                 let known = self.names.keys().cloned().collect();
                 self.ask(known)
             }
@@ -254,16 +261,35 @@ impl Lists {
         self.settle(all, true)
     }
 
-    pub fn found(&mut self, wanted: &[Id], people: Vec<Person>) {
+    pub fn found(&mut self, wanted: &[Id], people: Vec<Person>) -> Vec<Need> {
         // Whoever isn't in the answer has no name here.
         for user in wanted {
             if !people.iter().any(|person| person.user == *user) {
                 self.call(user.clone(), None);
+                // Such as a bot that was deleted.
+                self.authors.want(user);
             }
         }
         for person in people {
             self.meet(person);
         }
+        self.ask_authors()
+    }
+
+    /// The names of all bots or webhooks, also of those that are gone, or nothing if the server
+    /// refused that.
+    pub fn answered_authors(&mut self, kind: Kind, found: Option<Vec<Author>>) -> Vec<Need> {
+        let is_answer = found.is_some();
+        self.authors.answered(kind, found);
+        if !is_answer {
+            return vec![];
+        }
+        self.renamed += 1;
+        self.ask_authors()
+    }
+
+    fn ask_authors(&mut self) -> Vec<Need> {
+        self.authors.due().into_iter().map(Need::Authors).collect()
     }
 
     fn meet(&mut self, person: Person) {
@@ -359,10 +385,15 @@ impl Lists {
     /// The same, also for one's own, which others write in messages.
     pub(crate) fn ask_all(&mut self, mut people: Vec<Id>) -> Vec<Need> {
         people.retain(|person| self.asked.insert(person.clone()));
-        people
-            .chunks(MAX_LOOKUP)
-            .map(|some| Need::Names(some.to_vec()))
-            .collect()
+        let is_webhook = |id: &Id| authors::kind(id) == Some(Kind::Webhook);
+        let (webhooks, people): (Vec<_>, Vec<_>) = people.into_iter().partition(is_webhook);
+        for webhook in &webhooks {
+            self.authors.want(webhook);
+        }
+        let names = people.chunks(MAX_LOOKUP);
+        let mut needs: Vec<_> = names.map(|some| Need::Names(some.to_vec())).collect();
+        needs.extend(self.ask_authors());
+        needs
     }
 
     /// What to call someone. Dots stand in until the name is here, which
@@ -371,10 +402,11 @@ impl Lists {
         if self.user.as_ref() == Some(person) {
             return "You";
         }
-        match self.names.get(person) {
-            Some(Some(name)) => name,
-            Some(None) => "Former member",
-            None => "…",
+        let known = self.names.get(person).map(Option::as_deref);
+        match (known, self.authors.name(person)) {
+            (Some(Some(name)), _) | (_, Some(name)) => name,
+            (Some(None), None) => "Former member",
+            (None, None) => "…",
         }
     }
 
@@ -448,6 +480,12 @@ impl Lists {
     pub fn is_hidden(&self, channel: &Id) -> bool {
         let preference = self.preferences.get(channel);
         preference.is_some_and(|preference| preference.hidden)
+    }
+
+    /// Whether this person keeps the conversation at the top.
+    pub fn is_pinned(&self, channel: &Id) -> bool {
+        let preference = self.preferences.get(channel);
+        preference.is_some_and(|preference| preference.pinned_at.is_some())
     }
 
     /// The list in its order: channels without a category, each category, conversations,
@@ -667,11 +705,54 @@ mod tests {
         let preference = |channel: &str, pinned: Option<i64>, hidden: bool| json!({"channel": channel, "pinnedAt": pinned, "hidden": hidden});
         lists.event("preference", &preference("d2", Some(5), false));
         assert_eq!(shown(&lists)[1..], ["Just you", "Theo, Ana"]);
+        assert!(lists.is_pinned(&id("d2")) && !lists.is_pinned(&id("d1")));
         lists.event("preference", &preference("d2", None, true));
         assert_eq!(
             shown(&lists)[1..],
             ["Theo, Ana", "# Hidden and archived", "Just you"]
         );
+    }
+
+    #[test]
+    fn bots_and_webhooks_keep_their_names_when_they_are_no_members() {
+        let mut lists = joined();
+        let author = |user: &str, name: &str| Author {
+            user: id(user),
+            name: name.into(),
+        };
+        let (bot, gone, hook) = (id("bot_b1"), id("bot_b2"), id("webhook_w1"));
+        let all = vec![id("theo"), bot.clone(), gone.clone(), hook.clone()];
+        let people = vec![id("theo"), bot.clone(), gone.clone()];
+        // A webhook is nobody that the members could have.
+        assert_eq!(
+            lists.ask_all(all),
+            [Need::Names(people.clone()), Need::Authors(Kind::Webhook)]
+        );
+        assert_eq!(lists.called(&hook), "…");
+        let helper = read(&person("bot_b1", "Helper", None)).unwrap();
+        let needs = lists.found(&people, vec![helper]);
+        assert_eq!(needs, [Need::Authors(Kind::Bot)]);
+        let bots = vec![author("bot_b1", "Helper"), author("bot_b2", "Old helper")];
+        assert!(lists.answered_authors(Kind::Bot, Some(bots)).is_empty());
+        let before = lists.renamed();
+        lists.answered_authors(Kind::Webhook, Some(vec![author("webhook_w1", "Deploys")]));
+        assert!(lists.renamed() > before);
+        let names = [&bot, &gone, &hook].map(|one| lists.called(one).to_owned());
+        assert_eq!(names, ["Helper", "Old helper", "Deploys"]);
+        assert_eq!(lists.called(&id("theo")), "Former member");
+        // Nobody can name one that is no member.
+        assert_eq!(lists.people().map(|(id, _)| id).collect::<Vec<_>>(), [&bot]);
+        // It can have another name after the connection was away.
+        let again = lists.snapshot(PEOPLE, &json!({}));
+        assert!(again.contains(&Need::Authors(Kind::Webhook)), "{again:?}");
+        assert_eq!(lists.called(&hook), "Deploys", "until the answer is here");
+        // Without one, the next message asks again.
+        lists.answered_authors(Kind::Webhook, None);
+        let next = lists.ask_all(vec![id("webhook_w2")]);
+        assert_eq!(next, [Need::Authors(Kind::Webhook)]);
+        lists.answered_authors(Kind::Webhook, Some(vec![author("webhook_w1", "Releases")]));
+        assert_eq!(lists.called(&hook), "Releases");
+        assert_eq!(lists.called(&id("webhook_w2")), "Deleted webhook");
     }
 
     #[test]

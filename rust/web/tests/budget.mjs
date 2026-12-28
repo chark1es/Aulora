@@ -30,13 +30,27 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 37_000],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
+  ["Later: going somewhere by name", /^part-jump\./, 18_000],
+  ["Later: who is here", /^part-here\./, 32_000],
+  // For an account that isn't a member yet, and for whoever has an invite.
+  ["Later: joining", /^part-join\./, 12_000],
+  ["Later: one's threads, and filling the index", /^part-threads\./, 25_000],
+  // Half of it is the list: 1,923 emojis with their names, codes and search words.
+  ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 47_000],
   ["Later: invites, bans and the log", /^part-comings\./, 45_000],
   ["Later: the server, for its owners", /^part-server\./, 51_500],
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
+  // All boards with the search in them. The board had them, and so did a link to a card.
+  ["Later: the list of boards", /^part-boards\./, 30_000],
   ["Later: board", /^part-board\./, 80_000],
+  // Forms and dialogs that a card had, and the choices of the filter.
+  ["Later: changing a card", /^part-board_tools\./, 40_000],
   ["Later: one card", /^part-card\./, 85_000],
+  // Of the list of channels, a channel's header and a message, which the first screen had
+  // before, and what a search for messages finds. The search for people is in it too.
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
   // With moderating a call, and about 5 % above what it measures.
   ["Later: calls", /^part-calls\./, 44_000],
   ["Later: choosing devices", /^part-devices\./, 17_000],
@@ -54,8 +68,14 @@ const limits = [
   ["Later: the list of transcripts", /^part-library\./, 19_000],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: showing attachments", /^part-attached\./, 30_000],
+  // A third of it finds and takes out where and with what a photo, film or voice was
+  // made, in 13 formats. It comes with the first file that somebody picks.
+  ["Later: uploading", /^part-attach\./, 88_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
+  ["Later: lists of files", /^part-files\./, 30_000],
+  ["Later: one file", /^part-file\./, 35_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

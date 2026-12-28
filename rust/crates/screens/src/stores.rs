@@ -13,8 +13,8 @@ use std::{
 };
 
 use aulora_account::shelf::{Place, Shelf};
-use aulora_conversation::{Back, Drawer};
-use aulora_storage::{Account as Owner, KeyProvider};
+use aulora_conversation::{Back, Drawer, Job};
+use aulora_storage::{Account as Owner, KeyProvider, Store};
 
 use crate::Errand;
 
@@ -23,13 +23,50 @@ use crate::Errand;
 pub enum Stored {
     Back {
         account: u64,
-        backs: Vec<Back>,
+        backs: Backs,
     },
+    /// What this phone remembered of an account's notices.
+    Remembered(aulora_client_notices::Back),
     /// The earlier store of this account can't be opened. It stays as it is, and one in
     /// memory takes its place.
     Unopened(u64),
     /// Someone signed out, and some of the data may still be here.
     Uncleared,
+}
+
+/// Something to do in an account's store, by who wants it.
+#[derive(Debug, PartialEq)]
+pub enum Work {
+    Chat(Job),
+}
+
+/// What came of it.
+#[derive(Debug, PartialEq)]
+pub enum Backs {
+    Chat(Vec<Back>),
+}
+
+impl Backs {
+    /// Nobody waits for it.
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Chat(backs) => backs.is_empty(),
+        }
+    }
+}
+
+/// What each of them knows about the store of one account. It lives in the store's thread.
+#[derive(Default)]
+pub struct Hands {
+    drawer: Drawer,
+}
+
+impl Hands {
+    pub fn run(&mut self, store: &mut Store, work: Work) -> Backs {
+        match work {
+            Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
+        }
+    }
 }
 
 /// Where other threads put what is done, and how the main thread hears of it.
@@ -72,9 +109,8 @@ pub struct Stores<K> {
     place: Option<Arc<Place<K>>>,
     /// By who it belongs to, since a new sign-in to the same account has another number.
     shelves: HashMap<Owner, Shelf>,
-    /// What an account's conversations know about their store. It lives in the store's
-    /// thread, and begins anew with a new sign-in.
-    owners: BTreeMap<u64, (Owner, Arc<Mutex<Drawer>>)>,
+    /// They begin anew with a new sign-in.
+    owners: BTreeMap<u64, (Owner, Arc<Mutex<Hands>>)>,
     desk: Arc<Desk<Stored>>,
     events: Receiver<Stored>,
 }
@@ -103,22 +139,38 @@ impl<K: KeyProvider + 'static> Stores<K> {
     pub fn carry_out(&mut self, errand: Errand) {
         match errand {
             Errand::Open { account, owner } => self.open(account, owner),
-            Errand::Run { account, job } => {
-                let Some((owner, drawer)) = self.owners.get(&account) else {
+            Errand::Run { account, work } => {
+                let Some((owner, hands)) = self.owners.get(&account) else {
                     return;
                 };
                 let Some(shelf) = self.shelves.get(owner) else {
                     return;
                 };
-                let (drawer, desk) = (drawer.clone(), self.desk.clone());
+                let (hands, desk) = (hands.clone(), self.desk.clone());
                 shelf.run(
                     move |store| {
-                        let mut drawer = drawer.lock().unwrap_or_else(PoisonError::into_inner);
-                        drawer.run(store, job)
+                        // If one of them broke off, the others are still good.
+                        let mut hands = hands.lock().unwrap_or_else(PoisonError::into_inner);
+                        hands.run(store, work)
                     },
                     move |backs| {
                         if !backs.is_empty() {
                             desk.tell(Stored::Back { account, backs });
+                        }
+                    },
+                );
+            }
+            Errand::Remember { account, job } => {
+                let owner = self.owners.get(&account).map(|(owner, _)| owner);
+                let Some(shelf) = owner.and_then(|owner| self.shelves.get(owner)) else {
+                    return;
+                };
+                let desk = self.desk.clone();
+                shelf.run(
+                    move |store| job.run(store),
+                    move |back| {
+                        if let Some(back) = back {
+                            desk.tell(Stored::Remembered(back));
                         }
                     },
                 );
@@ -306,7 +358,11 @@ mod tests {
         while !done(&rooms) {
             wakes.recv_timeout(SOON).expect("the store does its work");
             for event in stores.events() {
-                let Stored::Back { account, backs } = event else {
+                let Stored::Back {
+                    account,
+                    backs: Backs::Chat(backs),
+                } = event
+                else {
                     panic!("{event:?}")
                 };
                 rooms.back(&mut accounts, account, backs, NOW);

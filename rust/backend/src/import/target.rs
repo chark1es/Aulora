@@ -338,6 +338,7 @@ impl Target {
             "SELECT id FROM import_rows WHERE feature = $1 AND source = $2
              AND outcome = 'stored' AND id = ANY($3)",
         )
+        .persistent(false)
         .bind(feature)
         .bind(table)
         .bind(ids)
@@ -354,6 +355,7 @@ impl Target {
             "SELECT id FROM users u WHERE id = ANY($1) AND NOT EXISTS (SELECT 1 FROM import_rows r
                 WHERE r.feature = 'import' AND r.source = 'former' AND r.id = u.id)",
         )
+        .persistent(false)
         .bind(ids)
         .fetch_all(self.db())
         .await?;

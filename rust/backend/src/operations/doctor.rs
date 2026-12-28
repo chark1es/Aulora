@@ -108,6 +108,7 @@ pub(crate) async fn examine(state: &State, effort: Effort) -> Vec<Finding> {
     findings.push(transcripts);
     findings.extend(summaries(state).await);
     findings.extend(accounts(state).await);
+    findings.extend(bots(state).await);
     findings.push(backups(state).await);
     findings.extend(old_database(state).await);
     findings
@@ -410,11 +411,7 @@ async fn smtp(state: &State, sign_in: bool) -> Finding {
 
 async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
     let Some(relay) = administration::push_relay(env, &state.settings().origin) else {
-        return finding(
-            "push relay",
-            Level::Off,
-            "it is turned off, or PUSH_RELAY_URL and PUSH_RELAY_TOKEN aren't both set",
-        );
+        return no_relay(state, env).await;
     };
     // It has no address for such a question. It checks the token and then the
     // body, and refuses this one, so no phone can be woken by it.
@@ -430,6 +427,36 @@ async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
 }
 
 const NO_PUSH: &str = "Phones get no notifications while they sleep";
+
+/// Nobody has to have one. But whoever comes from 1.x with phones misses it, and has no
+/// other way to learn why.
+async fn no_relay(state: &State, env: &Env) -> Finding {
+    let why = match env.get("PUSH_RELAY_ENABLED") {
+        Some("false") => "it is turned off",
+        _ => "PUSH_RELAY_URL and PUSH_RELAY_TOKEN aren't both set",
+    };
+    let phones = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM devices WHERE kind IN ('ios', 'android', 'unified_push')",
+    )
+    .fetch_one(state.pool())
+    .await
+    .unwrap_or(0);
+    let (level, known) = match phones {
+        0 => (Level::Off, String::new()),
+        1 => (Level::Warning, ", and 1 phone is registered here".into()),
+        _ => (
+            Level::Warning,
+            format!(", and {phones} phones are registered here"),
+        ),
+    };
+    let next = "Name a relay that runs elsewhere, or run `auloractl push-relay on` with your own \
+                keys of Apple and Google";
+    finding(
+        "push relay",
+        level,
+        format!("{why}{known}. {NO_PUSH}. {next}"),
+    )
+}
 
 /// What the relay's answer to a wake that is none says about it.
 fn judge_push(reply: Option<&Reply>) -> (Level, String) {
@@ -888,6 +915,32 @@ async fn accounts(state: &State) -> Vec<Finding> {
         finding(what, level, setup.detail)
     });
     described.collect()
+}
+
+/// Programs that the old server ran. Nothing is broken here, and the people who miss
+/// their bot don't know why.
+async fn bots(state: &State) -> Option<Finding> {
+    let mut db = state.pool().acquire().await.ok()?;
+    let count = crate::bots::standing_still(&mut db).await.ok()?;
+    let (bots, stand) = match count {
+        0 => return None,
+        1 => ("1 bot".to_owned(), "stands"),
+        _ => (format!("{count} bots"), "stand"),
+    };
+    let next = if crate::bots::hosts(state) {
+        "Each goes on once a person deploys it in the app"
+    } else {
+        "This server runs no bots. Run their programs elsewhere with the bots' tokens, or switch \
+         the bots off"
+    };
+    Some(finding(
+        "bots",
+        Level::Warning,
+        format!(
+            "{bots} ran on the old server and {stand} still since the move. {next}. The page for \
+             bots in the app says which"
+        ),
+    ))
 }
 
 async fn backups(state: &State) -> Finding {

@@ -46,7 +46,9 @@ else
 fi
 # Always, because it has only one form.
 cut aulora-web-guest target/guest-parts
+# Who made what is in both programs, for the page that says so.
+TARGETS=$target python3 -B ../deploy/release/release.py licences aulora-web target/licences.json
 rm -rf "$out"
 mkdir -p "$out"
 cargo run --locked -q -p aulora-web-bundle -- "target/bindings/$crate" \
-  target/bindings/aulora_web_guest "$out"
+  target/bindings/aulora_web_guest target/licences.json "$out"

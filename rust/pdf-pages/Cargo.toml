@@ -46,8 +46,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
-# Only for the measurement of a server, which gives clients a picture and no pixels.
+# Only for the measurements in `examples`: pictures for clients, and damage inside of what is
+# compressed.
 [dev-dependencies]
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [profile.dev]
