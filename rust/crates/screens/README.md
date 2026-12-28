@@ -27,6 +27,8 @@ desktop has its own screens.
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
+| [`playing`](src/playing.rs) | The film or the sound that someone plays |
+| [`standing`](src/standing.rs) | What stands in for a picture until it is there |
 | [`pictures`](src/pictures.rs) | Which pictures of messages are loaded, and which leave the memory |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
@@ -157,6 +159,21 @@ number for `take_out` and, if `can_retry`, for `try_again`.
 names the picture to draw. `File::preview` says what to load for a picture among the messages, and `pictures::Pictures`
 keeps those that are shown. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
 for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it.
+
+**Until a picture is there,** `standing::stand_in` makes a tiny one from `File::blurhash`, as a file that the system reads.
+Draw it as large as the real one.
+
+**Playing.** "Play" on the screen of a film or a sound loads it into a copy of its own. The file's bytes decide whether a
+player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its name or what the server says.
+
+1. Hand `chores::Done::Track` to `loaded_track`.
+2. `Shape::plays` then names the file on its screen. Build the system's player there, with `Client::track()`, and let it
+   begin if `may_play()` says so.
+3. Look at `may_play()` after every call, and pause the player if it says no: during a call, behind another app, and below
+   another screen. It never goes on by itself.
+4. Call `cannot_play` if the system's player gives up. Drop the player with its screen. The copy goes by itself.
+
+There is one at most, because the client has room for one.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.

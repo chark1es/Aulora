@@ -20,6 +20,7 @@ use aulora_screens::{
     files::File as Shown,
     paper::{At, Page, Paper, Typing},
     pictures::Key,
+    playing::Track,
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
     view::{Action, Face, Kind, Open, Typed},
@@ -49,6 +50,7 @@ use crate::{
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
     pick::{self, Sheet},
+    play,
     sound::{self, Interruptions},
     trust::AppleTrust,
     vault::Vault,
@@ -371,6 +373,7 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Track(account, load, what) => client.loaded_track(account, load, what, now),
                 Done::Unsaved(why) => {
                     client.inform(&why);
                     vec![]
@@ -757,6 +760,25 @@ fn calls_work() {
 }
 
 /// The call that someone is in.
+/// What a player gets now.
+pub fn track() -> Option<Track> {
+    running()?.client.borrow().track().cloned()
+}
+
+pub fn may_play() -> bool {
+    running().is_some_and(|app| app.client.borrow().may_play())
+}
+
+/// iOS's player has given it up.
+pub fn cannot_play() {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.cannot_play();
+            vec![]
+        });
+    }
+}
+
 pub fn call() -> Option<Call> {
     running()?.client.borrow().call()
 }
@@ -1052,6 +1074,7 @@ impl App {
         let todo = decide(&mut self.client.borrow_mut(), now());
         self.carry_out(todo);
         self.draw();
+        play::follow();
         self.write_place();
     }
 

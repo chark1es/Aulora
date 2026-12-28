@@ -23,8 +23,10 @@ use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
     chores::{Done as Helped, Goal, Helper, Loaded, Source},
-    files::{Chore, Fetched, Lost, Picked, Read},
+    files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
     pictures::shrink,
+    playing::Track,
+    standing,
 };
 use aulora_storage::SqliteBackend;
 use jni::{
@@ -85,6 +87,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// A film or a sound for Android's player, or why there is none.
+    Track(u64, u64, std::result::Result<Track, String>),
     Saved,
     /// Whose file it was, its load, and why it isn't there.
     Unsaved(u64, u64, String),
@@ -222,6 +226,11 @@ impl Files {
                 }
             }
             Helped::Wrote { account, load } => Done::Wrote(account, load),
+            Helped::Track {
+                account,
+                load,
+                what,
+            } => Done::Track(account, load, what),
             Helped::Loaded {
                 account,
                 load,
@@ -550,6 +559,16 @@ fn decode<'local>(
     let source = ImageDecoder::create_source(env, &bytes)?;
     let listener = PictureListener::new(env, side.into(), reading.into())?;
     ImageDecoder::decode_bitmap(env, &source, &listener)
+}
+
+/// What stands in for a picture until it is there. It is so small that nobody waits for it.
+pub fn stand_in<'local>(env: &mut Env<'local>, file: &Shown) -> Option<Bitmap<'local>> {
+    let small = standing::stand_in(file.blurhash.as_deref()?, file.shape)?;
+    let drawn = decode(env, &small, 32, false);
+    if drawn.is_err() {
+        env.exception_clear();
+    }
+    drawn.ok()
 }
 
 fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {

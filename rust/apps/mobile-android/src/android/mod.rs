@@ -41,6 +41,7 @@ macro_rules! bind {
                 KeyGenerator => "javax.crypto.KeyGenerator",
                 KeyStore => "java.security.KeyStore",
                 LoadStoreParameter => "java.security.KeyStore$LoadStoreParameter",
+                MediaPlayer => "android.media.MediaPlayer",
                 NetworkCallback => "android.net.ConnectivityManager$NetworkCallback",
                 Notification => "android.app.Notification",
                 NotificationAction => "android.app.Notification$Action",
@@ -52,9 +53,14 @@ macro_rules! bind {
                 OnHeaderDecodedListener => "android.graphics.ImageDecoder$OnHeaderDecodedListener",
                 OutputStream => "java.io.OutputStream",
                 PendingIntent => "android.app.PendingIntent",
+                PlaybackParams => "android.media.PlaybackParams",
                 PixelSize => "android.util.Size",
                 ScaleType => "android.widget.ImageView$ScaleType",
                 SecretKey => "javax.crypto.SecretKey",
+                SeekBar => "android.widget.SeekBar",
+                Surface => "android.view.Surface",
+                SurfaceHolder => "android.view.SurfaceHolder",
+                SurfaceView => "android.view.SurfaceView",
                 TrustManager => "javax.net.ssl.TrustManager",
                 TrustManagerFactory => "javax.net.ssl.TrustManagerFactory",
                 View => "android.view.View",
@@ -67,11 +73,13 @@ macro_rules! bind {
 }
 
 mod audio;
+mod media;
 mod pictures;
 mod server;
 mod service;
 
 pub use audio::*;
+pub use media::*;
 pub use pictures::*;
 pub use server::*;
 pub use service::*;

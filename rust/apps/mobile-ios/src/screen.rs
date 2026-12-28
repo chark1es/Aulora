@@ -77,6 +77,7 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
         && old.spot == new.spot
         && old.room == new.room
         && old.picture == new.picture
+        && old.plays == new.plays
         && old.paper == new.paper
         && old.call == new.call
         && old.emojis == new.emojis

@@ -401,7 +401,10 @@ impl Talk {
         if let Some(picture) = self.app.picture(&wanted) {
             return view.set_image_bitmap(env, &**picture);
         }
-        view.set_image_bitmap(env, Bitmap::null())?;
+        match crate::files::stand_in(env, file) {
+            Some(colors) => view.set_image_bitmap(env, &colors)?,
+            None => view.set_image_bitmap(env, Bitmap::null())?,
+        }
         let view = env.new_global_ref(&view)?;
         self.pictures.borrow_mut().insert(id, (wanted, view));
         Ok(())

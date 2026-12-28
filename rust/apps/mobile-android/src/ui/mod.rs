@@ -7,6 +7,7 @@ mod form;
 mod list;
 mod paper;
 mod parts;
+mod play;
 mod row;
 mod talk;
 

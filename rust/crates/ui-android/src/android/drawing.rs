@@ -18,7 +18,7 @@ bind! { ColorStateList => "android.content.res.ColorStateList",
     methods { static fn value_of(color: jint) -> ColorStateList },
 }
 bind! { DisplayMetrics => "android.util.DisplayMetrics",
-    fields { density: jfloat, height_pixels: jint },
+    fields { density: jfloat, height_pixels: jint, width_pixels: jint },
 }
 bind! { Typeface => "android.graphics.Typeface",
     methods { static fn create_from_asset(assets: AssetManager, path: JString) -> Typeface },

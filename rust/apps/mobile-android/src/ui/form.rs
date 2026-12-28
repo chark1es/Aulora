@@ -9,9 +9,14 @@ use aulora_screens::{
 };
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
-use jni::{Env, errors::Result, refs::Global, sys::jint};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
 
-use super::{FIRST_BUTTON, parts::Buttons, say_status, status_line};
+use super::{FIRST_BUTTON, parts::Buttons, play::Controls, say_status, status_line};
 use crate::{android::*, app::App};
 
 /// The longest side of a picture on a screen of its own, in pixels.
@@ -32,6 +37,8 @@ pub struct Form {
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Buttons,
     reveal: Option<Reveal>,
+    /// If something plays here.
+    controls: Option<Controls>,
 }
 
 /// Lets someone read the password that they type.
@@ -112,6 +119,19 @@ impl Form {
         let child: &View = column.as_ref();
         group.add_view(env, child, &layout)?;
 
+        let track = app.track().0.filter(|_| shape.plays.is_some());
+        let controls = match track {
+            Some(track) => {
+                let kind = &track.kind;
+                let about = (
+                    (host.id << 32) | jlong::from(number),
+                    kind.is_film,
+                    kind.upright(),
+                );
+                Some(Controls::new(env, host, &column, &frame.click, about)?)
+            }
+            None => None,
+        };
         if let Some(words) = &shape.text {
             let text = style.text(env, context, Size::Copy, style.palette.text, &style.body)?;
             set_text(env, &text, words)?;
@@ -167,6 +187,7 @@ impl Form {
             fields,
             buttons,
             reveal,
+            controls,
             base: Base::new(env, frame)?,
         })
     }
@@ -226,6 +247,11 @@ impl Screen for Form {
         if let Some(reveal) = self.reveal.as_ref().filter(|_| id == REVEAL) {
             return reveal.turn(env, host);
         }
+        if let Some(controls) = &self.controls
+            && controls.click(env, &self.app, id)?
+        {
+            return Ok(());
+        }
         let Some(action) = self.buttons.action(id) else {
             return Ok(());
         };
@@ -246,6 +272,9 @@ impl Screen for Form {
             } else {
                 status = status.or(Some("Loading…"));
             }
+        }
+        if let Some(controls) = &self.controls {
+            controls.show(env, self.app.playing.player().as_ref())?;
         }
         say_status(env, &self.status, status)?;
         self.buttons.show(env, host, &view.shape.buttons)?;

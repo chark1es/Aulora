@@ -51,6 +51,11 @@ objc2 = "0.6.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 zeroize = "1"
 
+[target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
+version = "0.3.2"
+default-features = false
+features = ["std", "AVAsset", "AVAudioProcessingSettings", "AVPlayer", "AVPlayerItem"]
+
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-foundation]
 version = "0.3.2"
 default-features = false

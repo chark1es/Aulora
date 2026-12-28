@@ -23,6 +23,7 @@ use aulora_screens::{
     chat::{Board, Hint, Room, Said},
     paper::{Page, Typing},
     pictures::{Key, Pictures},
+    playing::Track,
     reacting::{Picker, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
@@ -44,7 +45,7 @@ use crate::{
     call,
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
-    ui,
+    play, ui,
 };
 
 /// The version that a server's minimum is compared with.
@@ -78,6 +79,9 @@ const NO_BROWSER: &str = "No app on this phone opens that link";
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://play.google.com/store/apps/details?id=dev.spwnd.aulora";
 
+/// How often the controls of a player are brought up to date, in milliseconds.
+const BEAT: u64 = 250;
+
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
@@ -90,6 +94,9 @@ pub struct App {
     files: Files,
     /// What 1.x has left on this phone. Nothing without a folder for what this app keeps.
     past: Option<Disk>,
+    pub playing: play::Desk,
+    /// The same as `timer`, while something plays.
+    beat: Timer,
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
@@ -225,6 +232,8 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         stores: RefCell::new(stores),
         files,
         past: past(env, folder.as_deref())?,
+        playing: play::Desk::new(),
+        beat: Timer::new(env)?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
         shared: RefCell::default(),
@@ -365,6 +374,8 @@ impl App {
         self.draw(env)?;
         // Also without an activity, because a call goes on without one.
         call::follow(env, self)?;
+        let beat = play::follow(env, self)?.then_some(now.ticks + BEAT);
+        self.beat.set(env, beat)?;
         self.load_pictures(env)
     }
 
@@ -1009,6 +1020,8 @@ impl App {
         let past = self.past.as_ref().and_then(Disk::found);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
+        self.beat.at.set(None);
+        let can_play = play::take_ready(env, self);
         self.run(env, |client, now| {
             let mut todo = Vec::new();
             for event in events {
@@ -1020,6 +1033,9 @@ impl App {
             if let Some(past) = past {
                 todo.extend(client.found_past(past, now));
             }
+            if !can_play {
+                client.cannot_play();
+            }
             for done in files {
                 if let Done::Shown(account, load, picture) = done {
                     self.pictures.borrow_mut().done(account, load, picture);
@@ -1030,6 +1046,12 @@ impl App {
             todo.extend(client.tick(now));
             todo
         })
+    }
+
+    /// What a player gets now, and whether it may play.
+    pub fn track(&self) -> (Option<Track>, bool) {
+        let client = self.client.borrow();
+        (client.track().cloned(), client.may_play())
     }
 
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {
@@ -1098,6 +1120,9 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Track(account, load, what) => {
+            return client.loaded_track(account, load, what, now);
+        }
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
             client.stop(account, load);
