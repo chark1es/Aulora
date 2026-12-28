@@ -545,6 +545,38 @@ fn the_next_start_goes_on_where_the_last_one_ended() {
 }
 
 #[test]
+fn shared_text_is_kept_when_its_view_goes_before_the_draft_comes() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    // Twice without an answer in between. The second time, someone opens it again at once.
+    for (text, opens) in [("one", false), ("two", true)] {
+        app.call(|talks, accounts, now| {
+            let channel = id("c");
+            let mut all = talks.open(accounts, &channel, now);
+            let add = |talk: &mut Conversation, now| talk.add_text(Slot::Channel, text.into(), now);
+            let mut more = vec![talks.with(accounts, &channel, now, add)];
+            more.push(talks.close(accounts, &channel, now));
+            if opens {
+                more.push(talks.open(accounts, &channel, now));
+            }
+            for step in more {
+                all.jobs.extend(step.jobs);
+                all.dos.extend(step.dos);
+                all.says.extend(step.says);
+            }
+            all
+        });
+    }
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought\none\ntwo");
+    app.restart();
+    app.open("c");
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought\none\ntwo");
+}
+
+#[test]
 fn lost_access_hands_the_words_back_and_leaves_nothing() {
     let mut app = App::online();
     app.open("c");

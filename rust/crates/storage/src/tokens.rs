@@ -1,7 +1,9 @@
 //! Splits text into search terms the same way for messages and queries.
+use crate::Unicode;
 use std::collections::BTreeSet;
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+/// Raise it whenever this file splits a text differently than before.
+pub(crate) const RULES: u32 = 1;
 /// Longer words are cut here, in messages and queries alike.
 const MAX_CHARS: usize = 64;
 
@@ -26,19 +28,22 @@ fn unspaced(c: char) -> bool {
 }
 
 /// NFKC and lowercase, as in 1.x. Accents stay significant.
-fn normalize(text: &str) -> String {
-    let lower = text.nfkc().collect::<String>().to_lowercase();
+fn normalize(unicode: &dyn Unicode, text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let lower = unicode.nfkc(text).to_lowercase();
     // Lowercase picks a final sigma from the word's end, which a prefix lacks.
-    lower.replace('ς', "σ").nfkc().collect()
+    unicode.nfkc(&lower.replace('ς', "σ"))
 }
 
 /// Calls `each` with every run of characters from one kind of script.
-fn runs(text: &str, mut each: impl FnMut(&[char], bool)) {
+fn runs(unicode: &dyn Unicode, text: &str, mut each: impl FnMut(&[char], bool)) {
     let mut run: Vec<char> = vec![];
     let mut kind = false;
-    for c in normalize(text).chars() {
+    for c in normalize(unicode, text).chars() {
         // Vowel signs and accents that don't compose belong to their word.
-        let word = c.is_alphanumeric() || c == '_' || is_combining_mark(c);
+        let word = c.is_alphanumeric() || c == '_' || (!c.is_ascii() && unicode.is_mark(c));
         if word && unspaced(c) == kind {
             run.push(c);
             continue;
@@ -58,9 +63,9 @@ fn runs(text: &str, mut each: impl FnMut(&[char], bool)) {
 }
 
 /// The distinct words to index.
-pub(crate) fn words(text: &str) -> BTreeSet<String> {
+pub(crate) fn words(unicode: &dyn Unicode, text: &str) -> BTreeSet<String> {
     let mut words = BTreeSet::new();
-    runs(text, |run, unspaced| {
+    runs(unicode, text, |run, unspaced| {
         if unspaced {
             words.extend(run.windows(2).map(|pair| pair.iter().collect::<String>()));
             // With the last character alone, every character starts a word.
@@ -73,9 +78,9 @@ pub(crate) fn words(text: &str) -> BTreeSet<String> {
 }
 
 /// The terms a message must all contain.
-pub(crate) fn query(text: &str) -> BTreeSet<Term> {
+pub(crate) fn query(unicode: &dyn Unicode, text: &str) -> BTreeSet<Term> {
     let mut terms = BTreeSet::new();
-    runs(text, |run, unspaced| {
+    runs(unicode, text, |run, unspaced| {
         if unspaced && run.len() > 1 {
             terms.extend(run.windows(2).map(|pair| Term {
                 text: pair.iter().collect(),
@@ -95,14 +100,15 @@ pub(crate) fn query(text: &str) -> BTreeSet<Term> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UnicodeTables;
 
     fn list(text: &str) -> Vec<String> {
-        words(text).into_iter().collect()
+        words(&UnicodeTables, text).into_iter().collect()
     }
 
     fn found(text: &str, sought: &str) -> bool {
-        let words = words(text);
-        query(sought).iter().all(|term| {
+        let words = words(&UnicodeTables, text);
+        query(&UnicodeTables, sought).iter().all(|term| {
             words
                 .iter()
                 .any(|w| *w == term.text || (term.prefix && w.starts_with(&term.text)))
@@ -121,7 +127,7 @@ mod tests {
         assert!(found("ΟΔΥΣΣΕΥΣ", "οδυσσευς") && found("οδυσσευς πάει", "ΟΔΥΣ"));
         // Vowel signs stay inside a Hindi word.
         assert_eq!(list("हिन्दी").len(), 1);
-        assert!(list(" ,.! ").is_empty() && query("…").is_empty());
+        assert!(list(" ,.! ").is_empty() && query(&UnicodeTables, "…").is_empty());
         assert_eq!(list(&"a".repeat(5000)), ["a".repeat(MAX_CHARS)]);
         assert!(found(&"a".repeat(5000), &"a".repeat(4000)));
     }

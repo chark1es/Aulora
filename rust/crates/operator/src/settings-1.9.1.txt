@@ -1,0 +1,167 @@
+# Every setting that a 1.9.1 server reads from its .env, for the test in old_env.rs.
+# One with a reason after it isn't compared with this installation.
+APNS_ENVIRONMENT: of the push relay, which runs elsewhere
+APNS_KEY_ID: gone, and said if it was set
+APNS_KEY_P8: of the push relay, which runs elsewhere
+APNS_KEY_PATH: of the push relay, which runs elsewhere
+APNS_TEAM_ID: of the push relay, which runs elsewhere
+APNS_TOPIC: of the push relay, which runs elsewhere
+APPLE_CLIENT_ID
+APPLE_CLIENT_SECRET
+AUDIT_LOG_RETENTION_DAYS
+AULORA_ALLOW_UI_ENV_OVERRIDES
+AULORA_AUTO_UPDATE
+AULORA_CALL_ALONE_TIMEOUT_SECONDS
+AULORA_COOLIFY_API_TOKEN: how this installation is updated
+AULORA_COOLIFY_APPLICATION_UUID: how this installation is updated
+AULORA_COOLIFY_URL: how this installation is updated
+AULORA_EKM_KEY_ID
+AULORA_EKM_PROVIDER
+AULORA_EMAIL_FROM
+AULORA_EMAIL_PROVIDER
+AULORA_ENCRYPTION_ENABLED: a sentence of its own
+AULORA_ENCRYPTION_KEY
+AULORA_ENCRYPTION_KEY_VERSION
+AULORA_ICE_SERVERS: gone, and said if it was set
+AULORA_IMAGE_REGISTRY: how this installation is updated
+AULORA_IMAGE_TAG: how this installation is updated
+AULORA_KEK_WRAPPED
+AULORA_LICENSE_PUBLIC_KEY
+AULORA_LICENSE_SERVER_URL
+AULORA_MIN_CLIENT_VERSION: means apps of 1.x, which can't open this server
+AULORA_RECOMMENDED_CLIENT_VERSION: means apps of 1.x, which can't open this server
+AULORA_SERVER_ID
+AULORA_UPDATE_CHANNEL: a sentence of its own
+AULORA_UPDATE_GITHUB_REPO: how this installation is updated
+AULORA_UPDATE_INTERVAL_SECONDS: how this installation is updated
+AULORA_UPDATE_MANIFEST_URL: how this installation is updated
+AULORA_UPDATE_PROVIDER: how this installation is updated
+AUTH_LOCAL_ENABLED
+AUTH_LOCAL_SIGNUP
+AUTH_MIN_PASSWORD_LENGTH
+AUTH_RATE_LIMIT_MAX
+AWS_KMS_KEY_ID
+AWS_REGION
+AWS_S3_DISABLE_CHECKSUMS: how 1.x reached its storage
+AWS_S3_DISABLE_SSE: how 1.x reached its storage
+AWS_S3_FORCE_PATH_STYLE: how 1.x reached its storage
+BACKUP_BUCKET: the backups of this installation go elsewhere
+BACKUP_ENABLED: a sentence of its own
+BACKUP_HOUR_UTC
+BACKUP_RETENTION
+BACKUP_TOKEN: of a part that 2.0 doesn't have
+BETTER_AUTH_SECRET
+BOT_JWT_PRIVATE_JWK: of a part that 2.0 doesn't have
+BOT_JWT_PRIVATE_JWK_B64: of a part that 2.0 doesn't have
+BOT_JWT_PUBLIC_JWK: of a part that 2.0 doesn't have
+BOT_JWT_PUBLIC_JWK_B64: of a part that 2.0 doesn't have
+BOT_RUNNER_BOT_MEMORY_MB: nothing runs bots here
+BOT_RUNNER_ENABLED: a sentence of its own
+BOT_RUNNER_MAX_BOTS: nothing runs bots here
+BOT_RUNNER_TOKEN: a sentence of its own
+COMPOSE_PROJECT_NAME: of this machine
+CONVEX_API_PORT: of a part that 2.0 doesn't have
+CONVEX_CLOUD_ORIGIN
+CONVEX_CLOUD_URL: of a part that 2.0 doesn't have
+CONVEX_SITE_ORIGIN: of a part that 2.0 doesn't have
+CONVEX_SITE_PORT: of a part that 2.0 doesn't have
+CONVEX_SITE_URL: of a part that 2.0 doesn't have
+CONVEX_URL: of a part that 2.0 doesn't have
+DASHBOARD_PORT: of a part that 2.0 doesn't have
+DEVICE_RETENTION_DAYS
+DO_NOT_REQUIRE_SSL: this installation has a database of its own
+EKM_PROXY_TOKEN
+EKM_PROXY_URL
+FCM_ACCESS_TOKEN: of the push relay, which runs elsewhere
+FCM_PROJECT_ID: gone, and said if it was set
+FCM_SERVICE_ACCOUNT_JSON: of the push relay, which runs elsewhere
+FCM_SERVICE_ACCOUNT_PATH: of the push relay, which runs elsewhere
+GCP_KMS_KEY_NAME
+GITHUB_CLIENT_ID
+GITHUB_CLIENT_SECRET
+GOOGLE_CLIENT_ID
+GOOGLE_CLIENT_SECRET
+INSTANCE_NAME: this installation has a database of its own
+INSTANCE_SECRET
+INVITE_PENDING_LIMIT: gone, and said if it was set
+INVITE_RATE_LIMIT: gone, and said if it was set
+INVITE_RATE_WINDOW_MS: gone, and said if it was set
+INVITE_REDEEM_RATE_LIMIT: gone, and said if it was set
+INVITE_REDEEM_RATE_WINDOW_MS: gone, and said if it was set
+LIVEKIT_API_KEY
+LIVEKIT_API_SECRET
+LIVEKIT_PORT: of this machine
+LIVEKIT_URL
+MICROSOFT_CLIENT_ID
+MICROSOFT_CLIENT_SECRET
+MINIO_CONSOLE_PORT: how 1.x reached its storage
+MINIO_PORT: how 1.x reached its storage
+MINIO_ROOT_PASSWORD
+MINIO_ROOT_USER
+NGINX_CLIENT_MAX_BODY_SIZE
+OIDC_CLIENT_ID
+OIDC_CLIENT_SECRET
+OIDC_DISCOVERY_URL
+OIDC_DISPLAY_NAME
+OIDC_GROUP_CLAIM
+OIDC_GROUP_ROLE_MAP
+OIDC_ISSUER
+OIDC_SCOPES
+OIDC_TRUST_EMAIL
+OWNER_EMAIL: the import brings the people and the workspace
+OWNER_NAME: the import brings the people and the workspace
+OWNER_PASSWORD: the import brings the people and the workspace
+POSTGRES_PASSWORD: this installation has a database of its own
+POSTGRES_PORT: this installation has a database of its own
+POSTGRES_URL: this installation has a database of its own
+POSTGRES_USER: this installation has a database of its own
+PUSH_RELAY_PORT: of the push relay, which runs elsewhere
+PUSH_RELAY_TOKEN
+PUSH_RELAY_URL
+RESEND_API_KEY
+RUST_LOG: of a part that 2.0 doesn't have
+S3_ENDPOINT_URL
+S3_STORAGE_EXPORTS_BUCKET: how 1.x reached its storage
+S3_STORAGE_FILES_BUCKET: how 1.x reached its storage
+S3_STORAGE_MODULES_BUCKET: how 1.x reached its storage
+S3_STORAGE_SEARCH_BUCKET: how 1.x reached its storage
+S3_STORAGE_SNAPSHOT_IMPORTS_BUCKET: how 1.x reached its storage
+SEND_RATE_LIMIT
+SEND_RATE_WINDOW_MS
+SETUP_TOKEN: the import brings the people and the workspace
+SITE_URL
+SMTP_GATEWAY_TOKEN: of a part that 2.0 doesn't have
+SMTP_GATEWAY_URL: of a part that 2.0 doesn't have
+SMTP_HOST
+TRANSCRIBER_CPUS
+TRANSCRIBER_MAX_STREAMS
+TRANSCRIBER_MEMORY_LIMIT
+TRANSCRIBER_PREAUTH_MAX_CONNECTIONS: the transcriber has a number of its own
+TRANSCRIBER_THREADS
+TRANSCRIBER_TOKEN
+TRANSCRIBER_URL
+TRUSTED_ORIGINS: gone, and said if it was set
+TURN_EXTERNAL_IP: gone, and said if it was set
+TURN_PORT: gone, and said if it was set
+TURN_REALM
+TURN_SECRET
+TURN_TLS_CERT: gone, and said if it was set
+TURN_TLS_KEY: gone, and said if it was set
+TURN_TLS_PORT: gone, and said if it was set
+TURN_TTL_SECONDS
+TURN_URLS
+UNIFIEDPUSH_ALLOWED_HOSTS
+UNIFIEDPUSH_ENABLED: of the push relay, which runs elsewhere
+UPLOAD_MAX_BYTES
+UPLOAD_RATE_LIMIT
+UPLOAD_RATE_WINDOW_MS
+VAPID_PRIVATE_KEY
+VAPID_PUBLIC_KEY
+VAPID_SUBJECT
+VAULT_ADDR
+VAULT_NAMESPACE
+VAULT_PORT: of this machine
+VAULT_TOKEN
+VAULT_TRANSIT_MOUNT
+WEB_PORT: of this machine
+WORKSPACE_NAME: the import brings the people and the workspace

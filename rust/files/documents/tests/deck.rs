@@ -277,6 +277,58 @@ fn what_other_things_need_of_a_slide_is_kept() {
     assert_eq!(done(&locked, copy), Err("the presentation is protected"));
 }
 
+/// What is left of a slide that went, or names one that never was, isn't about the next.
+#[test]
+fn a_new_slide_takes_nothing_over() {
+    let add = SlideEdit::AddSlide {
+        seen: 3,
+        at: 3,
+        layout: 0,
+    };
+    let last = |bytes: &[u8]| model(bytes).slides.pop().unwrap();
+    // Relationships without their slide, which has another layout and notes.
+    let mut parts = unzip(&show());
+    let links = parts.iter().find(|p| p.0.ends_with("slide1.xml.rels"));
+    let links = links.unwrap().1.clone();
+    parts.push(("ppt/slides/_rels/slide4.xml.rels".into(), links));
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    let after = done(&fixtures::zip(&parts), add.clone()).unwrap();
+    assert_eq!((last(&after).layout, last(&after).notes), (Some(0), false));
+    assert!(part(&after, MAIN_PART).contains("<p:sldId id=\"259\""));
+    part(&after, "ppt/slides/slide5.xml");
+    // A type without its part.
+    let typed = "<Override PartName=\"/ppt/slides/Slide4.xml\" ContentType=\"a/b\"/></Types>";
+    let typed = with("[Content_Types].xml", "</Types>", typed);
+    part(&done(&typed, add.clone()).unwrap(), "ppt/slides/slide5.xml");
+    // A slide in a section and a relationship in a show, both of which are gone.
+    let listed = with(
+        MAIN_PART,
+        "<p14:sldId id=\"258\"/>",
+        "<p14:sldId id=\"258\"/><p14:sldId id=\"259\"/>",
+    );
+    let after = done(&listed, add.clone()).unwrap();
+    assert_eq!(part(&after, MAIN_PART).matches("id=\"259\"").count(), 1);
+    let shown = "<p:custShowLst><p:custShow name=\"a\" id=\"0\"><p:sldLst><p:sld r:id=\"rId6\"/>\
+                 </p:sldLst></p:custShow></p:custShowLst><p:extLst>";
+    let after = done(&with(MAIN_PART, "<p:extLst>", shown), add).unwrap();
+    let links = part(&after, "ppt/_rels/presentation.xml.rels");
+    assert!(links.contains("rId7") && !links.contains("rId6"));
+}
+
+/// Taking one away would take the other as well.
+#[test]
+fn two_relationships_with_one_id_are_refused() {
+    let again = format!(
+        "<Relationship Id=\"rId5\" Type=\"{}/theme\" Target=\"theme/theme1.xml\"/></Relationships>",
+        fixtures::LINK
+    );
+    let links = "ppt/_rels/presentation.xml.rels";
+    let twice = with(links, "</Relationships>", &again);
+    let remove = SlideEdit::RemoveSlide { seen: 3, slide: 0 };
+    let why = "two relationships in the file have the same ID";
+    assert_eq!(done(&twice, remove), Err(why));
+}
+
 fn put(shape: u32, seen: Option<Geometry>, geometry: Geometry) -> SlideEdit {
     SlideEdit::PlaceShape {
         slide: 0,

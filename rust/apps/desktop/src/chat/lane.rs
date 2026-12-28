@@ -543,8 +543,10 @@ impl Lane {
             Some((id.clone(), SharedString::from(draft)))
         });
         let Some((message, draft)) = wanted else {
-            let over = self.editing.take();
-            self.ended = over.map(|over| over.field.focus_handle(cx));
+            // This can run again before the next frame, which gives the keyboard back.
+            if let Some(over) = self.editing.take() {
+                self.ended = Some(over.field.focus_handle(cx));
+            }
             return;
         };
         if let Some(editing) = &mut self.editing

@@ -1,12 +1,12 @@
-//! Looks for two mistakes that nobody notices with short English text: a side that has a
-//! name, and text that has a size of its own. See "Rules for every view" in the README.
+//! Looks for mistakes that the compiler doesn't see: a side that has a name, text that has a
+//! size of its own, and messages that end the app. See "Rules for every view" in the README.
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-const FORBIDDEN: [(&str, &str); 10] = [
+const FORBIDDEN: [(&str, &str); 19] = [
     ("leftAnchor", "leadingAnchor"),
     ("rightAnchor", "trailingAnchor"),
     ("NSLayoutAttribute::Left", "Leading"),
@@ -20,6 +20,17 @@ const FORBIDDEN: [(&str, &str); 10] = [
     ("systemFontOfSize", "preferredFontForTextStyle"),
     ("SystemFontOfSize", "preferredFontForTextStyle"),
     ("fontWithName_size", "a scaled font of the theme"),
+    // A text field only passes these on, and `objc2` ends the app over that.
+    (".setKeyboardType(", "input::set_keyboard"),
+    (".setTextContentType(", "input::set_content"),
+    (".setSecureTextEntry(", "input::set_secret"),
+    (".setAutocorrectionType(", "input::set_correction"),
+    (".setAutocapitalizationType(", "input::set_capitals"),
+    (".setReturnKeyType(", "input::set_return_key"),
+    (".setSpellCheckingType(", "a new function in input"),
+    // Deprecated since iOS 26, and what replaces them isn't on older ones.
+    (".selectedRange(", "input::caret"),
+    (".setSelectedRange(", "input::set_caret"),
 ];
 
 fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -34,7 +45,7 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn nothing_has_a_side_or_a_size_of_its_own() {
+fn nothing_uses_what_the_readme_forbids() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for folder in [

@@ -7,8 +7,8 @@ use aulora_conversation::{About, Added, Going};
 use aulora_local_files::{REMOVE, SEND, WARNING, picture::is_picture};
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{
-    App, Context, Div, ExternalPaths, KeyDownEvent, ObjectFit, PathPromptOptions, Role, Stateful,
-    Window, div, img, prelude::*, px,
+    App, Context, Div, ExternalPaths, Focusable as _, KeyDownEvent, ObjectFit, PathPromptOptions,
+    Role, Stateful, Window, div, img, prelude::*, px,
 };
 use std::path::PathBuf;
 

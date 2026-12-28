@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only photos that are being taken. They go as soon as they are in a message. -->
+<paths>
+    <cache-path
+        name="photos"
+        path="photos/" />
+</paths>

@@ -131,6 +131,8 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
   [`visits.rs`](features/identity/src/visits.rs).
 - The way back from a provider and the link in a password mail have a secret in the fragment. `arrive()`
   takes it out of the address before anything else runs.
+- The browser takes the cookie of every answer, also of one that nobody waits for any more. So requests
+  that can sign someone in go one at a time, and a session that was given up is ended.
 - Signing out deletes what this browser stored, says so if it can't confirm that, and starts the next
   person at the beginning.
 
@@ -149,17 +151,72 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 A quote isn't stored with its words, because the quoted message can be deleted without an event about
 the message that quotes it.
 
+## Boards
+
+[`aulora-client-board`](../crates/client-board/README.md) has the rules that every client shares.
+[`features/board`](features/board/src/lib.rs) adds what a browser needs:
+
+- **Moving a card.** By [dragging](features/board/src/drag.rs), with the arrow keys on its handle, or in a
+  dialog. All three make the same move, and a screen reader hears where the card went.
+- **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
+  at a time. After a conflict it goes over the card as it is by then.
+- **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
+  changed it, their text stands beside it.
+
 ## Budget
 
-| Part | Limit, Brotli | Target |
-| --- | --- | --- |
-| Signed-in client, Wasm | 800 kB (now 792 kB) | 550 kB for the first screen |
-| Guest page, Wasm | 60 kB | 60 kB |
-| Fonts | 120 kB (now 118 kB) | 120 kB |
+Most of a view's weight is generic code that the compiler writes again for each use. So take
+[`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
+`parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
 
-[`budget.mjs`](tests/budget.mjs) fails the build above these limits. Near the limit, load a part when
-it is first opened instead of raising it. The client's limit is only a ceiling against growth for now:
-splitting the client lowers it to the target.
+
+| Part | Limit, Brotli |
+| --- | --- |
+| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
+| Guest page, Wasm | 60 kB (now 43 kB) |
+| Fonts | 120 kB (now 118 kB) |
+| Later: signing in | 30 kB (now 27 kB) |
+| Later: people and invites | 33 kB (now 22 kB) |
+| Later: settings | 43 kB (now 38 kB) |
+| Later: administration | 65 kB (now 50 kB) |
+| Later: boards | 80 kB (now 76 kB) |
+| Later: one card | 85 kB (now 81 kB) |
+
+What two parts have in common is a file of its own, which only those two load. So there is also a limit for
+what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
+
+| Opened first | Limit, Brotli |
+| --- | --- |
+| Signing in | 660 kB (now 600 kB) |
+| One card, by its link, with its board | 750 kB (now 710 kB) |
+| Any other page | 700 kB (now at most 627 kB, for a board) |
+
+[`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
+first screen doesn't need into a part instead of raising it.
+
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
+administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+opened, or in the background three seconds after someone is connected, so that it also opens without a
+connection. If it can't be loaded, its page says so and offers another try.
+
+Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
+four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a
+change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
+52231624439](https://github.com/chark1es/Aulora/actions/runs/52231624439)).
+
+The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
+names, because the browser has written such a name in ASCII before the client sees it.
+
+## When the client fails
+
+A failure in the client's own code ends all of it, although the page still takes what people type. So the
+page then says that it has stopped, and offers to reload: see [`crash.rs`](crates/client/src/crash.rs). The
+place in the code is in the browser's console. Every browser test fails if this happens, or if an error or a
+promise is left without anyone to catch it.
+
+The usual cause is a value that is read after its view is gone. After an `await`, use `try_get_untracked` and
+its like, and read what you need before it. State that lives as long as the page is a
+[`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.
 
 ## An account in memory
 
@@ -200,7 +257,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
 | [`trial`](trial/leptos/src/lib.rs) | The trial's screens, which the [component checks](trial/tests/trial.spec.mjs) run on |
 
-`./build.sh <package> <name>` writes `dist/<name>`, and `trial/build.sh` writes the trial to `dist/`.
+`./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a

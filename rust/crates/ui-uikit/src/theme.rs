@@ -6,6 +6,7 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2_core_foundation::CGAffineTransform;
 use objc2_foundation::{
     NSAttributedStringKey, NSDictionary, NSInteger, NSMutableDictionary, NSString, ns_string,
 };
@@ -47,21 +48,68 @@ fn fixed(Color(rgb): Color) -> Retained<UIColor> {
 /// The app's font for a text style. It grows with the person's text size, as the system's own
 /// would. The app has the files, and Info.plist names them.
 pub fn font(style: &UIFontTextStyle) -> Retained<UIFont> {
-    // SAFETY: constants on every iOS.
-    let (headline, large) = unsafe { (UIFontTextStyleHeadline, UIContentSizeCategoryLarge) };
-    let name = if style == headline {
+    // SAFETY: a constant on every iOS.
+    let headline = unsafe { UIFontTextStyleHeadline };
+    if style == headline {
+        strong(style)
+    } else {
+        scaled(ns_string!("DMSans-Regular"), style)
+    }
+}
+
+/// The same for words that stand out.
+pub fn strong(style: &UIFontTextStyle) -> Retained<UIFont> {
+    scaled(ns_string!("DMSans-SemiBold"), style)
+}
+
+/// The same for words that are set apart. The app has no slanted font of its own, so it slants
+/// this one.
+pub fn slanted(style: &UIFontTextStyle, is_strong: bool) -> Retained<UIFont> {
+    let name = if is_strong {
         ns_string!("DMSans-SemiBold")
     } else {
         ns_string!("DMSans-Regular")
     };
+    made(name, style, |font| {
+        let slant = CGAffineTransform {
+            a: 1.,
+            b: 0.,
+            c: 0.2,
+            d: 1.,
+            tx: 0.,
+            ty: 0.,
+        };
+        // SAFETY: both take nothing.
+        let (font, size) = unsafe { (font.fontDescriptor(), font.pointSize()) };
+        UIFont::fontWithDescriptor_size(&font.fontDescriptorWithMatrix(slant), size)
+    })
+}
+
+/// The same for code. Every iPhone has this font.
+pub fn code(style: &UIFontTextStyle) -> Retained<UIFont> {
+    scaled(ns_string!("Menlo-Regular"), style)
+}
+
+fn scaled(name: &NSString, style: &UIFontTextStyle) -> Retained<UIFont> {
+    made(name, style, |font| font)
+}
+
+/// Changes the font before it learns to grow with the text size.
+fn made(
+    name: &NSString,
+    style: &UIFontTextStyle,
+    change: impl FnOnce(Retained<UIFont>) -> Retained<UIFont>,
+) -> Retained<UIFont> {
     // The size that the metrics expect is the one at the standard text size.
+    // SAFETY: a constant on every iOS.
+    let large = unsafe { UIContentSizeCategoryLarge };
     let standard = UITraitCollection::traitCollectionWithPreferredContentSizeCategory(large);
     let system =
         UIFont::preferredFontForTextStyle_compatibleWithTraitCollection(style, Some(&standard));
     // SAFETY: takes nothing.
     let size = unsafe { system.pointSize() };
     match UIFont::fontWithName_size(name, size) {
-        Some(font) => UIFontMetrics::metricsForTextStyle(style).scaledFontForFont(&font),
+        Some(font) => UIFontMetrics::metricsForTextStyle(style).scaledFontForFont(&change(font)),
         // Without the files. Text in another font is better than none.
         None => UIFont::preferredFontForTextStyle(style),
     }

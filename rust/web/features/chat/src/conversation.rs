@@ -15,7 +15,7 @@ use aulora_api::{
 };
 use aulora_web_identity::run;
 use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{Dialog, Timeline};
+use aulora_web_ui::{Dialog, Show, Timeline};
 use aulora_web_workspace::{ChannelPeople, ChannelSettings, copy, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 

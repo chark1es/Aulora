@@ -418,7 +418,8 @@ every script. The same goes for one that saves the files of a bot. All others ke
 | The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. **The import leaves the old values behind:** they did nothing, and now they could stop push that works. | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as before, or enter them in the app. |
 | An `http` address was accepted for the push relay. | An owner can enter only `https`. The deployment can still set `http`. | Owners with a relay on a private network | `PUSH_RELAY_URL` in the deployment |
 | A switch in the panel turned off nightly backups. Before the last release of 1.x it turned off only the note about them. | It is gone. | Owners who used it | `BACKUP_ENABLED=false` |
-| `AULORA_ICE_SERVERS` could be set. | It is gone. LiveKit tells apps which servers to use, and `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or LiveKit's own settings |
+| `AULORA_ICE_SERVERS` could be set. | It is gone. `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or `LIVEKIT_STUN_SERVERS` |
+| Calls asked STUN servers of Google and others for addresses. | Nobody outside is asked. The server has to know its address, `NODE_IP`. | Operators behind a router or the NAT of a cloud: the installer asks for the public address. | `NODE_IP`, or a server of your choice in `LIVEKIT_STUN_SERVERS` |
 | `TURN_URLS` took any text. | Every entry must start with `turn:` or `turns:`. | Owners who mistyped one | Nothing |
 | Changing a variable needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
 | The channel count included conversations. | It doesn't. | Owners, who see a smaller number | Nothing |
