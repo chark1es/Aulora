@@ -1,8 +1,15 @@
 [workspace]
 resolver = "3"
+<<<<<<< HEAD
 members = ["apps/*", "crates/*", "licenses", "licenses/notices", "server", "import", "backend"]
 # Workspaces of their own: the file log with its editors and Drive sync, and the drawing of
 # PDF pages, which the server uses, and the call engine, which downloads and links libwebrtc.
+=======
+members = ["apps/*", "crates/*", "licenses", "server", "import", "backend"]
+# Workspaces of their own: the file log with its editors and Drive sync, and the drawing
+# of PDF pages, which the server uses, and the call engine, which downloads and links
+# libwebrtc.
+>>>>>>> origin/rust/server-round3
 exclude = ["files", "pdf-pages", "crates/media"]
 
 [workspace.package]
