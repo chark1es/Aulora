@@ -9,7 +9,7 @@ const projects = (name, use) => [
 export default defineConfig({
   testDir: ".",
   testMatch: `${process.env.CLIENT}.spec.mjs`,
-  outputDir: "../results/files",
+  outputDir: `../results/files/${process.env.CLIENT}`,
   timeout: 60_000,
   expect: { timeout: 15_000 },
   // One fake server, whose state each test resets.

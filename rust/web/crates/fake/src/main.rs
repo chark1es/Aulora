@@ -410,6 +410,22 @@ async fn control(
     "ok".into_response()
 }
 
+/// A script of the page's own origin that tries to run text as code. A test
+/// tool's script doesn't count, because some browsers exempt it.
+async fn evaluate() -> Response {
+    const SCRIPT: &str = "window.evaluated = [];
+const attempt = (name, run) => {
+  try { run(); window.evaluated.push(name); } catch {}
+};
+attempt('Function', () => new Function('return 1')());
+attempt('eval', () => (0, eval)('1'));
+setTimeout(\"window.evaluated.push('timer')\", 0);
+setTimeout(() => { window.tried = true; }, 100);
+";
+    let headers = [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")];
+    (headers, SCRIPT).into_response()
+}
+
 fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("html") => "text/html; charset=utf-8",
@@ -489,6 +505,7 @@ async fn main() {
         .route(CONFIG, get(config))
         .route(&format!("{QUERY}/{{name}}"), post(query))
         .route(SYNC, get(sync))
+        .route("/test/evaluate.js", get(evaluate))
         .route("/test/{name}", post(control))
         .fallback(get(page))
         .with_state(shared);

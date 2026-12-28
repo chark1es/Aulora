@@ -220,28 +220,25 @@ test.describe("pages and policy", () => {
     page.on("console", (line) => line.type() === "error" && refused.push(line.text()));
     await start(page);
     const ran = await page.evaluate(async () => {
-      const script = document.createElement("script");
-      script.textContent = "window.injected = true";
-      document.body.append(script);
+      const inline = document.createElement("script");
+      inline.textContent = "window.injected = true";
+      document.body.append(inline);
       const image = document.createElement("div");
       image.innerHTML = '<img src="x" onerror="window.injected = true">';
       document.body.append(image);
-      let evaluated = true;
-      try {
-        // biome-ignore lint: the test is that this fails.
-        window.setTimeout("window.injected = true", 0);
-        new Function("return 1")();
-      } catch {
-        evaluated = false;
-      }
+      // The page's own script tries this. What a test evaluates itself runs
+      // outside the policy in Firefox.
+      const own = document.createElement("script");
+      own.src = "/test/evaluate.js";
+      document.body.append(own);
       const away = await fetch("https://example.com/").then(
         () => true,
         () => false,
       );
-      await new Promise((done) => setTimeout(done, 200));
-      return { injected: window.injected === true, evaluated, away };
+      while (!window.tried) await new Promise((done) => setTimeout(done, 20));
+      return { injected: window.injected === true, evaluated: window.evaluated, away };
     });
-    expect(ran).toEqual({ injected: false, evaluated: false, away: false });
+    expect(ran).toEqual({ injected: false, evaluated: [], away: false });
     expect(refused.length).toBeGreaterThan(0);
   });
 

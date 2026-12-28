@@ -394,9 +394,11 @@ impl Shell {
         self.route.set(route.clone());
         let after = route.as_ref().map(Route::view);
         if let Some(view) = &after {
-            let pinned = self.unsaved.with_untracked(|u| !u.is_empty());
             let view = view.clone();
-            self.kept.update(|kept| kept.show(view, pinned));
+            self.kept.update(|kept| kept.show(view));
+            let shell = *self;
+            // Once the new view is in the page: see `Kept`.
+            set_timeout(move || shell.trim(), Duration::ZERO);
         }
         self.remember();
         if before != after && before.is_some() {
@@ -404,6 +406,13 @@ impl Shell {
             request_animation_frame(arrive);
         } else {
             request_animation_frame(entitle);
+        }
+    }
+
+    fn trim(&self) {
+        let unsaved = self.unsaved.with_untracked(|u| !u.is_empty());
+        if !unsaved && self.kept.with_untracked(Kept::too_many) {
+            self.kept.update(Kept::trim);
         }
     }
 

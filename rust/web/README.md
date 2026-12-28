@@ -104,6 +104,19 @@ account may no longer read. `place.visible` says whether anyone sees the view.
 [`crates/demo`](crates/demo/src/room.rs) has a conversation written this way. The identity package
 replaces `sign_in` in `apps/web` and calls `shell.signed_in()` once the cookie is set.
 
+## An account in memory
+
+IndexedDB answers only later, so [`crates/storage`](crates/storage/src/lib.rs) holds the whole
+account in memory and stores its changes. Synthetic messages of about 80 characters, searchable, in
+channels of 500, in Firefox on a CI machine (run 52207788757):
+
+| Messages | Open | Wasm memory | Newest page of a channel |
+| --- | --- | --- | --- |
+| 10,000 | 62 ms | 6.3 MB | 3 ms |
+| 100,000 | 531 ms | 48.9 MB | 2 ms |
+
+Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
+
 ## Layout
 
 | Path | What it is |

@@ -205,11 +205,13 @@ fn rail(shell: Shell) -> impl IntoView {
                 {places(shell)
                     .into_iter()
                     .map(|(label, home, name, badge)| {
-                        let text = move || badge.get().describe().map(|b| format!(", {b}"));
+                        // One name, because spoken pieces get spaces between them.
+                        let spoken = move || badge.get().describe().map(|b| format!("{label}, {b}"));
                         view! {
                             <li>
                                 <a
                                     href=home.to_string()
+                                    aria-label=spoken
                                     aria-current=move || {
                                         (feature.get() == Some(name)).then_some("page")
                                     }
@@ -226,7 +228,6 @@ fn rail(shell: Shell) -> impl IntoView {
                                             (count > 0).then(|| count.to_string())
                                         }}
                                     </span>
-                                    <span class="quiet">{text}</span>
                                 </a>
                             </li>
                         }
