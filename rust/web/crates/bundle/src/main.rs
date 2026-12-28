@@ -292,7 +292,7 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     fs::write(root.join("sw.js"), worker)?;
     let (boot, head) = out.entry("guest", guest)?;
     let head = format!("{head}\n    {voice}");
-    let guest = page("Join a call · Aulora", &style, &boot, &head);
+    let guest = page("Join a call · Aulora", &style, &boot, &head, "");
     fs::write(root.join("guest.html"), guest)?;
     fs::write(root.join("icon.svg"), ICON)?;
     let manifest = serde_json::json!({
