@@ -10,6 +10,7 @@ use aulora_media::{
     audio::{Ringing, device::AudioHost},
     control::{JoinTarget, Participant, UserId},
     engine::{CallView, Command, Phase},
+    quality::Stage,
     session::TranscriptNotice,
     settings::Settings,
     share::ShareHost,
@@ -156,6 +157,8 @@ pub struct Calling {
     volumes: HashMap<UserId, f32>,
     /// Whose names were asked for.
     met: HashSet<(u64, Id)>,
+    /// What a poor connection did to their camera, once they have read it and leave it so.
+    accepted: Option<Stage>,
     /// Why the server didn't do the last thing about someone else.
     refused: Option<SharedString>,
     /// The meeting that the present call belongs to.
@@ -216,6 +219,7 @@ impl Calling {
                 noticing: HashSet::new(),
                 volumes: HashMap::new(),
                 met: HashSet::new(),
+                accepted: None,
                 refused: None,
                 meeting: None,
                 guests: None,
@@ -249,6 +253,10 @@ impl Calling {
 
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.now = self.people.read(cx).calls().view();
+        // Undone, or another call.
+        if self.view().is_none_or(|view| view.reduction == Stage::Full) {
+            self.accepted = None;
+        }
         let call = self.view().and_then(|view| view.call.as_ref());
         let call = call.map(|call| call.id.clone());
         self.pictures
@@ -697,6 +705,17 @@ impl Calling {
             record(Level::Warning, "calls", format!("settings: {error}"));
         }
         written.is_ok()
+    }
+
+    /// What a poor connection has done to their camera, until they undo it or have read it.
+    fn reduced(&self) -> Option<&'static str> {
+        let view = self.view()?;
+        words::reduced(view).filter(|_| self.accepted != Some(view.reduction))
+    }
+
+    fn accept_reduction(&mut self, cx: &mut Context<Self>) {
+        self.accepted = self.view().map(|view| view.reduction);
+        cx.notify();
     }
 
     fn volume(&self, user: &UserId) -> f32 {

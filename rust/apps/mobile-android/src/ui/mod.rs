@@ -2,7 +2,7 @@
 //! of a conversation, all emojis, texts that stay, a board, and a calendar.
 
 mod avatar;
-mod call;
+pub mod call;
 mod day;
 mod emoji;
 mod form;

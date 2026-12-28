@@ -17,6 +17,7 @@ use aulora_media::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
     },
     engine::TileKey,
+    quality::Stage as Reduction,
     settings::{BackgroundEffect, BlurStrength, CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
@@ -1353,4 +1354,31 @@ fn whoever_was_put_out_can_be_let_back_in(cx: &mut TestAppContext) {
     let (_, args) = stage.command("calls.remove", cx);
     assert_eq!(args["user"], "ana");
     assert_eq!(args["removed"], false);
+}
+
+#[gpui::test]
+fn whoever_has_a_poor_connection_reads_it_until_they_put_it_away(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.join(None, cx);
+    // In one go, before the engine says how it really is.
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            let is = |calling: &mut Calling, camera: bool, stage: Reduction| {
+                let (_, view) = calling.now.as_mut().unwrap();
+                (view.media.camera, view.reduction) = (camera, stage);
+                calling.reduced()
+            };
+            assert_eq!(is(calling, true, Reduction::Full), None);
+            let words = is(calling, true, Reduction::Reduced).unwrap();
+            assert!(words.contains("a smaller picture"), "{words}");
+            calling.accept_reduction(cx);
+            assert_eq!(calling.reduced(), None);
+            // The next step is something new.
+            let words = is(calling, false, Reduction::AudioOnly).unwrap();
+            assert!(words.contains("was turned off"), "{words}");
+            calling.accept_reduction(cx);
+            calling.moved(cx);
+            assert_eq!(calling.accepted, None, "nothing is reduced any more");
+        });
+    });
 }

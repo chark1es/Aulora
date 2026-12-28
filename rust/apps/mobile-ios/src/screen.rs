@@ -109,8 +109,8 @@ fn sign(action: &Action) -> Option<&'static str> {
     is_menu.then_some("ellipsis.circle")
 }
 
-/// The buttons in the bar. A list and a picture have their own there, and a form below its
-/// fields.
+/// The buttons in the bar. A list, a picture and a call have their own there, and a form below
+/// its fields.
 pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThreadMarker) {
     let tap = |action: Action| move || app::act(&action, &Typed::default());
     let button = |title: &str, symbol: Option<&str>, run: Action| {
@@ -126,7 +126,7 @@ pub fn dress(item: &UINavigationItem, shape: &Shape, place: Place, mtm: MainThre
         Place::Above => None,
     };
     item.setLeftBarButtonItem(back.as_deref());
-    if !shape.is_list && shape.picture.is_none() {
+    if !shape.is_list && shape.picture.is_none() && !shape.call {
         return;
     }
     // The first screen has the way to the workspaces on its other side.

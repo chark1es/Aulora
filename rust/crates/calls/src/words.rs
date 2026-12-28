@@ -5,6 +5,7 @@ use aulora_media::{
     audio::device::DeviceError,
     control::{PutOutBecause, Refusal},
     engine::{CallView, Phase, Problem},
+    quality::Stage,
     session::{Notice, TranscriptNotice},
     share::ShareError,
     transcriber::{StoppedBecause, TranscriberState},
@@ -112,6 +113,22 @@ pub fn notice(view: &CallView) -> Option<&'static str> {
 /// with a way to stay.
 pub const ALONE: &str = "You’re alone here, so the call ends soon.";
 
+/// What became of one's own camera because the connection is poor, in the words of the web client.
+/// Say it as long as the view says so, with a way to undo it.
+#[must_use]
+pub fn reduced(view: &CallView) -> Option<&'static str> {
+    match view.reduction {
+        Stage::Reduced if view.media.camera => Some(
+            "Your connection is poor, so your camera sends a smaller picture. That keeps the call clear.",
+        ),
+        Stage::AudioOnly if !view.media.camera => {
+            Some("Your connection is poor, so your camera was turned off. The sound goes on.")
+        }
+        // They have turned it off themselves, or on again.
+        Stage::Full | Stage::Reduced | Stage::AudioOnly => None,
+    }
+}
+
 pub use aulora_client_calls::UNRUNG;
 
 /// Before someone leaves a call to join another one.
@@ -213,6 +230,19 @@ pub fn people_in(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reduced_camera_is_explained_as_long_as_that_is_so() {
+        let mut view = CallView::default();
+        assert_eq!(reduced(&view), None);
+        view.reduction = Stage::Reduced;
+        assert_eq!(reduced(&view), None, "their camera is off anyway");
+        view.media.camera = true;
+        assert!(reduced(&view).unwrap().contains("a smaller picture"));
+        view.reduction = Stage::AudioOnly;
+        view.media.camera = false;
+        assert!(reduced(&view).unwrap().contains("was turned off"));
+    }
 
     #[test]
     fn being_put_out_says_by_what() {
