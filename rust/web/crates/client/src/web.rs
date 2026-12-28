@@ -1,8 +1,6 @@
 //! Carries out what [`Connection`] decides, in a page.
 use crate::{Connection, Effect, Fetch, Link, News, Reply};
-use aulora_api::{
-    Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
-};
+use aulora_api::{Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
 use aulora_api_client::Reader;
 use futures_channel::oneshot;
 use serde::de::DeserializeOwned;
@@ -206,8 +204,24 @@ pub struct Subscription {
     reader: Option<Reader>,
 }
 
+/// Milliseconds that never go back, and go on while the device sleeps. No clock
+/// of a page does both: the time of day can be set, and the other one stops
+/// during sleep in some browsers. So the one that moved further counts.
 fn now() -> u64 {
-    js_sys::Date::now() as u64
+    thread_local! {
+        /// The two clocks at the last look, and the sum so far.
+        static LAST: Cell<(f64, f64, f64)> = const { Cell::new((0., 0., 0.)) };
+    }
+    let steady = window().performance().map_or(0., |clock| clock.now());
+    let day = js_sys::Date::now();
+    let (steady_before, day_before, sum) = LAST.get();
+    let passed = if day_before == 0. {
+        0.
+    } else {
+        (steady - steady_before).max(day - day_before).max(0.)
+    };
+    LAST.set((steady, day, sum + passed));
+    (sum + passed) as u64
 }
 
 impl Default for Live {
@@ -312,9 +326,6 @@ impl Live {
 
     /// For the outbox, which has its own IDs.
     pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
-        if args.to_string().len() > MAX_CLIENT_FRAME / 2 {
-            return Err(failure(Code::Invalid, "This is too large to send."));
-        }
         let (answer, answered) = oneshot::channel();
         self.0.answers.borrow_mut().insert(op.clone(), answer);
         self.act(|c, now| c.command(op, name, args, now));
@@ -349,7 +360,7 @@ impl Live {
                     let _ = socket.socket.send_with_str(&text);
                 }
             }
-            Effect::Probe => {
+            Effect::Probe(number) => {
                 let live = self.clone();
                 spawn_local(async move {
                     let signed_in = match Http::session().ask(&GetMe {}).await {
@@ -358,7 +369,7 @@ impl Live {
                         // A proxy without its server isn't an answer.
                         Err(_) => None,
                     };
-                    live.act(|c, now| c.probed(signed_in, now));
+                    live.act(|c, now| c.probed(number, signed_in, now));
                 });
             }
             Effect::Wake(milliseconds) => {
@@ -441,7 +452,9 @@ impl Live {
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
-            News::Link(_) | News::Welcome { .. } => {}
+            // The views keep what they show, and the rest comes by itself.
+            News::Delayed { .. } => {}
+            News::Link(_) | News::Welcome { .. } | News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {
