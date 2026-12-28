@@ -181,7 +181,9 @@ fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) 
     stage.snapshot("workspace", 2, workspace(false, &manager), cx);
     stage.go("administration/bot/b1", cx);
     let source = |number: i64| {
-        let code = format!("import aulora\nprint({number})");
+        // Nobody would see the last letter of the new one.
+        let hides = if number == 2 { "\u{202e}" } else { "" };
+        let code = format!("import aulora\nprint({number}){hides}");
         json!({
             "revision": revision(number), "env": [],
             "files": [{"path": "main.py", "content": code}],
@@ -226,7 +228,8 @@ fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) 
         "Compared with revision 1, which runs now.",
         "main.py, changed",
         "Removed: print(1)",
-        "Added: print(2)",
+        "Added: print(2)[U+202E]",
+        "There are letters in here that nobody sees",
         "This bot has no rights yet.",
     ] {
         assert!(page.contains(words), "{words}: {page}");
