@@ -75,6 +75,7 @@ for _ in {1..90}; do
 done
 [[ $ready = 200 ]] || { echo "start.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
 node "$here/people.mjs" "$work/conversation.json"
+node "$here/files.mjs" "$work/conversation.json"
 if [[ $calls ]]; then
     nohup node "$here/mira.mjs" "$work" >"$out/mira.txt" 2>&1 &
     for _ in {1..60}; do

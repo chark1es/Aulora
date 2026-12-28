@@ -5,6 +5,7 @@ mod accessibility;
 mod audio;
 mod boards;
 mod call;
+mod drive;
 mod lifecycle;
 mod people;
 mod reopen;
@@ -77,6 +78,18 @@ const SERVER: &[(&str, Check)] = &[
     (
         "boards: a lost board goes, and the words for it stay",
         boards::loses_it,
+    ),
+    (
+        "drive: a table is found by its name, and read",
+        drive::finds_and_reads,
+    ),
+    (
+        "drive: others get a photo without its place, after an answer",
+        drive::adds_a_photo,
+    ),
+    (
+        "drive: a file gets a name, opens offline, and comes back",
+        drive::manages,
     ),
     ("server: signing out leaves nothing", server::signs_out),
     (
