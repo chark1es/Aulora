@@ -516,7 +516,10 @@ impl Talk {
                     self.writes.set(true);
                     self.list.soon(env)?;
                 }
-                // The app has done these itself.
+                // `App::draw` has done these itself: it opens the store's page, and has 1.x's
+                // files and sign-ins removed.
+                Hint::Store | Hint::Leave1x { .. } => {}
+                // And these.
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::Open(_)

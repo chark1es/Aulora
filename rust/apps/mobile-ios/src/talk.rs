@@ -841,6 +841,9 @@ impl Talk {
                         parts.files.focus(file);
                     }
                 }
+                // `App::draw` has done these itself: it opens the store's page, and has 1.x's
+                // files and sign-ins removed.
+                Hint::Store | Hint::Leave1x { .. } => {}
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::Open(_)
