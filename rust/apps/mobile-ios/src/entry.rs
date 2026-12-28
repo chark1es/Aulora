@@ -42,8 +42,8 @@ define_class!(
                 // SAFETY: the main thread asks. iOS lets the app read this without a question,
                 // because someone chose "Paste".
                 let found = unsafe { UIPasteboard::generalPasteboard().itemProviders() };
-                let room = self.ivars().room.clone();
-                app::photos(&Goal::Message(room), found.to_vec());
+                let goal = Goal::Message(self.ivars().room.clone());
+                app::photos(&goal, found.to_vec());
             } else {
                 // SAFETY: matches UIResponder's declaration, with the argument that came.
                 let _: () = unsafe { msg_send![super(self), paste: sender] };

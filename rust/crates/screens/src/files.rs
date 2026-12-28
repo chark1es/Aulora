@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
 };
 
 use aulora_account::{Accounts, Bytes, Do, Now};
@@ -17,7 +18,7 @@ pub use aulora_client_clean::{REMOVE, SEND, WARNING};
 pub use aulora_client_files::words::{clean, fit, size};
 use aulora_client_files::{pages::Column, words::shape};
 use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks, too_large};
-pub use aulora_conversation::{Part, Picked, Read};
+pub use aulora_conversation::{Part, Picked};
 
 use crate::{
     Client,
@@ -287,6 +288,45 @@ pub(crate) fn seen(talks: &Talks, message: &Message) -> u64 {
     each.sum()
 }
 
+/// A part of a file that the app has to read from its copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub source: String,
+    /// The file itself, or the small picture of it.
+    pub variant: Variant,
+    pub bytes: Range<u64>,
+    whose: Whose,
+}
+
+/// Who asked for it, and gets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Whose {
+    Message(aulora_conversation::Read),
+    Card(aulora_boards::Read),
+}
+
+impl From<aulora_conversation::Read> for Read {
+    fn from(read: aulora_conversation::Read) -> Self {
+        Self {
+            source: read.source.clone(),
+            variant: read.variant,
+            bytes: read.bytes.clone(),
+            whose: Whose::Message(read),
+        }
+    }
+}
+
+impl From<aulora_boards::Read> for Read {
+    fn from(read: aulora_boards::Read) -> Self {
+        Self {
+            source: read.source.clone(),
+            variant: read.variant,
+            bytes: read.bytes.clone(),
+            whose: Whose::Card(read),
+        }
+    }
+}
+
 /// What an app has to do for files, away from the main thread and in this order. `owner`
 /// names the account's folder for the copies of picked files. They aren't in its store.
 #[derive(Debug, PartialEq)]
@@ -388,6 +428,9 @@ impl Client {
         if drive::is_file(file) {
             return self.fetching_for_drive(account, file, fetched);
         }
+        if Self::is_for_card(file) {
+            return;
+        }
         if self.has(account) {
             self.coming.fetched.insert((account, file), fetched);
         }
@@ -397,6 +440,11 @@ impl Client {
     pub fn picked(&mut self, account: u64, file: u64, picked: Picked, now: Now) -> Vec<Do> {
         if drive::is_file(file) {
             return self.picked_for_drive(account, file, picked, now);
+        }
+        if Self::is_for_card(file) {
+            let mut out = self.picked_for_card(account, file, picked, now);
+            self.settled(&mut out, now);
+            return out;
         }
         self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
@@ -413,7 +461,11 @@ impl Client {
         }
         self.coming.fetched.remove(&(account, file));
         let name = clean(&picked.name);
-        self.coming.asking.insert((account, file), picked);
+        if Self::is_for_card(file) {
+            self.ask_about_for_card(account, file, picked);
+        } else {
+            self.coming.asking.insert((account, file), picked);
+        }
         self.hints.push(Hint::Say(format!("{name}. {WARNING}")));
     }
 
@@ -460,6 +512,12 @@ impl Client {
         if drive::is_file(file) {
             return self.lost_for_drive(account, file, lost, now);
         }
+        if Self::is_for_card(file) {
+            let talks = self.rooms.talks(account);
+            let why = lost.why(talks.and_then(Talks::largest));
+            self.lost_for_card(account, file, why);
+            return vec![];
+        }
         self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             let why = lost.why(talks.largest());
@@ -486,9 +544,16 @@ impl Client {
 
     /// What a [`Chore::Read`] found. Nothing if it can't be read any more.
     pub fn read(&mut self, account: u64, read: &Read, bytes: Option<Bytes>, now: Now) -> Vec<Do> {
-        self.files(account, now, |talks, accounts| {
-            talks.read(accounts, read, bytes, now)
-        })
+        match &read.whose {
+            Whose::Message(read) => self.files(account, now, |talks, accounts| {
+                talks.read(accounts, read, bytes, now)
+            }),
+            Whose::Card(read) => {
+                let mut out = self.read_for_card(account, read.clone(), bytes, now);
+                self.settled(&mut out, now);
+                out
+            }
+        }
     }
 
     /// Loads something. [`Chore::Part`] brings the bytes, under this number. There is none if

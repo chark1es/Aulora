@@ -1146,6 +1146,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-from-1x-phone"
+version = "0.1.0"
+dependencies = [
+ "aulora-from-1x",
+ "md-5 0.10.6",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-google-drive"
 version = "0.1.0"
 dependencies = [
@@ -1265,6 +1275,7 @@ dependencies = [
  "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
+ "aulora-from-1x-phone",
  "aulora-media",
  "aulora-screens",
  "aulora-storage",
@@ -1289,6 +1300,7 @@ dependencies = [
  "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
+ "aulora-from-1x-phone",
  "aulora-media",
  "aulora-screens",
  "aulora-storage",
@@ -1472,18 +1484,24 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-boards",
  "aulora-calls",
  "aulora-client-avatars",
+ "aulora-client-board",
  "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-clean",
  "aulora-client-edit",
  "aulora-client-emoji",
  "aulora-client-files",
+ "aulora-client-notes",
  "aulora-client-notices",
  "aulora-conversation",
  "aulora-drive",
+ "aulora-from-1x",
+ "aulora-from-1x-phone",
  "aulora-media",
+ "aulora-notebook",
  "aulora-notices",
  "aulora-people",
  "aulora-settings",
@@ -1515,6 +1533,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-settings",
  "serde",
  "serde_json",
 ]
@@ -1526,6 +1545,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-notes",
  "aulora-feature",
  "aulora-local-files",
  "aulora-settings",

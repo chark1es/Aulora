@@ -2,11 +2,10 @@
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Picked, Read};
 
 use super::*;
 use crate::{
-    files::{Chore, Fetched, Kind as Of, Lost, WARNING},
+    files::{Chore, Fetched, Kind as Of, Lost, Picked, Read, WARNING},
     pictures::What,
 };
 

@@ -297,6 +297,7 @@ fn Ways(shell: Shell) -> impl IntoView {
         match step.get() {
             Step::Asking => asking(flow, busy),
             Step::Ways => ways(flow, methods),
+            Step::Claim => view! { <ClaimForm shell /> }.into_any(),
             Step::Register => register(flow),
             Step::Verify { email } => verify(flow, email),
             Step::Factor => factor(flow),

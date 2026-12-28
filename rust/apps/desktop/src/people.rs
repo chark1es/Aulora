@@ -10,8 +10,8 @@ pub use self::{
 };
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
-    Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Standing, Status, Step, Told, Trouble,
-    explain, read,
+    Account, Accounts, Act, Desk, Do, Gone, Happened, Now, Setup, Standing, Status, Step, Told,
+    Trouble, explain, read,
 };
 use aulora_api::{
     Id,
@@ -683,8 +683,8 @@ impl People {
         self.talking.get(&number)?.talks.get(channel)
     }
 
-    /// Stands for the messages and changes of an account that the server doesn't have. Nothing
-    /// if it has all of them.
+    /// Stands for the messages and changes of an account that the server doesn't have, and for
+    /// what is written in open conversations. Nothing if there is none.
     pub fn unsent_mark(&self, number: u64) -> Option<u64> {
         let talks = &self.talking.get(&number)?.talks;
         let (unsent, posted) = (talks.unsent(), talks.posted());
@@ -693,7 +693,35 @@ impl People {
         for id in ids.chain(posted.iter().map(|one| &one.id)) {
             id.hash(&mut mark);
         }
-        (!unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+        let mut writes = false;
+        for text in talks.written() {
+            text.hash(&mut mark);
+            writes = true;
+        }
+        (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+    }
+
+    /// Whether the store has anything that someone wrote and didn't send, also in conversations
+    /// that nobody has open. The answer comes from the store's thread. None comes if nobody
+    /// knows: only the server names the channels, and one of those that are missing can have some.
+    pub fn has_unsent_words(&self, number: u64) -> async_channel::Receiver<bool> {
+        let (sender, answer) = async_channel::bounded(1);
+        if let Some(account) = self.accounts().account(number) {
+            let whole = account.lists.has_all_channels();
+            let own = format!("user:{}", account.kept.user);
+            let channels = account.lists.channels().map(|channel| channel.id.clone());
+            let channels: Vec<Id> = channels.collect();
+            self.desk.store(
+                number,
+                move |store| aulora_conversation::has_unsent_words(store, &own, &channels),
+                move |has| {
+                    if has || whole {
+                        let _ = sender.try_send(has);
+                    }
+                },
+            );
+        }
+        answer
     }
 
     /// Puts text below what is written in a slot, also of a conversation that no tab shows.
@@ -1120,11 +1148,7 @@ impl People {
                     self.say(&removed, cx);
                 }
             }
-            Told::Left {
-                number,
-                name,
-                by_server,
-            } => {
+            Told::Left { number, name, why } => {
                 self.names.remove(number);
                 self.waiting.remove(number);
                 self.talking.remove(number);
@@ -1132,9 +1156,10 @@ impl People {
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
-                if *by_server {
-                    let told = format!("You were signed out of {name}. Sign in again to go on.");
-                    self.say(&told, cx);
+                let ended = (*why == Gone::ByServer)
+                    .then(|| format!("You were signed out of {name}. Sign in again to go on."));
+                if let Some(words) = why.farewell(name).or(ended) {
+                    self.say(&words, cx);
                 }
             }
             // The server takes the account, so it can also say who that is.
@@ -1168,7 +1193,10 @@ impl People {
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
             // Features hear of these themselves.
-            Told::News { .. } | Told::Fetched { .. } | Told::Returned { .. } => {}
+            Told::News { .. }
+            | Told::Fetched { .. }
+            | Told::Returned { .. }
+            | Told::Version { .. } => {}
         }
     }
 

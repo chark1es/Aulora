@@ -588,7 +588,12 @@ impl Drive {
             None => Err(NOT_KNOWN.into()),
         };
         self.hub.say(Say::Kept);
-        self.soon(now);
+        if self.is_ready() {
+            // The app can end at any moment, and nobody makes this choice twice.
+            self.write_down();
+        } else {
+            self.soon(now);
+        }
         (result, self.finish(now))
     }
 

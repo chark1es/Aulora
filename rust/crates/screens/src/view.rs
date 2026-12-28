@@ -7,12 +7,13 @@ use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
 
 use crate::{
-    account,
+    account, arriving,
     asking::{Ask, Pick},
+    board,
     calling::Act,
     channels,
     chat::{Does, Jump, Room},
-    drive,
+    drive, notes,
     paper::Paper,
     people,
     pictures::{Key, What},
@@ -37,8 +38,16 @@ pub enum Kind {
     Name,
     Code,
     Invite,
+    /// From the installer of a new server.
+    SetupToken,
+    /// The name of a new workspace.
+    Workspace,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
+    /// The same for cards on every board.
+    SearchCards,
+    /// The same for notes.
+    SearchNotes,
     /// The same for people. The keyboard waits for a tap, because the list is there without it.
     Find,
     /// The same for files.
@@ -56,7 +65,11 @@ impl Kind {
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
+            Self::SetupToken => "Setup token",
+            Self::Workspace => "Name of the workspace",
             Self::Search => "Search messages",
+            Self::SearchCards => "Search cards",
+            Self::SearchNotes => "Search notes",
             Self::Find => "Find by name",
             Self::FindFile => "Find a file by name",
         }
@@ -64,7 +77,10 @@ impl Kind {
 
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
-        matches!(self, Self::Search | Self::Find | Self::FindFile)
+        matches!(
+            self,
+            Self::Search | Self::SearchCards | Self::SearchNotes | Self::Find | Self::FindFile
+        )
     }
 
     /// Whether the keyboard opens with the screen.
@@ -82,7 +98,10 @@ impl Kind {
 
     /// Whether the app may put it back into its field after a rotation.
     fn may_stay(self) -> bool {
-        matches!(self, Self::Address | Self::Email | Self::Name)
+        matches!(
+            self,
+            Self::Address | Self::Email | Self::Name | Self::Workspace
+        )
     }
 }
 
@@ -142,11 +161,15 @@ pub enum Action {
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
+    /// Something of a board, by its account.
+    Board(u64, board::Act),
+    /// Something of the notes, by its account.
+    Notes(u64, notes::Act),
     /// Something of one's own account, or of this phone.
     Own(u64, account::Act),
     /// A button below the fields of a page of settings.
     Setting(u64, setting::Act),
-    /// What someone wrote for a conversation that is gone.
+    /// What someone wrote for something that they can't see any more.
     CopyRescued,
     /// Something about people, or about channels beside what is said in them.
     People(u64, people::Act),
@@ -175,6 +198,8 @@ pub enum Action {
     Pick(u64, Box<Pick>),
     /// One of those, by its place.
     Chosen(usize),
+    /// Something about coming to 2.0, in the workspace of this account if someone is in one.
+    Arriving(Option<u64>, arriving::Does),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +256,8 @@ pub enum Spot {
     File(u64),
     /// Where something from another app goes.
     Sharing,
+    /// Unsent messages of 1.x: this account's, or everybody's.
+    Earlier(Option<u64>),
 }
 
 impl Spot {
@@ -250,6 +277,7 @@ impl Spot {
             | Self::Drive(number)
             | Self::Files(number)
             | Self::File(number) => Some(number),
+            Self::Earlier(number) => number,
         }
     }
 }
@@ -274,8 +302,18 @@ pub struct Shape {
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
+    /// The columns of this board, by its account. The app draws them from
+    /// [`Client::wall`](crate::Client::wall), and `rows` is empty.
+    pub wall: Option<(u64, Id)>,
+    /// A calendar of the phone that begins with this day, `2026-12-28`. The app hands the
+    /// chosen day to [`Client::choose_day`](crate::Client::choose_day).
+    pub day: Option<String>,
     /// A field for a search, and below it the emojis of [`Client::picker`](crate::Client::picker).
     pub emojis: bool,
+    /// Another number once the client itself has put something into a field, such as from a link.
+    /// It is another screen then, and its fields begin with
+    /// [`Client::typed`](crate::Client::typed) again.
+    pub filled: u64,
     /// The call that someone is in. The app draws it from [`Client::call`](crate::Client::call).
     pub call: bool,
 }

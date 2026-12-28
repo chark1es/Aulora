@@ -17,7 +17,7 @@ use jni::{
 
 use super::{
     avatar,
-    parts::{Waiting, mark},
+    parts::{NO_PAGE, Waiting, mark},
     written,
 };
 use crate::{android::*, app::App};

@@ -242,11 +242,13 @@ impl Buttons {
             taken += style.px(TARGET);
         }
         let mut buttons = 0.;
-        for (button, view) in self.shown.borrow().iter().zip(self.views.borrow().iter()) {
-            let width = width_of(env, view.as_ref(), &button.label)?;
-            let across = if button.main { 4 } else { 2 };
-            let width = width + 2. * style.px(space(across)) as f32;
-            buttons += width.max(style.px(TARGET) as f32);
+        for button in self.views.borrow().iter() {
+            // Android has a least width of its own for a button, which is more than a short label
+            // needs. So the button says it itself.
+            const UNSPECIFIED: jint = 0;
+            let view: &View = button.as_ref();
+            view.measure(env, UNSPECIFIED, UNSPECIFIED)?;
+            buttons += view.get_measured_width(env)? as f32;
         }
         let mut words = Words {
             all: width_of(env, &title.text, &title.words)?,
@@ -365,6 +367,9 @@ impl Names {
         let context: &Context = host.activity.as_ref();
         let scroll = HorizontalScrollView::new(env, context)?;
         let line = LinearLayout::new(env, context)?;
+        // Android would line up their letters. A name or an emoji can have some from another
+        // font, and then the others would lose a pixel at the bottom.
+        line.set_baseline_aligned(env, false)?;
         let mut buttons = Vec::new();
         for id in (first..).take(NAMES as usize) {
             let button = host.style.button(env, context, id, "", None, click)?;

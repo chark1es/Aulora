@@ -50,6 +50,7 @@ impl Frame {
     ///
     /// Android would take the planes as they are, but doesn't say where in a window they belong:
     /// some phones, and the emulator, name no length of a row for those.
+    #[cfg(any(target_os = "android", test))]
     pub fn write_rgbx(&self, out: &mut [u8], stride: usize) -> bool {
         let (width, half) = (self.width, self.width / 2);
         if width == 0 || stride < width || out.len() < stride * self.height * PIXEL {
@@ -74,9 +75,11 @@ impl Frame {
 }
 
 /// The bytes of a pixel on a window.
+#[cfg(any(target_os = "android", test))]
 const PIXEL: usize = 4;
 
 /// From BT.601 in the studio range, which the planes have.
+#[cfg(any(target_os = "android", test))]
 fn rgbx(y: u8, u: i32, v: i32) -> [u8; PIXEL] {
     let light = 298 * (i32::from(y) - 16) + 128;
     let color = |sum: i32| (sum >> 8).clamp(0, 255) as u8;

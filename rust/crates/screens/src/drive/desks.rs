@@ -1169,7 +1169,9 @@ impl sections::Part for Desks {
             .any(|desk| desk.drive().has_changes() || desk.is_moving())
     }
 
-    fn pause(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
+    /// The shared state writes down each thing as soon as it happens. Only what is typed here
+    /// waits.
+    fn pause(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         let mut out = Outcome::default();
         for desk in self.0.values_mut() {
             let words = desk.words();

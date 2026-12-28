@@ -7,13 +7,14 @@ use aulora_api::{
         Folder, FolderChange, Library, NoteChange, NotePage, NoteSummary, Tag, TagChange, UpdateTag,
     },
 };
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
 };
 
 /// Which notes someone looks at.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Which {
     /// Everything that isn't archived.
     #[default]
