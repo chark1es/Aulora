@@ -120,6 +120,7 @@ sign-in stops the move.
 | A thread counted replies that had been deleted, and showed their authors. | It doesn't. | People see lower numbers after the import. | Nothing. |
 | A thread stayed marked after the reply that mentioned someone was deleted. | The mark goes with the reply. | Mentioned people. | Nothing. |
 | Unread counts looked at a limited number of messages and could be too low or guess. Mentions stopped at 200. | They are exact up to 100, which shows as 99+. | Nobody. | Nothing. |
+| Threads from before 1.x kept a list of who takes part were missing from Threads. | They are there after the import, as read. | People who replied in old threads. | Nothing. |
 | The line about a pin made a channel unread in the list and not in the badge. | It is quiet in both. | Nobody misses anything. | Nothing. |
 
 New: people can unfollow a thread, or follow one that they haven't replied in.

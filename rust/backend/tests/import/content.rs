@@ -328,6 +328,138 @@ fn settings(export: &mut Export, root: &Root) {
     }
 }
 
+/// A message whose text is its ID.
+pub fn message(
+    export: &mut Export,
+    root: &Root,
+    (id, channel, author): (&str, &str, &str),
+    at: f64,
+    extra: Value,
+) {
+    let mut row = json!({
+        "_creationTime": at, "channelId": channel, "authorId": author, "attachmentIds": [],
+        "mentionUserIds": [], "ciphertext": root.seal("2", "message", channel, id),
+    });
+    let fields = extra.as_object().unwrap().clone();
+    row.as_object_mut().unwrap().extend(fields);
+    export.row("messages", id, row);
+}
+
+/// After `msg1` and `msg2`, and in the order of the numbers.
+fn talk(export: &mut Export, root: &Root) {
+    export.change("messages", "msg1", |row| {
+        row["pinnedAt"] = 77.0.into();
+        // 1.x counted the deleted reply too.
+        row["replyCount"] = 3.0.into();
+        row["replyParticipantIds"] = json!(["theo", "owner", "sam"]);
+    });
+    let gone = json!({
+        "attachmentIds": ["f1"], "mentionUserIds": ["theo"], "threadRootId": "msg1",
+        "replyToId": "msg4", "editedAt": 78.0, "deletedAt": 79.0,
+    });
+    for (number, id, channel, author, extra) in [
+        (
+            3,
+            "msg3",
+            "c1",
+            "deleted",
+            json!({"replyToId": "msg1", "mentionUserIds": ["mira", "deleted", "sam", "mira"],
+                "mentionChannelIds": ["c2"], "mentionCategoryIds": ["k1"],
+                "attachmentIds": ["f1"], "editedAt": 80.0}),
+        ),
+        (
+            4,
+            "msg4",
+            "c1",
+            "sam",
+            json!({"threadRootId": "msg1", "mentionUserIds": ["mira", "owner"]}),
+        ),
+        (5, "msg5", "c1", "owner", gone),
+        (
+            6,
+            "msg6",
+            "c1",
+            "owner",
+            json!({"systemKind": "pin", "systemActorId": "owner", "systemTargetId": "msg1"}),
+        ),
+        // Everyone was written into the list for older clients.
+        (
+            7,
+            "msg7",
+            "c1",
+            "sam",
+            json!({"mentionEveryone": true, "mentionUserIds": ["mira", "owner", "theo", "sam"],
+                "broadcastDirectUserIds": ["mira"]}),
+        ),
+        (8, "msg8", "c1", "sam", json!({"replyToId": "long-gone"})),
+        (9, "msg9", "c1", "sam", json!({"threadRootId": "long-gone"})),
+        (
+            10,
+            "msg10",
+            "c1",
+            "mira",
+            json!({"deletedAt": 81.0, "pinnedAt": 80.0, "mentionHere": true}),
+        ),
+        (11, "msg11", "deleted-channel", "mira", json!({})),
+        (12, "msg12", "c4", "sam", json!({})),
+        (13, "msg13", "c1", "webhook_w1", json!({})),
+        (14, "msg14", "c1", "theo", json!({"threadRootId": "msg1"})),
+    ] {
+        let at = (FROZEN - 200_000 + number * 1000) as f64 + 0.25;
+        message(export, root, (id, channel, author), at, extra);
+    }
+    for (id, message, user, version, emoji) in [
+        ("x1", "msg2", "mira", "1", "👍"),
+        ("x2", "msg2", "owner", "2", "🎉"),
+        ("x3", "msg2", "sam", "2", "👍"),
+        ("x4", "msg2", "sam", "1", "👍"),
+        ("x5", "msg10", "sam", "2", "👍"),
+        ("x6", "msg2", "deleted", "2", "👍"),
+    ] {
+        let sealed = root.seal(version, "reaction", message, emoji);
+        let row = json!({"messageId": message, "userId": user, "emojiCiphertext": sealed});
+        export.row("reactions", id, row);
+    }
+    for (id, user, channel, message) in [
+        ("rs1", "mira", "c1", Some("msg2")),
+        ("rs2", "sam", "c1", None),
+        ("rs3", "sam", "c4", Some("long-gone")),
+        ("rs4", "deleted", "c1", Some("msg2")),
+        // A reply, and one that was deleted.
+        ("rs5", "owner", "c1", Some("msg5")),
+        ("rs6", "mira", "c2", Some("msg2")),
+    ] {
+        let mut row = json!({"userId": user, "channelId": channel, "mentionCount": 9.0});
+        if let Some(message) = message {
+            row["lastReadMessageId"] = message.into();
+        }
+        export.row("readStates", id, row);
+    }
+    // `theo` replied before 1.x kept this list.
+    for (id, user, message, mentioned, participated) in [
+        ("tp1", "sam", "msg1", false, Some(true)),
+        ("tp2", "mira", "msg1", true, Some(false)),
+        ("tp3", "owner", "msg1", false, None),
+        ("tp4", "deleted", "msg1", true, None),
+        ("tp5", "sam", "long-gone", true, None),
+        ("tp6", "sam", "msg4", true, None),
+    ] {
+        let mut row = json!({
+            "userId": user, "threadRootId": message, "channelId": "c1", "lastReplyAt": 1.0,
+            "mentioned": mentioned,
+        });
+        if let Some(participated) = participated {
+            row["participated"] = participated.into();
+        }
+        export.row("threadParticipants", id, row);
+    }
+    export.row(
+        "broadcastMentionJobs",
+        "bj1",
+        json!({"messageId": "msg7", "cursor": "synthetic", "userIds": ["mira"]}),
+    );
+}
+
 /// Content of other features, under both key versions.
 fn conversation(export: &mut Export, root: &Root) {
     for (id, version) in [("msg1", "1"), ("msg2", "2")] {
@@ -337,6 +469,7 @@ fn conversation(export: &mut Export, root: &Root) {
         });
         export.row("messages", id, row);
     }
+    talk(export, root);
     let bytes = root.seal_file("1", "upload1", b"plan");
     export.objects.insert("object1".into(), bytes);
     export.row(

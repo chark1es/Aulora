@@ -2,6 +2,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod chat;
 mod content;
 mod damage;
 mod decisions;
