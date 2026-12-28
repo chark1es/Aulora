@@ -1,3 +1,4 @@
+mod acting;
 #[cfg(test)]
 mod board_tests;
 mod body;

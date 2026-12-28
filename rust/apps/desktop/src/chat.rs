@@ -9,22 +9,21 @@ mod viewer;
 
 pub use self::find::FindView;
 use crate::{
+    acting::{self, Acting, Acts},
     body, calls,
     people::{Heard, People},
     workspace::place_of,
 };
 use aulora_api::{Id, access::ChannelKind, chat::Message};
 use aulora_conversation::{Conversation, Now, Out, Place, Say, Thread};
-use aulora_desktop_people::Model as Known;
-use aulora_feature::HostAccount as _;
-use aulora_people::{Offer, Say as Told, offers};
+use aulora_people::{Offer, offers};
 use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
 };
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    KeyDownEvent, PromptButton, PromptLevel, SharedString, Subscription, Window, div, prelude::*,
+    KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
 };
 use lane::{Lane, OpenPicture, OpenThread};
 use viewer::{Closed, Viewer};
@@ -55,9 +54,7 @@ pub struct ChatView {
     enters: bool,
     /// What someone can do with the conversation is shown under its name.
     options: bool,
-    /// Why one of them didn't work, and whoever says so.
-    refused: Option<SharedString>,
-    asked: Option<(Entity<Known>, Subscription)>,
+    acting: Acting,
     /// The message that this tab goes to, which can be in a thread.
     wanted: Option<Id>,
     _follows: [Subscription; 5],
@@ -102,8 +99,7 @@ impl ChatView {
             viewing: None,
             enters: false,
             options: false,
-            refused: None,
-            asked: None,
+            acting: Acting::default(),
             wanted: None,
             _follows: follows,
         }
@@ -439,7 +435,7 @@ impl ChatView {
                     .aria_expanded(self.options)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.options = !this.options;
-                        this.refused = None;
+                        this.acting.refused = None;
                         cx.notify();
                     })),
             )
@@ -474,55 +470,12 @@ impl ChatView {
     }
 
     fn choose(&mut self, offer: Offer, w: &mut Window, cx: &mut Context<Self>) {
-        let account = self.people.read(cx).accounts().account(self.number);
-        let lists = account.map(|account| &account.lists);
-        let channel = lists.and_then(|lists| Some((lists, lists.channel(&self.channel)?)));
-        let Some((lists, channel)) = channel else {
-            return;
-        };
-        let question = offer.question(channel, &lists.title(channel));
         self.options = false;
         // The button goes, and the keyboard with it.
         w.focus(&self.main.focus_handle(cx), cx);
         cx.notify();
-        let Some(question) = question else {
-            return self.act(offer, cx);
-        };
-        let answers = [
-            PromptButton::cancel("Cancel"),
-            PromptButton::new(question.yes),
-        ];
-        let (title, text) = (question.title, question.text);
-        let answer = w.prompt(PromptLevel::Warning, &title, Some(text), &answers, cx);
-        cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |this, cx| this.act(offer, cx));
-            }
-        })
-        .detach();
-    }
-
-    fn act(&mut self, offer: Offer, cx: &mut Context<Self>) {
-        let Some(access) = self.host.account(cx) else {
-            return;
-        };
-        let known = Known::of(&access, cx);
-        self.refused = None;
-        // It says so if this doesn't work.
-        let hears = cx.subscribe(&known, |this, _, told: &Told, cx| {
-            if let Told::Tell(words) = told {
-                this.refused = Some(words.clone().into());
-                cx.notify();
-            }
-        });
-        let channel = self.channel.clone();
-        known.update(cx, |known, cx| {
-            known.drive(cx, |people, accounts, now| {
-                people.act(accounts, &channel, offer, now)
-            });
-        });
-        self.asked = Some((known, hears));
-        cx.notify();
+        let (host, channel) = (self.host.clone(), self.channel.clone());
+        acting::choose(self, &host, &channel, offer, w, cx);
     }
 
     /// Whether newer messages can be missing, in words.
@@ -533,6 +486,12 @@ impl ChatView {
         }
         let delayed = self.talk(cx).is_some_and(Conversation::is_delayed);
         delayed.then_some("The server is slow to answer. Newer messages may be missing.")
+    }
+}
+
+impl Acts for ChatView {
+    fn acting(&mut self) -> &mut Acting {
+        &mut self.acting
     }
 }
 
@@ -582,7 +541,7 @@ impl Render for ChatView {
             .bg(kit::color(colors.chat))
             .child(self.head(cx))
             .children(self.options.then(|| self.offered(cx)).flatten())
-            .children(self.refused.clone().map(|words| {
+            .children(self.acting.refused.clone().map(|words| {
                 let words = kit::status(colors, self.id("refused"), words, true);
                 div().flex_none().px_6().py_1().child(words)
             }))
