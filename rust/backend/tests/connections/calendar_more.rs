@@ -448,8 +448,11 @@ async fn a_guest_answers_for_one_time_or_for_all() {
     assert_eq!(sent(&world, &mira, &yes).await, Written::Done);
     let own = there(&world, "dinner")["attendees"][2].clone();
     assert_eq!(own["responseStatus"], "accepted");
-    let later = answer(of(&now, "Dinner")[0], Reach::Later, Answer::Accepted);
-    world.command(&mira, &later).await.refused("invalid");
+    // That changed the series, so whoever still has the old page looks again first.
+    let later = |events: &[Event]| answer(of(events, "Dinner")[0], Reach::Later, Answer::Accepted);
+    world.command(&mira, &later(&now)).await.refused("conflict");
+    let now = events(&world, &mira).await;
+    world.command(&mira, &later(&now)).await.refused("invalid");
     // A guest changes nothing else.
     let foreign = gone(of(&now, "Dinner")[0], Reach::All);
     world.command(&mira, &foreign).await.refused("denied");
