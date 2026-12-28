@@ -209,13 +209,14 @@ pub(super) async fn call(
         .await?;
         session
     };
-    let Some(body) = read(body, MAX_BODY).await else {
+    let who = format!("user:{}", session.user);
+    let Some(sent) = read(&state, &who, body, MAX_BODY).await? else {
         return Ok(failed(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Request body too large",
         ));
     };
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(message) = serde_json::from_slice::<Value>(&sent.bytes) else {
         return Ok(error(
             StatusCode::BAD_REQUEST,
             &Value::Null,

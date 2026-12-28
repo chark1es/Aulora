@@ -291,6 +291,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | An unfinished or unused upload could stay in the storage. | It is deleted after a day. | Nobody, unless a script uploads today and posts days later. | Attach the file on the same day. |
 | A download address worked for five minutes, whatever happened to the session. | It also ends when the person signs out or loses access, also in the middle of a file. | People who sign out during a download. | Nothing. |
 | Any number of downloads ran at once. | Six for each person, and 32 in all. The others wait up to 30 seconds, and then hear `unavailable` with a pause. A connection that takes nothing for 30 seconds ends. | Scripts that load many files at once. The apps come back by themselves. | Load a few at a time, and try again after the pause. |
+| Any number of uploads ran at once. | Six parts for each person, and 24 in all, with the same waiting as for downloads. | Scripts that upload many files at once. The apps come back by themselves. | Send a few at a time, and the same part again after the pause. |
 | The files of a deleted message could still be downloaded by whoever had their ID. | Only the uploader still can, for a day. Then they are deleted. | Scripts that kept IDs. | Send the file again. |
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
 | A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
@@ -434,6 +435,8 @@ every script. The same goes for one that saves the files of a bot. All others ke
 A limit for one network means one IPv4 address. With IPv6 it means a /64, which is what one place gets. All of
 a /56 together may do twice as much, and all of a /48 four times as much. So somebody who has a whole /48 from their
 provider can use up at most 40 of the 200 tries for one account, and four times what one place may do of everything else.
+The same goes for large requests from people who haven't signed in: 4 at once from one place, 8 from a /56, and 12 from
+a /48, of 16 in all.
 
 ## Bots and webhooks
 

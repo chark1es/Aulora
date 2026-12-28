@@ -78,8 +78,9 @@ pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
 
+use aulora_api::MAX_CLIENT_FRAME;
 use aulora_crypto::Keyring;
-use axum::Router;
+use axum::{Router, extract::DefaultBodyLimit};
 use hub::Hub;
 use module::Registry;
 use sqlx::{
@@ -256,6 +257,7 @@ struct Inner {
     providers: identity::Cache,
     files: files::Cache,
     attachments: attachments::Cache,
+    bodies: seats::Seats,
     connections: people::Connections,
     usage: usage::Usage,
     room: notifications::Room,
@@ -304,6 +306,10 @@ impl State {
     }
     pub(crate) fn attachments(&self) -> &attachments::Cache {
         &self.0.attachments
+    }
+    /// The places for requests that aren't small. Uploads have their own.
+    pub(crate) fn bodies(&self) -> &seats::Seats {
+        &self.0.bodies
     }
     /// What each account is doing at this moment, for its limits.
     pub(crate) fn usage(&self) -> &usage::Usage {
@@ -484,6 +490,7 @@ async fn build(
         providers: identity::Cache::default(),
         files: files::Cache::default(),
         attachments: attachments::Cache::default(),
+        bodies: seats::Seats::new(http::BODIES, http::BODIES_EACH),
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
         room: notifications::Room::default(),
@@ -496,6 +503,8 @@ async fn build(
         .into_iter()
         .filter_map(|m| m.routes)
         .fold(http::router(), Router::merge)
+        // For every route that names no other limit. The framework's own is eight times that.
+        .layer(DefaultBodyLimit::max(MAX_CLIENT_FRAME))
         .with_state(state.clone());
     let router = match legacy::router(&state).await? {
         Some(notice) => router.merge(notice),

@@ -142,12 +142,12 @@ impl Proxies {
 /// customer can't use up what the neighbours share.
 const NETWORKS: [(u32, u32); 3] = [(64, 1), (56, 2), (48, 4)];
 
-/// Where a request comes from, for [`crate::limit::take_from`].
+/// Where a request comes from, for [`crate::limit::take_from`] and the places in `seats`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address(Vec<(String, u32)>);
 
 impl Address {
-    fn new(ip: IpAddr) -> Self {
+    pub(crate) fn new(ip: IpAddr) -> Self {
         Self(match ip.to_canonical() {
             IpAddr::V4(ip) => vec![(ip.to_string(), 1)],
             IpAddr::V6(ip) => NETWORKS

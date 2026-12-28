@@ -36,7 +36,6 @@ use aulora_api::{
 use axum::{
     Router,
     body::Bytes,
-    extract::DefaultBodyLimit,
     routing::{get, put},
 };
 use tokio::sync::Mutex;
@@ -47,10 +46,16 @@ use upload::load;
 /// without waiting for itself.
 const DOWNLOADS: usize = 32;
 const DOWNLOADS_EACH: usize = 6;
+/// The same for parts of up to 4 MiB that come in, and twice that while one is sealed. They have
+/// places of their own, so that neither waits for the other. A client sends three parts of a
+/// file at once.
+const UPLOADS: usize = 24;
+const UPLOADS_EACH: usize = 6;
 
 /// What this module keeps for the life of the process.
 pub(crate) struct Cache {
     downloads: Seats,
+    uploads: Seats,
     /// The logo, by its ID. Everybody who comes to the sign-in page gets these same bytes, so
     /// visitors cost no memory. A file never changes, so another logo has another ID.
     logo: Mutex<Option<(Id, Bytes)>>,
@@ -60,18 +65,17 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             downloads: Seats::new(DOWNLOADS, DOWNLOADS_EACH),
+            uploads: Seats::new(UPLOADS, UPLOADS_EACH),
             logo: Mutex::default(),
         }
     }
 }
 
 pub fn module() -> Module {
-    let parts = Router::new()
-        .route(
-            "/v2/attachments/{upload}/{variant}/{index}",
-            put(upload::receive),
-        )
-        .layer(DefaultBodyLimit::max(api::PART as usize));
+    let parts = Router::new().route(
+        "/v2/attachments/{upload}/{variant}/{index}",
+        put(upload::receive),
+    );
     import::importers(Module::new())
         .migration(
             500,

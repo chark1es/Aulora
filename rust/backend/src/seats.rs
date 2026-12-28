@@ -1,9 +1,9 @@
-//! Places for what costs the server much memory, such as a part of a file that goes out, and
-//! giving its bytes out. Memory is only bounded if nobody keeps what they don't read, so whoever
-//! stops reading loses the place, and the connection ends.
-use crate::{Error, Result};
-use axum::body::{Body, Bytes};
-use futures_util::stream;
+//! Places for what costs the server much memory, such as a part of a file. Giving bytes out and
+//! taking a request in both go through here, because both last as long as the other side likes.
+//! So whoever stops loses the place, and the connection ends.
+use crate::{Address, Error, Result};
+use axum::body::{Body, BodyDataStream, Bytes};
+use futures_util::{StreamExt as _, stream};
 use std::{
     collections::HashMap,
     io,
@@ -17,26 +17,36 @@ use tokio::{
 
 /// How long a request waits for its place. Then the client hears when to come back.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
-/// Whoever takes no piece for so long is gone, or keeps others waiting.
+/// Whoever takes or sends nothing for so long is gone, or keeps others waiting.
 pub(crate) const STALLED: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 /// Bytes go out in pieces of this size.
 const PIECE: usize = 64 * 1024;
 /// So many of them are on their way to one reader. It has to be less than what the HTTP layer
 /// takes before it waits for the network: only then does it hear that the answer has ended.
 const AHEAD: usize = 2;
+/// So much of a request is taken without a place. Nearly every one is shorter.
+const SMALL: usize = 64 * 1024;
 
-/// Places for what costs the server much. One person never has all of them, so that somebody who
-/// is slow, or means harm, doesn't stand in everybody's way.
+/// Places for what costs the server much. One person never has all of them, and neither has one
+/// network, so that somebody who is slow, or means harm, doesn't stand in everybody's way.
 pub(crate) struct Seats {
     all: Arc<Semaphore>,
     each: usize,
+    /// What the widest network has at most.
+    most: usize,
     own: Mutex<HashMap<String, Weak<Semaphore>>>,
 }
 
 /// It is free again when this goes.
 pub(crate) struct Seat {
-    _own: OwnedSemaphorePermit,
-    _all: OwnedSemaphorePermit,
+    _places: Vec<OwnedSemaphorePermit>,
+}
+
+/// Whose place something takes: that of a name, or of a visitor's networks.
+#[derive(Clone, Copy)]
+pub(crate) enum Who<'a> {
+    One(&'a str),
+    From(&'a Address),
 }
 
 impl Seats {
@@ -44,38 +54,145 @@ impl Seats {
         Self {
             all: Arc::new(Semaphore::new(all)),
             each,
+            most: (all / 4 * 3).max(each),
             own: Mutex::default(),
         }
     }
 
-    fn of(&self, who: &str) -> Arc<Semaphore> {
+    /// The places of this name, which has `times` as many as one person. Always the same number
+    /// for the same name.
+    fn of(&self, who: &str, times: u32) -> Arc<Semaphore> {
+        let size = (self.each * times as usize).min(self.most);
         // Nothing is left half done under this lock.
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         own.retain(|_, seats| seats.strong_count() > 0);
         let known = own.get(who).and_then(Weak::upgrade);
         known.unwrap_or_else(|| {
-            let seats = Arc::new(Semaphore::new(self.each));
+            let seats = Arc::new(Semaphore::new(size));
             own.insert(who.to_owned(), Arc::downgrade(&seats));
             seats
         })
     }
 
-    /// Waits for a place for this person, or for the network of a visitor.
+    /// Waits for a place for this person.
     ///
     /// # Errors
     ///
     /// None was free in time. Every client tries that again by itself.
     pub(crate) async fn take(&self, who: &str) -> Result<Seat> {
+        self.take_as(Who::One(who)).await
+    }
+
+    /// The same for a visitor. Like [`crate::limit::take_from`], it counts for every network
+    /// around the address, because one customer can have 65,536 of the nearest ones.
+    pub(crate) async fn take_from(&self, address: &Address) -> Result<Seat> {
+        self.take_as(Who::From(address)).await
+    }
+
+    async fn take_as(&self, who: Who<'_>) -> Result<Seat> {
+        let names: Vec<(String, u32)> = match who {
+            Who::One(name) => vec![(name.to_owned(), 1)],
+            // No account has a name like this.
+            Who::From(address) => address
+                .networks()
+                .map(|(network, times)| (format!("from:{network}"), times))
+                .collect(),
+        };
         let wait = async {
-            // One's own first, so that nobody waits with a place of everybody's in hand.
-            let own = self.of(who).acquire_owned().await;
-            let all = self.all.clone().acquire_owned().await;
-            Ok::<_, Error>(Seat {
-                _own: own.map_err(anyhow::Error::from)?,
-                _all: all.map_err(anyhow::Error::from)?,
-            })
+            let mut places = Vec::with_capacity(names.len() + 1);
+            // The nearest first and everybody's last, so that whoever waits only holds up those
+            // who are nearer to them.
+            for (name, times) in &names {
+                let place = self.of(name, *times).acquire_owned().await;
+                places.push(place.map_err(anyhow::Error::from)?);
+            }
+            let place = self.all.clone().acquire_owned().await;
+            places.push(place.map_err(anyhow::Error::from)?);
+            Ok::<_, Error>(Seat { _places: places })
         };
         timeout(PATIENCE, wait).await.map_err(|_| Error::busy())?
+    }
+}
+
+/// What somebody sent, and the place for it if it isn't small. Keep that for as long as anything
+/// made of the bytes is there.
+pub(crate) struct Sent {
+    pub bytes: Vec<u8>,
+    pub place: Option<Seat>,
+}
+
+/// Why a request isn't here as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Broken {
+    TooLarge,
+    /// The connection ended, or nothing came for a while.
+    Gone,
+    /// There was no place for it in time.
+    Busy,
+}
+
+impl From<Broken> for Error {
+    fn from(broken: Broken) -> Self {
+        match broken {
+            Broken::Busy => Self::busy(),
+            Broken::TooLarge | Broken::Gone => {
+                Self::invalid("The request is too large, or it broke off.")
+            }
+        }
+    }
+}
+
+async fn next(from: &mut BodyDataStream) -> Result<Option<Bytes>, Broken> {
+    match timeout(STALLED, from.next()).await {
+        Ok(None) => Ok(None),
+        Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
+        Ok(Some(Err(_))) | Err(_) => Err(Broken::Gone),
+    }
+}
+
+/// Takes a request in, up to `most` bytes. What isn't small waits for a place, and then nothing
+/// more of it is read.
+pub(crate) async fn collect(
+    body: Body,
+    most: usize,
+    seats: &Seats,
+    who: Who<'_>,
+) -> Result<Sent, Broken> {
+    let mut from = body.into_data_stream();
+    let (mut bytes, mut place) = (Vec::new(), None);
+    while let Some(more) = next(&mut from).await? {
+        let size = bytes.len() + more.len();
+        if size > most {
+            return Err(Broken::TooLarge);
+        }
+        if size > SMALL && place.is_none() {
+            place = Some(seats.take_as(who).await.map_err(|_| Broken::Busy)?);
+        }
+        bytes.extend_from_slice(&more);
+    }
+    Ok(Sent { bytes, place })
+}
+
+/// The rest of a request whose length is known, for whoever has a place already.
+pub(crate) async fn fill(from: &mut BodyDataStream, size: usize) -> Result<Vec<u8>, Broken> {
+    let mut bytes = Vec::with_capacity(size);
+    while let Some(more) = next(from).await? {
+        if bytes.len() + more.len() > size {
+            return Err(Broken::TooLarge);
+        }
+        bytes.extend_from_slice(&more);
+    }
+    Ok(bytes)
+}
+
+/// Reads up to so many bytes and throws them away. An answer can get lost if the connection
+/// ends before the request was read.
+pub(crate) async fn drain(from: &mut BodyDataStream, most: usize) {
+    let mut read = 0;
+    while read <= most
+        && let Ok(Some(bytes)) = next(from).await
+    {
+        read += bytes.len();
     }
 }
 
@@ -151,7 +268,6 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt as _;
     use std::time::Instant;
 
     #[tokio::test]
@@ -164,6 +280,92 @@ mod tests {
         assert!(soon("theo").await.is_ok());
         drop(first);
         assert!(soon("mira").await.is_ok());
+    }
+
+    /// How many places visitors get who come from these addresses, one after the other.
+    async fn places(seats: &Seats, from: impl Iterator<Item = String>) -> Vec<Seat> {
+        let mut taken = Vec::new();
+        for ip in from {
+            let address = Address::new(ip.parse().unwrap());
+            let soon = timeout(Duration::from_millis(20), seats.take_from(&address)).await;
+            taken.extend(soon.ok().map(Result::unwrap));
+        }
+        taken
+    }
+
+    #[tokio::test]
+    async fn many_addresses_of_one_customer_share_their_places() {
+        // A new /64 each time, and it is the /56 and the /48 around them that run out.
+        let in_56 = |n: u32| format!("2001:db8:1:2{n:02x}::1");
+        let in_48 = |n: u32| format!("2001:db8:1:{n:x}00::1");
+        let seats = Seats::new(32, 2);
+        assert_eq!(places(&seats, (0..6).map(in_56)).await.len(), 4);
+        let taken = places(&seats, (0..12).map(in_48)).await;
+        assert_eq!(taken.len(), 8);
+        // Nobody else waits for them, and their places come back.
+        let other = || (0..3).map(|n| format!("2001:db8:2:3::{n}"));
+        assert_eq!(places(&seats, other()).await.len(), 2);
+        let old = || (0..3).map(|_| "9.9.9.9".to_owned());
+        assert_eq!(places(&seats, old()).await.len(), 2);
+        assert!(places(&seats, (20..21).map(in_48)).await.is_empty());
+        drop(taken);
+        assert_eq!(places(&seats, (20..21).map(in_48)).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_network_has_all_of_the_places() {
+        // Four times as many as one person would be all sixteen.
+        let seats = Seats::new(16, 4);
+        let taken = places(&seats, (0..16).map(|n| format!("2001:db8:1:{n:x}00::1"))).await;
+        assert_eq!(taken.len(), 12);
+        assert!(seats.take("mira").await.is_ok());
+        // A large request of a visitor counts in the same way.
+        let sends = async |ip: &str| {
+            let address = Address::new(ip.parse().unwrap());
+            let body = Body::from(vec![7; 2 * SMALL]);
+            let sent = collect(body, 2 * SMALL, &seats, Who::From(&address));
+            timeout(Duration::from_millis(50), sent).await.is_ok()
+        };
+        assert!(!sends("2001:db8:1:ff00::1").await);
+        assert!(sends("2001:db8:2::1").await);
+    }
+
+    /// Sends these pieces, and then nothing more, without an end.
+    fn stops_after(pieces: usize) -> Body {
+        let sent = stream::iter((0..pieces).map(|_| Ok::<_, io::Error>(vec![7_u8; PIECE])));
+        Body::from_stream(sent.chain(stream::pending()))
+    }
+
+    #[tokio::test]
+    async fn only_what_is_large_waits_for_a_place() {
+        let seats = Seats::new(1, 1);
+        let taken = seats.take("theo").await.unwrap();
+        let mira = Who::One("mira");
+        let send = |size: usize| collect(Body::from(vec![7; size]), 3 * SMALL, &seats, mira);
+        let small = send(SMALL).await.unwrap();
+        assert_eq!((small.bytes.len(), small.place.is_none()), (SMALL, true));
+        let soon = timeout(Duration::from_millis(50), send(SMALL + 1)).await;
+        assert!(soon.is_err(), "it has no place yet");
+        drop(taken);
+        let large = send(3 * SMALL).await.unwrap();
+        assert_eq!(large.bytes.len(), 3 * SMALL);
+        // The place is taken for as long as the bytes are there.
+        assert!(large.place.is_some());
+        let soon = timeout(Duration::from_millis(50), seats.take("theo")).await;
+        assert!(soon.is_err());
+        drop(large);
+        assert_eq!(send(3 * SMALL + 1).await.err(), Some(Broken::TooLarge));
+        assert!(seats.take("theo").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn whoever_stops_sending_loses_the_place() {
+        let seats = Seats::new(1, 1);
+        let begun = Instant::now();
+        let sent = collect(stops_after(3), 10 * PIECE, &seats, Who::One("mira")).await;
+        assert_eq!(sent.err(), Some(Broken::Gone));
+        assert!(begun.elapsed() >= STALLED);
+        assert!(seats.take("theo").await.is_ok());
     }
 
     #[tokio::test]
