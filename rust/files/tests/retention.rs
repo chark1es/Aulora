@@ -5,7 +5,7 @@ use common::*;
 use std::time::Duration;
 
 async fn key(env: &Env, revision: i64) -> String {
-    sqlx::query_scalar("SELECT object_key FROM revisions WHERE id=$1")
+    sqlx::query_scalar("SELECT object_key FROM file_revisions WHERE id=$1")
         .bind(revision)
         .fetch_one(&env.pool)
         .await
@@ -107,7 +107,7 @@ async fn an_unresolved_branch_keeps_all_it_needs() {
     // The head's bytes are the resolution's too, so only the tip's go.
     assert_eq!(gone, keys(&env, &[tip.revision]).await);
     bytes(files, &mira, F, resolved).await;
-    assert_eq!(env.count("SELECT count(*) FROM expiries").await, 6);
+    assert_eq!(env.count("SELECT count(*) FROM file_expiries").await, 6);
     env.drop_database().await;
 }
 
@@ -254,10 +254,11 @@ async fn a_sweep_rechecks_before_each_deletion() {
     let env = abandoned().await;
     assert_eq!(env.files.collect().await.unwrap().deleted, 2);
     // Both uploads turn up again, late.
-    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM objects WHERE state='deleted'")
-        .fetch_all(&env.pool)
-        .await
-        .unwrap();
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM file_objects WHERE state='deleted'")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
     for key in keys {
         env.store.inner.put(&key, vec![1]).await.unwrap();
     }
@@ -346,7 +347,7 @@ async fn refuse_expiry(env: &Env, file: &str, code: &str) {
     sqlx::raw_sql(&format!(
         "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
          $$ BEGIN RAISE EXCEPTION USING ERRCODE='{code}', MESSAGE='injected'; END $$;
-         CREATE OR REPLACE TRIGGER refuse BEFORE DELETE ON object_refs FOR EACH ROW
+         CREATE OR REPLACE TRIGGER refuse BEFORE DELETE ON file_object_refs FOR EACH ROW
          WHEN (OLD.file_id='{file}') EXECUTE FUNCTION refuse()"
     ))
     .execute(&env.pool)

@@ -9,6 +9,10 @@ pub trait KeyProvider: Send + Sync + 'static {
     /// The version new objects are written with.
     fn current(&self) -> u32;
     fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>>;
+    /// Keys every digest that is stored. It is another key than those above, and it
+    /// never changes: with a new one no save would be recognized any more, and no
+    /// stored file would open.
+    fn digest_key(&self) -> Zeroizing<[u8; 32]>;
 }
 
 /// What an object is bound to: it opens nowhere else.
@@ -95,6 +99,10 @@ mod tests {
         // Synthetic: each version is a different, public test key.
         fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
             (version <= self.0).then(|| Zeroizing::new([version as u8; 32]))
+        }
+
+        fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+            Zeroizing::new([7; 32])
         }
     }
 

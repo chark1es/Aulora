@@ -130,7 +130,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 return Ok(Err(why));
             }
         };
-        let digest = sqlx::query_scalar("SELECT digest FROM revisions WHERE id=$1")
+        let digest = sqlx::query_scalar("SELECT digest FROM file_revisions WHERE id=$1")
             .bind(push.queued_revision)
             .fetch_one(&mut *db)
             .await?;
@@ -161,7 +161,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::end_push(&mut db, operation).await?;
         // Recording what Drive already did needs nobody's access, but the link
         // goes no further without it.
-        if let Some(why) = unusable(&mut db, &link).await? {
+        if let Some(why) = unusable(self.files.host(), &mut db, &link).await? {
             store::halt(&mut db, &link.id, LinkState::Stopped, why, self.now()).await?;
         }
         if !self.by_seq() {

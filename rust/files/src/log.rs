@@ -1,6 +1,6 @@
 //! Writes to a file's log: its head, revisions, references and events.
 
-use crate::{CHANNEL, Error, Files, ObjectStore, Staged, commit::Publication};
+use crate::{CHANNEL, Change, Error, Files, ObjectStore, Staged, commit::Publication};
 use sqlx::PgConnection;
 
 /// A revision about to be appended.
@@ -55,42 +55,50 @@ pub(crate) async fn set_head(
     Ok(())
 }
 
-/// Append to a file's stream. Its head row orders commits, so sequence numbers
-/// are gapless in commit order.
-pub(crate) async fn event(
-    db: &mut PgConnection,
-    workspace: &str,
-    file: &str,
-    kind: &str,
-    revision: i64,
-    conflict: Option<i64>,
-) -> Result<(), Error> {
-    let seq = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO file_streams VALUES ($1,$2,1)
+impl<S: ObjectStore> Files<S> {
+    /// Append to a file's stream. Its head row orders commits, so sequence numbers
+    /// are gapless in commit order.
+    pub(crate) async fn event(
+        &self,
+        db: &mut PgConnection,
+        workspace: &str,
+        file: &str,
+        kind: &'static str,
+        revision: i64,
+        conflict: Option<i64>,
+    ) -> Result<(), Error> {
+        let seq = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO file_streams VALUES ($1,$2,1)
          ON CONFLICT (workspace,stream_id) DO UPDATE SET head=file_streams.head+1
          RETURNING head",
-    )
-    .bind(workspace)
-    .bind(file)
-    .fetch_one(&mut *db)
-    .await?;
-    sqlx::query("INSERT INTO file_events VALUES ($1,$2,$3,$4,$5,$6)")
+        )
         .bind(workspace)
         .bind(file)
-        .bind(seq)
-        .bind(kind)
-        .bind(revision)
-        .bind(conflict)
-        .execute(&mut *db)
+        .fetch_one(&mut *db)
         .await?;
-    sqlx::query("SELECT pg_notify($1,'')")
-        .bind(CHANNEL)
-        .execute(db)
-        .await?;
-    Ok(())
-}
+        sqlx::query("INSERT INTO file_events VALUES ($1,$2,$3,$4,$5,$6)")
+            .bind(workspace)
+            .bind(file)
+            .bind(seq)
+            .bind(kind)
+            .bind(revision)
+            .bind(conflict)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("SELECT pg_notify($1,'')")
+            .bind(CHANNEL)
+            .execute(&mut *db)
+            .await?;
+        let change = Change {
+            workspace,
+            file,
+            kind,
+            revision,
+            conflict,
+        };
+        self.host.announce(db, change).await
+    }
 
-impl<S: ObjectStore> Files<S> {
     /// Turn the live, unclaimed, verified stage of exactly this command into a
     /// live object.
     pub(crate) async fn consume(
@@ -101,16 +109,17 @@ impl<S: ObjectStore> Files<S> {
         staged: &Staged,
     ) -> Result<(), Error> {
         // Lock first: the wait for the row may outlast the lease.
-        let lease_until =
-            sqlx::query_scalar::<_, i64>("SELECT lease_until FROM objects WHERE key=$1 FOR UPDATE")
-                .bind(&staged.key)
-                .fetch_optional(&mut *db)
-                .await?;
+        let lease_until = sqlx::query_scalar::<_, i64>(
+            "SELECT lease_until FROM file_objects WHERE key=$1 FOR UPDATE",
+        )
+        .bind(&staged.key)
+        .fetch_optional(&mut *db)
+        .await?;
         if lease_until.is_none_or(|until| until <= self.clock.now_ms()) {
             return Err(Error::StageLost);
         }
         let taken = sqlx::query(
-            "UPDATE objects SET state='live' WHERE key=$1 AND file_id=$2 AND member=$3
+            "UPDATE file_objects SET state='live' WHERE key=$1 AND file_id=$2 AND member=$3
              AND payload=$4 AND digest=$5 AND state='verified'",
         )
         .bind(&staged.key)
@@ -134,7 +143,7 @@ impl<S: ObjectStore> Files<S> {
         new: &Append<'_>,
     ) -> Result<i64, Error> {
         let revision = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO revisions(file_id,author,save_id,object_key,digest,length,created_at,
+            "INSERT INTO file_revisions(file_id,author,save_id,object_key,digest,length,created_at,
              forked_from) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
         )
         .bind(new.file)
@@ -148,14 +157,14 @@ impl<S: ObjectStore> Files<S> {
         .fetch_one(&mut *db)
         .await?;
         for parent in new.parents {
-            sqlx::query("INSERT INTO revision_parents VALUES ($1,$2,$3)")
+            sqlx::query("INSERT INTO file_parents VALUES ($1,$2,$3)")
                 .bind(revision)
                 .bind(parent)
                 .bind(new.file)
                 .execute(&mut *db)
                 .await?;
         }
-        sqlx::query("INSERT INTO object_refs VALUES ($1,$2,$3)")
+        sqlx::query("INSERT INTO file_object_refs VALUES ($1,$2,$3)")
             .bind(revision)
             .bind(new.file)
             .bind(new.key)
