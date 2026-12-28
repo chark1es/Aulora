@@ -28,6 +28,7 @@ mod telling;
 mod tests;
 #[cfg(test)]
 mod together;
+mod unsaved;
 mod uploads;
 mod words;
 
@@ -56,6 +57,7 @@ pub use self::{
     runner::{Disk, Runner, Step},
     search::Search,
     telling::{Ask, Finding, Take, Telling, others_read},
+    unsaved::has_unsaved,
     uploads::{Batch, Goal, Going, Source, Stage},
     words::{refusal, typed},
 };

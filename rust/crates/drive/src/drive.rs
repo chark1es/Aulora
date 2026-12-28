@@ -46,7 +46,7 @@ use crate::{
 
 /// Everything that isn't finished is written down after this pause at the latest.
 const WRITE_MS: u64 = 500;
-const SLOT: &str = "drive/waiting";
+pub(crate) const SLOT: &str = "drive/waiting";
 /// Whoever isn't in the workspace any more sees none of it.
 const WORKSPACE: &str = "workspace";
 
@@ -72,7 +72,7 @@ enum Record<'a> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Found {
+pub(crate) enum Found {
     Up {
         upload: Box<uploads::Kept>,
         save: Option<Box<Save>>,
@@ -102,28 +102,28 @@ impl Found {
 /// that is on its way has a [`Record`] of its own.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Waiting {
+pub(crate) struct Waiting {
     kept: Vec<keeps::Entry>,
     /// Files and Google documents with something that isn't saved.
-    edited: Vec<Id>,
-    docs: Vec<Id>,
+    pub edited: Vec<Id>,
+    pub docs: Vec<Id>,
     /// Channels whose lists this device has.
     channels: BTreeSet<Id>,
 }
 
 /// One for each account. See the README.
 pub struct Drive {
-    hub: Hub,
+    pub(crate) hub: Hub,
     lists: Lists,
-    sheets: Sheets,
-    docs: Docs,
+    pub(crate) sheets: Sheets,
+    pub(crate) docs: Docs,
     searches: Searches,
     changes: Changes,
     /// Changes that wait for a look at the picture, or for an answer.
     passings: Passings,
     refers: Refers,
-    saves: Saves,
-    uploads: Uploads,
+    pub(crate) saves: Saves,
+    pub(crate) uploads: Uploads,
     loads: Loads,
     google: Google,
     keeps: Keeps,

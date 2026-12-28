@@ -4,7 +4,7 @@
 
 use super::{
     Engine,
-    access::{DISCONNECTED, PICK_AGAIN, RESUMABLE},
+    access::{DISCONNECTED, MOVED, PICK_AGAIN, RESUMABLE},
     call::{Budget, Held, point},
     drain::Log,
 };
@@ -16,6 +16,9 @@ use crate::{
 use aulora_files::{Actor, ObjectStore};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
+
+const HOLDER_FOLLOWS: &str = "the file was moved in Drive, and only the person whose Google account is \
+                              used can let the link follow it";
 
 /// What a disconnect does to one link. Shown before it is confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -307,8 +310,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// An editor asks to go on with a file that was in the trash, moved, unshared
-    /// or read-only. Following a move is theirs to decide, since other people may
-    /// see the file where it is now.
+    /// or read-only. Only the holder of the grant can let the link follow a move: other
+    /// people may see the file where it is now, and it is sent there in the holder's name.
+    /// Who could see it before isn't known here, so nobody can tell that they are the same.
     pub async fn resume(&self, actor: &Actor, link: &str) -> Result<(), Error> {
         let mut db = self.pool.acquire().await?;
         let found = self.editable(&mut db, actor, link).await?;
@@ -317,8 +321,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if away || found.grant_revoked {
             return Err(Error::Invalid("pick the file again first"));
         }
-        match self.look_for(&found.id, true).await? {
+        let own = found.holder == actor.member;
+        match self.look_for(&found.id, own).await? {
             Ok(()) => Ok(()),
+            Err(why) if why == MOVED => Err(Error::Invalid(HOLDER_FOLLOWS)),
             Err(_) => Err(Error::Invalid("the Drive file is still out of reach")),
         }
     }
@@ -401,7 +407,7 @@ fn refuses(link: &Link, found: &Metadata, moved: bool) -> Option<&'static str> {
     } else if found.google_native {
         Some("the Drive file is a Google document")
     } else if found.drive_id != link.drive_id && !moved {
-        Some("the Drive file moved")
+        Some(MOVED)
     } else {
         None
     }

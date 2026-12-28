@@ -37,6 +37,9 @@ pub fn before_linking() -> Vec<String> {
          a private channel, nothing goes to Drive until you agree. In a channel that is open to \
          the whole workspace nobody asks you, not even about people who join later."
             .to_owned(),
+        "Who can see the file in Drive is decided there. If somebody shares it with others in \
+         Drive, Aulora goes on sending to it and doesn't ask you."
+            .to_owned(),
     ]
 }
 
@@ -54,6 +57,7 @@ mod tests {
             "90 minutes",
             "until you agree",
             "who join later",
+            "shares it with others in Drive",
         ] {
             assert!(said.contains(bound), "{bound}: {said}");
         }

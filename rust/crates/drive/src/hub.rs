@@ -257,6 +257,11 @@ impl Hub {
         self.ledger.is_down(slot, version)
     }
 
+    /// Of what is written down there, or on its way. A later one is higher, and none comes twice.
+    pub fn version(&self, slot: &Slot) -> u64 {
+        self.ledger.version(slot)
+    }
+
     pub fn wrote(&mut self, write: u64, done: bool, now: Now) {
         self.ledger.wrote(write, done, now.ticks);
     }
