@@ -58,7 +58,7 @@ pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
         problem: RwSignal::new(false),
     };
     Effect::new(move |_| {
-        about.chosen.track();
+        about.chosen.with(|_| ());
         if about.open.get() {
             own.doing.set(Doing::Look);
         }
