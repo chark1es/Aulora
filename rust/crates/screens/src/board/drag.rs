@@ -67,7 +67,7 @@ pub type Stand = (usize, f64, f64);
 /// height. The gap is a row too, at the place `at`. It goes past another one with the middle of
 /// that, so it never jumps back and forth between two rows of different heights.
 pub fn gap(stands: &[Stand], at: usize, middle: f64) -> usize {
-    let others = || stands.iter().filter(|(place, ..)| *place != at);
+    let others = || stands.iter().filter(move |(place, ..)| *place != at);
     // Without the gap, everything below it is one place further up.
     let places = others().map(|(place, ..)| place - usize::from(*place > at));
     let Some(first) = places.min() else {
@@ -77,8 +77,8 @@ pub fn gap(stands: &[Stand], at: usize, middle: f64) -> usize {
     first + above.count()
 }
 
-/// The rows below the place where a card is let go, for `drop_card`. `keys` are those in view
-/// without the card, and it goes in front of the one at `place`.
+/// The rows below the place where a card is let go, for `drop_card`. `keys` are those in the column,
+/// and the card goes in front of the one at `place`, where it doesn't count itself.
 pub fn below(keys: impl IntoIterator<Item = i64>, card: i64, place: usize) -> Vec<i64> {
     let others = keys.into_iter().filter(|key| *key != card);
     others.skip(place).collect()
@@ -147,6 +147,6 @@ mod tests {
     fn a_card_is_let_go_above_the_rows_below_the_gap() {
         assert_eq!(below([1, 2, 3, 4], 2, 1), [3, 4]);
         assert_eq!(below([1, 2, 3, 4], 2, 0), [1, 3, 4]);
-        assert_eq!(below([1, 3], 2, 2), []);
+        assert!(below([1, 3], 2, 2).is_empty());
     }
 }

@@ -164,11 +164,7 @@ const FAULTS: &[(&str, Check, &str)] = &[
         server::signs_out,
         "sign out",
     ),
-    (
-        "a card that nobody carries stays",
-        boards::carries,
-        "carry",
-    ),
+    ("a card that nobody carries stays", boards::carries, "carry"),
     (
         "nobody else's title is made up",
         boards::two_write,
