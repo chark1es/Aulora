@@ -34,7 +34,7 @@ use jiff::tz::TimeZone;
 use crate::{
     adding::{Adding, LEFT},
     managing::{Manages, Managing, frame},
-    model::{Files, Heard, downloads},
+    model::{Files, Heard, Sought, downloads},
     open::UNKEPT,
     paper::Works,
     route_to,
@@ -83,6 +83,8 @@ pub struct Browser {
     search: Field,
     /// The words that were looked for last.
     looked: SharedString,
+    /// It shows what the window's own search finds.
+    seeks: bool,
     /// The file whose options are open.
     chosen: Option<Id>,
     form: Option<Form>,
@@ -110,11 +112,17 @@ pub struct Browser {
     met: HashSet<Id>,
     zone: TimeZone,
     focus: FocusHandle,
-    _follows: [Subscription; 3],
+    _follows: [Subscription; 4],
 }
 
 impl Browser {
-    pub fn new(files: Entity<Files>, host: Host, section: Section, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        files: Entity<Files>,
+        host: Host,
+        section: Section,
+        seeks: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = Field::line(host.control_id("drive.search"), SEARCH, cx)
             .placeholder("Name of a file", cx);
         let first = section.clone();
@@ -129,6 +137,7 @@ impl Browser {
                 cx.notify();
             }),
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
+            cx.subscribe(&files, |this, _, _: &Sought, cx| this.seek(cx)),
             cx.on_release(|this, cx| {
                 this.give_up(cx);
                 let (section, view) = (this.section.clone(), this.view);
@@ -141,13 +150,14 @@ impl Browser {
                 });
             }),
         ];
-        Self {
+        let mut this = Self {
             files,
             host,
             section,
             view,
             search,
             looked: SharedString::default(),
+            seeks,
             chosen: None,
             form: None,
             managing: Managing::new(cx),
@@ -164,7 +174,9 @@ impl Browser {
             zone: TimeZone::system(),
             focus: cx.focus_handle().tab_stop(true),
             _follows: follows,
-        }
+        };
+        this.seek(cx);
+        this
     }
 
     fn id(&self, name: &str) -> SharedString {
@@ -268,6 +280,15 @@ impl Browser {
     }
 
     // What someone does.
+
+    /// Looks for what somebody has typed into the window's own search.
+    fn seek(&mut self, cx: &mut Context<Self>) {
+        let phrase = self.files.read(cx).phrase().filter(|_| self.seeks);
+        if let Some(phrase) = phrase {
+            self.search.set_value(phrase, cx);
+            self.look(cx);
+        }
+    }
 
     fn look(&mut self, cx: &mut Context<Self>) {
         let words = self.search.value(cx);
@@ -1051,6 +1072,13 @@ impl Works for Browser {
     /// Files that wait for an answer have to be chosen again if nobody gives it.
     fn revision(&self, cx: &App) -> u64 {
         self.asking.len() as u64 + self.waiting(cx)
+    }
+
+    fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let all = 0..self.search.value(cx).len();
+        self.search.select(all, w, cx);
+        w.focus(&self.search.focus_handle(cx), cx);
+        true
     }
 }
 

@@ -23,7 +23,7 @@ mod tells;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use drive::told;
+pub(crate) use drive::{behind, told};
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub(crate) use grants::{
@@ -129,6 +129,7 @@ pub fn module() -> Module {
         .query::<api::GetTerms>()
         .query::<api::PreviewDisconnect>()
         .query::<api::GetNotices>()
+        .query::<api::Readable>()
         .stream::<stream::OneFile>()
         .stream::<stream::Shelf>()
         .job::<keep::Keep>()

@@ -13,14 +13,14 @@ use aulora_account::{Account, Accounts, Now as Clock};
 use aulora_api::{
     Id,
     attachments::{Place, Start, Variant},
-    files::{FilePlace, Person},
+    files::{FilePlace, Person, Shelf},
 };
 use aulora_client_files::viewer::{Can, Pdf};
 use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
 use gpui::{
-    App, Context, Entity, EventEmitter, Global, RenderImage, Subscription, Task, WeakEntity,
+    App, Context, Entity, EventEmitter, Global, RenderImage, SharedString, Subscription, Task,
 };
 
 use crate::adding::{Adding, Batch, Chosen, Goal, gather};
@@ -41,6 +41,16 @@ const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough s
 #[derive(Clone, Debug)]
 pub struct Heard(pub Say);
 impl EventEmitter<Heard> for Files {}
+
+/// Somebody looks for [`Files::phrase`] with the window's own search.
+pub struct Sought;
+impl EventEmitter<Sought> for Files {}
+
+/// Jump keeps the list of recent files for so long after it was last open. While it is open, the
+/// server is asked for it again and again.
+const JUMP_FOR: Duration = Duration::from_secs(120);
+/// It is drawn many times a second.
+const JUMP_AGAIN_MS: u64 = 10_000;
 
 /// A picture for a view.
 #[derive(Clone)]
@@ -71,28 +81,59 @@ pub struct Files {
     /// Pictures that somebody looks at, by the number of the view.
     pictures: HashMap<u64, Picture>,
     last_view: u64,
+    /// What the window's search looks for.
+    phrase: Option<SharedString>,
+    /// Jump has the recent files since then, until this ends.
+    jumps: Option<(u64, Task<()>)>,
     channels: Vec<Id>,
     _follows: [Subscription; 2],
 }
 
-/// The files of each account that has them open, by its number.
+/// The files of each account that has had them open, by its number. They stay while the account
+/// does, so that uploads and what isn't saved go on without a tab.
 #[derive(Default)]
-struct Known(HashMap<u64, WeakEntity<Files>>);
+struct Known(HashMap<u64, Entity<Files>>);
 impl Global for Known {}
+
+/// Those of this account, if somebody has had them open.
+pub fn known(number: u64, cx: &App) -> Option<Entity<Files>> {
+    cx.try_global::<Known>()?.0.get(&number).cloned()
+}
 
 /// Every view of an account's files shares one.
 pub fn files(access: &Access, cx: &mut App) -> Entity<Files> {
+    if let Some(files) = known(access.number(), cx) {
+        return files;
+    }
     let own = access.clone();
     let files = access.share("files", cx, move |cx| Files::new(own, cx));
-    let known = &mut cx.default_global::<Known>().0;
-    known.retain(|_, files| files.upgrade().is_some());
-    known.insert(access.number(), files.downgrade());
+    if access.workspace(cx).is_some() {
+        let known = &mut cx.default_global::<Known>().0;
+        known.insert(access.number(), files.clone());
+    }
     files
+}
+
+/// Jump asks for the recent files while it is drawn. They come behind it.
+pub fn need_recent(access: &Access, cx: &App) {
+    let now = access.now(cx).ticks;
+    let is_new = |files: Entity<Files>| {
+        let asked = files.read(cx).jumps.as_ref().map(|jumps| jumps.0);
+        asked.is_some_and(|asked| now < asked + JUMP_AGAIN_MS)
+    };
+    if known(access.number(), cx).is_some_and(is_new) {
+        return;
+    }
+    let access = access.clone();
+    cx.spawn(async move |cx| {
+        cx.update(|cx| files(&access, cx).update(cx, Files::keep_recent));
+    })
+    .detach();
 }
 
 /// What of this account is lost if the app ends now, in one sentence.
 pub fn is_changing(number: u64, cx: &App) -> Option<&'static str> {
-    let files = cx.try_global::<Known>()?.0.get(&number)?.upgrade()?;
+    let files = known(number, cx)?;
     let drive = files.read(cx).drive(cx)?;
     if !drive.rescued().is_empty() {
         return Some("Words that you typed couldn’t be saved. Drive still has them for you.");
@@ -138,6 +179,8 @@ impl Files {
             shown: HashMap::new(),
             pictures: HashMap::new(),
             last_view: 0,
+            phrase: None,
+            jumps: None,
             channels: vec![],
             _follows: follows,
         };
@@ -176,6 +219,12 @@ impl Files {
     /// The workspace's channels may be others now, and lists of those that are gone are erased.
     fn look(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.account(cx) else {
+            let number = self.access.number();
+            self.jumps = None;
+            // This is one of them.
+            cx.defer(move |cx| {
+                cx.default_global::<Known>().0.remove(&number);
+            });
             return;
         };
         let channels: Vec<_> = account.lists.channels().cloned().collect();
@@ -369,6 +418,32 @@ impl Files {
     }
 
     /// A number for a view, such as for its search.
+    /// Holds the recent files open for a while.
+    fn keep_recent(&mut self, cx: &mut Context<Self>) {
+        if self.jumps.is_none() {
+            self.call(cx, |drive, now| drive.open_list(&Shelf::Recent, now));
+        }
+        let ends = cx.background_executor().timer(JUMP_FOR);
+        let ends = cx.spawn(async move |this, cx| {
+            ends.await;
+            let _ = this.update(cx, |this, cx| {
+                this.call(cx, |drive, now| drive.close_list(&Shelf::Recent, now));
+                this.jumps = None;
+            });
+        });
+        self.jumps = Some((self.access.now(cx).ticks, ends));
+    }
+
+    /// Somebody uses the window's own search. The page with the results takes it from here.
+    pub fn look_for(&mut self, phrase: &str, cx: &mut Context<Self>) {
+        self.phrase = Some(phrase.to_owned().into());
+        cx.emit(Sought);
+    }
+
+    pub fn phrase(&self) -> Option<SharedString> {
+        self.phrase.clone()
+    }
+
     pub fn new_view(&mut self) -> u64 {
         self.last_view += 1;
         self.last_view

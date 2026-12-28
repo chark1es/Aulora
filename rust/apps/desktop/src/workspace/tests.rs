@@ -1,5 +1,8 @@
 //! The list of conversations, in a window and with the keyboard.
-use crate::chat::tests::{Stage, id, message};
+use crate::{
+    chat::tests::{Stage, id, message},
+    desktop::tests::type_in,
+};
 use aulora_account::fixtures;
 use aulora_api::Server;
 use aulora_calls::fixtures::call;
@@ -133,4 +136,28 @@ fn whoever_is_in_a_voice_channel_is_below_it(cx: &mut TestAppContext) {
     stage.answer("people.by_id", &theo, cx);
     stage.tab_to("voice, Voice, 1 person in the call", cx);
     assert!(stage.page(cx).contains("\"Theo Park\""));
+}
+
+#[gpui::test]
+fn an_invite_says_what_it_is_good_for_before_someone_joins(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let outside = fixtures::user(false, &[], false);
+    stage.snapshot("user:mira", 2, outside, cx);
+    stage.tab_to("Invite", cx);
+    type_in(
+        stage.window,
+        "https://chat.example.org/invite/BOAT-HOUSE",
+        cx,
+    );
+    let good = json!({"workspace": "Ridgeline", "status": "active", "expiresAt": null,
+        "restrictedTo": null});
+    stage.wait("the question", cx, |this, cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        this.is_asked("access.inspect_invite", &good)
+    });
+    stage.answer("access.inspect_invite", &good, cx);
+    assert!(stage.page(cx).contains("This invite is for Ridgeline."));
+    // What it said was about another one.
+    type_in(stage.window, "2", cx);
+    assert!(!stage.page(cx).contains("This invite is for"));
 }
