@@ -25,8 +25,9 @@ The Drive API v3 behind the sync engine's [`Drive`](../src/drive.rs) trait.
   deleted only where the engine asks, which is on its own copies.
 - **No retries of its own.** The engine journals each job's five and waits between
   them with full jitter. The one exception is a 401: the token is refreshed once. A
-  chunk is never sent twice, not even then. Its connection is not pooled, so nothing
-  below sends it again either.
+  chunk is never sent twice, not even then. Nothing below sends it again either: the
+  HTTP client's own retries are off, and an upload's connection is not pooled, since
+  hyper repeats a request that it thinks never left on a reused one.
 - **Deadlines close the connection.** They cover waiting for a slot, the token, the
   request and its whole answer.
 - **`supportsAllDrives=true`** goes with every file, change and permission call on a
@@ -52,7 +53,9 @@ Google belong to the connection service.
   stops a link the engine asks for the file itself.
 - A 2xx that ends an upload is a completion whatever its body holds. A body that
   lacks a field, breaks off or cannot be read names no revision, which the engine
-  records as G8 (K2, K4).
+  records as G8 (K2, K4). A connection that ends before any status says nothing, so
+  the engine asks the session what arrived, as Google advises for an interrupted
+  upload.
 - `Retry-After` is honoured up to 16 seconds. A request that would have to wait longer
   than its deadline is not sent, and counts as rate limited.
 - A permission without an address stays in the list as somebody unknown, so a copy is

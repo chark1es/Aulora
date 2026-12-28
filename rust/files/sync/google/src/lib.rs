@@ -109,6 +109,8 @@ impl GoogleDrive {
                 .redirect(reqwest::redirect::Policy::none())
                 // Closing the connection is what enforces a deadline (R0).
                 .http1_only()
+                // Whether to ask again is the engine's to say, never this client's.
+                .retry(reqwest::retry::never())
                 .user_agent("aulora-drive")
         };
         Ok(Self {

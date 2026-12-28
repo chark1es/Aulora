@@ -19,7 +19,9 @@ use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
+    task::{Context, Poll},
 };
 
 pub fn md5_hex(bytes: &[u8]) -> String {
@@ -88,6 +90,8 @@ pub enum Does {
     Limit(u16, &'static str, u32),
     /// It is carried out, and the connection ends without an answer.
     Lose,
+    /// It is carried out, and the answer breaks off after its first byte.
+    Break,
     /// No answer ever.
     Hang,
     /// Only this many bytes of a chunk arrive.
@@ -375,30 +379,47 @@ async fn handle(Shared(google): Shared<Google>, request: Request) -> Response {
         }
     };
     cut.1 = false;
-    if matches!(does, Some(Does::Lose)) {
-        // The answer breaks off in its first bytes.
-        let broken = futures_error();
-        return Response::builder()
-            .status(200)
-            .header("content-length", "10")
-            .body(broken)
-            .unwrap();
-    }
-    response
+    let broken = match does {
+        Some(Does::Lose) => Broken::Unsent,
+        Some(Does::Break) => Broken::Started,
+        _ => return response,
+    };
+    Response::builder()
+        .status(200)
+        .header("content-length", "10")
+        .body(Body::new(broken))
+        .unwrap()
 }
 
-/// A body that fails at once, so that the connection is torn down.
-fn futures_error() -> Body {
-    struct Broken;
-    impl axum::body::HttpBody for Broken {
-        type Data = axum::body::Bytes;
-        type Error = std::io::Error;
-        fn poll_frame(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-            std::task::Poll::Ready(Some(Err(std::io::Error::other("lost"))))
+/// A body that fails, so that the connection is torn down: before anything of the
+/// answer has left, or once its status and first byte have.
+enum Broken {
+    Started,
+    /// Pending once, which is when the server flushes what it has.
+    Sent,
+    Unsent,
+}
+
+impl axum::body::HttpBody for Broken {
+    type Data = axum::body::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        match *self {
+            Self::Started => {
+                *self = Self::Sent;
+                let first = axum::body::Bytes::from_static(b"{");
+                Poll::Ready(Some(Ok(http_body::Frame::data(first))))
+            }
+            Self::Sent => {
+                *self = Self::Unsent;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Self::Unsent => Poll::Ready(Some(Err(std::io::Error::other("lost")))),
         }
     }
-    Body::new(Broken)
 }

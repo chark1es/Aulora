@@ -384,29 +384,34 @@ async fn an_expired_token_is_refreshed_once() {
 /// Bytes are never sent twice from here, whatever the answer was.
 #[tokio::test]
 async fn a_chunk_is_sent_once_whatever_happens() {
-    let failures = [
-        (Does::Fail(401, "authError"), DriveError::Denied),
+    let answers = [
+        (Does::Fail(401, "authError"), Err(DriveError::Denied)),
         (
             Does::Fail(403, "userRateLimitExceeded"),
-            DriveError::RateLimited,
+            Err(DriveError::RateLimited),
         ),
-        (Does::Fail(503, "backendError"), DriveError::Server),
-        (Does::Lose, DriveError::Transport),
+        (Does::Fail(503, "backendError"), Err(DriveError::Server)),
+        // No status came: whether it is complete is what a status query asks.
+        (Does::Lose, Err(DriveError::Transport)),
+        // A 200 did, and its body broke off: a completion that names nothing (K2).
+        (Does::Break, Ok(UploadReply::Done(None))),
     ];
-    for (does, error) in failures {
+    for (does, answer) in answers {
         let rig = Rig::new(false).await;
         let uri = rig.session(11).await;
+        // A connection that has served a request is where a client may think that
+        // the next one never left, and send it again.
+        let call = rig.call();
+        let asked = rig.drive.upload_status(&call, "session", &uri, 11).await;
+        assert_eq!(asked, Ok(UploadReply::Incomplete { received: 0 }));
         rig.google.fault("PUT", "/upload/", does.clone());
         let sent = rig.put(&uri, 0, 11, b"synthetic-U").await;
-        let body_lost = matches!(does, Does::Lose);
-        match body_lost {
-            // A 200 whose body broke off is a completion that names nothing (K2).
-            true => assert_eq!(sent, Ok(UploadReply::Done(None))),
-            false => assert_eq!(sent, Err(error)),
-        }
+        assert_eq!(sent, answer, "{does:?}");
         let puts = rig.google.seen("/upload/drive/v3/files");
-        let puts = puts.iter().filter(|s| s.method == "PUT").count();
-        assert_eq!(puts, 1, "{does:?}");
+        let puts = puts
+            .iter()
+            .filter(|s| !s.body.is_empty() && s.method == "PUT");
+        assert_eq!(puts.count(), 1, "{does:?}");
     }
 }
 
