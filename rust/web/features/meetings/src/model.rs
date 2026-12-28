@@ -7,6 +7,7 @@ use aulora_api::{
     access::Addon,
     guests::{GetLobby, LobbyChange},
     meetings::{AskToJoin, Asked, Meeting, StopAsking},
+    read,
 };
 use aulora_client_calls::{asked, invite::Lobbies};
 use aulora_client_connections::{
@@ -172,7 +173,7 @@ impl Book {
                 ..
             } => {
                 if kind == "lobby" {
-                    if let Ok(LobbyChange { call, lobby }) = LobbyChange::deserialize(data) {
+                    if let Some(LobbyChange { call, lobby }) = read::<LobbyChange>(data) {
                         self.news.update_value(|news| *news += 1);
                         self.lobbies.update(|all| all.set(call, Some(lobby)));
                     }

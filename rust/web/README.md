@@ -136,7 +136,7 @@ stream that ends because the server is busy costs nothing: only `Denied` and `No
 ## Other servers
 
 The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
-and addresses in this browser, taken over once from 1.x. The page never asks another server for anything. `Options`
+and addresses in this browser. The page never asks another server for anything. `Options`
 also has `rail_end`, a place at the end of the rail for something like the controls of a call.
 
 ## Icons and tips
@@ -175,7 +175,7 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
 - **One's own messages** stand on the left like all others, or on the right for whoever chooses that in the
-  settings, as in 1.x. The choice stays in this browser, under the key of 1.x.
+  settings. The choice stays in this browser.
 - **Files on their way.** A message whose files haven't all arrived [waits](features/chat/src/parcel.rs) above the
   field with them, and later messages go ahead of it. Closing its thread stops nothing. A reload loses the files,
   so the browser asks first, and the words come back into the field.
@@ -243,13 +243,13 @@ the message that quotes it.
   six at once, gets a sum and is sent from there. The whole file is read once more before the end.
   What this can't see is a file that grows between being picked and being sent: the browser still knows the old size. The
   test records what each one does then.
-- **A whole folder.** The browser gives everything in it, and what the server takes no file of stays out. It has
+- **A whole folder.** The browser gives everything in it. What is hidden stays out, and what systems leave there. It has
   [one line](features/attachments/src/folder.rs) that says how far it is, one question about the places of its photos,
   and one button for a new try. Two files are on their way at once, at most 2,000 belong to it, and nothing of it is kept
   over a reload. By default the server takes 300 uploads at once from one person and then 10 a second
   (`UPLOAD_RATE_LIMIT`). After that a folder waits, says so, and goes on by itself. So does a single file. A folder that somebody drops onto the page isn't taken, because no test here can
   drop a real one. The page leads to the button instead.
-- **The place of a photo that is here.** Before somebody new can open a picture, by a move or by sharing it, the server
+- **The place of a photo that is here.** Before somebody new can open a picture, a film or a sound, by a move or by sharing it, the server
   [looks at it](features/files/src/passing.rs) and at its older versions. The person can give the others a clean copy.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
@@ -257,8 +257,12 @@ the message that quotes it.
   browser offers and leaves out the rest if that is no picture, because Firefox without a window may keep
   only text on its clipboard. So with the keys this was never proven in Firefox, and not at all in Safari. What
   the client does with a pasted file is tested in all three.
+- **Every kind of file.** The server decides by the content what a file is. One that nothing here shows has its name,
+  its size and "Save to disk", and is never opened.
 - **One file.** [Pictures and texts](features/files/src/file.rs) are shown up to 1 MB of text. Two versions that wait
   for a decision are shown with author and time. The desktop app decides.
+- **Films and sounds** play in [the browser's own player](features/files/src/player.rs), which begins before all of it is
+  here. If its address ends meanwhile, it goes on at the same place with a new one. Which kinds play is up to the browser.
 - **Documents, slides and tables.** The server reads them out of the file, and [one part](features/files/src/paper.rs)
   draws them, with [another](features/files/src/sheet.rs) for tables. The answer is
   [read by hand](../crates/client-edit/src/read.rs), because the decoders of all types of a document weighed more than
@@ -275,6 +279,7 @@ viewport in the page, one stop for Tab, and the arrow keys inside.
 - **Google Drive.** [One part](features/files/src/google.rs) has what somebody picked, their documents at Google to read,
   how the link of a file stands, and notices. It comes only for people who have connected Google, which they do with their
   other accounts. Whatever needs a decision, the desktop app has.
+  Only ending a link for good is here too, for whoever may.
 
 ### Google Drive with a real account
 
@@ -305,6 +310,19 @@ The words, who may do what, and the checks before a request are in
 says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
 else changes the same text meanwhile, both stand there, and the person chooses.
 
+## Pictures of people
+
+[`face` and `emblem`](features/workspace/src/face.rs) draw somebody's picture and the logo of the workspace, wherever a
+name stands. Without an uploaded one there is the picture that belongs to the account, drawn by
+[`aulora-client-avatars`](../crates/client-avatars/README.md) as in 1.x. The first screen has only the
+[place for it](crates/ui/src/avatar.rs), in its size from the first moment. What stands in it is
+[drawn by a part](features/workspace/src/paint.rs) that is the first to load. An uploaded picture is loaded once it is
+nearly on screen, and stays with the page: an address of the server ends after five minutes. If it can't be loaded,
+the generated one stands there.
+
+[`portrait.rs`](features/workspace/src/portrait.rs) chooses one's own picture and the logo. Nothing goes up that says
+where it was taken.
+
 ## Notices
 
 [`aulora-client-notices`](../crates/notices/README.md) decides for every client what is announced.
@@ -333,76 +351,82 @@ else changes the same text meanwhile, both stand there, and the person chooses.
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
-`parse::<f64>()`, which brings 13 kB of tables. Whoever needs one field of a large answer takes `ask_as` and
+`parse::<f64>()`, which brings 13 kB of tables. Read
+JSON only with `read` and `decode` from [`aulora-api`](../crates/api/src/plain.rs). The readers of `serde_json` write
+code for each type to take a struct from a list too, and to say in words what is wrong. The first screen lost 30 kB
+without that and with [the facts of calls](apps/web/src/lib.rs) in their part. A single call of one brings all of it back:
+signing in weighed 40 kB as long as only its answers were still read that way, and 25 kB since. Whoever needs one field of a large answer takes `ask_as` and
 reads only that: the titles of links on a card cost 11 kB when their code could read whole meetings and files. `tests/weigh.sh` shows what a part consists of.
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 583.3 kB (now 575 kB, and 550 kB again before 2.0) |
-| Guest page, Wasm | 82 kB (now 78 kB) |
-| Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
+| First screen of the signed-in client, Wasm | 550 kB (now 546 kB) |
+| Guest page, Wasm | 69.5 kB (now 68 kB) |
+| Guest page, later: the call | 93.6 kB (now 92 kB) |
+| Guest page, when chosen: what covers a room | 8.4 kB (now 8.2 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
-| When chosen: what covers a room | 7.5 kB (now 7.4 kB) |
-| Later: signing in | 32.5 kB (now 31.4 kB) |
-| Later: people and invites | 37 kB (now 35 kB) |
-| Later: settings, with groups and other servers | 48 kB (now 46 kB) |
-| Later: going somewhere by name | 18 kB (now 14 kB) |
-| Later: who is here | 32 kB (now 28 kB) |
-| Later: emojis, of which the list is 31 kB | 67.5 kB (now 66 kB) |
-| Later: joining | 12 kB (now 10 kB) |
-| Later: one's threads, and filling the index | 18 kB (now 16 kB) |
-| Later: administration | 49.7 kB (now 48 kB) |
-| Later: invites, bans and the audit log | 45 kB (now 36 kB) |
-| Later: the server, for its owners | 54.1 kB (now 52 kB) |
-| Later: webhooks, bots and tokens | 23 kB (now 22 kB) |
+| When chosen: what covers a room | 7.9 kB (now 7.7 kB) |
+| Later: signing in | 25.7 kB (now 25 kB) |
+| Later: people and invites | 37 kB (now 32 kB) |
+| Later: pictures of people and the logo | 32.5 kB (now 32 kB) |
+| Later: settings, with groups and other servers | 48 kB (now 43 kB) |
+| Later: going somewhere by name | 18 kB (now 13.5 kB) |
+| Later: who is here | 32 kB (now 26 kB) |
+| Later: emojis, of which the list is 31 kB | 67.5 kB (now 65 kB) |
+| Later: joining | 12 kB (now 9.5 kB) |
+| Later: one's threads, and filling the index | 18 kB (now 15.5 kB) |
+| Later: administration | 49.7 kB (now 42 kB) |
+| Later: invites, bans and the audit log | 45 kB (now 35 kB) |
+| Later: the server, for its owners | 54.1 kB (now 46 kB) |
+| Later: webhooks, bots and tokens | 23 kB (now 20 kB) |
 | Later: one bot | 65.5 kB (now 62 kB) |
-| Later: connected accounts | 31 kB (now 29 kB) |
-| Later: the calendar | 54 kB (now 51 kB) |
-| Later: dialogs of the calendar | 51 kB (38 kB before answers to invitations and changes of series) |
-| Later: GitHub | 84 kB (now 82 kB, and 76 kB before it kept refused comments) |
-| Later: GitHub under messages | 28 kB (now 27 kB) |
-| Later: boards | 80 kB (now 47 kB) |
-| Later: one card | 85 kB (now 59 kB) |
-| Later: the list of boards, and the search in it | 25 kB (now 22 kB) |
-| Later: changing a card, and the filter's choices | 27 kB (now 23 kB) |
+| Later: connected accounts | 31 kB (now 28 kB) |
+| Later: the calendar | 54 kB (now 49 kB) |
+| Later: dialogs of the calendar | 51.2 kB (now 46 kB) |
+| Later: GitHub | 84.2 kB (now 74 kB) |
+| Later: GitHub under messages | 28 kB (now 26 kB) |
+| Later: boards | 80 kB (now 46 kB) |
+| Later: one card | 85 kB (now 57 kB) |
+| Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
+| Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
 | Later: settings of a board | 20 kB (now 16 kB) |
-| Later: the library of notes | 45 kB (now 37 kB) |
-| Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 58 kB (now 57 kB, with moderating) |
-| Later: choosing devices | 24 kB (now 23 kB) |
-| With the first call: its engine | 58.6 kB (now 58 kB, with voices and the gate) |
+| Later: the library of notes | 47.7 kB (now 47 kB) |
+| Later: one note | 50 kB (now 39 kB) |
+| Later: calls | 63.2 kB (now 62 kB) |
+| Later: choosing devices | 28 kB (now 28 kB) |
+| With the first call: its engine | 58.6 kB (now 57 kB) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |
-| With the first call: its stage | 18 kB (now 14 kB) |
+| With the first call: its stage | 18 kB (now 13.5 kB) |
 | With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
 | Later: moderating a call | 10 kB (now 9.5 kB) |
-| Later: meetings | 37.5 kB (now 36 kB) |
+| Later: meetings | 37.5 kB (now 35 kB) |
 | Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
-| Later: planning a meeting | 19.5 kB (now 18 kB) |
-| Later: links for guests | 17 kB (now 16 kB) |
-| Later: one transcript | 38 kB (now 36 kB, with the text beside a call) |
-| Later: the list of transcripts | 20.5 kB (now 20 kB) |
-| Later: settings for transcripts | 17 kB (now 16 kB) |
-| Later: what the parts of meetings share | 52 kB (now 50 kB) |
-| Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
-| Later: showing attachments | 30 kB (now 25 kB) |
-| Later: uploading | 20 kB (now 18 kB) |
-| Later: a whole folder | 22.5 kB (now 21 kB) |
+| Later: planning a meeting | 19.5 kB (now 16 kB) |
+| Later: links for guests | 17 kB (now 15.5 kB) |
+| Later: one transcript | 38 kB (now 34 kB) |
+| Later: the list of transcripts | 20.5 kB (now 18 kB) |
+| Later: settings for transcripts | 17 kB (now 14 kB) |
+| Later: what the parts of meetings share | 40 kB (now 28 kB) |
+| Later: what calls, their stage and meetings share | 35 kB (now 34 kB) |
+| Later: showing attachments | 30 kB (now 21 kB) |
+| Later: uploading | 20 kB (now 19 kB) |
+| Later: a whole folder | 22.5 kB (now 22 kB) |
 | Later: what these two share, with what takes places out of photos | 71.7 kB (now 71 kB) |
-| Later: lists of files | 30 kB (now 28 kB) |
-| Later: the pages of a PDF | 26 kB (now 25 kB) |
+| Later: lists of files | 30 kB (now 27 kB) |
+| Later: the pages of a PDF | 26 kB (now 24 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
 | Later: tables | 31 kB (now 30.6 kB, and 27 kB before it wrote numbers as their format says) |
-| Later: the versions of a file | 15.5 kB (now 14 kB) |
+| Later: the versions of a file | 15.5 kB (now 13.5 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
-| Later: Google Drive | 38.3 kB (now 37.7 kB) |
-| Later: one file | 28 kB (now 26 kB) |
-| Later: notices | 110 kB (now 104 kB) |
+| Later: Google Drive | 38.6 kB (now 38 kB) |
+| Later: one file | 29.2 kB (now 29 kB) |
+| Later: notices | 110 kB (now 103 kB) |
 | Later: For you | 20 kB (now 15 kB) |
-| Later: settings of notices | 40 kB (now 24 kB) |
-| Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
+| Later: settings of notices | 40 kB (now 25 kB) |
+| Later: dialogs of channels and messages | 48 kB (now 44 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -414,24 +438,18 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 697.9 kB (now 688 kB) |
-| One card, by its link, with its board | 787.9 kB (now 776 kB) |
-| A call, by its link, with its stage and engine | 807.8 kB (now 796 kB) |
-| Something over the page of meetings, with that page | 750 kB (now at most 738 kB) |
-| Connected accounts, a group on the page of the settings | 787.3 kB (now 776 kB) |
-| An event in the calendar, over the days | 766.7 kB (now 755 kB) |
-| Settings of notices, a group on the page of the settings | 778.1 kB (now 767 kB) |
-| GitHub | 737.9 kB (now 727 kB) |
-| Administration | 733.5 kB (now 723 kB) |
-| Settings | 733.3 kB (now 722 kB) |
-| Calls, before one is open | 728.5 kB (now 718 kB) |
-| A table, by its link | 726.1 kB (now 715 kB) |
-| The rules of notices | 724.2 kB (now 713 kB) |
-| A dialog of a channel or message | 721.6 kB (now 711 kB) |
-| One bot, by its link | 717.3 kB (now 707 kB) |
-| Google Drive | 715.5 kB (now 705 kB) |
-| The calendar | 711.1 kB (now 701 kB) |
-| Any other page | 700 kB (now at most 698 kB, for a file with its dialog) |
+| Signing in | 661.5 kB (now 652 kB) |
+| One card, by its link, with its board | 750 kB (now 743 kB) |
+| A call, by its link, with its stage and engine | 797.2 kB (now 785 kB) |
+| Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
+| Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |
+| An event in the calendar, over the days | 750 kB (now 729 kB) |
+| Settings of notices, a group on the page of the settings | 765.5 kB (now 754 kB) |
+| Administration | 713 kB (now 702 kB) |
+| Settings | 716.6 kB (now 706 kB) |
+| Calls, before one is open | 721.5 kB (now 711 kB) |
+| A table, by its link | 710.3 kB (now 700 kB) |
+| Any other page | 700 kB (now at most 691 kB, for the rules of notices) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the

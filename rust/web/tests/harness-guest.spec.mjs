@@ -338,3 +338,55 @@ test("the devices are only opened when the guest asks for it", async ({ page, se
   await expect(devices.getByRole("alert")).toContainText("doesn't let Aulora use the microphone");
   expect(await page.evaluate(() => window.asked.flat())).toEqual(["audio"]);
 });
+
+test("a guest sees their own picture before anybody else does, and can hide their room", async ({
+  page,
+  server,
+}) => {
+  const visit = new Visit(server);
+  await visit.opens();
+  await visit.is("pending");
+  await page.addInitScript(() => {
+    if (!("MediaStream" in window && navigator.mediaDevices)) return;
+    window.films = [];
+    window.asked = [];
+    navigator.mediaDevices.getUserMedia = async (options) => {
+      window.asked.push(...Object.keys(options));
+      const canvas = document.createElement("canvas");
+      canvas.getContext("2d").fillRect(0, 0, 9, 9);
+      const stream = canvas.captureStream();
+      window.films.push(...stream.getTracks());
+      return stream;
+    };
+  });
+  await open(page);
+  const devices = page.getByRole("region", { name: "Camera and microphone" });
+  const camera = devices.getByRole("checkbox", { name: "Join with my camera on" });
+  await expect(camera).not.toBeChecked();
+  if (!(await page.evaluate(() => "films" in window))) return;
+  const films = () =>
+    page.evaluate(() => window.films.filter(({ readyState }) => readyState === "live").length);
+  const own = devices.getByRole("img", { name: "Your camera, which nobody else sees yet" });
+  await camera.check();
+  await expect(own).toBeVisible();
+  // They have turned on only that.
+  expect(await page.evaluate(() => window.asked)).toEqual(["video"]);
+  expect(await films()).toBe(1);
+
+  // What covers a room is a file that only they load.
+  const behind = devices.getByRole("combobox", { name: /^Behind me/ });
+  await expect(behind).toHaveValue("room");
+  await page.route(/guest-part-cover/, (route) => route.abort());
+  await behind.selectOption("My room, blurred");
+  await expect(devices.getByText(/^Your background can’t be covered right now/)).toBeVisible();
+  await expect(own).toBeHidden();
+  expect(await films()).toBe(0);
+  await behind.selectOption("My room, as it is");
+  await expect(own).toBeVisible();
+
+  // The camera is free again before the call begins.
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await expect.poll(films).toBe(0);
+});

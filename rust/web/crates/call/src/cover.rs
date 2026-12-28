@@ -2,17 +2,17 @@
 //! in a thread of its own, and this begins it and takes the pictures there and back. The
 //! camera's own track never leaves here: if anything fails, there is no picture at all.
 use crate::{
-    filter::rest,
+    filter::in_time,
     js,
     sending::{Covering, Filmed, Shaper, copied},
     voice::named,
 };
-use aulora_client_calls::devices::Uncovered;
+use aulora_client_calls::devices::{BACKGROUNDS, Background, OWN, Uncovered};
 use core::cell::{Cell, RefCell};
 use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement,
     HtmlVideoElement, ImageBitmap, ImageData, MediaStream, MediaStreamTrack, MessageEvent, Url,
@@ -39,54 +39,112 @@ pub enum Behind {
     Picture(String),
 }
 
+/// What to draw for what somebody chose, or nothing for the room itself. `own` finds their own
+/// picture. One that is gone gives way to a blur, and never to the room.
+#[must_use]
+pub fn behind(background: &Background, own: impl FnOnce() -> Option<String>) -> Option<Behind> {
+    let id = match background {
+        Background::Room => return None,
+        Background::Blur { strong } => return Some(Behind::Blur { strong: *strong }),
+        Background::Picture(id) => id,
+    };
+    let found = if id == OWN {
+        own().map(Behind::Picture)
+    } else {
+        let known = BACKGROUNDS.iter().find(|(name, ..)| name == id);
+        known.map(|(_, _, colors)| Behind::Colors(*colors))
+    };
+    Some(found.unwrap_or(Behind::Blur { strong: true }))
+}
+
 /// Hears if it stops after it has begun. Nothing is sent any more then.
 pub type Told = Rc<dyn Fn(Uncovered)>;
 
 /// The name of the error if it can't begin. An error of the camera has another.
 pub const UNCOVERED: &str = "Uncovered";
 
-fn uncovered() -> JsValue {
+/// That error, also for whoever couldn't even load what covers a room.
+#[must_use]
+pub fn uncovered() -> JsValue {
     js::object(&[("name", UNCOVERED.into())]).into()
 }
 
-/// What a `data:` address has in it. A page may not ask for one like for a file.
+fn reason(error: &JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| [js::text(error, "name"), js::text(error, "message")].join(": "))
+}
+
+/// The same with what went wrong, for whoever looks for the reason. No page shows it.
+fn because(error: &JsValue) -> JsValue {
+    let failed = uncovered();
+    js::set(&failed, "message", &reason(error).into());
+    failed
+}
+
 #[must_use]
-pub fn picture(address: &str) -> Option<Blob> {
-    let (head, data) = address.strip_prefix("data:")?.split_once(',')?;
-    let kind = head.strip_suffix(";base64")?;
-    if !kind.starts_with("image/") {
-        return None;
-    }
-    let text = web_sys::window()?.atob(data).ok()?;
+pub fn is_uncovered(error: &JsValue) -> bool {
+    js::text(error, "name") == UNCOVERED
+}
+
+/// What a `data:` address has in it. A page may not ask for one like for a file.
+/// The error says what kind it was and how much of it there is, and nothing of what it shows.
+pub fn picture(address: &str) -> Result<Blob, JsValue> {
+    let (head, data) = address.split_once(',').unwrap_or_default();
+    let kind = head
+        .strip_prefix("data:")
+        .and_then(|head| head.strip_suffix(";base64"))
+        .filter(|kind| kind.starts_with("image/") && !data.is_empty());
+    let Some(kind) = kind else {
+        let head: String = head.chars().take(40).collect();
+        let long = data.len();
+        return Err(format!("this isn't a picture: \"{head}\" with {long} letters").into());
+    };
+    let text = web_sys::window().ok_or(JsValue::UNDEFINED)?.atob(data)?;
     let bytes: Vec<u8> = text.chars().map(|letter| letter as u8).collect();
     let about = BlobPropertyBag::new();
     about.set_type(kind);
     let parts = Array::of1(&Uint8Array::from(&bytes[..]));
-    Blob::new_with_u8_array_sequence_and_options(&parts, &about).ok()
+    Blob::new_with_u8_array_sequence_and_options(&parts, &about)
 }
 
-/// The same as its pixels, which arrive in a thread in every browser.
+/// Its pixels. None of this leaves the process of the page: Safari has an `ImageBitmap` and an
+/// ordinary canvas in another, out of which it gives nothing on a computer without graphics.
 async fn pixels(address: &str) -> Result<ImageData, JsValue> {
-    let blob = picture(address).ok_or(JsValue::UNDEFINED)?;
-    let url = Url::create_object_url_with_blob(&blob)?;
+    let file = picture(address)?;
+    let fails = |what: &'static str| {
+        // A whole number: what writes the others is as large as the rest of this part, and the
+        // page for guests has it nowhere else.
+        let (kind, size) = (file.type_(), file.size() as u64);
+        move |error: JsValue| -> JsValue {
+            let why = reason(&error);
+            format!("a picture of {kind} with {size} bytes, {what}: {why}").into()
+        }
+    };
+    let url = Url::create_object_url_with_blob(&file).map_err(fails("its address"))?;
     let image = HtmlImageElement::new()?;
     image.set_src(&url);
-    let decoded = JsFuture::from(image.decode()).await;
+    let decoded = in_time(&image.decode(), PATIENCE).await;
     let _ = Url::revoke_object_url(&url);
-    decoded?;
-    let (canvas, pen) = canvas()?;
+    decoded.map_err(fails("decode"))?;
+    let (canvas, pen) = canvas(true)?;
     let (width, height) = (image.natural_width(), image.natural_height());
     canvas.set_width(width);
     canvas.set_height(height);
-    pen.draw_image_with_html_image_element(&image, 0.0, 0.0)?;
+    pen.draw_image_with_html_image_element(&image, 0.0, 0.0)
+        .map_err(fails("drawImage"))?;
     pen.get_image_data(0.0, 0.0, width.into(), height.into())
+        .map_err(fails("getImageData"))
 }
 
-fn canvas() -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
+/// `is_read`: whether its pixels are wanted back.
+fn canvas(is_read: bool) -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
     let document = web_sys::window().and_then(|window| window.document());
     let document = document.ok_or(JsValue::UNDEFINED)?;
     let canvas: HtmlCanvasElement = document.create_element("canvas")?.unchecked_into();
-    let pen = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?;
+    let how = js::object(&[("willReadFrequently", is_read.into())]);
+    let pen = canvas.get_context_with_context_options("2d", &how)?;
+    let pen = pen.ok_or(JsValue::UNDEFINED)?;
     Ok((canvas, pen.unchecked_into()))
 }
 
@@ -144,7 +202,7 @@ impl Pump {
         video.set_muted(true);
         video.set_attribute("playsinline", "")?;
         video.set_src_object(Some(&MediaStream::new_with_tracks(&Array::of1(raw))?));
-        let (canvas, pen) = canvas()?;
+        let (canvas, pen) = canvas(false)?;
         Ok(Rc::new(Self {
             window,
             worker: worker.clone(),
@@ -305,7 +363,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
                 theirs.replace(track.is_truthy().then(|| track.unchecked_into()));
                 let _ = yes.call0(&JsValue::NULL);
             } else if !is_ready.get() {
-                let _ = no.call0(&JsValue::NULL);
+                let _ = no.call1(&JsValue::NULL, &js::get(&data, "failed"));
             } else {
                 told(if is(&data, "slow") {
                     Uncovered::Slow
@@ -361,11 +419,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
     } else {
         covered.is_shared.set(handle.is_some());
     }
-    let late = future_to_promise(async {
-        rest(PATIENCE).await;
-        Err(JsValue::UNDEFINED)
-    });
-    JsFuture::from(Promise::race(&Array::of2(&ready, &late))).await?;
+    in_time(&ready, PATIENCE).await?;
 
     if let Some(track) = theirs.take() {
         covered.made.replace(Some(track));
@@ -397,9 +451,9 @@ fn covering(behind: Behind, told: Told) -> Covering {
         Box::pin(async move {
             // Another handle to the same track. Wherever it failed, the camera is off.
             let camera = Clone::clone(&raw);
-            begin(raw, behind, told).await.map_err(|_| {
+            begin(raw, behind, told).await.map_err(|error| {
                 camera.stop();
-                uncovered()
+                because(&error)
             })
         })
     })

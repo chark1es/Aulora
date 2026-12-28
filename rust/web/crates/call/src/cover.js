@@ -200,13 +200,15 @@ class Cover {
 
   /** What stands behind the person instead: a picture, or soft colours. */
   paint(width, height) {
+    // Drawn in this process. Safari may give nothing out of the one for graphics.
+    const here = { willReadFrequently: true };
     const canvas = new OffscreenCanvas(width, height);
-    const pen = canvas.getContext("2d");
+    const pen = canvas.getContext("2d", here);
     const { picture, colors } = this.behind;
     if (picture) {
       // It comes as its pixels: Safari can lose an `ImageBitmap` on its way into a thread.
       const all = new OffscreenCanvas(picture.width, picture.height);
-      all.getContext("2d").putImageData(picture, 0, 0);
+      all.getContext("2d", here).putImageData(picture, 0, 0);
       pen.drawImage(all, ...cut(picture, width, height), 0, 0, width, height);
     } else {
       const across = pen.createLinearGradient(0, 0, width, height);
@@ -341,13 +343,12 @@ async function carry({ readable, writable }) {
     try {
       const { displayWidth, displayHeight, timestamp } = frame;
       const goesOn = cover.draw(frame, displayWidth, displayHeight, timestamp);
-      if (!goesOn) {
-        cover.sent.close();
-        return end({ slow: true });
-      }
+      if (!goesOn) return end({ slow: true });
       await writer.write(cover.sent);
     } finally {
       frame.close();
+      // Whoever took it has a handle of their own by now, or never will.
+      cover.sent?.close();
     }
   }
 }

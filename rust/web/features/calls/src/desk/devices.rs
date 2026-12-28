@@ -1,7 +1,7 @@
 //! What this person has chosen for microphone, speaker and camera, and talking only
 //! while something is held.
 use super::Desk;
-use aulora_api::{Id, calls::CallKind};
+use aulora_api::Id;
 use aulora_client_calls::{
     Session,
     devices::{self, Background, Change, Devices, KEY, Kind, Level, OWN, OWN_KEY, Switch},
@@ -160,15 +160,13 @@ impl Desk {
         if muted {
             self.mute(true);
         }
-        let films = self.session.with_value(|session| {
-            session.as_ref().is_some_and(|session| {
-                let is_video = session
-                    .call()
-                    .is_some_and(|call| call.kind == CallKind::Video);
-                is_video && session.rights().camera && !session.media().camera
-            })
+        let can = self.session.with_value(|session| {
+            session
+                .as_ref()
+                .is_some_and(|session| session.rights().camera && !session.media().camera)
         });
-        if camera && films {
+        // Only for whoever wants that. Nobody else is seen before they turn it on.
+        if camera && can {
             self.open_camera();
         }
     }

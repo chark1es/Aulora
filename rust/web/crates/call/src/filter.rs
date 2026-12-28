@@ -23,7 +23,7 @@ use web_sys::{
 const LOOKS: u32 = 20;
 const LOOK: i32 = 50;
 
-pub async fn rest(milliseconds: i32) {
+async fn rest(milliseconds: i32) {
     let waits = Promise::new(&mut |done, _| {
         if let Some(window) = web_sys::window() {
             let _ =
@@ -31,6 +31,23 @@ pub async fn rest(milliseconds: i32) {
         }
     });
     let _ = JsFuture::from(waits).await;
+}
+
+/// What comes of it, or an error if nothing has after so many milliseconds. A browser may never
+/// answer, and whoever waits for it would never be heard or seen.
+pub async fn in_time(work: &Promise, milliseconds: i32) -> Result<JsValue, JsValue> {
+    let late = future_to_promise(async move {
+        rest(milliseconds).await;
+        Err("it took too long".into())
+    });
+    JsFuture::from(Promise::race(&Array::of2(work, &late))).await
+}
+
+/// Loads what runs beside the page.
+pub async fn beside(context: &AudioContext) -> Result<(), JsValue> {
+    let module = named("voice").ok_or(JsValue::UNDEFINED)?;
+    in_time(&context.audio_worklet()?.add_module(&module)?, PATIENCE).await?;
+    Ok(())
 }
 
 /// Without a sound output some browsers never begin, and what never begins is silent.
@@ -52,24 +69,25 @@ fn values(filter: Filter) -> JsValue {
 
 /// The network was made for this many samples in a second, and knows nothing else.
 const RATE: f32 = 48_000.0;
-/// How long its file may take, in milliseconds. Nobody is heard before.
+/// How long each may take: the network's file, what runs beside the page, and its first word.
+/// In milliseconds. Nobody is heard before.
 const PATIENCE: i32 = 10_000;
 
 /// The network, or nothing if it can't be had here. Ask before the microphone is opened:
 /// only then may the browser's own suppression be off.
 pub async fn network() -> Option<ArrayBuffer> {
     let address = named("quiet")?;
-    let asked = web_sys::window()?.fetch_with_str(&address);
-    let late = future_to_promise(async {
-        rest(PATIENCE).await;
-        Ok(JsValue::UNDEFINED)
+    let window = web_sys::window()?;
+    // With all of its bytes, which can stop on the way after the answer has come.
+    let asked = future_to_promise(async move {
+        let answer = JsFuture::from(window.fetch_with_str(&address)).await?;
+        let answer: Response = answer.dyn_into()?;
+        if !answer.ok() {
+            return Err(JsValue::UNDEFINED);
+        }
+        JsFuture::from(answer.array_buffer()?).await
     });
-    let answer = JsFuture::from(Promise::race(&Array::of2(&asked, &late))).await;
-    let answer: Response = answer.ok()?.dyn_into().ok()?;
-    if !answer.ok() {
-        return None;
-    }
-    let bytes = JsFuture::from(answer.array_buffer().ok()?).await.ok()?;
+    let bytes = in_time(&asked, PATIENCE).await.ok()?;
     // Whether this browser can run it. Beside the page nobody hears of an error.
     let runs = js_sys::WebAssembly::validate(&bytes).unwrap_or(false);
     runs.then(|| bytes.unchecked_into())
@@ -124,11 +142,7 @@ async fn begun(node: &AudioWorkletNode) -> Result<bool, JsValue> {
         port.set_onmessage(Some(&done));
         node.set_onprocessorerror(Some(&fail));
     });
-    let late = future_to_promise(async {
-        rest(PATIENCE).await;
-        Err(JsValue::UNDEFINED)
-    });
-    let said = JsFuture::from(Promise::race(&Array::of2(&says, &late))).await?;
+    let said = in_time(&says, PATIENCE).await?;
     Ok(js::get(&js::get(&said, "data"), "network").is_truthy())
 }
 
@@ -145,8 +159,7 @@ async fn build(
     ),
     JsValue,
 > {
-    let module = named("voice").ok_or(JsValue::UNDEFINED)?;
-    JsFuture::from(context.audio_worklet()?.add_module(&module)?).await?;
+    beside(context).await?;
     if !begins(context).await {
         return Err(JsValue::UNDEFINED);
     }

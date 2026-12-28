@@ -2,6 +2,7 @@
 //! apart at [`load`]. Reach what it returns from nowhere else, or all of it moves
 //! into the first file.
 use crate::{choices::Choices, devices, room};
+use aulora_web_call::MakeCover;
 use aulora_web_client::Http;
 use serde_json::Value;
 use std::rc::Rc;
@@ -49,4 +50,14 @@ fn call() -> Result<Part, SplitLoaderError> {
 /// `None` if it couldn't be loaded. Asking again tries again.
 pub async fn load() -> Option<Part> {
     call().await.ok()
+}
+
+#[wasm_split(cover, fallible)]
+fn cover() -> Result<MakeCover, SplitLoaderError> {
+    Ok(aulora_web_call::cover())
+}
+
+/// What covers a room, in a file of its own, for the few who choose that.
+pub async fn covers() -> Option<MakeCover> {
+    cover().await.ok()
 }

@@ -35,7 +35,7 @@ pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<
         .as_ref()
         .and_then(|local| local.with(|store| store.draft(&stream, SLOT)).ok());
     let mut now = match &kept {
-        Some(kept) => serde_json::from_str(&kept.text).unwrap_or_default(),
+        Some(kept) => aulora_api::decode(kept.text.as_bytes()).unwrap_or_default(),
         // Without a store it lasts as long as the page.
         None => all.get_untracked(),
     };

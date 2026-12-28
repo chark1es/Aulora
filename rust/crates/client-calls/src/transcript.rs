@@ -2,14 +2,13 @@
 //! what can be done about each. How a voice gets into one is in
 //! [`scribe`](crate::scribe).
 use aulora_api::{
-    Id,
+    Id, read,
     transcripts::{
         Library, Line, LiveTranscript, MAX_ITEM, MAX_ITEMS, MAX_OVERVIEW, MAX_RETENTION_DAYS,
         ModelStatus, Service, Summary, SummaryStatus, Transcript, TranscriptChange,
         TranscriptDetail, TranscriptStatus,
     },
 };
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The stream with the newest ones.
@@ -27,10 +26,6 @@ const LOST_MS: i64 = 10 * MINUTE;
 #[must_use]
 pub fn stream(transcript: &Id) -> String {
     format!("transcript:{transcript}")
-}
-
-fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
-    T::deserialize(data).ok()
 }
 
 /// The newest transcripts, and older ones that were asked for.

@@ -1,0 +1,12 @@
+# What the transcriber of 2.x asks for. The program is that of infra/transcriber, whose own list
+# is for 1.x and has an older FastAPI. speech-requirements.txt is the lock made of this one.
+fastapi==0.168.4
+starlette==1.11.2
+uvicorn[standard]==0.34.0
+# The speech engine, NVIDIA Parakeet through ONNX Runtime.
+onnx-asr==0.12.0
+numpy==2.5.4
+onnxruntime==1.32.0
+# Loads the model. Versions from 1.0 on have another interface.
+huggingface_hub==0.36.2
+requests==2.34.2

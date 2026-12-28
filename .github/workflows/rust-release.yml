@@ -66,6 +66,7 @@ jobs:
           AULORA_ANDROID_TRACK: ${{ vars.AULORA_ANDROID_TRACK }}
           AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
           AULORA_IOS_GROUP: ${{ vars.AULORA_IOS_GROUP }}
+          AULORA_RELEASE_CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
           PLAY_TRACK: ${{ vars.PLAY_TRACK }}
           STORES_SERVE_2: ${{ vars.STORES_SERVE_2 }}
           TZ: UTC
@@ -124,10 +125,10 @@ jobs:
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
           mkdir -p "$RUNNER_TEMP/images"
-          for target in server tools proxy; do
+          for target in proxy push server speech tools; do
             docker buildx build -f rust/deploy/Dockerfile --target "$target" \
               --platform "linux/$ARCH" --provenance=false --sbom=false \
-              --build-context web="$RUNNER_TEMP/client" \
+              --build-context web="$RUNNER_TEMP/client" --build-context infra=infra \
               --build-arg AULORA_VERSION="$VERSION" --build-arg AULORA_RELEASE_KEYS="$KEYS" \
               --label org.opencontainers.image.title="aulora-$target" \
               --label org.opencontainers.image.source="$SOURCE" \
@@ -135,6 +136,14 @@ jobs:
               --label org.opencontainers.image.revision="$GITHUB_SHA" \
               --label org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0 \
               --output "type=oci,dest=$RUNNER_TEMP/images/$target-$ARCH.tar" rust
+            # The list that is in the image too: its packages, and where their source is.
+            docker buildx build -f rust/deploy/Dockerfile --target "$target-packages" \
+              --platform "linux/$ARCH" --provenance=false --build-context infra=infra \
+              --output "type=local,dest=$RUNNER_TEMP/packages/$target" rust
+            mkdir -p "$RUNNER_TEMP/inventory"
+            cp "$RUNNER_TEMP/packages/$target/packages.txt" "$RUNNER_TEMP/inventory/aulora-$target-$ARCH-packages.txt"
+            mkdir -p "$RUNNER_TEMP/lists"
+            cp "$RUNNER_TEMP/packages/$target/packages.json" "$RUNNER_TEMP/lists/$target-$ARCH.json"
           done
           ls -lh "$RUNNER_TEMP/images"
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -146,8 +155,7 @@ jobs:
           SYFT: ${{ steps.syft.outputs.cmd }}
           ARCH: ${{ matrix.arch }}
         run: |
-          mkdir -p "$RUNNER_TEMP/inventory"
-          for target in server tools proxy; do
+          for target in proxy push server speech tools; do
             "$SYFT" scan "oci-archive:$RUNNER_TEMP/images/$target-$ARCH.tar" \
               -o "spdx-json=$RUNNER_TEMP/inventory/aulora-$target-$ARCH.spdx.json"
           done
@@ -163,6 +171,39 @@ jobs:
           name: inventory-${{ matrix.arch }}
           path: ${{ runner.temp }}/inventory
           if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lists-${{ matrix.arch }}
+          path: ${{ runner.temp }}/lists
+          if-no-files-found: error
+          retention-days: 3
+
+  sources:
+    # A copy of the source of everything in the images that is under the GPL or LGPL. The places
+    # belong to others, and we owe it for longer than they may keep it.
+    needs: [plan, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: lists-*, merge-multiple: true, path: "${{ runner.temp }}/lists" }
+      - name: Get them
+        env:
+          # A final version needs all of them. A preview says which are missing.
+          STRICT: ${{ needs.plan.outputs.prerelease == 'false' && '--strict' || '' }}
+        run: |
+          python3 -B rust/deploy/release/collect.py archive "$RUNNER_TEMP/lists" "$RUNNER_TEMP/sources" ${STRICT:+"$STRICT"}
+          ls -lh "$RUNNER_TEMP/sources"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources
+          path: ${{ runner.temp }}/sources
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 3
 
   programs:
@@ -303,7 +344,7 @@ jobs:
       signed: ${{ needs.plan.outputs.publish == 'true' || inputs.signed }}
 
   assemble:
-    needs: [plan, images, programs, inventory, desktop, android, ios]
+    needs: [plan, images, sources, programs, inventory, desktop, android, ios]
     # Those that aren't ready are skipped. One that failed stops everything.
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
@@ -313,6 +354,7 @@ jobs:
       DATE: ${{ needs.plan.outputs.date }}
       AULORA_ANDROID_PAGE: ${{ vars.AULORA_ANDROID_PAGE }}
       AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
+      AULORA_RELEASE_CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -323,6 +365,8 @@ jobs:
         with: { pattern: program-*, merge-multiple: true, path: "${{ runner.temp }}/in/programs" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: inventory-*, merge-multiple: true, path: "${{ runner.temp }}/in/inventory" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: sources, path: "${{ runner.temp }}/in/sources" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: part-*, path: "${{ runner.temp }}/downloaded" }
       - name: Put everything together
@@ -392,7 +436,7 @@ jobs:
           docker compose --profile '*' logs --no-color --tail=100
 
   packages:
-    # Whether an installed 1.x app can replace itself with them.
+    # Whether they install and start on a system without Aulora. An update from 1.x only warns.
     needs: [plan, assemble]
     if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.plan.outputs.parts), 'desktop') }}
     uses: ./.github/workflows/rust-release-packages.yml
@@ -475,7 +519,7 @@ jobs:
         run: |
           skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           owner=$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY_OWNER")
-          for image in server tools proxy; do
+          for image in proxy push server speech tools; do
             to=ghcr.io/$owner/aulora-$image
             want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
             if there=$(skopeo inspect --raw "docker://$to:$VERSION" 2>/dev/null | sha256sum) &&
@@ -490,7 +534,7 @@ jobs:
           skopeo logout ghcr.io
           echo "owner=$owner" >> "$GITHUB_OUTPUT"
           # A new package on ghcr.io is private, and then nobody could install this.
-          for image in server tools proxy; do
+          for image in proxy push server speech tools; do
             want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
             skopeo inspect --no-creds --raw "docker://ghcr.io/$owner/aulora-$image@$want" > /dev/null || {
               echo "::error::aulora-$image can't be read without an account. Make the package public on GitHub, then run this job again"
@@ -518,6 +562,20 @@ jobs:
           subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-proxy
           subject-digest: ${{ steps.push.outputs.proxy }}
           push-to-registry: false
+      - name: Say where the images come from (push)
+        if: steps.before.outputs.out != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-push
+          subject-digest: ${{ steps.push.outputs.push }}
+          push-to-registry: false
+      - name: Say where the images come from (speech)
+        if: steps.before.outputs.out != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ steps.push.outputs.owner }}/aulora-speech
+          subject-digest: ${{ steps.push.outputs.speech }}
+          push-to-registry: false
       - name: Say where the files come from
         if: steps.before.outputs.out != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -539,7 +597,7 @@ jobs:
       - name: Tell the apps
         if: needs.plan.outputs.prerelease == 'false'
         run: |
-          # Built into 1.9.2, so never rename it:
+          # Built into the apps, so never rename it:
           # releases/download/apps-stable/latest.json and releases/tag/apps-stable
           cd "$RUNNER_TEMP/release"
           mkdir -p "$RUNNER_TEMP/feed"
@@ -549,8 +607,8 @@ jobs:
           fi
           gh release upload apps-stable "$RUNNER_TEMP/feed/latest.json" --clobber
           gh release edit apps-stable --latest=false --notes-file aulora-apps.md
-          # A 1.9.2 app leads people here as soon as its server reports 2.x. So servers hear
-          # of this release only once everything here can be fetched.
+          # A server that updates first could ask its people for an app that isn't here yet. So
+          # servers hear of this release only once everything here can be fetched.
           at=https://github.com/$GH_REPO/releases
           for try in {1..24}; do
             if curl -fsSL "$at/download/apps-stable/latest.json" -o "$RUNNER_TEMP/seen.json" &&
@@ -567,11 +625,12 @@ jobs:
           # Both names are built into servers that are out, so never rename them.
           cd "$RUNNER_TEMP/release"
           tell() {
-            about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version $3. They look here by themselves."
+            about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version $3. They look here by themselves. To set up a server, download install.sh here, or install.ps1 on Windows. The page of the version says how to run it."
             if ! gh release view "$1" > /dev/null 2>&1; then
               gh release create "$1" --latest=false --title "$2" --target "$GITHUB_SHA" --notes "$about"
             fi
-            gh release upload "$1" aulora-server.json.sig aulora-server.json --clobber
+            # The guides name this page, so that nobody has to look for the newest version.
+            gh release upload "$1" install.sh install.ps1 aulora-server.json.sig aulora-server.json --clobber
             gh release edit "$1" --latest=false --notes "$about"
           }
           if [ "$PRERELEASE" = false ]; then

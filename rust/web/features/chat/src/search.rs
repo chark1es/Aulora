@@ -6,6 +6,7 @@ use aulora_api::{
     Code, Id,
     access::Permission,
     chat::{Archive, ChannelSnapshot, Heads, MAX_MESSAGES, Message, MessagesById},
+    read,
 };
 use aulora_client_chat::{ById, track::searchable};
 use aulora_storage::{ArchivePage, matches};
@@ -15,7 +16,6 @@ use aulora_web_storage::BrowserUnicode;
 use aulora_web_ui::{Dialog, TextField};
 use aulora_web_workspace::{Workspace, chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 /// Filling the index can wait until the page has settled.
@@ -213,7 +213,7 @@ impl Index {
         let cursor = shelf::cursor(&local, &stream);
         let subscription = live.subscribe_from(&stream, cursor, move |update| match update {
             StreamUpdate::Snapshot { head, data } => {
-                if let Ok(found) = ChannelSnapshot::deserialize(data) {
+                if let Some(found) = read::<ChannelSnapshot>(data) {
                     shelf::snapshot(&local, &name, *head, &found);
                 }
             }
@@ -223,7 +223,7 @@ impl Index {
                 let message = data
                     .as_ref()
                     .filter(|_| kind == "message")
-                    .and_then(|data| Message::deserialize(data).ok());
+                    .and_then(read::<Message>);
                 shelf::event(&local, &name, *seq, message.as_ref());
             }
             StreamUpdate::Ready | StreamUpdate::Closed(_) => ready.set(true),

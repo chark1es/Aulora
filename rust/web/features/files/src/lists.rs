@@ -2,6 +2,7 @@
 use aulora_api::{
     Code, Id,
     files::{File, List, Open, Page, Shelf},
+    read,
 };
 use aulora_client_files::shelf::{Ask, Files, stream};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
@@ -125,7 +126,7 @@ impl Lists {
     fn hear(self, update: &StreamUpdate) {
         match update {
             StreamUpdate::Snapshot { data, .. } if self.follows() => {
-                if let Ok(page) = Page::deserialize(data) {
+                if let Some(page) = read::<Page>(data) {
                     self.replace(page);
                 }
             }
@@ -134,7 +135,7 @@ impl Lists {
                 data: Some(data),
                 ..
             } if kind == "file" => {
-                if let Ok(News { file }) = News::deserialize(data) {
+                if let Some(News { file }) = read::<News>(data) {
                     self.update(|files| files.changed(file));
                     self.catch_up();
                 }

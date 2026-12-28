@@ -1,15 +1,17 @@
 //! Carries out what [`Connection`] decides, in a page.
 use crate::{
-    Connection, Effect, Fetch, Link, News, Reply, decode,
+    Connection, Effect, Fetch, Link, News, Reply,
     log::{self, Level},
 };
-use aulora_api::{Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
+use aulora_api::{
+    Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, decode, identity::GetMe, read,
+};
 use aulora_api_client::{
     Reader,
     sign_in::{Method, Request},
 };
 use futures_channel::oneshot;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -131,7 +133,7 @@ impl Http {
     pub async fn ask<Q: Query>(&self, query: &Q) -> Result<Q::Output, Failure> {
         let body = serde_json::to_string(query).map_err(|_| unreadable())?;
         let output = self.ask_as(Q::NAME, body).await?;
-        Q::Output::deserialize(&output).map_err(|_| unreadable())
+        read(&output).ok_or_else(unreadable)
     }
 
     /// The same for a caller that has the query only as its name and its JSON.
@@ -519,7 +521,7 @@ impl Live {
     pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
         let args = serde_json::to_value(command).map_err(|_| unreadable())?;
         let output = self.wait_for(new_id(), C::NAME, args, C::LARGE).await?;
-        C::Output::deserialize(&output).map_err(|_| unreadable())
+        read(&output).ok_or_else(unreadable)
     }
 
     /// For the outbox, which has its own IDs.
@@ -641,7 +643,7 @@ impl Live {
             let frame = event
                 .data()
                 .as_string()
-                .and_then(|text| serde_json::from_str::<Server>(&text).ok());
+                .and_then(|text| Server::parse(text.as_bytes()));
             // A frame from a newer server that this can't read is skipped.
             if let Some(frame) = frame {
                 live.act(|c, now| c.received(frame, now));

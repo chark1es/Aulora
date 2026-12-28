@@ -4,7 +4,7 @@ use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Uncovered;
 use aulora_web_call::{
     Behind, Clerk, Covering, MakeCover, Mine, Over, Page, Sound, Source, State, Status, Told,
-    Voice, Writer, codec_name,
+    Voice, Writer, codec_name, uncovered,
 };
 use aulora_web_calls::{
     Covers, Engine, Facts, Filter, INSIDE, Kit, Line, MakeWriter, Opening, Powers, Room, Voices,
@@ -223,7 +223,10 @@ fn cover(behind: Behind, told: Told) -> Covering {
     };
     COVERS.with_borrow_mut(|covers| covers.push(what));
     TOLD.set(Some(told));
-    Rc::new(|_| Box::pin(async { Err(JsValue::UNDEFINED) }))
+    Rc::new(|raw| {
+        raw.stop();
+        Box::pin(async { Err(uncovered()) })
+    })
 }
 
 const COVER: Covers = || {
@@ -307,7 +310,18 @@ pub fn begin(shell: Shell) {
         text: |id| view! { <p>{format!("What is said in {id}")}</p> }.into_any(),
     };
     ALLOWS.set(Some(RwSignal::new((true, true))));
-    aulora_web_calls::begin(shell, facts, ENGINE, VOICE, COVER);
+    aulora_web_calls::know(facts);
+    aulora_web_calls::begin(shell, ENGINE, VOICE, COVER);
+}
+
+pub fn rail_end(shell: Shell) -> AnyView {
+    const RAIL: Part = || {
+        Box::pin(async {
+            let draw: Draw = |_, _| aulora_web_calls::rail();
+            Some(draw)
+        })
+    };
+    aulora_web_calls::rail_end(shell, RAIL)
 }
 
 pub fn above(shell: Shell) -> AnyView {

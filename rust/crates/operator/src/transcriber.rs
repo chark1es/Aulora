@@ -3,7 +3,7 @@
 use crate::{
     env_file::EnvFile,
     host::{Folder, Machine, download},
-    install, settings,
+    install, release, settings,
     update::Updater,
     vault::{add_profile, remove_profile},
 };
@@ -54,8 +54,7 @@ pub fn on(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     let updater = ready(machine, folder)?;
     add(machine, &mut env)?;
     machine.say("Downloading the transcriber");
-    let pull = ["compose", "--profile", PROFILE, "pull", "--quiet", PROFILE];
-    download(machine, &pull)?;
+    fetch(machine, &env, "speech", PROFILE)?;
     env.save(&folder.env())?;
     // The server starts again too, because it gets the token.
     let started = machine.show(&["compose", "up", "-d"]);
@@ -93,6 +92,22 @@ pub fn off(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
          `transcriber`",
     );
     Ok(())
+}
+
+/// Fetches the image of an optional service. One that somebody built or brought here is nowhere
+/// else.
+pub(crate) fn fetch(
+    machine: &dyn Machine,
+    env: &EnvFile,
+    image: &str,
+    profile: &str,
+) -> anyhow::Result<()> {
+    let own = env.get(&release::variable(image));
+    if own.is_some_and(|own| !own.contains("@sha256:")) {
+        return Ok(());
+    }
+    let pull = ["compose", "--profile", profile, "pull", "--quiet", profile];
+    download(machine, &pull)
 }
 
 /// Not in the middle of an update, which replaces the Compose file.
@@ -155,6 +170,15 @@ mod tests {
         assert_eq!(fake.count("rm --stop --force transcriber"), 1);
         assert_eq!(fake.count("volume"), 0, "the model stays");
         assert!(off(&fake, &place.0).is_err());
+    }
+
+    #[test]
+    fn an_image_that_was_built_here_isn_t_downloaded() {
+        let place = place(&[("AULORA_SPEECH_IMAGE", "aulora-speech:trial")]);
+        let fake = machine("8 16000000000");
+        on(&fake, &place.0).unwrap();
+        assert_eq!(fake.count("pull"), 0);
+        assert_eq!(fake.count("compose up -d"), 1);
     }
 
     #[test]

@@ -8,13 +8,13 @@ use aulora_api::{
         Anchor, ChannelSnapshot, Locate, MAX_MESSAGES, MarkRead, Message, MessagesById, SeeThread,
         Typing, Typist, UnreadCounts, Window,
     },
+    read,
 };
 use aulora_client_chat::{Rights, Typists};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_workspace::{chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
 use std::{cell::Cell, time::Duration};
 use web_sys::VisibilityState;
 
@@ -205,7 +205,7 @@ impl Room {
         let stream = self.id.with_value(chat_stream);
         match update {
             StreamUpdate::Snapshot { head, data } => {
-                let Ok(found) = ChannelSnapshot::deserialize(data) else {
+                let Some(found) = read::<ChannelSnapshot>(data) else {
                     return;
                 };
                 if let Some(local) = self.shell.local() {
@@ -224,7 +224,7 @@ impl Room {
                 let message = data
                     .as_ref()
                     .filter(|_| kind == "message")
-                    .and_then(|data| Message::deserialize(data).ok());
+                    .and_then(read::<Message>);
                 if let Some(local) = self.shell.local() {
                     shelf::event(&local, &stream, *seq, message.as_ref());
                 }
@@ -238,7 +238,7 @@ impl Room {
                 }
             }
             StreamUpdate::Signal { kind, data } if kind == "typing" => {
-                if let Ok(typist) = Typist::deserialize(data) {
+                if let Some(typist) = read::<Typist>(data) {
                     let now = self.shell.live().server_time();
                     self.typists.update(|t| t.received(typist, now));
                     self.watch_typists();

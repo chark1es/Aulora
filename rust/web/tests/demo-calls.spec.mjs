@@ -1,7 +1,7 @@
 // Being in a call, with an engine and a server that the test plays: joining,
 // ringing, the bar, and everything that ends a call. Sound itself is tried in
 // tests/call.
-import { expect, start, test } from "./support.mjs";
+import { expect, phone, start, test } from "./support.mjs";
 
 const heading = (page) =>
   page.locator("[data-view]:not([inert])").getByRole("heading", { level: 1 });
@@ -278,6 +278,23 @@ test("the camera goes on and off, and moves to a new room", async ({ page, serve
   await expect
     .poll(async () => (await calls.sent("calls.set_media")).at(-1))
     .toMatchObject({ camera: false });
+});
+
+test("a message covers none of the buttons of a call", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await button(page, "Camera").press("Enter");
+  const message = page.getByText(/^Others see your room/);
+  await expect(message).toBeVisible();
+  const box = page.getByRole("region", { name: "Call controls" });
+  const all = await bar(page).or(box).getByRole("button").all();
+  expect(all.length).toBeGreaterThan(4);
+  // It looks whether a click would reach the button, and doesn't click.
+  for (const one of all) await one.click({ trial: true, timeout: 5_000 });
+  await expect(message).toBeVisible();
+  // It stays until it was read.
+  await button(page, "Dismiss").click();
+  await expect(message).toHaveCount(0);
 });
 
 /** The stage of the call, with its people in their order. */
@@ -976,19 +993,19 @@ async function equipped(page, kept = {}) {
     } else {
       Object.defineProperty(navigator, "mediaDevices", { value: own });
     }
-    const key = "aulora.voiceSettings.v1";
+    const key = "aulora.devices";
     if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(kept));
   }, kept);
 }
 const chosen = (page) =>
-  page.evaluate(() => JSON.parse(localStorage.getItem("aulora.voiceSettings.v1")));
+  page.evaluate(() => JSON.parse(localStorage.getItem("aulora.devices")));
 
 test("devices are chosen in the middle of a call, hold at once, and stay chosen", async ({
   page,
   server,
   rust,
 }) => {
-  await equipped(page, { streamQuality: "saver" });
+  await equipped(page, { somethingNewer: "yes" });
   const calls = await arrive(page, server, rust);
   // Without these two, everything below would only say that there is nothing to choose.
   const listed = await page.evaluate(() => navigator.mediaDevices.enumerateDevices());
@@ -1015,7 +1032,7 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   await dialog.getByRole("combobox", { name: "Largest picture of my camera" }).selectOption("1080p");
   await dialog.getByRole("checkbox", { name: "Join muted" }).check();
   expect(await chosen(page)).toEqual({
-    streamQuality: "saver",
+    somethingNewer: "yes",
     inputDeviceId: "desk",
     inputVolume: 0.5,
     noiseGateThreshold: 0.25,
@@ -1035,7 +1052,7 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
   await expect.poll(() => calls.pictures()).toEqual([["camera", 1920, 1080]]);
 });
 
-test("what was chosen in 1.x holds for the next call", async ({ page, server, rust }) => {
+test("what was chosen before holds for the next call", async ({ page, server, rust }) => {
   await equipped(page, { inputDeviceId: "desk", outputVolume: 0.5, joinMuted: true });
   const calls = await arrive(page, server, rust);
   await join(page, calls);
@@ -1089,22 +1106,116 @@ test("with push-to-talk one is heard only while something is held", async ({
   await text.fill("");
 });
 
-test("a video call begins with the camera, unless somebody chose otherwise", async ({
+for (const kind of ["voice", "video"]) {
+  test(`nobody is seen in a ${kind} call before they turn their camera on`, async ({
+    page,
+    server,
+    rust,
+  }) => {
+    await equipped(page);
+    const calls = await arrive(page, server, rust);
+    await join(page, calls, 0, { kind });
+    const camera = button(page, "Camera");
+    await expect(camera).toHaveAttribute("aria-pressed", "false");
+    // Whatever else happens in the call.
+    await calls.change(calls.call(seated(), { kind, room: 2 }));
+    await expect.poll(async () => (await calls.heard()).length).toBe(2);
+    await calls.says(1, "connected");
+    await expect(button(page, "Mute")).toBeVisible();
+    expect(await calls.pictures()).toEqual([]);
+    expect(await calls.pictures(1)).toEqual([]);
+
+    // The first time, one line says that the room can be covered.
+    const offer = page.getByText("you can put something behind you");
+    await expect(offer).toHaveCount(0);
+    await camera.click();
+    await expect(camera).toHaveAttribute("aria-pressed", "true");
+    const can = await page.evaluate(() => !!document.querySelector("meta[name=cover-program]"));
+    await expect(offer).toHaveCount(can ? 1 : 0);
+    expect((await chosen(page)).backgroundOffered).toBe(can ? true : undefined);
+  });
+
+  test(`whoever wants it joins a ${kind} call with their camera on`, async ({
+    page,
+    server,
+    rust,
+  }) => {
+    await equipped(page, {
+      videoResolution: "360p",
+      joinWithCamera: true,
+      backgroundOffered: true,
+    });
+    const calls = await arrive(page, server, rust);
+    await join(page, calls, 0, { kind });
+    await expect.poll(() => calls.pictures()).toEqual([["camera", 640, 360]]);
+    await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+    // It was said before.
+    await expect(page.getByText("you can put something behind you")).toHaveCount(0);
+    // Another line in the same call is no new call: who turned it off keeps it off.
+    await button(page, "Camera").click();
+    await calls.change(calls.call(seated(), { kind, room: 2 }));
+    await expect.poll(async () => (await calls.heard()).length).toBe(2);
+    await calls.says(1, "connected");
+    expect(await calls.pictures(1)).toEqual([]);
+  });
+}
+
+test("one's own picture is seen before a call, and by nobody else", async ({
   page,
   server,
   rust,
 }) => {
-  await equipped(page, { videoResolution: "360p" });
+  await equipped(page);
+  await page.addInitScript(() => {
+    if (!("MediaStream" in window && "MediaDevices" in window)) return;
+    window.films = [];
+    const value = async () => {
+      const canvas = document.createElement("canvas");
+      canvas.getContext("2d").fillRect(0, 0, 9, 9);
+      const stream = canvas.captureStream();
+      window.films.push(...stream.getTracks());
+      return stream;
+    };
+    Object.defineProperty(MediaDevices.prototype, "getUserMedia", { value });
+  });
   const calls = await arrive(page, server, rust);
-  await join(page, calls, 0, { kind: "video" });
-  await expect.poll(() => calls.pictures()).toEqual([["camera", 640, 360]]);
-  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
-  // Another line in the same call is no new call: who turned it off keeps it off.
-  await button(page, "Camera").click();
-  await calls.change(calls.call(seated(), { kind: "video", room: 2 }));
-  await expect.poll(async () => (await calls.heard()).length).toBe(2);
-  await calls.says(1, "connected");
-  expect(await calls.pictures(1)).toEqual([]);
+  // Playwright's WebKit is built without pictures of a call.
+  if (!(await page.evaluate(() => "films" in window))) return;
+  const films = () =>
+    page.evaluate(() => window.films.filter(({ readyState }) => readyState === "live").length);
+  await button(strip(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  const own = dialog.getByRole("img", { name: "Your camera, which nobody else sees" });
+  const show = button(dialog, "Show me my picture");
+  await expect(show).toBeVisible();
+  await expect(dialog.getByRole("checkbox", { name: "Join with my camera on" })).not.toBeChecked();
+  expect(await films()).toBe(0);
+  await show.click();
+  await expect(own).toBeVisible();
+  expect(await films()).toBe(1);
+  await button(dialog, "Hide my picture").click();
+  await expect(own).toHaveCount(0);
+  expect(await films()).toBe(0);
+
+  // The background is chosen beside it. Without it there is no picture, not even here.
+  await show.click();
+  await expect(own).toBeVisible();
+  await dialog.getByRole("combobox", { name: "Background" }).selectOption("Dusk");
+  await expect(dialog.getByText(/^Your background can’t be covered right now/)).toBeVisible();
+  await expect(own).toHaveCount(0);
+  expect(await films()).toBe(0);
+  expect((await behind(rust)).at(-1)).toEqual(["colors", ["#1e1b4b", "#7c3aed", "#f472b6"]]);
+  await dialog.getByRole("combobox", { name: "Background" }).selectOption("My room, as it is");
+
+  // It ends with the dialog, and nothing of it goes into the call.
+  await show.click();
+  await expect(own).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(films).toBe(0);
+  await join(page, calls);
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "false");
+  expect(await calls.pictures()).toEqual([]);
 });
 
 test("a screen is shared in the size and at the rate that was chosen", async ({
@@ -1309,7 +1420,7 @@ test("a browser without small windows offers none", async ({ page, server, rust 
 /** What was put behind this person so far. */
 const behind = (rust) => rust("covered_with");
 
-test("a room that was hidden in 1.x is covered from the first picture", async ({
+test("a room that is hidden is covered from the first picture", async ({
   page,
   server,
   rust,
@@ -1317,10 +1428,10 @@ test("a room that was hidden in 1.x is covered from the first picture", async ({
   await equipped(page, { backgroundEffect: "blur", joinWithCamera: true });
   const calls = await arrive(page, server, rust);
   await rust("cover_is", "on its way");
-  // In a video call the camera goes on by itself, once it can be covered.
+  // They want their camera on when they join, and it goes on once the room can be covered.
   await join(page, calls, 0, { kind: "video" });
   const camera = button(page, "Camera");
-  await expect(button(bar(page), "Mute")).toBeVisible();
+  await expect(button(page, "Mute")).toBeVisible();
   expect(await calls.pictures()).toEqual([]);
   await rust("cover_is", "");
   await expect(camera).toHaveAttribute("aria-pressed", "true");
@@ -1400,7 +1511,7 @@ test("a background is chosen in a call, and also a picture of one's own", async 
   await field.setInputFiles({ name: "mine.png", mimeType: "image/png", buffer: picture });
   await expect(background).toHaveValue("custom");
   await expect.poll(async () => (await behind(rust)).at(-1)?.[0]).toBe("picture");
-  const kept = () => page.evaluate(() => localStorage.getItem("aulora.voiceBackdrop.v1"));
+  const kept = () => page.evaluate(() => localStorage.getItem("aulora.background"));
   expect(await kept()).toMatch(/^data:image\/jpeg;base64,/);
   await field.setInputFiles({ name: "no.png", mimeType: "image/png", buffer: Buffer.from("no") });
   await expect(dialog.getByText("This browser can't read that picture.")).toBeVisible();
@@ -1485,8 +1596,7 @@ test("the network is offered with its licence, and takes the browser's place", a
   server,
   rust,
 }) => {
-  // As 1.x kept it.
-  await equipped(page, { enhancedNoiseSuppression: true, voiceIsolation: true });
+  await equipped(page, { noise: "network" });
   const calls = await arrive(page, server, rust);
   await join(page, calls);
   const about = async (what) => (await calls.heard())[0].filter(([name]) => name === what);
@@ -1499,17 +1609,11 @@ test("the network is offered with its licence, and takes the browser's place", a
   const text = await page.request.get(licence);
   expect(text.ok()).toBe(true);
   expect(await text.text()).toContain("Xiph.Org Foundation");
-  // 1.x had something stronger, and this doesn't take its place without a word.
-  await expect(dialog).toContainText("You used voice isolation before.");
   const opened = (await about("microphone")).length;
   await noise.selectOption("Remove steady noise");
   await expect.poll(async () => (await about("microphone")).length).toBe(opened + 1);
   await expect(dialog.getByRole("link", { name: "Licence of RNNoise" })).toHaveCount(0);
-  expect(await chosen(page)).toMatchObject({
-    noiseSuppression: true,
-    enhancedNoiseSuppression: false,
-    voiceIsolation: false,
-  });
+  expect(await chosen(page)).toMatchObject({ noise: "usual" });
 });
 
 test("a new version waits for the end of the call", async ({ page, server, rust, browserName }) => {
@@ -1566,6 +1670,34 @@ test("a new version that nobody asked for waits after the call too", async ({
   // Only a click brings it, as without a call.
   await expect(button(page, "Reload")).toBeVisible();
   expect(loads).toBe(0);
+});
+
+test("on a wide page the rail has the call, and on a narrow one the bar has all of it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const box = page.getByRole("region", { name: "Call controls" });
+  await expect(box).toHaveCount(0);
+  await join(page, calls);
+  // Each is there once, wherever it stands.
+  for (const name of ["Mute", "Deafen", "Leave"]) await expect(button(page, name)).toHaveCount(1);
+  if (phone()) {
+    await expect(box).toHaveCount(0);
+    await expect(button(bar(page), "Mute")).toBeVisible();
+    return;
+  }
+  await expect(button(bar(page), "Mute")).toHaveCount(0);
+  await expect(box).toContainText(/1:\d\d/);
+  await button(box, "Mute").click();
+  await expect(button(box, "Mute")).toHaveAttribute("aria-pressed", "true");
+  await box.getByRole("link", { name: "Open the call" }).click();
+  await expect(heading(page)).toHaveText("Porch");
+  await button(box, "Hang up").click();
+  await expect(box).toHaveCount(0);
+  await expect(bar(page)).toHaveCount(0);
+  await expect.poll(() => calls.sent("calls.leave")).toHaveLength(1);
 });
 
 test("signing out ends the call", async ({ page, server, rust }) => {

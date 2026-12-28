@@ -1,18 +1,23 @@
 //! Choosing microphone, speaker and camera, and how they are used. Everything holds at
 //! once and stays in this browser.
-use crate::desk::{Desk, begun, can_share, on_change, own_picture};
-use aulora_client_calls::devices::{
-    BACKGROUNDS, Background, Devices, Kind, Level, NO_ISOLATION, Noise, OWN, RATES, SHARES, SIZES,
-    Switch, loudness,
+use crate::{
+    desk::{Desk, begun, behind, can_share, constraints, on_change, own_picture},
+    rooms,
 };
-use aulora_web_call::{Meter, Trouble, devices_of, named};
+use aulora_client_calls::devices::{
+    BACKGROUNDS, Background, Devices, Kind, Level, Noise, OWN, RATES, SHARES, SIZES, Switch,
+    Uncovered, loudness,
+};
+use aulora_web_call::{Meter, Preview, Trouble, devices_of, is_uncovered, named};
 use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
 use js_sys::Reflect;
-use leptos::{prelude::*, task::spawn_local};
-use std::time::Duration;
+use leptos::{html, prelude::*, task::spawn_local};
+use std::{rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{CanvasRenderingContext2d, File, HtmlCanvasElement, HtmlInputElement, ImageBitmap};
+use web_sys::{
+    CanvasRenderingContext2d, File, HtmlCanvasElement, HtmlInputElement, ImageBitmap, MediaStream,
+};
 
 /// How often the level is drawn.
 const LOOK: Duration = Duration::from_millis(100);
@@ -118,7 +123,7 @@ fn test(desk: Desk, listed: RwSignal<u32>) -> AnyView {
         trouble.set(None);
         runs.set(true);
         spawn_local(async move {
-            let found = Meter::open(&crate::desk::constraints(&wanted)).await;
+            let found = Meter::open(&constraints(&wanted)).await;
             // Whoever stopped it or left in the meantime needs none any more, and
             // dropping it closes the microphone.
             if runs.try_get_untracked() != Some(true) {
@@ -229,7 +234,6 @@ fn noise(desk: Desk) -> AnyView {
         }
     });
     let is_network = move || desk.devices.with(|devices| devices.noise()) == Noise::Network;
-    let isolated = move || desk.devices.with(Devices::wanted_isolation);
     view! {
         <Choice label="Noise" options value on_change=choose />
         <Show when=is_network>
@@ -239,9 +243,6 @@ fn noise(desk: Desk) -> AnyView {
                     "Licence of RNNoise"
                 </a>
             </p>
-            <Show when=isolated>
-                <p class="hint">{NO_ISOLATION}</p>
-            </Show>
         </Show>
     }
     .into_any()
@@ -266,7 +267,140 @@ async fn redrawn(file: &File) -> Result<String, JsValue> {
     pen.unchecked_into::<CanvasRenderingContext2d>()
         .draw_image_with_image_bitmap_and_dw_and_dh(&picture, 0.0, 0.0, width, height)?;
     picture.close();
-    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &0.85.into())
+    let drawn = canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &0.85.into())?;
+    // Safari gives "data:," and no error if its graphics give nothing back. That would be kept,
+    // and a blur would stand there without a word.
+    if drawn.starts_with("data:image/") {
+        Ok(drawn)
+    } else {
+        Err(JsValue::UNDEFINED)
+    }
+}
+
+type Seen = RwSignal<Option<MediaStream>, LocalStorage>;
+
+fn mine(desk: Desk, seen: Seen) -> AnyView {
+    let node = NodeRef::<html::Video>::new();
+    on_change(move || {
+        let stream = seen.get();
+        let Some(node) = node.get() else { return };
+        node.set_muted(true);
+        node.set_src_object(stream.as_ref());
+    });
+    view! {
+        <video
+            node_ref=node
+            class="own-picture"
+            class:mirror=move || desk.has(Switch::Mirror)
+            autoplay
+            playsinline
+            role="img"
+            aria-label="Your camera, which nobody else sees"
+        ></video>
+    }
+    .into_any()
+}
+
+/// One's own picture before anybody else gets it, with whatever is chosen to be behind it.
+/// In a call with the camera on, the stage has it.
+fn preview(desk: Desk) -> AnyView {
+    let opened = StoredValue::new_local(None::<Preview>);
+    let seen: Seen = RwSignal::new_local(None);
+    let runs = RwSignal::new(false);
+    let problem = RwSignal::new(None::<&'static str>);
+    // Grows with each try, so that a slow answer to an old one is closed again.
+    let round = StoredValue::new(0_u32);
+    let close = move || {
+        round.update_value(|round| *round += 1);
+        seen.set(None);
+        opened.set_value(None);
+    };
+    let stop = move || {
+        close();
+        runs.set(false);
+    };
+    let open = move || {
+        close();
+        problem.set(None);
+        runs.set(true);
+        let (turn, chosen) = (round.get_value(), desk.devices.get_untracked());
+        // Also once the dialog is closed, and all of this with it.
+        let is_old = move || round.try_get_value() != Some(turn);
+        let fails = move |words: &'static str| {
+            if !is_old() {
+                stop();
+                problem.set(Some(words));
+            }
+        };
+        spawn_local(async move {
+            let covering = match behind(&chosen.background()) {
+                None => None,
+                Some(behind) => {
+                    let Some(make) = desk.cover_maker().await else {
+                        return fails(Uncovered::Failed.sentence());
+                    };
+                    // Not at once: what says it would be gone while it still speaks.
+                    let told = move |why: Uncovered| {
+                        spawn_local(async move { fails(why.sentence()) });
+                    };
+                    Some(make(behind, Rc::new(told)))
+                }
+            };
+            if is_old() {
+                return;
+            }
+            let found = Preview::open(&constraints(&chosen.camera()), covering).await;
+            // Dropping it closes the camera.
+            if is_old() {
+                return;
+            }
+            match found {
+                Ok(found) => {
+                    seen.set(found.stream().cloned());
+                    opened.set_value(Some(found));
+                }
+                Err(error) if is_uncovered(&error) => fails(Uncovered::Failed.sentence()),
+                Err(error) => fails(Trouble::of(&error).picture_words().0),
+            }
+        });
+    };
+    // Another camera, or something else behind them.
+    let wanted = Memo::new(move |_| {
+        desk.devices
+            .with(|devices| (devices.camera().to_string(), devices.background()))
+    });
+    Effect::new(move |before: Option<(String, Background)>| {
+        let now = wanted.get();
+        if before.is_some_and(|before| before != now) && runs.get_untracked() {
+            open();
+        }
+        now
+    });
+    let films = Memo::new(move |_| desk.read(|session| session.media().camera) == Some(true));
+    on_change(move || {
+        if films.get() && runs.get_untracked() {
+            stop();
+        }
+    });
+    view! {
+        <Show when=move || !films.get()>
+            <div class="actions">
+                <button
+                    class="button"
+                    type="button"
+                    on:click=move |_| if runs.get_untracked() { stop() } else { open() }
+                >
+                    {move || if runs.get() { "Hide my picture" } else { "Show me my picture" }}
+                </button>
+                <span class="hint">"Only you see it."</span>
+            </div>
+            <Show when=move || seen.with(Option::is_some)>{mine(desk, seen)}</Show>
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+        </Show>
+    }
+    .into_any()
 }
 
 /// What stands behind this person.
@@ -389,11 +523,14 @@ fn sharing(desk: Desk) -> AnyView {
     .into_any()
 }
 
-/// Reach it only from its part.
+/// Reach it only from its part. On the page of the settings, what it needs can still be on
+/// its way.
 pub fn devices() -> AnyView {
-    let Some(desk) = begun() else {
-        return ().into_any();
-    };
+    let is_there = || rooms::own().begun.get();
+    view! { <Show when=is_there>{begun().map(choices)}</Show> }.into_any()
+}
+
+fn choices(desk: Desk) -> AnyView {
     let none = || RwSignal::new(Named::new());
     let (microphones, speakers, cameras) = (none(), none(), none());
     let listed = RwSignal::new(0_u32);
@@ -433,7 +570,7 @@ pub fn devices() -> AnyView {
     ];
     let pictures = [
         ("Show me my own picture as in a mirror", Switch::Mirror),
-        ("Join video calls with my camera on", Switch::JoinWithCamera),
+        ("Join with my camera on", Switch::JoinWithCamera),
     ];
     view! {
         <div class="stack">
@@ -463,6 +600,7 @@ pub fn devices() -> AnyView {
             {slider(desk, "Level of the others", Level::Others, "1", "In calls, on this device.")}
             {picker(desk, "Camera", Kind::Camera, cameras)}
             <Choice label="Largest picture of my camera" options=sizes value=size on_change=resize />
+            {preview(desk)}
             {has_cover.then(|| background(desk))}
             {pictures.map(|one| toggle(desk, one)).into_iter().collect_view()}
             {can_share().then(|| sharing(desk))}

@@ -29,7 +29,7 @@ release = json.load(open(sys.argv[1]))
 print("AULORA_VERSION", release["version"])
 for name, image in release["images"].items():
     print(f"AULORA_{name.upper()}_IMAGE", image)' "$share/$1.json" > "$work/named"
-  [ "$(wc -l < "$work/named")" = 4 ]
+  [ "$(wc -l < "$work/named")" = 6 ]
   while read -r name image; do
     [ "$(setting "$name")" = "$image" ] || fail "$name is $(setting "$name") and not $image"
   done < "$work/named"
@@ -101,7 +101,7 @@ only_the_version() {
   sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' "$work/settings.changed" | sort -u > "$work/changed"
   grep -qx AULORA_VERSION "$work/changed"
   # Which images they are was seen above, also of one that stayed the same.
-  if grep -vx 'AULORA_VERSION\|AULORA_\(PROXY\|SERVER\|TOOLS\)_IMAGE' "$work/changed"; then
+  if grep -vx 'AULORA_VERSION\|AULORA_\(PROXY\|PUSH\|SERVER\|SPEECH\|TOOLS\)_IMAGE' "$work/changed"; then
     fail 'the update changed another setting'
   fi
 }

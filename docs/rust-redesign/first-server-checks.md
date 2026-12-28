@@ -76,7 +76,7 @@ for name in server tools proxy; do
 done
 ```
 
-In part B, set `AULORA_VERSION` to that version and the three images to `127.0.0.1:5000/aulora-server:<version>`, and so on. The
+In part B, set `AULORA_VERSION` to that version and the five images to `127.0.0.1:5000/aulora-server:<version>`, and so on. The
 commit is that of the run.
 
 **What still waits for a publication:** steps 1 and 2 of part A with `install.sh` itself, the signature of a release,
