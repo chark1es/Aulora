@@ -978,7 +978,7 @@ mod tests {
         assert!(told(&out).is_empty());
         assert_eq!(wake(&out), FIRST_DELAY);
         assert!(sent(&c.tick(FIRST_DELAY - 1)).is_empty());
-        assert_eq!(sent(&c.tick(FIRST_DELAY)), [again.clone()]);
+        assert_eq!(sent(&c.tick(FIRST_DELAY)), std::slice::from_ref(&again));
         assert!(sent(&c.tick(FIRST_DELAY)).is_empty());
         // The pauses grow, are never shorter than the server asks for, and
         // start over once it works.
@@ -1407,7 +1407,7 @@ mod tests {
         let mut c = online();
         assert!(c.activity(true).is_empty());
         let away = Client::Activity { active: false };
-        assert_eq!(sent(&c.activity(false)), [away.clone()]);
+        assert_eq!(sent(&c.activity(false)), std::slice::from_ref(&away));
         assert!(c.activity(false).is_empty());
         c.closed(1);
         c.nudge(2);
