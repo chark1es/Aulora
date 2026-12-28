@@ -35,6 +35,10 @@ reports what a person did. Everything that is the same on both phones is written
   before it came down, as when the line about the connection comes or goes, the row counts that lay there before, and
   none if that one is gone. A part of a message, such as a reaction, only counts if the message hasn't moved.
   `aulora_screens::aim` decides this for both phones, and `touches` tells it where the rows are.
+- **Nobody answers a call by accident.** The card of one that rings comes over everything by itself. It ignores a finger
+  that came down before it or in its first 0.4 seconds, and lets nothing through to what lies below. The same goes for
+  the buttons on a call's page when others take their place, such as those of a question. Whoever uses a screen reader
+  has heard which button it is, so that always counts.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
 - **Signing out** ends the connection first and asks before unsent work would go.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each

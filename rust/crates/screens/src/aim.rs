@@ -148,6 +148,24 @@ impl Aim {
     }
 }
 
+/// When buttons came by themselves to where something else was, such as those of a call that
+/// rings. Whoever answers one by accident is heard.
+#[derive(Clone, Copy, Debug)]
+pub struct Came(Instant);
+
+impl Came {
+    pub fn at(now: Instant) -> Self {
+        Self(now)
+    }
+
+    /// Whether a tap was for them. `began` says when its finger came down, however long it stayed.
+    /// Nothing if somebody chose the button without one, with a screen reader that has read it
+    /// out: that always counts.
+    pub fn counts(self, began: Option<Instant>) -> bool {
+        began.is_none_or(|began| began >= self.0 + REACTION)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +287,20 @@ mod tests {
         aim.laid_out(stand(&[3, 4, 5], 0.), after(1_400));
         aim.touched(60., after(1_450));
         assert_eq!(aim.take(), Meant::Now);
+    }
+
+    #[test]
+    fn nobody_answers_a_call_that_they_did_not_see_coming() {
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        let card = Came::at(after(1_000));
+        // The finger was on its way, or was down already for what lies below.
+        assert!(!card.counts(Some(after(900))));
+        assert!(!card.counts(Some(after(1_000))));
+        assert!(!card.counts(Some(after(1_399))));
+        assert!(card.counts(Some(after(1_400))));
+        // A screen reader has read the button out.
+        assert!(card.counts(None));
     }
 
     /// A page goes to the caret by itself while a text grows, and to wherever a finger moves it.

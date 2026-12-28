@@ -206,6 +206,33 @@ fn a_call_says_how_it_is_and_what_can_be_done() {
 }
 
 #[test]
+fn a_question_is_not_the_button_that_was_there_before() {
+    let call = call();
+    // They say something else after a tap, and are still where they were.
+    let unmuted = Call {
+        is_muted: false,
+        is_deafened: true,
+        ..call.clone()
+    };
+    assert!(unmuted.keeps_buttons(&call));
+    let asked = Call {
+        question: Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        }),
+        ..call.clone()
+    };
+    assert!(!asked.keeps_buttons(&call));
+    // Another button came between the others, and "Leave call" went down.
+    let floats = Call {
+        can_float: true,
+        ..call.clone()
+    };
+    assert!(!floats.keeps_buttons(&call));
+}
+
+#[test]
 fn who_speaks_is_not_read_out_all_the_time() {
     let mut theo = Person {
         seat: "s1".into(),

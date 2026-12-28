@@ -1,5 +1,6 @@
 //! The screen of the call that someone is in: what is happening, who is there, and the buttons.
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use aulora_media::engine::TileKey;
 use aulora_media::video::{PlaneSink, Planes};
@@ -26,6 +27,7 @@ use objc2_ui_kit::{
 use crate::float::{Small, Tells};
 use crate::picture::Picture;
 use crate::screen::{self, Place};
+use crate::touches::Fresh;
 use crate::{app, sound};
 
 /// The least that a finger hits, in points.
@@ -57,6 +59,8 @@ pub struct CallIvars {
     floats: Cell<bool>,
     place: Place,
     parts: OnceCell<Parts>,
+    /// The buttons can become others by themselves, such as those of a question.
+    fresh: Rc<Fresh>,
 }
 
 define_class!(
@@ -208,6 +212,7 @@ impl CallScreen {
             floats: Cell::new(false),
             place,
             parts: OnceCell::new(),
+            fresh: Fresh::now(),
         });
         // SAFETY: UIViewController's plain initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -388,6 +393,9 @@ impl CallScreen {
         self.show_pictures(parts, &call);
         if let Some(output) = &parts.output {
             output.setHidden(!call.is_on());
+        }
+        if old.as_ref().is_some_and(|old| !call.keeps_buttons(old)) {
+            self.ivars().fresh.again();
         }
         if old.as_ref().map(Call::buttons) != Some(call.buttons()) {
             self.show_buttons(parts, &call);
@@ -606,9 +614,15 @@ impl CallScreen {
             };
             letter(&look);
             let does = Action::Call(call.account, act);
-            let tap = move || app::act(&does, &Typed::default());
+            let fresh = Rc::clone(&self.ivars().fresh);
+            let tap = move || {
+                if fresh.counts() {
+                    app::act(&does, &Typed::default());
+                }
+            };
             let tap = action(name, None, tap, mtm);
             let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
+            self.ivars().fresh.watch(&button, mtm);
             let height = button.heightAnchor();
             let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
             height.setActive(true);

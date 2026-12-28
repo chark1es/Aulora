@@ -2,7 +2,10 @@
 //! stage. `aulora-calls` runs the engine and has the words, and `aulora-client-calls` knows who
 //! stands where.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use aulora_account::{Account, Do, Now};
 use aulora_api::{
@@ -227,6 +230,18 @@ impl Call {
             ""
         };
         format!("{}.{shares} {how}", self.title)
+    }
+
+    /// Whether each button is where it was in `old`. The one that says "Unmute" now is still the
+    /// same. Otherwise others came by themselves, such as those of a question: see
+    /// [`Came`](crate::aim::Came).
+    pub fn keeps_buttons(&self, old: &Self) -> bool {
+        let kinds = |call: &Self| {
+            let all = call.buttons().into_iter();
+            all.map(|(act, _)| mem::discriminant(&act))
+                .collect::<Vec<_>>()
+        };
+        kinds(self) == kinds(old)
     }
 
     /// The buttons, the most important first. The app may draw them as signs with these names.

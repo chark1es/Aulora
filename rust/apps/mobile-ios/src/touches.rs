@@ -6,18 +6,22 @@
 //! rows are loaded again.
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use aulora_screens::aim::{Aim, Meant, Place};
+use aulora_screens::aim::{Aim, Came, Meant, Place};
 use aulora_screens::view::{Action, Button};
+use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::turn;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_foundation::NSInteger;
 use objc2_ui_kit::{
-    NSIndexPathUIKitAdditions, UIButton, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UILongPressGestureRecognizer, UITableView, UIView,
+    NSIndexPathUIKitAdditions, UIAccessibilityIsSwitchControlRunning,
+    UIAccessibilityIsVoiceOverRunning, UIButton, UIControlEvents, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UILongPressGestureRecognizer,
+    UITableView, UIView,
 };
 
 use crate::app;
@@ -132,6 +136,44 @@ pub fn places(
         })
     });
     places.collect()
+}
+
+/// Buttons that come by themselves to where something else was, such as those of a call that
+/// rings. A tap that was for that presses none of them, and doesn't reach what lies below either.
+pub struct Fresh {
+    came: Cell<Came>,
+    /// When the last finger came down on one of them.
+    began: Cell<Option<Instant>>,
+}
+
+impl Fresh {
+    pub fn now() -> Rc<Self> {
+        Rc::new(Self {
+            came: Cell::new(Came::at(Instant::now())),
+            began: Cell::new(None),
+        })
+    }
+
+    /// Others came in their place.
+    pub fn again(&self) {
+        self.came.set(Came::at(Instant::now()));
+    }
+
+    /// Notes when a finger comes down on this one. Ask [`Fresh::counts`] when it is pressed.
+    pub fn watch(self: &Rc<Self>, button: &UIButton, mtm: MainThreadMarker) {
+        let own = Rc::clone(self);
+        let down = move || own.began.set(Some(Instant::now()));
+        button.addAction_forControlEvents(&action("", None, down, mtm), UIControlEvents::TouchDown);
+    }
+
+    pub fn counts(&self) -> bool {
+        // iOS makes a touch of what somebody chooses with one of these, and they have heard or
+        // seen before which button it is.
+        let is_read =
+            UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning();
+        let began = self.began.take().filter(|_| !is_read);
+        self.came.get().counts(began)
+    }
 }
 
 fn place(id: i64, view: &UIView) -> Place {
