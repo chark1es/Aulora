@@ -61,6 +61,7 @@ fi
 grep 'error 403' "$WORK/client" || bad "it failed for another reason"
 compose logs --no-color coturn > "$WORK/relay"
 grep -m 1 'denied in the range' "$WORK/relay" || bad "the relay names no denied range"
+printf 'ok: refused, as in 1.9.1\n'
 
 printf '== two relayed callers, this Compose file\n'
 start new.yml
