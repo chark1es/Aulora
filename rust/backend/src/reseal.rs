@@ -314,12 +314,15 @@ pub(crate) struct Done {
     pub finished: bool,
 }
 
+/// A finished part forgets where it stopped. The ID of that row can hold a fingerprint
+/// made with an older key, and [`uses`] would find it here for good.
 async fn note(state: &State, part: &str, version: &str, done: Done) -> Result<()> {
     sqlx::query(
         "INSERT INTO reseal_cursors AS c (sweep, version, last_id, moved, failed, finished_at)
          VALUES ($1, $2, '', $3, $4, $5)
          ON CONFLICT (sweep, version) DO UPDATE SET moved = c.moved + excluded.moved,
-            failed = c.failed + excluded.failed, finished_at = excluded.finished_at",
+            failed = c.failed + excluded.failed, finished_at = excluded.finished_at,
+            last_id = CASE WHEN excluded.finished_at IS NULL THEN c.last_id ELSE '' END",
     )
     .bind(part)
     .bind(version)

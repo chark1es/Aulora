@@ -394,12 +394,11 @@ impl Registry for PgRegistry {
         if done.rows_affected() != 1 {
             return Ok(false);
         }
-        // It may have been the active one before. Since then others have sealed too.
+        // It may have been the active one before. Since then others have sealed too. And
+        // a move to another version that was cut short begins anew if it ever goes on.
         sqlx::query(
-            "UPDATE reseal_cursors SET last_id = '', moved = 0, failed = 0, finished_at = NULL
-             WHERE version = $1",
+            "UPDATE reseal_cursors SET last_id = '', moved = 0, failed = 0, finished_at = NULL",
         )
-        .bind(version)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

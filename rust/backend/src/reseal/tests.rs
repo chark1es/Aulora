@@ -214,6 +214,8 @@ async fn everything_moves_to_the_new_key_while_people_and_two_servers_work() {
     };
     let (turns, ()) = tokio::join!(work, edits);
     assert!(turns > 10, "{turns}");
+    let stopped = "SELECT count(*) FROM reseal_cursors WHERE last_id <> ''";
+    assert_eq!(world.count(stopped).await, 0);
     assert!(left(first).await.is_empty(), "{:?}", left(first).await);
     let bodies = read(&second).await;
     assert_eq!(bodies.len(), MANY);
@@ -411,6 +413,9 @@ async fn an_outage_of_the_storage_ends_nothing() {
 async fn every_named_place_exists_and_can_be_gone_through() {
     let Some(world) = world().await else { return };
     let state = &world.server.state;
+    // What is there already was sealed with the first key, and moves to this one.
+    let (both, _) = settings(state);
+    keys::rotate_to(state, &both).await.unwrap();
     let catalog = catalog(state).await.unwrap();
     let until = Instant::now() + SLICE;
     for place in &state.registry().sealed {
@@ -438,6 +443,42 @@ async fn every_named_place_exists_and_can_be_gone_through() {
             assert!(!none.unwrap_or_else(|e| panic!("{}: {e}", column.name)));
         }
     }
+    world.server.close().await;
+}
+
+/// Where a move stopped can name a row by a fingerprint of the old key. That holds the
+/// key only until the place is done, or until the move goes to another key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_that_was_cut_short_does_not_hold_the_old_key() {
+    let Some(world) = world().await else { return };
+    let state = &world.server.state;
+    let (second, _) = settings(state);
+    keys::rotate_to(state, &second).await.unwrap();
+    let row = state.keys().fingerprint("x", b"x").unwrap();
+    let row = row.replacen("aulora-mac-v1.2.", "aulora-mac-v1.1.", 1);
+    world
+        .sql(&format!(
+            "INSERT INTO reseal_cursors (sweep, version, last_id)
+             VALUES ('github_cache.body', '2', '[\"c\", \"{row}\"]')"
+        ))
+        .await;
+    let cursor = "reseal_cursors.last_id".to_owned();
+    assert!(left(state).await.contains(&cursor));
+
+    let third = STANDARD.encode([2; 32]);
+    let older = format!(
+        r#"{{"1":{{"AULORA_ENCRYPTION_KEY":"{}"}},"2":{{"AULORA_ENCRYPTION_KEY":"{}"}}}}"#,
+        support::KEY,
+        STANDARD.encode([1; 32])
+    );
+    let third = second
+        .with("AULORA_ENCRYPTION_KEY", &third)
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "3")
+        .with("AULORA_RETIRED_KEYS", &older);
+    keys::rotate_to(state, &third).await.unwrap();
+    assert!(!left(state).await.contains(&cursor));
+    while step(state, SLICE).await.unwrap() {}
+    assert!(left(state).await.is_empty(), "{:?}", left(state).await);
     world.server.close().await;
 }
 
