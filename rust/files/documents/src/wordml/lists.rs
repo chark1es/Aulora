@@ -8,6 +8,7 @@ use crate::{
     draft::{self, Draft},
     xml::{Ns, Splices, Xml},
 };
+use std::collections::BTreeSet;
 
 const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
 
@@ -36,8 +37,24 @@ fn definition(p: &str, id: u32, kind: ListKind) -> String {
 
 fn highest(xml: &Xml, name: &str, attribute: &str) -> u32 {
     let all = xml.children(0).filter(|&n| xml.is(n, Ns::Word, name));
-    let numbers = all.filter_map(|n| xml.own(n, attribute)?.parse::<u32>().ok());
+    let numbers = all.filter_map(|n| xml.own(n, attribute)?.trim().parse::<u32>().ok());
     numbers.max().unwrap_or(0)
+}
+
+/// Every number that elements of this name give: the lists that paragraphs are in, or
+/// the definitions that lists have.
+pub(crate) fn named(xml: &Xml, name: &str) -> BTreeSet<u32> {
+    let all = xml.descendants(0).filter(|&n| xml.is(n, Ns::Word, name));
+    all.filter_map(|n| xml.own(n, "val")?.trim().parse().ok())
+        .collect()
+}
+
+/// A number after the highest that nothing names yet. Word shows a paragraph whose list
+/// isn't there without one, and a new list by that number would take it in.
+fn free(highest: u32, named: &BTreeSet<u32>) -> Result<u32, Refusal> {
+    let mut all = highest.saturating_add(1)..=i32::MAX as u32;
+    let free = all.find(|n| !named.contains(n));
+    free.ok_or(Refusal("the document's lists are unreadable"))
 }
 
 /// Definitions stand before the lists that use them, and both before anything
@@ -55,13 +72,14 @@ fn insert(xml: &Xml, after: &[&str], made: &str, splices: &mut Splices) {
 }
 
 /// The number of a list of this kind that a paragraph can be put in: one of
-/// `near`, or a new one.
+/// `near`, or a new one. `used` are the lists that the document's text names.
 pub(crate) fn number(
     draft: &mut Draft,
     main: &str,
     wanted: ListItem,
     near: &[String],
     lists: &Lists,
+    mut used: BTreeSet<u32>,
 ) -> Result<String, Refusal> {
     let fits = |number: &&String| {
         let levels = lists.get(*number);
@@ -71,6 +89,23 @@ pub(crate) fn number(
         return Ok(found.clone());
     }
     let links = draft.links(main)?;
+    // The document's other texts name the same lists.
+    let others = [
+        "styles",
+        "header",
+        "footer",
+        "footnotes",
+        "endnotes",
+        "comments",
+    ];
+    for link in links.iter().filter(|l| others.contains(&l.kind.as_str())) {
+        let there = link.target.as_ref().filter(|t| draft.has(t));
+        // One that can't be read isn't touched, and no reason to refuse.
+        let source = there.and_then(|t| draft.text(t).ok()).unwrap_or_default();
+        if let Ok(xml) = Xml::parse(&source, draft.parts) {
+            used.extend(named(&xml, "numId"));
+        }
+    }
     let linked = links.into_iter().find(|l| l.kind == "numbering");
     let part = match linked {
         Some(link) => link
@@ -87,12 +122,9 @@ pub(crate) fn number(
         if xml.uncertain(0) {
             return Err(Refusal("the document's lists are unreadable"));
         }
-        let next = |name: &str, attribute: &str| {
-            let free = highest(xml, name, attribute).checked_add(1);
-            free.ok_or(Refusal("the document's lists are unreadable"))
-        };
-        let id = next("abstractNum", "abstractNumId")?;
-        number = next("num", "numId")?;
+        let definitions = named(xml, "abstractNumId");
+        let id = free(highest(xml, "abstractNum", "abstractNumId"), &definitions)?;
+        number = free(highest(xml, "num", "numId"), &used)?;
         let shared = ["numPicBullet", "abstractNum"];
         let made = definition(p, id, wanted.kind);
         let list =
@@ -113,10 +145,10 @@ fn create(draft: &mut Draft, main: &str) -> Result<String, Refusal> {
     let folder = main.rsplit_once('/').map_or("", |m| m.0);
     let slash = if folder.is_empty() { "" } else { "/" };
     let plain = format!("{folder}{slash}numbering.xml");
-    let name = if draft.has(&plain) {
-        draft.free_name(folder, "numbering")
-    } else {
+    let name = if draft.free(&plain) {
         plain
+    } else {
+        draft.free_name(folder, "numbering")
     };
     let space = if draft.strict()? {
         "http://purl.oclc.org/ooxml/wordprocessingml/main"
