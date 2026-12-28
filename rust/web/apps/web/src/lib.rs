@@ -14,7 +14,7 @@ fn features() -> Vec<Box<dyn View>> {
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
-        Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
+        Box::new(Later(parts::SETTINGS, parts::PREFERENCES)),
         Box::new(Later(aulora_web_identity::Recovery, parts::RECOVERY)),
         Box::new(Later(aulora_web_workspace::Admin, parts::ADMIN)),
     ]
@@ -24,6 +24,7 @@ fn features() -> Vec<Box<dyn View>> {
 fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
     aulora_web_workspace::begin(shell);
+    aulora_web_notices::begin(shell, parts::NOTICES);
     aulora_web_chat::begin(shell);
 }
 
@@ -32,7 +33,12 @@ fn sign_in(shell: Shell) -> AnyView {
 }
 
 fn above(shell: Shell) -> AnyView {
-    view! { {aulora_web_identity::above(shell)} {aulora_web_workspace::above(shell)} }.into_any()
+    view! {
+        {aulora_web_identity::above(shell)}
+        {aulora_web_workspace::above(shell)}
+        {aulora_web_notices::above(shell)}
+    }
+    .into_any()
 }
 
 #[wasm_bindgen(start)]

@@ -11,10 +11,13 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+# Only its types. The page has its own connection.
+aulora-account = { path = "../crates/account", default-features = false }
 aulora-api = { path = "../crates/api" }
 aulora-api-client = { path = "../crates/api-client" }
 aulora-client-board = { path = "../crates/client-board" }
 aulora-client-notes = { path = "../crates/client-notes" }
+aulora-client-notices = { path = "../crates/notices" }
 aulora-client-chat = { path = "../crates/client-chat" }
 aulora-chat = { path = "../crates/chat" }
 # With the browser's own tables of letters: see `BrowserUnicode`.
@@ -23,6 +26,7 @@ aulora-tokens = { path = "../crates/tokens" }
 aulora-web-board = { path = "features/board" }
 aulora-web-call = { path = "crates/call" }
 aulora-web-notes = { path = "features/notes" }
+aulora-web-notices = { path = "features/notices" }
 aulora-web-chat = { path = "features/chat" }
 aulora-web-client = { path = "crates/client" }
 aulora-web-identity = { path = "features/identity" }

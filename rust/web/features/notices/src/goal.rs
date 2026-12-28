@@ -155,7 +155,10 @@ mod tests {
             repository: repository.into(),
             number: 7,
         };
-        assert_eq!(path(review("octo/trail")).unwrap(), "/github/octo/trail/pull/7");
+        assert_eq!(
+            path(review("octo/trail")).unwrap(),
+            "/github/octo/trail/pull/7"
+        );
         assert_eq!(path(review("nothing")), None);
         assert_eq!(path(Place::Connections).unwrap(), "/settings/connections");
     }
@@ -213,7 +216,10 @@ mod tests {
 
     #[test]
     fn a_time_is_read_as_a_field_writes_it() {
-        assert_eq!((clock("22:00"), clock("07:30:00")), (Some(1_320), Some(450)));
+        assert_eq!(
+            (clock("22:00"), clock("07:30:00")),
+            (Some(1_320), Some(450))
+        );
         for bad in ["", "22", "24:00", "7:5", "7:60", "a:00"] {
             assert_eq!(clock(bad), None, "{bad}");
         }

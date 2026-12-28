@@ -29,6 +29,7 @@ const limits = [
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
+  ["Later: notices and their settings", /^part-notices\./, 110_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

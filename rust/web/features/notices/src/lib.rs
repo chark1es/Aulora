@@ -3,6 +3,7 @@
 //!
 //! This much is in the first screen. Everything else is a part that is loaded a little later:
 //! [`engine`], [`settings`] and [`channel`].
+#[cfg(any(test, target_family = "wasm"))]
 mod goal;
 
 #[cfg(target_family = "wasm")]

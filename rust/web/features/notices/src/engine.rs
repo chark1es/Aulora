@@ -1,7 +1,6 @@
 //! Tells the rules what happened, and carries out what they decide.
 use crate::{
-    device,
-    goal,
+    device, goal,
     page::Page,
     stage::{self, Stage},
     start::begun,
@@ -150,7 +149,7 @@ fn begin(shell: Shell) {
     });
     let own = engine.clone();
     Effect::new(move |_| {
-        own.page.borrow_mut().name(names.get());
+        own.page.borrow_mut().learn_names(names.get());
         own.look();
     });
 
@@ -266,7 +265,8 @@ impl Engine {
         }
         if step.changed {
             self.count();
-            self.version.update(|version| *version = version.wrapping_add(1));
+            self.version
+                .update(|version| *version = version.wrapping_add(1));
         }
         let timer = step.wake.map(|after| {
             let after = Duration::from_millis(after.min(i32::MAX as u64));
@@ -301,7 +301,9 @@ impl Engine {
     }
 
     fn tell(&self, told: Told) {
-        self.push(Box::new(move |rules, page, now| rules.told(page, &[told], now)));
+        self.push(Box::new(move |rules, page, now| {
+            rules.told(page, &[told], now)
+        }));
     }
 
     /// `number` is nothing if the rules are at work, which then have an account.
@@ -390,7 +392,10 @@ async fn place_of(shell: Shell, wake: Id) -> Option<Route> {
 fn read<T>(ask: impl FnOnce(&Notices, &Page) -> Option<T>) -> Option<T> {
     let engine = here()?;
     engine.version.track();
-    let (rules, page) = (engine.rules.try_borrow().ok()?, engine.page.try_borrow().ok()?);
+    let (rules, page) = (
+        engine.rules.try_borrow().ok()?,
+        engine.page.try_borrow().ok()?,
+    );
     ask(&rules, &page)
 }
 
@@ -455,7 +460,9 @@ pub(crate) fn set(change: impl FnOnce(&mut Settings)) {
 pub(crate) fn take(settings: Settings) {
     let Some(engine) = here() else { return };
     device::tell_worker(&settings);
-    engine.push(Box::new(move |rules, page, now| rules.set(page, settings, now)));
+    engine.push(Box::new(move |rules, page, now| {
+        rules.set(page, settings, now)
+    }));
 }
 
 pub(crate) fn touch(id: String, opens: bool) {

@@ -100,7 +100,7 @@ impl Page {
         self.stale = true;
     }
 
-    pub fn name(&mut self, names: BTreeMap<Id, String>) {
+    pub fn learn_names(&mut self, names: BTreeMap<Id, String>) {
         if self.lists.names != names {
             self.lists.names = names;
             self.lists.renamed += 1;
@@ -131,7 +131,9 @@ impl Page {
             hidden.map(|own| own.channel.clone()).collect()
         });
         let unread = begun().unread();
-        self.unread = unread.map(|unread| unread.get_untracked()).unwrap_or_default();
+        self.unread = unread
+            .map(|unread| unread.get_untracked())
+            .unwrap_or_default();
     }
 }
 

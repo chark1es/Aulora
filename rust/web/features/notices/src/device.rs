@@ -4,8 +4,8 @@ use crate::{engine, goal};
 use aulora_api::{
     Failure, Id,
     notifications::{
-        Devices, GetPushSettings, PushKeys, PushTarget, REGISTER_DEVICE, RegisterDevice, Registered,
-        RevokeDevice,
+        Devices, GetPushSettings, PushKeys, PushTarget, REGISTER_DEVICE, RegisterDevice,
+        Registered, RevokeDevice,
     },
 };
 use aulora_client_notices::Settings;
@@ -265,7 +265,9 @@ pub(crate) fn turn_off(shell: Shell) {
     own.state.set(State::Working);
     spawn_local(async move {
         let saved = read(DEVICE).unwrap_or_default();
-        let device = saved.split_once(' ').and_then(|(_, device)| Id::new(device));
+        let device = saved
+            .split_once(' ')
+            .and_then(|(_, device)| Id::new(device));
         write(DEVICE, None);
         // The browser's own end of it is enough. The server finds that out at the next wake.
         if let Some(device) = device {

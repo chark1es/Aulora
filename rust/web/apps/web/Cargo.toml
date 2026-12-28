@@ -12,6 +12,7 @@ aulora-web-board.workspace = true
 aulora-web-chat.workspace = true
 aulora-web-identity.workspace = true
 aulora-web-notes.workspace = true
+aulora-web-notices.workspace = true
 aulora-web-shell.workspace = true
 aulora-web-workspace.workspace = true
 leptos.workspace = true

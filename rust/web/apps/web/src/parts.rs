@@ -36,12 +36,10 @@ part!(
     RECOVERY,
     feature!(aulora_web_identity::Recovery)
 );
-part!(
-    settings,
-    draw_preferences,
-    PREFERENCES,
-    feature!(aulora_web_identity::Preferences)
-);
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    notices: NOTICE_SETTINGS,
+};
+part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
 part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()
@@ -78,6 +76,19 @@ part!(
 );
 pub const LIBRARY: aulora_web_notes::Notes = aulora_web_notes::Notes { note: NOTE };
 part!(notes, draw_notes, NOTES, feature!(LIBRARY));
+pub const NOTICES: aulora_web_notices::Parts = aulora_web_notices::Parts {
+    engine: NOTICE_ENGINE,
+    channel: NOTICE_CHANNEL,
+};
+part!(notices, run_notices, NOTICE_ENGINE, |shell, place| {
+    aulora_web_notices::engine(shell, place)
+});
+part!(notices, draw_channel, NOTICE_CHANNEL, |shell, place| {
+    aulora_web_notices::channel(shell, place)
+});
+part!(notices, draw_notices, NOTICE_SETTINGS, |shell, place| {
+    aulora_web_notices::settings(shell, place)
+});
 part!(note, draw_note, NOTE, |shell, place| {
     place.map_or_else(
         || ().into_any(),

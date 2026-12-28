@@ -56,7 +56,9 @@ impl Start {
 fn clicked() -> Option<String> {
     let place = window().location();
     let hash = place.hash().ok()?;
-    let wake = hash.strip_prefix('#').filter(|own| own.starts_with("wake="))?;
+    let wake = hash
+        .strip_prefix('#')
+        .filter(|own| own.starts_with("wake="))?;
     let path = place.pathname().ok()?;
     if let Ok(history) = window().history() {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));

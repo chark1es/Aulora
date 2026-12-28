@@ -250,8 +250,12 @@ impl Stage {
     /// Only the card in this page, and the sound.
     pub fn forget(&self, id: &str) {
         sound::quiet(id);
-        if self.cards.with_untracked(|cards| cards.iter().any(|card| card.id == id)) {
-            self.cards.update(|cards| cards.retain(|card| card.id != id));
+        if self
+            .cards
+            .with_untracked(|cards| cards.iter().any(|card| card.id == id))
+        {
+            self.cards
+                .update(|cards| cards.retain(|card| card.id != id));
         }
     }
 

@@ -61,9 +61,7 @@ pub fn settings(shell: Shell, _: Option<Place>) -> AnyView {
 fn away(shell: Shell) -> AnyView {
     let words = || match device::state() {
         State::Unknown => "Looking…",
-        State::Off => {
-            "Off. This browser says nothing while no page of Aulora is open."
-        }
+        State::Off => "Off. This browser says nothing while no page of Aulora is open.",
         State::Working => "One moment…",
         State::On => {
             "On. The server wakes this browser with an empty message, so the browser's maker learns nothing of what it is about."
@@ -194,7 +192,7 @@ fn sounds() -> AnyView {
         };
         all.iter()
             .map(|volume| (volume.to_string(), name(volume)))
-            .collect()
+            .collect::<Vec<(String, String)>>()
     });
     let set_volume = |word: String| {
         if let Ok(volume) = word.parse() {

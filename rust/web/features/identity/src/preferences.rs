@@ -4,11 +4,14 @@ use crate::{
     sessions::SessionList,
     sign_in::Providers,
 };
-use aulora_web_shell::{Feature, Place, Route, Shell, ThemePicker, View};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, ThemePicker, View, piece};
 use leptos::prelude::*;
 
 /// The account's own settings, for members and everyone else with an account.
-pub struct Preferences;
+pub struct Preferences {
+    /// What this person is told about. It is a feature of its own.
+    pub notices: Part,
+}
 
 impl Feature for Preferences {
     fn name(&self) -> &'static str {
@@ -29,6 +32,7 @@ impl View for Preferences {
                 <h1>"Settings"</h1>
                 <ProfileForm shell />
                 <ThemePicker />
+                {piece(shell, self.notices, "stack")}
                 <Address shell />
                 <PasswordForm shell />
                 <SecondFactor shell />

@@ -32,7 +32,13 @@ fn tones(cue: Cue) -> &'static [(f32, f64)] {
     }
 }
 
-fn tone(context: &AudioContext, pitch: f32, begin: f64, length: f64, loud: f32) -> Result<(), JsValue> {
+fn tone(
+    context: &AudioContext,
+    pitch: f32,
+    begin: f64,
+    length: f64,
+    loud: f32,
+) -> Result<(), JsValue> {
     let (tone, volume) = (context.create_oscillator()?, context.create_gain()?);
     tone.frequency().set_value(pitch);
     // It swells quickly and fades out to nothing, so nothing clicks.

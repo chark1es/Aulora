@@ -80,7 +80,9 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
             ("8", "For 8 hours"),
             ("forever", "Until I change it"),
         ];
-        let mut all: Vec<_> = fixed.map(|(id, name)| (id.to_owned(), name.to_owned())).into();
+        let mut all: Vec<_> = fixed
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .into();
         if let Some(Mute::Until(at)) = mute.get() {
             all.push(("until".into(), format!("Until {}", moment(at))));
         }
@@ -94,7 +96,8 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
             ("nothing", "Nothing"),
         ];
         let all = same.into_iter().chain(rest);
-        all.map(|(id, name)| (id.to_owned(), name.to_owned())).collect()
+        all.map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect::<Vec<(String, String)>>()
     });
     let everyone = Signal::derive(move || {
         chosen.with(|chosen| {
