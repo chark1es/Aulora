@@ -69,6 +69,28 @@ test("signing out without a server sends nothing, and is finished later", async 
   expect(await bodies(owner, id)).toEqual([]);
 });
 
+test("a sign-out that is finished later leaves the next person signed in", async ({
+  owner,
+  member,
+}) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const page = await theo.open("/people");
+  await expect(heading(page)).toHaveText("People");
+  await stage(owner.context, "outage", { on: true });
+  await signOut(page);
+  await expect(page.getByText(/The server can't be reached to end your session/)).toBeVisible();
+  await page.close();
+  await stage(owner.context, "outage", { on: false });
+  await become(theo, nora);
+  const next = await theo.open("/");
+  await expect(heading(next)).toHaveText("Chat", { timeout: 30_000 });
+  // Longer than the server takes to answer a sign-out.
+  await next.waitForTimeout(4_000);
+  expect((await theo.ask("identity.me")).email).toBe(nora.email);
+  await rail(next).getByRole("link", { name: "Settings" }).click();
+  await expect(view(next).getByText(nora.email)).toBeVisible();
+});
+
 test("another account in the same browser sends nothing of the first", async ({
   owner,
   member,
@@ -119,13 +141,22 @@ test("every tab signs out and in together", async ({ member }) => {
   await signOut(second);
   for (const page of [first, second]) {
     await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+    // The second tab couldn't store anything, so nothing can be left of it.
+    await expect(page.getByText(/couldn't confirm/)).toHaveCount(0);
   }
+  const late = [];
+  theo.context.on("response", (one) => one.url().endsWith("/sign-out") && late.push(one.url()));
   await signIn(first, nora);
   for (const page of [first, second]) {
     await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
     await rail(page).getByRole("link", { name: "Settings" }).click();
     await expect(view(page).getByText(nora.email)).toBeVisible();
   }
+  // The server's answer to a sign-out takes three seconds and deletes the
+  // cookie. None may still be on its way when the next person signs in.
+  await first.waitForTimeout(4_000);
+  expect(late).toEqual([]);
+  expect((await theo.ask("identity.me")).email).toBe(nora.email);
 });
 
 test("a tab says when another one has changed the account", async ({ member }) => {

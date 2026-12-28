@@ -14,7 +14,7 @@ use aulora_api::{
     identity::{GetMe, path},
 };
 use aulora_storage::Error;
-use aulora_web_storage::Local;
+use aulora_web_storage::{Local, Turn};
 use js_sys::Promise;
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeMap, time::Duration};
@@ -29,6 +29,7 @@ const LEAVING: &str = "aulora.leaving";
 /// Changes when a tab has got a new session.
 const SIGNED_IN: &str = "aulora.signed-in";
 const AGAIN: Duration = Duration::from_secs(5);
+const SOON: Duration = Duration::from_millis(100);
 const REMAINS: &str = "Aulora couldn't confirm that everything stored in this browser is gone. On a \
                        shared computer, clear this site's data in the browser's settings.";
 
@@ -85,8 +86,39 @@ impl Shell {
         self.end_session().await;
     }
 
+    /// Waits until no other tab is asking the server to end the session. Its
+    /// answer takes seconds and deletes the cookie, whoever has signed in since.
+    /// `None` if there is nothing left to do.
+    async fn turn(&self) -> Option<Option<Turn>> {
+        let began = js_sys::Date::now();
+        loop {
+            // Without locks, it goes on as if it were the only tab.
+            let turn = Turn::take(LEAVING)
+                .await
+                .map_or(Some(None), |t| t.map(Some));
+            if !self.leaving.get_value() {
+                return None;
+            }
+            if turn.is_some() {
+                return turn;
+            }
+            if js_sys::Date::now() - began > AGAIN.as_millis() as f64 {
+                self.stuck.set(true);
+            }
+            pause(SOON).await;
+        }
+    }
+
     /// Asks until the server has ended the session, or never had one.
     async fn end_session(&self) {
+        let Some(turn) = self.turn().await else {
+            return;
+        };
+        if read(LEAVING).is_none() {
+            // Another tab has done it meanwhile.
+            self.left();
+            return;
+        }
         let nothing = BTreeMap::<(), ()>::new();
         loop {
             match self.http().call::<()>(path::SIGN_OUT, &nothing).await {
@@ -102,6 +134,7 @@ impl Shell {
             }
         }
         write(LEAVING, None);
+        drop(turn);
         self.left();
     }
 
@@ -131,10 +164,24 @@ impl Shell {
                     Ok(()) | Err(Error::InUse) => {}
                     Err(_) => shell.tell(REMAINS),
                 }
+                if shell.belongs_to_another(&name).await {
+                    // Ending the session now would sign that person out.
+                    write(LEAVING, None);
+                    shell.leaving.set_value(false);
+                    shell.go_on();
+                    return;
+                }
             }
             shell.end_session().await;
         });
         true
+    }
+
+    /// Whether the cookie is certainly not that of the account with this store.
+    async fn belongs_to_another(&self, store: &str) -> bool {
+        let me = self.http().ask(&GetMe {}).await.ok();
+        me.and_then(|me| Self::store_of(&me.user))
+            .is_some_and(|account| account.storage_name() != store)
     }
 
     /// Call after the server has set the session's cookie.

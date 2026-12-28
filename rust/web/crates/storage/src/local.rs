@@ -315,6 +315,12 @@ impl Local {
     /// anything any more.
     pub async fn sign_out(self) -> bool {
         let _ = self.with(Store::deny);
+        if self.0.database.is_none() {
+            // Nothing of this tab outlives it, but the account can have a store
+            // here. A tab that has it open deletes it, and says if it can't.
+            let deleted = Self::forget(&self.name()).await;
+            return matches!(deleted, Ok(()) | Err(Error::InUse));
+        }
         let stored = self.settle(5000).await;
         let cleared = self.0.store.borrow().cleared();
         stored && cleared.is_some_and(|c| c.confirmed())

@@ -388,7 +388,7 @@ impl Shell {
         self.open_storage(user);
     }
 
-    fn store_of(user: &Id) -> Option<Account> {
+    pub(crate) fn store_of(user: &Id) -> Option<Account> {
         let origin = window().location().origin().ok()?;
         Account::new(&origin, user.as_str()).ok()
     }
