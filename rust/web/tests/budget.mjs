@@ -21,8 +21,7 @@ const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name))
 // Each file by itself.
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
-  // Its largest part reads JSON: serde_json, with the tables of core for numbers.
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 82_000],
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 69_500],
   // The engine and the rules of a call. The client has them in two parts.
   // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
   ["Guest page, later: the call", /^guest-part-(?!cover\.)/, 93_600],
@@ -33,10 +32,9 @@ const limits = [
   // Its weights alone are 191 kB. About 3 % above what it measures.
   ["When chosen: what finds a person", /^cover\..*\.wasm$/, 211_000],
   ["When chosen: what covers a room", /^part-cover\./, 7_530],
-  // The steps are shared with the apps. There one can also claim a server that nobody owns,
-  // which made this 31,440 in the image. What somebody waits for has its own limit: see
-  // "Sign-in" below.
-  ["Later: sign-in", /^part-sign_in\./, 40_700],
+  // The steps are shared with the apps. There one can also claim a server that nobody owns.
+  // What somebody waits for has its own limit: see "Sign-in" below.
+  ["Later: sign-in", /^part-sign_in\./, 25_700],
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
   ["Later: people and invites", /^part-people\./, 37_000],
@@ -128,11 +126,12 @@ const waits = {
   github: ["GitHub", ["github"], USUAL],
   admin: ["Administration", ["admin"], 713_000],
   settings: ["Settings", ["settings"], 716_600],
-  calls: ["Calls, before one is open", ["calls"], 707_600],
+  // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
+  calls: ["Calls, before one is open", ["calls"], 721_500],
   notices: ["The rules of notices", ["notices"], USUAL],
   dialogs: ["A dialog of a channel or message", ["dialogs"], USUAL],
   calendar: ["The calendar", ["calendar"], USUAL],
-  sign_in: ["Sign-in", ["sign_in"], 684_200],
+  sign_in: ["Sign-in", ["sign_in"], 661_500],
   // The card opens beside its board.
   card: ["One card, by its link", ["board", "card"], 750_000],
   // It is a group of the settings, and stands on their page.

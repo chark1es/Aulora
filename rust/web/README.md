@@ -355,20 +355,20 @@ Most of a view's weight is generic code that the compiler writes again for each 
 JSON only with `read` and `decode` from [`aulora-api`](../crates/api/src/plain.rs). The readers of `serde_json` write
 code for each type to take a struct from a list too, and to say in words what is wrong. The first screen lost 30 kB
 without that and with [the facts of calls](apps/web/src/lib.rs) in their part. A single call of one brings all of it back:
-signing in weighed 40 kB because only its answers were still read that way. Whoever needs one field of a large answer takes `ask_as` and
+signing in weighed 40 kB as long as only its answers were still read that way, and 25 kB since. Whoever needs one field of a large answer takes `ask_as` and
 reads only that: the titles of links on a card cost 11 kB when their code could read whole meetings and files. `tests/weigh.sh` shows what a part consists of.
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 545 kB) |
-| Guest page, Wasm | 82 kB (now 82 kB) |
+| First screen of the signed-in client, Wasm | 550 kB (now 546 kB) |
+| Guest page, Wasm | 69.5 kB (now 68 kB) |
 | Guest page, later: the call | 93.6 kB (now 92 kB) |
 | Guest page, when chosen: what covers a room | 7.9 kB (now 7.5 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
 | When chosen: what covers a room | 7.5 kB (now 7.4 kB) |
-| Later: signing in | 40.7 kB (now 40 kB) |
+| Later: signing in | 25.7 kB (now 25 kB) |
 | Later: people and invites | 37 kB (now 32 kB) |
 | Later: pictures of people and the logo | 32.5 kB (now 32 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 43 kB) |
@@ -438,7 +438,7 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 684.2 kB (now 674 kB) |
+| Signing in | 661.5 kB (now 652 kB) |
 | One card, by its link, with its board | 750 kB (now 743 kB) |
 | A call, by its link, with its stage and engine | 797.2 kB (now 785 kB) |
 | Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
@@ -447,7 +447,7 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 | Settings of notices, a group on the page of the settings | 765.5 kB (now 754 kB) |
 | Administration | 713 kB (now 702 kB) |
 | Settings | 716.6 kB (now 706 kB) |
-| Calls, before one is open | 707.6 kB (now 697 kB) |
+| Calls, before one is open | 721.5 kB (now 711 kB) |
 | A table, by its link | 710.3 kB (now 700 kB) |
 | Any other page | 700 kB (now at most 691 kB, for the rules of notices) |
 
