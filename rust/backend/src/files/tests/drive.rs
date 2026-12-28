@@ -271,6 +271,17 @@ async fn new_people_in_a_channel_wait_for_whose_account_it_is() {
     settle(&world).await;
     assert_eq!(world.read("vera", 1).await, pdf("four"));
 
+    // The same channel is opened to the whole workspace. Those are other readers too.
+    world
+        .sql("UPDATE channels SET private = false WHERE id = 'secret'")
+        .await;
+    let waiting = turn("opened").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    assert_eq!(world.read("mira", 1).await, pdf("four"));
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("opened"));
+
     // An open channel is open to all, also to who joins the workspace later.
     world.run("mira", into(open_channel())).await.unwrap();
     let waiting = turn("five").await;
