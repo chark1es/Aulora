@@ -125,6 +125,16 @@ impl App {
         let () = unsafe { msg_send![&*self.0, typeText: &*NSString::from_str(text)] };
     }
 
+    /// The keys for "Undo", as on a keyboard that is connected to the phone.
+    pub fn undo(&self) {
+        /// `XCUIKeyModifierCommand`
+        const COMMAND: usize = 1 << 4;
+        // SAFETY: takes a key and the keys that are held with it.
+        let () = unsafe {
+            msg_send![&*self.0, typeKey: &*NSString::from_str("z"), modifierFlags: COMMAND]
+        };
+    }
+
     /// Apple's own look at names, sizes, contrast and cut-off text. It records what it finds
     /// as failures of the running check.
     pub fn audit(&self) {
@@ -156,6 +166,12 @@ impl Element {
         self.wait();
         // SAFETY: takes nothing.
         let () = unsafe { msg_send![&*self.object, tap] };
+    }
+
+    /// Without waiting for it.
+    pub fn is_there(&self) -> bool {
+        // SAFETY: a property that every element has.
+        unsafe { msg_send![&*self.object, exists] }
     }
 
     /// What a field holds.

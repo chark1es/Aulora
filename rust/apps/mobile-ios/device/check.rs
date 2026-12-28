@@ -14,6 +14,7 @@ use objc2::{
 use objc2_foundation::{NSInteger, NSString};
 
 use crate::{
+    notes,
     phone::{App, Held, Kind, hold},
     server,
 };
@@ -61,6 +62,11 @@ extern "C" fn register() {
         testServerStays: server::stays,
         testServerMessage: server::writes,
         testServerNews: server::hears,
+        testNoteWrite: notes::writes,
+        testNoteTwoWrite: notes::two_write,
+        testNoteStays: notes::stays,
+        testNoteLost: notes::loses_them,
+        testNoteTyping: notes::typing,
     }
 }
 

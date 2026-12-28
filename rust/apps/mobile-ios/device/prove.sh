@@ -191,6 +191,14 @@ with_server() {
   [[ "$passed/$failed" == "$5" ]]
 }
 
+# <folder> <simulator> <app> <check>. One that says a number, which goes into the summary.
+measures() {
+  with_server "$@" 1/0 || return 1
+  local number
+  number=$(grep -ohm 1 'measured: .*' "$evidence/$version-run-$runs.log") || return 1
+  said+=("iOS $version: $number")
+}
+
 # <folder> <simulator> <app>. Each check also runs once where it has to fail, so that it can't
 # pass by itself.
 check_server() {
@@ -208,6 +216,17 @@ check_server() {
   step "they read and answer a message" "${run[@]}" testServerMessage 1/0 || true
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "what somebody else writes comes in" "${run[@]}" testServerNews 1/0 || true
+  step "a note doesn't have what nobody typed" "${run[@]}" testNoteWrite 0/1 type || true
+  step "a note is written, marked and read" "${run[@]}" testNoteWrite 1/0 || true
+  step "no change of somebody else is made up" \
+    "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
+  step "two write in a note, and the cursor stays" "${run[@]}" testNoteTwoWrite 1/0 || true
+  step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
+  step "a draft is there after the app was ended" "${run[@]}" testNoteStays 1/0 || true
+  step "notes that nobody takes away stay" \
+    "${run[@]}" testNoteLost 0/1 access.unassign_role || true
+  step "lost notes go, and the words for them stay" "${run[@]}" testNoteLost 1/0 || true
+  step "typing in a long note is measured" measures "${run[@]:1}" testNoteTyping || true
 }
 
 # <simulator> <app>. Without the test runner, to tell the app's faults from the runner's.
