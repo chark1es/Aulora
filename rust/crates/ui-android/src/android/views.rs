@@ -95,7 +95,10 @@ bind! { LengthFilter => "android.text.InputFilter$LengthFilter",
     constructors { fn new(max: jint) },
 }
 bind! { TruncateAt => "android.text.TextUtils$TruncateAt",
-    fields { static end { name = "END", sig = TruncateAt, get = end } },
+    fields {
+        static end { name = "END", sig = TruncateAt, get = end },
+        static middle { name = "MIDDLE", sig = TruncateAt, get = middle },
+    },
 }
 bind! { TextWatcher => "android.text.TextWatcher", }
 bind! { TextView => "android.widget.TextView",
