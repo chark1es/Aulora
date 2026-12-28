@@ -20,8 +20,9 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, KeyDownEvent, Modifiers, Role, ScrollHandle,
-    SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role,
+    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    uniform_list,
 };
 
 const FINISH: &str = "Finish the line that you are changing first.";
