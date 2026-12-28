@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     Announcer, Names, Refusal, Unsent,
-    text::{Unsendable, check},
+    text::{Unsendable, check, trimmed},
     typing::line,
 };
 use aulora_web_shell::Draft;
@@ -152,7 +152,7 @@ pub fn Writer(
     });
 
     let send = move |()| {
-        let body = draft.text.get_untracked();
+        let body = draft.text.with_untracked(|text| trimmed(text).to_owned());
         match check(&body) {
             Err(Unsendable::Empty) => return,
             Err(Unsendable::TooLong(over)) => {
@@ -217,7 +217,7 @@ pub fn Writer(
         }
     });
     let over = move || {
-        draft.text.with(|text| match check(text) {
+        draft.text.with(|text| match check(trimmed(text)) {
             Err(Unsendable::TooLong(over)) => Some(format!("{over} characters too long")),
             _ => None,
         })

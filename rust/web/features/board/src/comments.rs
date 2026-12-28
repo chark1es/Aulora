@@ -5,7 +5,7 @@ use aulora_api::{
     board::{Activity, AddComment, Comment, DeleteComment, EditComment, MAX_COMMENT},
     people::{Directory, Section},
 };
-use aulora_client_chat::{Names, Token};
+use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Draft, Route};
 use aulora_web_ui::{Composer, Confirm, Dialog, For, Show, TextArea};
@@ -182,8 +182,9 @@ fn Write(whole: Whole) -> impl IntoView {
     });
     let naming = Naming::new(draft.text, node, names.into(), wanted);
     let send = move |()| {
-        let body = draft.text.get_untracked();
-        if body.trim().is_empty() || busy.get_value() {
+        let typed = draft.text.get_untracked();
+        let body = trimmed(&typed).to_owned();
+        if body.is_empty() || busy.get_value() {
             return;
         }
         if let Some(long) = too_long(&body) {
@@ -202,7 +203,7 @@ fn Write(whole: Whole) -> impl IntoView {
             let sent = act(shell, &command).await.is_some();
             busy.try_set_value(false);
             // It stays until the server has it. More can be written by now.
-            if sent && draft.text.try_with_untracked(|text| *text == body) == Some(true) {
+            if sent && draft.text.try_with_untracked(|text| *text == typed) == Some(true) {
                 draft.text.set(String::new());
             }
         });
@@ -249,7 +250,7 @@ fn EditDialog(whole: Whole, editing: RwSignal<Option<Comment>>) -> impl IntoView
     }));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let body = text.get_untracked();
+        let body = text.with_untracked(|text| trimmed(text).to_owned());
         if let Some(long) = too_long(&body) {
             problem.set(Some(long));
             return;

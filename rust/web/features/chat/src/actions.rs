@@ -94,7 +94,7 @@ pub fn ActionDialogs(
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let Some(message) = actions.id() else { return };
-        let body = edited.get_untracked();
+        let body = edited.with_untracked(|text| text::trimmed(text).to_owned());
         match text::check(&body) {
             Err(text::Unsendable::Empty) => {
                 problem.set(Some("Write something, or delete the message.".into()));
