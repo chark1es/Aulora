@@ -92,6 +92,21 @@ class Plan(unittest.TestCase):
             with self.assertRaises(Refused):
                 release.parse(bad)
 
+    def test_a_release_says_which_apps_have_no_calls(self):
+        ready = {name: {**part, "ready": True} for name, part in release.read_parts().items()}
+        phones = release.silent(ready, {"AULORA_RELEASE_CALLS": "true"})
+        self.assertNotIn("Android", phones)
+        # As the desktop's workflow says it now.
+        self.assertEqual(release.silent(ready, {}), [*phones, "Android", "iPhone and iPad"])
+        # Nobody misses calls in an app that isn't there.
+        self.assertEqual(release.silent(release.read_parts() | {
+            name: {**ready[name], "ready": False} for name in release.APPS}, {}), [])
+        said = release.no_calls(["Android"])
+        about = {"notes": "What is new", "silent": ["Android"], "version": "2.0.0", "repo": "o/r"}
+        self.assertTrue(release.front(about, []).startswith(said))
+        self.assertTrue(release.front({**about, "silent": []}, []).startswith("What is new"))
+        self.assertIn(said, release.page("2.0.0", "b", "r", ready, STORES, ["Android"]))
+
     def test_every_workflow_exists_and_can_be_started_by_hand(self):
         folder = release.ROOT / ".github/workflows"
         for name in release.WORKFLOWS:
@@ -386,7 +401,7 @@ class Files(unittest.TestCase):
         parts = {n: {**p, "ready": ready} for n, p in release.read_parts().items()}
         out = self.place / "out"
         about = {"version": version, "commit": "c" * 40, "date": DATE, "repo": "Me/Aulora",
-                 "notes": "What is new", "stores": STORES}
+                 "notes": "What is new", "stores": STORES, "silent": []}
         release.assemble(self.given(version, parts), out, about, parts)
         return out
 

@@ -66,6 +66,7 @@ jobs:
           AULORA_ANDROID_TRACK: ${{ vars.AULORA_ANDROID_TRACK }}
           AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
           AULORA_IOS_GROUP: ${{ vars.AULORA_IOS_GROUP }}
+          AULORA_RELEASE_CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
           PLAY_TRACK: ${{ vars.PLAY_TRACK }}
           STORES_SERVE_2: ${{ vars.STORES_SERVE_2 }}
           TZ: UTC
@@ -313,6 +314,7 @@ jobs:
       DATE: ${{ needs.plan.outputs.date }}
       AULORA_ANDROID_PAGE: ${{ vars.AULORA_ANDROID_PAGE }}
       AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
+      AULORA_RELEASE_CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -392,7 +394,7 @@ jobs:
           docker compose --profile '*' logs --no-color --tail=100
 
   packages:
-    # Whether an installed 1.x app can replace itself with them.
+    # Whether they install and start on a system without Aulora. An update from 1.x only warns.
     needs: [plan, assemble]
     if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.plan.outputs.parts), 'desktop') }}
     uses: ./.github/workflows/rust-release-packages.yml

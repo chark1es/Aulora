@@ -46,10 +46,15 @@ WORKFLOWS = (
     "rust-import.yml",
     "rust-ios.yml",
     "rust-legacy.yml",
+    # The server draws the pages of PDFs with what this tries.
+    "rust-pdf-pages.yml",
     "rust-shell.yml",
     "rust-storage-web.yml",
+    "rust-web-call.yml",
     "rust-web.yml",
 )
+# To be required as soon as it has been green once: rust-ios-server.yml, the iPhone's app
+# against a real server. releasing-2.md says so too.
 ENVIRONMENT = "rust-release"
 # Never "v": installers of 1.x take the highest tag vX.Y.Z, and its servers offer it.
 TAG = "aulora-"
@@ -136,6 +141,27 @@ def strays(tags):
 
 def read_parts():
     return json.loads((HERE / "parts.json").read_text())
+
+
+# How people call the apps.
+APPS = {"desktop": "Mac, Windows and Linux", "android": "Android", "ios": "iPhone and iPad"}
+
+
+def silent(parts, env):
+    """The apps of this release that are built without calls. The switch of the desktop is in
+    its workflow, and that of the phones is a variable of the repository."""
+    text = (ROOT / ".github/workflows" / parts["desktop"]["workflow"]).read_text()
+    line = re.search(r'^  FEATURES: "(.*)"$', text, re.M)
+    if not line:
+        raise Refused("the desktop's workflow no longer says whether it has calls")
+    phones = env.get("AULORA_RELEASE_CALLS") == "true"
+    has = {"desktop": bool(re.search(r"\bcalls\b", line[1])), "android": phones, "ios": phones}
+    return [APPS[name] for name in APPS if parts[name]["ready"] and not has[name]]
+
+
+def no_calls(apps):
+    """For whoever approves a release, and for whoever downloads it."""
+    return f"**No calls in the apps for {', '.join(apps)}.** People can join calls in a browser."
 
 
 def decide(facts):
@@ -284,9 +310,13 @@ def plan():
         for name, value in decided.items():
             value = value if isinstance(value, str) else json.dumps(value)
             out.write(f"{name}={value}\n")
+    without = silent(read_parts(), env)
     with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
         kind = "This run publishes" if decided["publish"] else "This is a dry run of"
         out.write(f"# {kind} {tag}\n\n")
+        if without:
+            out.write(f"> [!CAUTION]\n> {no_calls(without)}\n\n")
+            print(f"::warning title=No calls::{no_calls(without).replace('**', '')}")
         if why:
             out.write("It couldn't be published yet:\n\n")
             out.writelines(f"- {reason}\n" for reason in why)
@@ -595,7 +625,7 @@ def feed(version, notes, date, base, part, folder, needs):
     }
 
 
-def page(version, base, release, parts, stores):
+def page(version, base, release, parts, stores, without):
     """Where people get the apps. It is for those who never had one, and for whoever is sent
     here by an app or a server of 1.x."""
     rows = [
@@ -610,6 +640,7 @@ def page(version, base, release, parts, stores):
         "**Aulora 2 works only with servers that run Aulora 2.** Does yours still run Aulora 1? Then "
         "keep the app that you have, or open your workspace in a browser.",
         "",
+        *([no_calls(without), ""] if without else []),
         "| System | |",
         "| --- | --- |",
         *(f"| {system} | {link} |" for system, link in rows),
@@ -686,14 +717,16 @@ def assemble(given, out, facts, parts):
                       given / "parts/desktop", oldest(parts))
         (out / "aulora-apps.json").write_text(json.dumps(update, indent=2, ensure_ascii=False) + "\n")
     if stable:
-        text = page(version, base, f"{releases}/tag/{tag}", parts, facts["stores"])
+        text = page(version, base, f"{releases}/tag/{tag}", parts, facts["stores"], facts["silent"])
         (out / "aulora-apps.md").write_text(text)
     (out / "RELEASE_NOTES.md").write_text(front(facts, absent))
     sums(out)
 
 
 def front(facts, absent):
-    lines = [facts["notes"].strip(), ""]
+    # Before everything else, so that nobody finds it out in their first call.
+    lines = [no_calls(facts["silent"]), ""] if facts["silent"] else []
+    lines += [facts["notes"].strip(), ""]
     if absent:
         lines += [f"**This is a preview.** It comes without: {', '.join(absent)}.", ""]
     # Without the setting, a preview would look for a finished version, and there may be none.
@@ -767,6 +800,7 @@ def main(args):
                 "repo": env["GITHUB_REPOSITORY"],
                 "notes": notes,
                 "stores": {name: env.get(name, "") for both in STORES.values() for name in both},
+                "silent": silent(read_parts(), env),
             }
             assemble(given, out, facts, read_parts())
         case ["sums", folder]:

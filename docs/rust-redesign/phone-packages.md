@@ -12,7 +12,8 @@ How the apps for iPhone, iPad and Android are built for a release, and how they 
 | Builds, without any key | [`package.sh`](../../rust/apps/mobile-ios/package.sh) | [`build.sh --ship`](../../rust/apps/mobile-android/build.sh) |
 | Signs, and runs nothing of others | [`sign.py`](../../rust/apps/mobile-ios/sign.py) | [`sign.sh`](../../rust/apps/mobile-android/sign.sh) |
 | Checks the result | [`check.py`](../../rust/apps/mobile-ios/check.py) | [`check-apk.sh --ships`](../../rust/apps/mobile-android/check-apk.sh), [`check-aab.sh --ships`](../../rust/apps/mobile-android/check-aab.sh) |
-| Starts over 1.x's data | [`leftovers.sh`](../../rust/apps/mobile-ios/device/leftovers.sh), with files made to look like those of 1.x | [`update.sh`](../../rust/apps/mobile-android/device/update.sh), over the released 1.9.1 |
+| Installs and starts on an empty phone. **Stops a release** | `rust-ios.yml`, in the simulator | [`fresh.sh`](../../rust/apps/mobile-android/device/fresh.sh), with the APK of the release |
+| Starts over 1.x's data. Only warns | [`leftovers.sh`](../../rust/apps/mobile-ios/device/leftovers.sh), with files made to look like those of 1.x | [`update.sh`](../../rust/apps/mobile-android/device/update.sh), over the released 1.9.1 |
 
 A pull request builds the same packages: the one for iPhones **isn't signed**, and those for Android have a **test
 key**. The owner's identities are used only when `rust-release.yml` publishes, or when somebody ticks `signed` there. The

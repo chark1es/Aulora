@@ -8,9 +8,13 @@ yet.**
 [Where the apps look](releasing-2.md#where-servers-and-apps-look) and [the files that a release
 expects](../../rust/deploy/release/parts.json) are fixed already. `release.py` writes the feed.
 
-The job `packages` of the release checks what is marked with ✓, against the newest published 1.x.
+The job `packages` of the release first installs them where Aulora never was, starts the app and waits whether it stays:
+the `.deb` in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12, the AppImage, the installer for Windows and the
+app for Macs with an Apple chip. **Nothing goes out if that fails.**
+
+It then checks what is marked with ✓, against the newest published 1.x. That only warns, because 2.0 doesn't wait for 1.x.
 [The same checks](../../.github/workflows/rust-release-packages.yml) go from 1.9.0 to 1.9.1 whenever somebody changes
-them, so that they are known to pass for packages that work. No check starts the new app and looks at it. That is
+them, so that they are known to pass for packages that work. No check looks at what the app shows. That is
 [for a person](#try-before-the-release).
 
 ## How they are built

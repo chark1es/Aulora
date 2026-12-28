@@ -69,8 +69,18 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | `desktop`, `android`, `ios` | [Their places](#the-other-platforms) |
 | `assemble` | Both processors in one image, the manifest, the filled-in scripts, checksums |
 | `try` | Installs exactly these files on both processors |
-| `packages` | Installs [the desktop packages](desktop-packages.md) over the newest 1.x app, on each system. Only if `desktop` is ready |
+| `packages` | Installs [the desktop packages](desktop-packages.md) on systems that never had Aulora, and starts the app. Only if `desktop` is ready. That the newest 1.x app can replace itself with them is tried too, and only warns |
 | `publish` | Waits for a person. Signs, pushes, says where it comes from, publishes |
+
+The job `android` does the same with the APK on two emulators, and `rust-ios.yml` starts the app on an empty simulator.
+**The signed package for iPhones is installed by no workflow**, because that needs a real one.
+
+If an app is built without calls, the summary of the run begins with that, and so do the text of the release and the page
+for apps. The desktop has them if `FEATURES` in `rust-release-desktop.yml` names `calls`, and the phones if the
+repository's variable `AULORA_RELEASE_CALLS` is `true`.
+
+`rust-ios-server.yml` tries the iPhone's app against a real server. It isn't among the required workflows, because it has
+never been green. **Once it has been, add it** to `WORKFLOWS` in `release.py`.
 
 A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
 It ends before `publish` and keeps `release-files` and `release-images` for 30 days.
