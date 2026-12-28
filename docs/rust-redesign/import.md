@@ -73,8 +73,9 @@ import can't run or be verified again.
 | People for whom something changes, and shouldn't | Always stops the move |
 | Differences | The database isn't what the export says. Always stops the move |
 
-It holds IDs and reasons, and the email addresses of people for whom something changes. It never holds
-content.
+It holds IDs and reasons, the email addresses of people for whom something changes, and the names of bots
+that ran on the old server. **Those stand still until a person deploys them.** It never holds content,
+secrets or their digests.
 
 If a row must be repaired, unfreeze the old server, repair it there, and export again into a new
 database.
@@ -147,7 +148,8 @@ impl Import for Reactions {
 
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log, the key registry, messages, threads, reactions and read marks.
+permissions, bans, invites, the audit log, the key registry, messages, threads, reactions and read
+marks, bots with their code and tokens, and webhooks.
 
 | Feature | Still has to import |
 | --- | --- |
@@ -157,7 +159,6 @@ permissions, bans, invites, the audit log, the key registry, messages, threads, 
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
 | notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
-| bots | Code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
 | admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
