@@ -173,4 +173,5 @@ Before it is sent, compare it with what the build really does, above all the las
   18, so it is no way in between. 16.4 would mean downloading that system for a check before each release.
 - **VoiceOver in a list.** It loads all its rows again when one changes, which may move the focus. To be looked
   at on a phone.
-- **iPad.** 1.x runs there, stretched. The proposal is the same for 2.0, and a layout with two columns later.
+- **iPad.** 1.x runs there, stretched, and Apple refuses an update that no longer does. So 2.0 does the same, and a
+  layout with two columns comes later. No check opens the app on one yet.
