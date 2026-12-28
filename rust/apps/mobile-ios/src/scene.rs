@@ -144,7 +144,7 @@ pub struct Window {
 impl Window {
     pub fn new(scene: &UIWindowScene, mtm: MainThreadMarker) -> Self {
         let deck = Deck::new(mtm);
-        let window = Guarded::new(scene, mtm);
+        let window: Retained<UIWindow> = Retained::into_super(Guarded::new(scene, mtm));
         window.setBackgroundColor(Some(&color(|p| p.bg)));
         // SAFETY: any color is a valid tint.
         unsafe { window.setTintColor(Some(&color(|p| p.accent))) };

@@ -99,10 +99,9 @@ define_class!(
 );
 
 impl Guarded {
-    pub fn new(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<UIWindow> {
+    pub fn new(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         // SAFETY: UIWindow's initializer for a scene.
-        let this: Retained<Self> = unsafe { msg_send![super(this), initWithWindowScene: scene] };
-        Retained::into_super(this)
+        unsafe { msg_send![super(this), initWithWindowScene: scene] }
     }
 }
