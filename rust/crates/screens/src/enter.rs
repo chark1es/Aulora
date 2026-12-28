@@ -1,7 +1,7 @@
 //! The screens of adding a workspace, and what their buttons mean.
 
 use aulora_account::{Act, Enter, Problem};
-use aulora_api_client::sign_in::Step;
+use aulora_api_client::sign_in::{NewOwner, Step};
 
 use super::{
     refusal,
@@ -25,6 +25,13 @@ pub fn meaning<'a>(enter: &Enter, action: &'a Action, typed: &'a Typed) -> Optio
                 email: get(Kind::Email),
                 password: get(Kind::NewPassword),
             },
+            Some(Step::Claim) => Act::Claim(NewOwner {
+                token: get(Kind::SetupToken),
+                workspace: get(Kind::Workspace),
+                name: get(Kind::Name),
+                email: get(Kind::Email),
+                password: get(Kind::NewPassword),
+            }),
             Some(Step::Verify { .. } | Step::Factor) => Act::Code(get(Kind::Code)),
             Some(Step::Forgot) => Act::Forgot(get(Kind::Email)),
             Some(_) => return None,
@@ -41,7 +48,7 @@ pub fn meaning<'a>(enter: &Enter, action: &'a Action, typed: &'a Typed) -> Optio
 fn said(problem: &Problem, authority: &'static str) -> String {
     match problem {
         Problem::Refused(why) => refusal(*why, authority).to_owned(),
-        Problem::Said(text) => text.clone(),
+        Problem::OldApp | Problem::Said(_) => problem.message().to_owned(),
     }
 }
 
@@ -100,6 +107,20 @@ pub fn view(enter: &Enter, goes_back: bool, authority: &'static str) -> View {
                 text = Some("This server has no way to sign in. Ask its operator.".into());
             }
             "Sign in"
+        }
+        Step::Claim => {
+            let from = "Nobody owns this server yet. You’ll be its first owner, and can invite \
+                everyone else afterwards. Its installer has printed the setup token.";
+            text = Some(from.into());
+            fields = vec![
+                Kind::SetupToken,
+                Kind::Workspace,
+                Kind::Name,
+                Kind::Email,
+                Kind::NewPassword,
+            ];
+            buttons.push(Button::main(Action::Continue, "Set up"));
+            "Set up this server"
         }
         Step::Register => {
             fields = vec![Kind::Name, Kind::Email, Kind::NewPassword];

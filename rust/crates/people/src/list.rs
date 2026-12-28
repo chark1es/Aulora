@@ -25,6 +25,9 @@ pub enum Of {
     Members,
     /// To choose some of them, by name.
     Choice,
+    /// What a search across the workspace finds among them. See
+    /// [`People::find`](crate::People::find).
+    Found,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +131,15 @@ impl Default for List {
 }
 
 impl List {
+    /// One that looks for this name from the start.
+    pub fn named(name: &str) -> Self {
+        Self {
+            views: 1,
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+
     pub fn open(&mut self) {
         self.views += 1;
     }

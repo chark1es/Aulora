@@ -113,6 +113,18 @@ pub fn changes<'a>(runs: Option<&'a Source>, next: &'a Source) -> Vec<FileChange
     all.filter(|one| one.before != one.after).collect()
 }
 
+/// What is different about the variables, in words. Nobody can read their values.
+pub fn variables(runs: Option<&Source>, next: &Source) -> Vec<String> {
+    let changed = next.env.iter().filter(|one| one.changed);
+    let changed = changed.map(|one| format!("{} is new or has another value", one.name));
+    let old = runs.map_or(&[][..], |source| source.env.as_slice());
+    let gone = old
+        .iter()
+        .filter(|one| next.env.iter().all(|other| other.name != one.name));
+    let gone = gone.map(|one| format!("{} is gone", one.name));
+    changed.chain(gone).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +159,27 @@ mod tests {
         );
         assert_eq!(changes(None, &next).len(), 3);
         assert!(changes(Some(&next), &next).is_empty());
+    }
+
+    #[test]
+    fn whoever_approves_reads_which_variables_differ() {
+        let with = |env: serde_json::Value| {
+            let mut source = source(&[]);
+            source.env = serde_json::from_value(env).unwrap();
+            source
+        };
+        let runs = with(json!([
+            {"name": "KEPT", "changed": false},
+            {"name": "OLD", "changed": false},
+        ]));
+        let next = with(json!([
+            {"name": "KEPT", "changed": false},
+            {"name": "NEW", "changed": true},
+        ]));
+        let words = ["NEW is new or has another value", "OLD is gone"];
+        assert_eq!(variables(Some(&runs), &next), words);
+        assert_eq!(variables(None, &next), words[..1]);
+        assert!(variables(Some(&runs), &runs).is_empty());
     }
 
     #[test]

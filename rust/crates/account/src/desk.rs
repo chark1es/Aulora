@@ -71,7 +71,7 @@ pub enum Trouble {
     /// The earlier store of this account can't be opened. It stays as it is, and one in memory
     /// takes its place.
     Unopened { number: u64, error: Error },
-    /// Someone signed out, and some of the data may still be here.
+    /// Someone signed out or deleted their account, and some of the data may still be here.
     Uncleared,
 }
 
@@ -328,10 +328,16 @@ impl<K: KeyProvider + 'static> Desk<K> {
             }
             Told::SignedIn { number, .. } => self.open(*number),
             // The data stays if the server ended the session. That must not cost anyone a
-            // draft, and it can only be read for a while without the server.
-            Told::Left { number, .. } => {
-                if let Some(owner) = self.owners.remove(number) {
-                    self.shelves.remove(&owner);
+            // draft, and it can only be read for a while without the server. After
+            // `Self::sign_out` neither is here any more.
+            Told::Left { number, why, .. } => {
+                let owner = self.owners.remove(number);
+                let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
+                if let Some(shelf) = shelf.filter(|_| why.clears()) {
+                    let tell = self.tell.clone();
+                    let done = move |cleared| tell(Happened(What::Cleared(cleared)));
+                    // The session is over already.
+                    shelf.sign_out(|| true, done);
                 }
             }
             // This is only about which stores are open. The app gets all of these in
@@ -340,6 +346,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             | Told::Answer { .. }
             | Told::Fetched { .. }
             | Told::Returned { .. }
+            | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold => {}
         }
@@ -427,7 +434,15 @@ fn ticks() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use aulora_api::{Id, Server, identity::DeleteAccount};
+    use aulora_api_client::{Origin, Secret};
+    use aulora_storage::{KeyError, VaultKeys};
+    use zeroize::Zeroizing;
+
     use super::*;
+    use crate::{Gone, Kept, Saved};
 
     #[test]
     fn a_session_that_the_server_no_longer_knows_is_over() {
@@ -444,6 +459,134 @@ mod tests {
         let failure = serde_json::to_string(&failure).unwrap();
         assert!(is_over(&reply(401, &failure)));
         assert!(!is_over(&reply(502, "<html>")));
+    }
+
+    static KEYS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+    /// A key store that only this process has.
+    struct Plain;
+    impl SecretVault for Plain {
+        fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
+            Ok(KEYS.lock().unwrap().get(name).cloned().map(Zeroizing::new))
+        }
+        fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
+            let mut keys = KEYS.lock().unwrap();
+            keys.insert(name.to_owned(), secret.to_vec());
+            Ok(())
+        }
+        fn delete(&self, name: &str) -> Result<(), KeyError> {
+            KEYS.lock().unwrap().remove(name);
+            Ok(())
+        }
+    }
+
+    type Played = Desk<VaultKeys<Plain>>;
+
+    /// This person's app, connected, with its store on the disk.
+    fn online(user: &str) -> (Played, mpsc::Receiver<Happened>, u64, u64) {
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let folder = target.join(format!("desk-{}", std::process::id()));
+        let (sender, happened) = mpsc::channel();
+        let (accounts, first) = Accounts::new(Device::default(), chance());
+        let mut desk = Played {
+            accounts,
+            hands: Hands::Played(first.into()),
+            place: Some(Arc::new(Place::new(folder, || VaultKeys(Plain)))),
+            tell: Arc::new(move |it| drop(sender.send(it))),
+            shelves: HashMap::new(),
+            owners: BTreeMap::new(),
+            revoking: BTreeMap::new(),
+        };
+        let kept = Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: Id::new(user).unwrap(),
+            session: Id::new("s1").unwrap(),
+            token: Secret::new("t0ken"),
+            deleting: false,
+        };
+        let saved = Saved {
+            accounts: vec![kept],
+            visit: None,
+        };
+        desk.hear_of(Event::Recalled(Ok(saved)));
+        let number = desk.accounts().all()[0].number;
+        let opens = |one: &Do| match one {
+            Do::Open { socket, .. } => Some(*socket),
+            _ => None,
+        };
+        let socket = desk.orders().iter().find_map(opens).unwrap();
+        let frame = Server::Welcome {
+            epoch: 1_800_000_000_000,
+            user: Id::new(user).unwrap(),
+            session: Id::new("s1").unwrap(),
+        };
+        desk.hear_of(Event::Received { socket, frame });
+        (desk, happened, number, socket)
+    }
+
+    const SOON: Duration = Duration::from_secs(20);
+
+    fn draft(desk: &Played, number: u64) -> String {
+        let (sender, found) = mpsc::channel();
+        let read = |store: &mut Store| {
+            store.authorize().unwrap();
+            store.draft("chat:general", "").unwrap().text
+        };
+        desk.store(number, read, move |text| sender.send(text).unwrap());
+        found.recv_timeout(SOON).unwrap()
+    }
+
+    #[test]
+    fn a_deleted_account_leaves_nothing_on_the_disk() {
+        for (user, ends) in [
+            ("ava", Gone::Deleted),
+            ("ben", Gone::PerhapsDeleted),
+            ("cleo", Gone::ByServer),
+        ] {
+            let (mut desk, happened, number, socket) = online(user);
+            let write = |store: &mut Store| {
+                store.authorize().unwrap();
+                let _ = store.save_draft("chat:general", "", 0, "half a thought");
+            };
+            desk.store(number, write, |()| {});
+            assert_eq!(draft(&desk, number), "half a thought");
+            let owner = Owner::new("https://chat.example.org", user).unwrap();
+            let has_key = || KEYS.lock().unwrap().contains_key(&owner.storage_name());
+            assert!(has_key());
+            let delete = |accounts: &mut Accounts, now: Now| {
+                accounts.change(number, &DeleteAccount {}, now).unwrap()
+            };
+            let frame = match ends {
+                Gone::Deleted => {
+                    let (op, _) = desk.ask(delete);
+                    let output = serde_json::Value::Null;
+                    Server::Done { op, output }
+                }
+                Gone::PerhapsDeleted => {
+                    desk.ask(delete);
+                    Server::SignInRequired
+                }
+                _ => Server::SignInRequired,
+            };
+            let step = desk.hear_of(Event::Received { socket, frame });
+            let is_told = |one: &Told| matches!(one, Told::Left { why, .. } if *why == ends);
+            let left = step.told.iter().any(is_told);
+            assert!(left, "{:?}", step.told);
+            if ends.clears() {
+                let cleared = loop {
+                    if let Happened(What::Cleared(done)) = happened.recv_timeout(SOON).unwrap() {
+                        break done;
+                    }
+                };
+                assert!(cleared && !has_key(), "{user}");
+            } else {
+                assert!(has_key(), "a session that ends costs nobody a draft");
+            }
+            // Whoever signs in again finds what is left.
+            let (again, _happened, number, _) = online(user);
+            let found = if ends.clears() { "" } else { "half a thought" };
+            assert_eq!(draft(&again, number), found, "{user}");
+        }
     }
 
     #[test]

@@ -76,6 +76,7 @@ impl Notices {
                 | Told::Left { .. }
                 | Told::Fetched { .. }
                 | Told::Returned { .. }
+                | Told::Version { .. }
                 | Told::Unsaved
                 | Told::Untold => {}
             }

@@ -208,6 +208,8 @@ pub struct Saved {
 #[derive(Debug)]
 pub(crate) enum Asked {
     Check,
+    /// The same for a server where this account is signed in.
+    Version(u64),
     /// Each attempt counts its tickets from the start, and the next can be at another
     /// server.
     SignIn {
@@ -217,7 +219,12 @@ pub(crate) enum Asked {
     },
     Need(u64, Need),
     Sessions(u64),
+    /// Whether the account is still there, after a deletion that nobody knows about.
+    StillThere(u64),
     SignOut,
+    /// The mark of an account that is being deleted, or that it is gone again. The sign-in
+    /// itself was saved or not before, so nobody needs to hear of it.
+    Mark,
     /// The session that a newer sign-in to the same account replaced.
     Nothing,
     /// The page to open once the visit is saved.
@@ -265,6 +272,41 @@ pub struct Now {
     pub unix: i64,
 }
 
+/// Why an account is gone from this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// Someone signed out here.
+    SignedOut,
+    /// The server ended its session. What the device has kept stays for the next sign-in, since
+    /// that must not cost anyone a draft.
+    ByServer,
+    /// Someone deleted the account from here.
+    Deleted,
+    /// The session ended while the account was being deleted, so nobody will ever say how that
+    /// went.
+    PerhapsDeleted,
+}
+
+impl Gone {
+    /// Whether everything that this device has kept of the account has to go.
+    pub fn clears(self) -> bool {
+        self != Self::ByServer
+    }
+
+    /// What to say after a deletion. `name` is the one from [`Told::Left`].
+    pub fn farewell(self, name: &str) -> Option<String> {
+        match self {
+            Self::SignedOut | Self::ByServer => None,
+            // Nothing about this device, since clearing it takes a moment and can fail.
+            Self::Deleted => Some(format!("Your account in {name} is deleted.")),
+            Self::PerhapsDeleted => Some(format!(
+                "You were signed out of {name} while your account there was being deleted. If you \
+                 can still sign in, it wasn’t deleted."
+            )),
+        }
+    }
+}
+
 /// What came of the last calls, beyond what to do. An app goes elsewhere because of it, or
 /// says it once. See [`Accounts::told`].
 #[derive(Clone, Debug, PartialEq)]
@@ -282,8 +324,7 @@ pub enum Told {
     Left {
         number: u64,
         name: String,
-        /// The server ended its session. Otherwise someone signed out here.
-        by_server: bool,
+        why: Gone,
     },
     /// What an account's connection said, in order. The lists have used it already. Only
     /// [`News::Closed`] means that access to a stream is gone.
@@ -306,6 +347,8 @@ pub enum Told {
     /// signs in. It can be the way back from connecting another service. Any program can open
     /// such an address, so compare it with the visit that waits, and ignore every other one.
     Returned { address: Secret },
+    /// What came of [`Accounts::ask_version`].
+    Version { number: u64, gate: Gate },
     /// A sign-in lasts only until the app ends, because it couldn't be saved.
     Unsaved,
     /// Someone signed out here, and the server couldn't be told. The session is still
