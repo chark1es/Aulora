@@ -153,6 +153,7 @@ features = [
     "UIGeometry",
     "UIGestureRecognizer",
     "UIImage",
+    "UIImagePickerController",
     "UIImageView",
     "UIInteraction",
     "UIInterface",

@@ -592,6 +592,10 @@ fn later() {
 /// Someone wants to add files to what they write here. `has` is how many it has already.
 pub fn choose(room: &Room, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
+    if from == pick::Origin::Camera && pick::is_camera_off() {
+        app.inform("Aulora may not use the camera. You can allow it in Settings.");
+        return;
+    }
     app.run(|client, now| client.choosing(room.account, now));
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
@@ -605,7 +609,17 @@ pub fn choose(room: &Room, from: pick::Origin, has: usize) {
     }
 }
 
-/// Someone picked these.
+/// Someone took this photo.
+pub fn shot(room: &Room, shot: Retained<UIImage>) {
+    let Some(app) = running() else { return };
+    let name = "Photo";
+    if let Some(file) = app.attach(room, name) {
+        app.files
+            .take_shot((room.account, file), name.to_owned(), shot);
+    }
+}
+
+/// Someone picked or pasted these.
 pub fn photos(room: &Room, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {

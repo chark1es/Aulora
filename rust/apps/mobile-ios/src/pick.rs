@@ -1,15 +1,22 @@
-//! Choosing photos and documents, in the sheets that iOS has for it. Both run outside of the
-//! app, which sees only what someone picks and needs no permission.
+//! Choosing photos and documents, and taking a photo, in the sheets that iOS has for it. The
+//! first two run outside of the app, which sees only what someone picks and needs no permission.
+//! For the camera, iOS asks once.
 //!
-//! There are no bindings for PhotosUI here, so the few calls are below.
+//! There are no bindings for PhotosUI and AVFoundation here, so the few calls are below.
 use std::path::PathBuf;
 
 use aulora_screens::chat::Room;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
-use objc2_foundation::{NSArray, NSInteger, NSItemProvider, NSURL};
-use objc2_ui_kit::{UIDocumentPickerDelegate, UIDocumentPickerViewController, UIViewController};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSInteger, NSItemProvider, NSString, NSURL, ns_string,
+};
+use objc2_ui_kit::{
+    UIDocumentPickerDelegate, UIDocumentPickerViewController, UIImage, UIImagePickerController,
+    UIImagePickerControllerOriginalImage, UIImagePickerControllerSourceType,
+    UIModalPresentationStyle, UIViewController,
+};
 use objc2_uniform_type_identifiers::UTTypeData;
 
 use crate::app;
@@ -17,10 +24,14 @@ use crate::app;
 #[link(name = "PhotosUI", kind = "framework")]
 unsafe extern "C" {}
 
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {}
+
 /// Where files come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Photos,
+    Camera,
     Documents,
 }
 
@@ -44,6 +55,23 @@ define_class!(
                 unsafe { msg_send![&**result, itemProvider] }
             });
             app::photos(self.ivars(), photos.collect());
+        }
+
+        /// Two methods of UIImagePickerControllerDelegate, whose sheet needs its delegate to be
+        /// another kind too.
+        #[unsafe(method(imagePickerController:didFinishPickingMediaWithInfo:))]
+        fn shot(&self, sheet: &UIViewController, info: &NSDictionary<NSString, AnyObject>) {
+            sheet.dismissViewControllerAnimated_completion(true, None);
+            // SAFETY: a constant on every iOS.
+            let found = info.objectForKey(unsafe { UIImagePickerControllerOriginalImage });
+            if let Some(shot) = found.and_then(|found| found.downcast::<UIImage>().ok()) {
+                app::shot(self.ivars(), shot);
+            }
+        }
+
+        #[unsafe(method(imagePickerControllerDidCancel:))]
+        fn no_shot(&self, sheet: &UIViewController) {
+            sheet.dismissViewControllerAnimated_completion(true, None);
         }
     }
 
@@ -73,6 +101,7 @@ impl Sheet {
         let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
         let sheet = match from {
             Origin::Photos => photos(&chooser, most)?,
+            Origin::Camera => camera(&chooser, mtm),
             Origin::Documents => documents(&chooser, mtm),
         };
         Some(Self {
@@ -101,6 +130,36 @@ fn photos(chooser: &Chooser, most: usize) -> Option<Retained<UIViewController>> 
         sheet
     };
     sheet.downcast::<UIViewController>().ok()
+}
+
+/// A simulator has none.
+pub fn has_camera(mtm: MainThreadMarker) -> bool {
+    let camera = UIImagePickerControllerSourceType::Camera;
+    UIImagePickerController::isSourceTypeAvailable(camera, mtm)
+}
+
+/// Whether someone has said that the app may not use the camera. iOS then shows a black
+/// picture and doesn't say why.
+pub fn is_camera_off() -> bool {
+    // AVAuthorizationStatusRestricted and AVAuthorizationStatusDenied.
+    const OFF: [NSInteger; 2] = [1, 2];
+    // The value of AVMediaTypeVideo.
+    let films = ns_string!("vide");
+    // SAFETY: a class method of AVCaptureDevice, with the kind of argument that it expects.
+    let status: NSInteger =
+        unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: films] };
+    OFF.contains(&status)
+}
+
+/// It only takes photos, as it does without being told.
+fn camera(chooser: &Chooser, mtm: MainThreadMarker) -> Retained<UIViewController> {
+    let sheet = UIImagePickerController::new(mtm);
+    // UIKit throws if there is no camera, so nobody is offered one then.
+    sheet.setSourceType(UIImagePickerControllerSourceType::Camera);
+    sheet.setModalPresentationStyle(UIModalPresentationStyle::FullScreen);
+    // SAFETY: it has the methods that the sheet calls, and is held weakly.
+    unsafe { sheet.setDelegate(Some(chooser)) };
+    Retained::into_super(Retained::into_super(sheet))
 }
 
 /// iOS copies what someone picks into the app's own temporary folder, and downloads it first

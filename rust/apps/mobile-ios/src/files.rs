@@ -59,6 +59,16 @@ struct About {
     small: Option<Vec<u8>>,
 }
 
+impl From<image::About> for About {
+    fn from(about: image::About) -> Self {
+        Self {
+            mime: about.mime,
+            shape: Some(about.shape),
+            small: about.small,
+        }
+    }
+}
+
 /// What another thread has found.
 enum Found {
     Taken(Number, PathBuf, Result<About, Lost>),
@@ -73,6 +83,17 @@ struct Pick {
     said: Option<u8>,
     /// Once it is in the app: its kind, its shape, and the size of its small picture.
     about: Option<(String, Option<(u32, u32)>, Option<u64>)>,
+}
+
+impl Pick {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            progress: None,
+            said: None,
+            about: None,
+        }
+    }
 }
 
 /// What a load is for.
@@ -180,14 +201,8 @@ impl Files {
     /// Gets a photo out of the library, or out of iCloud first.
     pub fn take_photo(&self, number: Number, name: String, photo: &NSItemProvider) {
         let kind = NSString::from_str(pick::PICTURE);
-        self.count.set(self.count.get() + 1);
-        let into = self.folder.join(self.count.get().to_string());
-        let mut pick = Pick {
-            name,
-            progress: None,
-            said: None,
-            about: None,
-        };
+        let into = self.fresh();
+        let mut pick = Pick::new(name);
         if !photo.hasItemConformingToTypeIdentifier(&kind) {
             self.picks.borrow_mut().insert(number, pick);
             let taken = Found::Taken(number, into, Err(Lost::Unreadable));
@@ -203,11 +218,7 @@ impl Files {
                 Some(from) => image::take_photo(&from, &into).ok_or(Lost::Unreadable),
                 None => Err(Lost::Unreachable),
             };
-            let about = about.map(|about| About {
-                mime: about.mime,
-                shape: Some(about.shape),
-                small: about.small,
-            });
+            let about = about.map(About::from);
             let _ = sender.send(Found::Taken(number, into.clone(), about));
             turn::wake(wake);
         });
@@ -219,16 +230,27 @@ impl Files {
         self.picks.borrow_mut().insert(number, pick);
     }
 
+    /// A place for a file that is made here.
+    fn fresh(&self) -> PathBuf {
+        self.count.set(self.count.get() + 1);
+        self.folder.join(self.count.get().to_string())
+    }
+
+    /// Takes what the camera has just seen.
+    pub fn take_shot(&self, number: Number, name: String, shot: Retained<UIImage>) {
+        self.picks.borrow_mut().insert(number, Pick::new(name));
+        let into = self.fresh();
+        let otherwise = Found::Taken(number, into.clone(), Err(Lost::Unreadable));
+        self.apart(otherwise, move || {
+            let about = image::take_shot(&shot, &into).ok_or(Lost::Unreadable);
+            Found::Taken(number, into, about.map(About::from))
+        });
+    }
+
     /// Takes a document that iOS has copied into the app's temporary folder.
     pub fn take_document(&self, number: Number, name: String, path: PathBuf) {
         let mime = kind_of(&path);
-        let pick = Pick {
-            name,
-            progress: None,
-            said: None,
-            about: None,
-        };
-        self.picks.borrow_mut().insert(number, pick);
+        self.picks.borrow_mut().insert(number, Pick::new(name));
         let from = path.clone();
         let otherwise = Found::Taken(number, path, Err(Lost::Unreadable));
         self.apart(otherwise, move || {

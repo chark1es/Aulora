@@ -47,6 +47,9 @@
 			</array>
 		</dict>
 	</dict>
+	<!-- iOS shows this once, when someone first takes a photo, and ends the app without it. -->
+	<key>NSCameraUsageDescription</key>
+	<string>Aulora uses the camera when you take a photo for a message.</string>
 	<!-- The sheet for saving a file offers the photo library, and iOS ends the app without this. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Aulora adds a picture to your photos only when you choose to save it there.</string>

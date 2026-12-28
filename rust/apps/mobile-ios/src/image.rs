@@ -167,6 +167,30 @@ fn pack(image: &CGImage, kind: &str) -> Option<Vec<u8>> {
     write(&to, image, 0.8).then(|| data.to_vec())
 }
 
+/// Makes a JPEG of all of it, upright.
+fn convert(source: &Source, into: &Path) -> Option<About> {
+    let image = source.draw(source.longest())?;
+    let url = CFURL::from_file_path(into)?;
+    let kind = CFString::from_str(JPEG);
+    // SAFETY: there are no options.
+    let to = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) }?;
+    write(&to, &image, 0.9).then(|| About {
+        mime: "image/jpeg".into(),
+        shape: source.shape,
+        small: source.small(),
+    })
+}
+
+/// Makes a file of what the camera has just seen.
+pub fn take_shot(shot: &UIImage, into: &Path) -> Option<About> {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    autoreleasepool(|_| {
+        // Nothing is lost here that anyone could see, and ImageIO turns it upright.
+        let bytes = shot.jpeg_representation(1.)?.to_vec();
+        convert(&Source::bytes(&bytes)?, into)
+    })
+}
+
 /// Copies a photo of the phone's library to `into`. Photos become JPEG, which every app and
 /// browser can show, and lose the place where they were taken.
 pub fn take_photo(from: &Path, into: &Path) -> Option<About> {
@@ -175,25 +199,12 @@ pub fn take_photo(from: &Path, into: &Path) -> Option<About> {
         let source = Source::file(from)?;
         let kind = source.kind();
         let as_it_is = AS_THEY_ARE.iter().find(|(own, _)| *own == kind);
-        let mime = match as_it_is {
-            Some((_, mime)) => {
-                fs::copy(from, into).ok()?;
-                *mime
-            }
-            None => {
-                let image = source.draw(source.longest())?;
-                let url = CFURL::from_file_path(into)?;
-                let kind = CFString::from_str(JPEG);
-                // SAFETY: there are no options.
-                let to = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) }?;
-                if !write(&to, &image, 0.9) {
-                    return None;
-                }
-                "image/jpeg"
-            }
+        let Some((_, mime)) = as_it_is else {
+            return convert(&source, into);
         };
+        fs::copy(from, into).ok()?;
         Some(About {
-            mime: mime.into(),
+            mime: (*mime).into(),
             shape: source.shape,
             small: source.small(),
         })

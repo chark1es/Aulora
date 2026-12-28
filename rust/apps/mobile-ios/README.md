@@ -15,6 +15,7 @@ What is here draws that and carries it out, on the foundation of
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
+| [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
 | [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
 | [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
@@ -52,7 +53,10 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
   and goes on when someone comes back.
 - **Saving** opens the system's sheet, which offers Photos, Files and other apps.
 
-Not there yet: videos from the photo library, the camera, the clipboard, PDFs in the app, and a stand-in for a picture
+- **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
+- **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
+
+Not there yet: videos, PDFs in the app, and a stand-in for a picture
 that is still loading.
 
 # The demo
