@@ -30,13 +30,15 @@ aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
+aulora-ui-connections = { path = "../../crates/ui-connections" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
 aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
 # Days and times where the reader is.
 jiff = "0.2.46"
-# Small pictures of what someone sends, those in messages, and pictures in a call. GPUI has it already.
+# Small pictures of what someone sends, and those in messages. GPUI has it already.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
 serde_json = "1"
 zeroize = "1"

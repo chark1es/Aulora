@@ -6,7 +6,7 @@ use crate::{
     calls::{Calling, CallsFeature, Float},
     instance::Handed,
     motion, open,
-    people::{Heard, People},
+    people::{Heard, People, id_of},
     session,
     sign_in::SignIn,
     tray,
@@ -478,6 +478,7 @@ impl Desktop {
         })
         .detach();
         let _ = self.calling.set(calling);
+        aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
         let rescue = move |words: Vec<String>, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {
@@ -488,7 +489,20 @@ impl Desktop {
         };
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
-        cx.observe(&people, move |_, cx| {
+        let mut kept: Vec<u64> = vec![];
+        cx.observe(&people, move |people, cx| {
+            // This runs often, and the accounts are mostly the same.
+            let all = people.read(cx).accounts().all();
+            if !all
+                .iter()
+                .map(|account| account.number)
+                .eq(kept.iter().copied())
+            {
+                kept = all.iter().map(|account| account.number).collect();
+                for server in all.iter().filter_map(id_of).collect::<Vec<_>>() {
+                    aulora_ui_connections::keep(&server, cx);
+                }
+            }
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }

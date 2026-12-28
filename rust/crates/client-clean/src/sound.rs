@@ -279,6 +279,8 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
         b"RIFF" | b"RF64" => wave(source, &mut edits).await?,
         _ => id3(source, 0, size, &mut edits).await?,
     }
+    // Nothing but places is ever taken out here.
+    source.tells.place = true;
     edits.pieces(size)
 }
 

@@ -308,7 +308,8 @@ impl Field {
             } else {
                 color(|p| p.text_muted)
             };
-            self.state.setTextColor(Some(&ink));
+            // SAFETY: a plain setter, and a label takes any color.
+            unsafe { self.state.setTextColor(Some(&ink)) };
         }
         if self.theirs.say(new.theirs.as_deref()) {
             let theirs = new.theirs.iter();

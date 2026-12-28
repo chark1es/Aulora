@@ -94,6 +94,10 @@ register(Board { /* … */ });
   because one screen can be open twice side by side. The tests fail for a control
   without an ID and for an ID that is on screen twice.
 
+- **When something with the keyboard goes,** such as a button that was pressed, the shell gives the keyboard to the
+  nearest thing around it that can have it, or else to the screen. So track `Screen::focus_handle` on what is always
+  there, like the page.
+
 - **Text fields.** Use [`Field`](src/fields.rs) for a line, for text over several
   lines, for a document and for a password. It brings the keys, the input
   method, the label and the accessibility. Keep it in the screen, and give it an ID from `Host::control_id`.

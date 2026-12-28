@@ -39,6 +39,10 @@ client keeps no password.
 Where someone is goes to a small file each time it changes, by addresses and IDs. The next start opens the same
 screens again.
 
+Calls need the feature `calls`, which brings LiveKit. Without it the app says that it can't make any.
+[`rust-ios-calls.yml`](../../../.github/workflows/rust-ios-calls.yml) builds it that way for real phones and says how
+large it is.
+
 The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
 [`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.
 

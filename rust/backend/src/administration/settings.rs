@@ -8,7 +8,7 @@ use crate::{
 use aulora_api::{
     Code,
     administration::{
-        ChangeOverrides, Environment, GetEnvironment, Place, SetStorage, Variable as Wire,
+        ChangeOverrides, Environment, GetEnvironment, Place, SetStorage, Storage, Variable as Wire,
     },
     attachments::PART,
     identity::Source,
@@ -27,7 +27,7 @@ const MAX_BYTES: i64 = (1 << 53) - 1;
 const MIN_UPLOAD: i64 = 1024;
 /// A file's parts are counted in 32 bits, and a larger one would keep a backup busy
 /// for hours.
-const MOST_UPLOAD: i64 = 16 * 1024 * 1024 * 1024;
+const MOST_UPLOAD: i64 = Storage::LARGEST_UPLOAD;
 /// 25 MiB, as in 1.x.
 const DEFAULT_UPLOAD: i64 = 25 * 1024 * 1024;
 
