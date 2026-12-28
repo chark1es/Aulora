@@ -56,3 +56,11 @@ condition = "AND"
 paths = ['rust/files/tests/upload\.rs$']
 regexTarget = "line"
 regexes = ['let key = "o/0123456789abcdef0123456789abcdef";']
+
+[[allowlists]]
+description = "Made-up key in the first version of a redaction test, not an authentication secret"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['rust/crates/ui-gpui/src/diagnostics/redact\.rs$']
+regexTarget = "line"
+regexes = ['"key sk_live_51H8xYzAbCdEfGh gone"']

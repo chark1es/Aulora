@@ -201,7 +201,7 @@ mod tests {
                 "row 0198f0c2-7c1e-7a55-b5a4-6d4e2f0a9b11 is missing",
                 "row [id] is missing",
             ),
-            ("key sk_live_51H8xYzAbCdEfGh gone", "key [id] gone"),
+            ("key a51H8xYzAbCdEfGh9 gone", "key [id] gone"),
             ("host=chat.example.com", "host=[host]"),
         ] {
             assert_eq!(redact(from), to);

@@ -462,8 +462,8 @@ impl Render for TextInput {
         self.accessible_editor(layout.clone(), window.scale_factor(), cx)
             .overflow_hidden()
             .w_full()
-            .h(d(24.))
-            .line_height(d(22.))
+            .h(crate::d(24.))
+            .line_height(crate::d(22.))
             .text_size(super::super::fs(if self.id.starts_with("composer") {
                 super::super::FontSize::Copy
             } else {

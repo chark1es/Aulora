@@ -418,7 +418,7 @@ impl Shell {
 
     /// Opens a link's destination: in the tab that shows it if there is one,
     /// also on another server, or else in a new tab.
-    pub fn follow(
+    pub fn follow_link(
         &mut self,
         link: &Link,
         w: &mut Window,

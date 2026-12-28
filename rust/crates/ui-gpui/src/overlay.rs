@@ -298,7 +298,7 @@ impl Shell {
             Menu::Servers => SERVERS
                 .iter()
                 .enumerate()
-                .map(|(i, (_, n))| Item::new(n, Server(i)))
+                .map(|(i, (_, n))| Item::new(*n, Server(i)))
                 .chain([
                     Item::new("Join or create a server", Fixture),
                     Item::new("Jump to any server or conversation", Jump),
@@ -388,7 +388,7 @@ impl Shell {
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| *i != self.server)
-                    .map(|(i, (_, n))| Item::new(n, Action::Server(i))),
+                    .map(|(i, (_, n))| Item::new(*n, Action::Server(i))),
             );
             if !q.is_empty() {
                 items.extend([

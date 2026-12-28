@@ -9,6 +9,14 @@ gpui.workspace = true
 gpui_platform.workspace = true
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-ui-gpui = { path = "../../crates/ui-gpui" }
+aulora-workspace = { path = "../../crates/workspace" }
+
+# The tray is a StatusNotifierItem on the session bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

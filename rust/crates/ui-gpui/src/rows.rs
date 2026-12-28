@@ -419,6 +419,19 @@ impl ListState {
         point(px(0.), px(-y as f32))
     }
 
+    /// Scrolls to `offset` pixels from the top, negative as above. The last
+    /// place there is follows the end.
+    pub fn set_offset_from_scrollbar(&self, offset: Point<Pixels>) {
+        let state = &mut *self.0.borrow_mut();
+        let most = state.most();
+        let y = f64::from(-offset.y.as_f32()).clamp(0., most);
+        if y == most {
+            state.anchor = None;
+        } else {
+            state.set_anchor(state.offset_at(y));
+        }
+    }
+
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().bounds.unwrap_or_default()
     }
@@ -857,13 +870,6 @@ impl Element for List {
                 row.element.paint(w, cx);
             }
         });
-    }
-}
-
-impl IntoElement for List {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
     }
 }
 
