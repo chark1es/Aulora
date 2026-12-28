@@ -1,7 +1,7 @@
 //! What somebody chose for this device in 1.x. Each part goes to the part of 2.0 that has it.
 use std::{collections::BTreeMap, path::Path};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::read::{Found, file, is};
 
@@ -63,6 +63,13 @@ fn sounds(value: &Value) -> Option<Sounds> {
     })
 }
 
+/// A file like that of 1.x with nothing else in it, because that is what reads it.
+fn voice(value: &Value) -> Option<String> {
+    let voice = value["voice"].as_object()?;
+    let file = json!({"format": value["format"], "version": value["version"], "voice": voice});
+    Some(file.to_string())
+}
+
 /// A file that is missing or damaged is no fault: then nothing was chosen.
 pub(crate) fn choices(folder: &Path) -> Choices {
     let found = file(folder, "choices.json", MOST, |value| {
@@ -73,9 +80,7 @@ pub(crate) fn choices(folder: &Path) -> Choices {
                 Some("light") => Some(Theme::Light),
                 _ => None,
             },
-            voice: value["voice"]
-                .is_object()
-                .then(|| value["voice"].to_string()),
+            voice: voice(value),
             sounds: sounds(&value["sounds"]),
         })
     });

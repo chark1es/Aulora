@@ -205,7 +205,12 @@ fn what_somebody_chose_is_offered_once() {
     let mut past = room.open();
     assert_eq!(past.theme(), Some(Theme::Light));
     let voice: Value = serde_json::from_str(past.voice().unwrap()).unwrap();
-    assert_eq!(voice, chose["voice"]);
+    assert_eq!(voice["voice"], chose["voice"]);
+    assert_eq!(
+        (&voice["format"], &voice["version"]),
+        (&chose["format"], &json!(1))
+    );
+    assert!(voice.get("theme").is_none() && voice.get("sounds").is_none());
     let sounds = past.sounds().unwrap();
     assert!(sounds.enabled && (sounds.volume - 0.5).abs() < f32::EPSILON);
     let events: Vec<_> = sounds

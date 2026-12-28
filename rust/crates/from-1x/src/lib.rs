@@ -151,8 +151,8 @@ impl Past {
         self.choices.theme.filter(|_| self.waits(Part::Theme))
     }
 
-    /// The settings for calls, as the JSON that 1.x kept, without its devices. Whoever reads
-    /// it checks every value.
+    /// The settings for calls, for `Settings::from_1x` of `aulora-media`: the file of 1.x
+    /// without its other parts. It has no devices, and whoever reads it checks every value.
     pub fn voice(&self) -> Option<&str> {
         let voice = self.choices.voice.as_deref();
         voice.filter(|_| self.waits(Part::Voice))
