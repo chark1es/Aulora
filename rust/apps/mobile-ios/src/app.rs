@@ -463,6 +463,19 @@ fn copy_secret(text: &str) {
     }
 }
 
+/// Hands a text to the system, for an app that someone chooses.
+fn share(window: &Window, text: &str) {
+    let item: Retained<AnyObject> =
+        Retained::into_super(Retained::into_super(NSString::from_str(text)));
+    let items = NSArray::from_retained_slice(&[item]);
+    let new = window.window().mtm().alloc::<UIActivityViewController>();
+    // SAFETY: a text is an item that the sheet knows.
+    let sheet = unsafe {
+        UIActivityViewController::initWithActivityItems_applicationActivities(new, &items, None)
+    };
+    window.present(&sheet);
+}
+
 /// Whether the room that a hint is about is still open.
 fn is_open(open: &Open, hint: &Hint) -> bool {
     let (Hint::Show(room, _) | Hint::End(room) | Hint::Write(room) | Hint::Ask(room, _)) = hint
@@ -1230,6 +1243,7 @@ impl App {
                 Hint::Say(_)
                 | Hint::Copy(_)
                 | Hint::CopySecret(_)
+                | Hint::Share(_)
                 | Hint::Authenticator(_)
                 | Hint::Picture(_)
                 | Hint::Open(_)
@@ -1256,6 +1270,10 @@ impl App {
                 Hint::CopySecret(text) => {
                     copy_secret(text.expose());
                     "Copied".to_owned()
+                }
+                Hint::Share(text) => {
+                    share(&window, text.expose());
+                    continue;
                 }
                 Hint::Authenticator(address) => {
                     open_authenticator(address.expose(), window.window().mtm());

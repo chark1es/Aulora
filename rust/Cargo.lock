@@ -1334,6 +1334,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-plain"
 version = "0.1.0"
 dependencies = [
@@ -1397,6 +1409,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-calls",
+ "aulora-client-avatars",
  "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-clean",
@@ -1406,8 +1419,10 @@ dependencies = [
  "aulora-conversation",
  "aulora-media",
  "aulora-notices",
+ "aulora-people",
  "aulora-settings",
  "aulora-storage",
+ "aulora-tokens",
  "serde",
  "serde_json",
 ]

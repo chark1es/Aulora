@@ -152,6 +152,7 @@ const REVIEWED: &[&str] = &[
     "Gradle and the Android Gradle Plugin",
     "Unicode emoji data",
     "gemoji",
+    "Blobatar",
 ];
 /// Parts that we want and nobody has reviewed yet. None may be in anything we distribute.
 const PLANNED: &[&str] = &[];

@@ -8,7 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
-use aulora_api::{Code, Command, Id, access::Permission, identity::DeleteAccount, people::MAX_BIO};
+use aulora_api::{
+    Code, Command, Id,
+    access::Permission,
+    identity::DeleteAccount,
+    people::{GetStatus, MAX_BIO, MAX_STATUS_TEXT},
+};
 use aulora_api_client::{News, Secret, sign_in::PendingVisit};
 use aulora_conversation::has_unsent_words;
 use aulora_settings::{Field, Page, Say, Settings, Step};
@@ -16,7 +21,8 @@ use aulora_storage::Store;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Client, Errand, Pane, account,
+    Client, Errand, Pane, account, channels,
+    chat::Room,
     input::Held,
     paper::{self, At, Paper, Typing},
     sections::{Fits, Outcome, Part},
@@ -127,6 +133,8 @@ pub(crate) struct Desk {
     pub closes: Option<Fits>,
     /// The session or the device that someone ends now.
     pub ending: Option<Id>,
+    /// The server has made the channel or the category that someone wanted.
+    pub made: bool,
 }
 
 impl Desk {
@@ -149,6 +157,7 @@ impl Desk {
             unsent: None,
             closes: None,
             ending: None,
+            made: false,
         }
     }
 
@@ -246,12 +255,22 @@ impl Desk {
                     }
                 }
                 Say::Done { page } => {
+                    // On this page a category is the only thing that can be done.
+                    self.made |= page == Page::Channels;
                     secured |= page == *security;
                     if matches!(page, Page::Profile | Page::Person(_)) {
                         out.tells.push(SAVED.to_owned());
                     }
                 }
-                Say::Made { page } => out.opens.extend(made(page).map(|pane| (account, pane))),
+                Say::Made { page } => {
+                    if matches!(page, Page::Channel(_)) {
+                        self.made = true;
+                        // It was only there to make this one.
+                        out.closes.push((account, channels::is_making));
+                    }
+                    out.opens
+                        .extend(made(account, page).map(|pane| (account, pane)));
+                }
                 Say::Lost { words, .. } => {
                     let words = words.into_iter().map(|one| (account, one.text));
                     out.rescued.extend(words);
@@ -613,13 +632,22 @@ impl Part for Desks {
 
 /// The page and the fields of a paper. Every other one belongs to another section.
 fn written(paper: &Paper) -> Option<(&Page, &[Field])> {
-    let Paper::Setting(page, fields) = paper;
-    Some((page, fields))
+    match paper {
+        Paper::Setting(page, fields) => Some((page, fields)),
+        Paper::People(_) => None,
+    }
 }
 
 /// What opens once something new exists.
-fn made(_: Page) -> Option<Pane> {
-    None
+fn made(account: u64, page: Page) -> Option<Pane> {
+    let Page::Channel(channel) = page else {
+        return None;
+    };
+    Some(Pane::Room(Room {
+        account,
+        channel,
+        thread: None,
+    }))
 }
 
 pub(crate) fn label(page: &Page, field: &Field) -> &'static str {
@@ -627,6 +655,9 @@ pub(crate) fn label(page: &Page, field: &Field) -> &'static str {
         (Page::Profile, Field::Name) => "Your name",
         (Page::Profile, Field::About) => "About you",
         (Page::Person(_), Field::Name) => "Nickname",
+        (Page::Profile, Field::Status) => "What are you up to?",
+        (Page::Channel(_), Field::About) => "Topic",
+        (Page::Role(_), Field::Color) => "Color, such as #0e9f8e",
         (_, Field::About) => "Description",
         _ => "Name",
     }
@@ -641,6 +672,9 @@ pub(crate) fn is_long(field: &Field) -> bool {
 pub(crate) fn most(page: &Page, field: &Field) -> Option<usize> {
     match (page, field) {
         (Page::Profile, Field::About) => Some(MAX_BIO),
+        (Page::Profile, Field::Status) => Some(MAX_STATUS_TEXT),
+        (Page::Channel(_), Field::About) => Some(channels::MAX_TOPIC),
+        (Page::Channel(_) | Page::Category(_), Field::Name) => Some(channels::MAX_NAME),
         _ => None,
     }
 }
@@ -662,7 +696,11 @@ impl Desk {
     fn page(&self, account: &Account, page: &Page, fields: &[Field], now: Now) -> paper::Page {
         let settings = &self.settings;
         let (mut changed, mut contested, mut over) = (false, false, false);
-        let may = self.may_write(account, page, now) && account::is_known(settings, account, page);
+        let mut may =
+            self.may_write(account, page, now) && account::is_known(settings, account, page);
+        if fields.contains(&Field::Status) {
+            may &= settings.answer(&GetStatus {}).value.is_some();
+        }
         let shown = fields.iter().map(|field| {
             let written = settings.field(account, page, field);
             changed |= written.changed;
@@ -695,7 +733,9 @@ impl Desk {
             }
         });
         let shown: Vec<paper::Field> = shown.collect();
-        let button = |act: fn(Page) -> Act| Action::Setting(account.number, act(page.clone()));
+        let button = |act: fn(Page, Vec<Field>) -> Act| {
+            Action::Setting(account.number, act(page.clone(), fields.to_vec()))
+        };
         let mut buttons = vec![];
         if contested {
             buttons.push(Button::main(button(Act::Mine), "Use mine"));
@@ -714,14 +754,15 @@ impl Desk {
     }
 }
 
-/// What a button below the fields of a page means.
+/// What a button below the fields of a page means, for these fields only. Another screen can
+/// have other ones of the same page, with something half done in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
-    Save(Page),
+    Save(Page, Vec<Field>),
     /// Goes on over what somebody else wrote in the same place.
-    Mine(Page),
-    Theirs(Page),
-    Discard(Page),
+    Mine(Page, Vec<Field>),
+    Theirs(Page, Vec<Field>),
+    Discard(Page, Vec<Field>),
 }
 
 impl Client {
@@ -757,31 +798,38 @@ impl Client {
     pub(crate) fn setting_act(&mut self, account: u64, act: &Act, now: Now) -> Vec<Do> {
         self.notice = None;
         let number = account;
-        let (Act::Save(page) | Act::Mine(page) | Act::Theirs(page) | Act::Discard(page)) = act;
+        let (Act::Save(page, shown)
+        | Act::Mine(page, shown)
+        | Act::Theirs(page, shown)
+        | Act::Discard(page, shown)) = act;
         let own = self.accounts.account(number);
         let Some((own, desk)) = own.zip(self.sections.setting.desk_mut(number)) else {
             return vec![];
         };
         let contested = |field: &Field| desk.settings.field(own, page, field).meanwhile.is_some();
         let mut fields = desk.settings.changed(page);
-        fields.retain(contested);
+        fields.retain(|field| shown.contains(field) && contested(field));
         match act {
-            Act::Save(_) => {
+            Act::Save(..) => {
                 return self.with_settings(number, now, |settings, accounts, now| {
-                    settings.save(accounts, page, now)
+                    settings.save_some(accounts, page, shown, now)
                 });
             }
-            Act::Mine(_) => {
+            Act::Mine(..) => {
                 for field in &fields {
                     desk.settings.insist(own, page, field);
                 }
             }
-            Act::Theirs(_) => {
+            Act::Theirs(..) => {
                 for field in &fields {
                     desk.settings.undo(page, field);
                 }
             }
-            Act::Discard(_) => desk.settings.undo_all(page),
+            Act::Discard(..) => {
+                for field in shown {
+                    desk.settings.undo(page, field);
+                }
+            }
         }
         self.with_settings(number, now, Settings::tick)
     }

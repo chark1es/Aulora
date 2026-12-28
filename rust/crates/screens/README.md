@@ -235,6 +235,21 @@ it: tell `limits(metered, saving, now)` whenever either may have changed. On an 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.
 
+## People and channels
+
+[`people`](src/people/mod.rs) and [`channels`](src/channels/mod.rs) are parts of their own. Their rules are in
+[`aulora-people`](../people/README.md) and [`aulora-settings`](../settings/README.md).
+
+- **Members, a profile, a private note, a new conversation, one's own status, an invite, timeouts and bans** are
+  lists and texts. An app draws nothing for them. `Kind::Find` stands above a list of people, and the keyboard waits
+  for a tap there: ask `Kind::opens_keyboard`.
+- **A channel's menu** is what `Row::more` opens on the first screen of a workspace.
+- **Pictures of people:** `Face::drawing` has the generated one as shapes, for as long as there is no uploaded one. Draw it
+  on `surface-3`, and keep it by `seed` and size.
+- `Hint::Share` hands a text to the system, for another app.
+
+[`keeping`](src/keeping.rs) seals words that nobody has saved, for a part whose rules have no draft of their own.
+
 ## Notices
 
 [`aulora-client-notices`](../notices/README.md) decides what is said. An app switches it on with `use_notices`, before

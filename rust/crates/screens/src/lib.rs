@@ -10,6 +10,7 @@ pub mod alerts;
 pub mod apart;
 pub mod asking;
 pub mod calling;
+pub mod channels;
 pub mod chat;
 pub mod chores;
 pub mod copies;
@@ -18,11 +19,13 @@ pub mod files;
 mod finding;
 mod foryou;
 pub mod input;
+pub mod keeping;
 mod licences;
 mod log;
 pub mod naming;
 pub mod panes;
 pub mod paper;
+pub mod people;
 pub mod pictures;
 #[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
@@ -50,6 +53,9 @@ use aulora_notices::Notices;
 use aulora_settings::Page;
 use serde::{Deserialize, Serialize};
 
+/// The generated pictures, for whoever draws a [`Face`].
+pub use aulora_client_avatars as avatars;
+
 pub use self::rooms::Errand;
 use self::{
     alerts::Alerts,
@@ -65,7 +71,7 @@ use self::{
     sections::{Outcome, Sections},
     sharing::Sharing,
     stores::{Backs, Stored},
-    view::{Action, Badge, Button, Kind, Open, Row, Shape, Spot, Typed, View},
+    view::{Action, Badge, Button, Face, Kind, Open, Row, Shape, Spot, Typed, View},
 };
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
@@ -98,6 +104,9 @@ enum Pane {
     Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
+    /// Something about people, or about channels beside what is said in them.
+    People(people::Pane),
+    Channels(channels::Pane),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -125,6 +134,8 @@ impl Pane {
         match self {
             Self::Account | Self::Room(_) => true,
             Self::Own(pane) => pane.lasts(),
+            Self::People(pane) => pane.lasts(),
+            Self::Channels(pane) => pane.lasts(),
             Self::Message(..)
             | Self::Delete(..)
             | Self::Emoji(..)
@@ -145,6 +156,8 @@ impl Pane {
         match self {
             Self::Account => vec![Page::Security],
             Self::Own(pane) => pane.page(me).into_iter().collect(),
+            Self::People(pane) => pane.settings_page().into_iter().collect(),
+            Self::Channels(pane) => pane.settings_page().into_iter().collect(),
             _ => vec![],
         }
     }
@@ -439,7 +452,14 @@ impl Client {
                     let outcome = desks.back(&mut self.accounts, account, *back, now);
                     self.take(outcome)
                 }
-                Backs::Settings(None) => vec![],
+                Backs::Settings(None) | Backs::Words(None) => vec![],
+                Backs::Words(Some(back)) => {
+                    // There is only one part yet that keeps words like this.
+                    debug_assert_eq!(back.slot, people::SLOT);
+                    let desks = &mut self.sections.people;
+                    let outcome = desks.back(&mut self.accounts, account, back.what, now);
+                    self.take(outcome)
+                }
             },
             Stored::Remembered(back) => self.remembered(back, now),
             Stored::Unopened(account) => {
@@ -709,6 +729,8 @@ impl Client {
             }
             Action::Own(number, act) => return self.own_act(*number, act, now),
             Action::Setting(number, act) => return self.setting_act(*number, act, now),
+            Action::People(number, act) => return self.people_act(*number, act, now),
+            Action::Channels(number, act) => return self.channels_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
                 let room = Room {
@@ -857,26 +879,35 @@ impl Client {
             return Some(enter::view(enter, self.has_others, self.authority));
         }
         let here = self.panes.here().copied();
-        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let Some(account) = here.and_then(|here| self.accounts.account(here)) else {
             return Some(self.workspaces(self.notice.clone()));
         };
-        let several = self.accounts.all().len() > 1;
+        let number = account.number;
         let notice = self.notice.clone();
         if let Some(pane) = self.panes.top().cloned() {
-            let number = account.number;
             return self.opened(number, &pane, notice);
         }
-        let calls = self.in_calls(account.number);
-        Some(first(
+        self.first(number, notice)
+    }
+
+    /// The first screen of a workspace.
+    fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
+        let several = self.accounts.all().len() > 1;
+        let calls = self.in_calls(number);
+        let above = self.above_channels(number);
+        let account = self.accounts.account(number)?;
+        let numbers = &mut self.numbers;
+        let mut view = first(
             account,
             &calls,
-            &mut self.numbers,
+            numbers,
             several,
             notice,
             above,
             self.authority,
-        ))
+        );
+        self.dress(number, &mut view);
+        Some(view)
     }
 
     /// Every screen that is open, for a phone that keeps those below the top one, such as to
@@ -897,7 +928,6 @@ impl Client {
         let enter = enter.map(|enter| enter::view(enter, self.has_others, self.authority));
         let cover = sharing.or(enter);
         let here = self.panes.here().copied();
-        let above = here.map_or_else(Vec::new, |here| self.above_channels(here));
         let account = here.and_then(|here| self.accounts.account(here));
         // Said once, so only where someone looks.
         let notice = self.notice.clone().filter(|_| cover.is_none());
@@ -908,19 +938,10 @@ impl Client {
                 stack: None,
             });
         };
-        let several = self.accounts.all().len() > 1;
         let number = account.number;
         let panes = self.panes.open(&number).to_vec();
-        let calls = self.in_calls(number);
-        let mut screens = vec![first(
-            account,
-            &calls,
-            &mut self.numbers,
-            several,
-            notice.clone().filter(|_| panes.is_empty()),
-            above,
-            self.authority,
-        )];
+        let own = notice.clone().filter(|_| panes.is_empty());
+        let mut screens: Vec<View> = self.first(number, own).into_iter().collect();
         for (at, pane) in panes.iter().enumerate() {
             let notice = notice.clone().filter(|_| at + 1 == panes.len());
             screens.extend(self.opened(number, pane, notice));
@@ -942,10 +963,15 @@ impl Client {
         if let Some(own) = own {
             return self.own_view(account, own, notice);
         }
+        match pane {
+            Pane::People(pane) => return self.people_view(account, pane, notice),
+            Pane::Channels(pane) => return self.channels_view(account, pane, notice),
+            _ => {}
+        }
         let account = self.accounts.account(account)?;
         Some(match pane {
             // Their screens are above.
-            Pane::Account | Pane::Own(_) => return None,
+            Pane::Account | Pane::Own(_) | Pane::People(_) | Pane::Channels(_) => return None,
             Pane::Room(room) => {
                 let status = account.status();
                 let status = status.map(|status| state(status, self.authority).to_owned());
@@ -1000,6 +1026,7 @@ impl Client {
             is_heading: false,
             badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
+            face: workspace_face(account),
             ..Row::default()
         });
         View {
@@ -1026,6 +1053,17 @@ impl Client {
             ("waiting", self.accounts.waiting() as u64),
         ]
     }
+}
+
+/// Its logo, or the picture that stands for it. Nothing until the workspace has said who it is.
+fn workspace_face(account: &Account) -> Option<Face> {
+    let about = account.lists.workspace()?;
+    Some(Face {
+        seed: about.icon_seed.clone(),
+        picture: about.logo.clone().map(|logo| (account.number, logo)),
+        is_square: true,
+        ..Face::new(&about.id, &about.name)
+    })
 }
 
 /// The button of a list, and beside it the way to the other workspaces if there are any.
