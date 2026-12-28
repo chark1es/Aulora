@@ -37,6 +37,7 @@
       "fields": {
         "phase": "required",
         "drainingAt": "required",
+        "jobsPausedAt": "optional",
         "frozenAt": "optional"
       }
     },

@@ -451,6 +451,8 @@ async function exported(directory) {
   must(encryption.used.length > 0, "no sealed content was found");
   const held = Object.keys(jobs.held).filter((job) => /^scheduledCalls(\.js)?:openOne$/.test(job));
   must(held.length === 1, `the scheduled call was not held: ${JSON.stringify(jobs.held)}`);
+  const lost = Object.keys(jobs.refused);
+  must(lost.length === 0, `jobs were refused and not held: ${lost.join(", ")}`);
   must(manifest.storage.missing.length === 0, "a stored file is missing");
   const attempts = load("load.json");
   const tables = await readTables(join(directory, "convex.zip"));

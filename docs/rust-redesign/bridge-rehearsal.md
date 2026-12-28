@@ -132,7 +132,9 @@ bridge gate 2.0.0
 
 | If not | Do this |
 | --- | --- |
-| "jobs did not finish in time" | Each message starts a short job, and `freeze` wants a moment with none. **A busy server may never have one.** Note the job names and how long it tried, and report it: this rehearsal exists partly to find that out |
+| "jobs did not finish in time" | One of the named jobs was already due when `freeze` began and is stuck. Read the engine's log for it. New jobs can't cause this |
+| "running jobs did not finish in time" | An action, such as a transcript summary, is still running. Repeat `bridge freeze`: it goes on waiting |
+| "WARNING: new jobs keep coming" | The freeze went on. The named cleanup is held, so the export may contain rows that were being deleted. Note the names and report them |
 | "End every call before freezing" | Someone joined a call that was already running. Run the step again |
 | The freeze is on, but the step failed later | `bridge freeze` is safe to repeat. It continues with holding jobs |
 
@@ -159,7 +161,8 @@ bridge export
 
 - Every sign-up and message that was accepted in step 6 is in the export, and no refused sign-up
   is there complete. No user is newer than the freeze.
-- The scheduled call's job is held, no file is missing, and there is one second factor.
+- The scheduled call's job is held, no job was refused and lost, no file is missing, and there
+  is one second factor.
 
 The step also prints how many requests were running when the freeze began. If it's 0, repeat the
 rehearsal: the race wasn't tested this time.
