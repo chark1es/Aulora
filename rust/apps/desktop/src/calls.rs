@@ -17,7 +17,7 @@ use aulora_ui_gpui::{
     diagnostics::{Level, record},
     features::{Feature, Host, Manifest, Screen},
 };
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, SharedString, Subscription,
     Task,
@@ -514,6 +514,10 @@ impl Feature for CallsFeature {
             Some("channel") => Some("Call".into()),
             Some(_) => None,
         }
+    }
+    /// The ID is that of a channel, which the server made. Nobody is in the call because of it.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let channel = route.id().filter(|_| route.kind() == Some("channel"));

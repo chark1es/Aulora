@@ -1,0 +1,16 @@
+[package]
+name = "aulora-settings"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-account = { path = "../account" }
+aulora-api = { path = "../api" }
+aulora-api-client = { path = "../api-client" }
+aulora-client-clean = { path = "../client-clean" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+aulora-account = { path = "../account", features = ["fixtures"] }
