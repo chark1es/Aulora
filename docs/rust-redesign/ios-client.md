@@ -30,11 +30,11 @@ reports what a person did. Everything that is the same on both phones is written
 - **Text that is being composed stays in its field.** Nothing redraws, resizes or replaces a field while it
   has marked text, and nothing is sent without it.
 - **Focus, cursor and keyboard stay** through a rotation, another text size and another theme.
-- **A tap counts for the row that was meant,** in lists, conversations, boards and the emojis. On pages with fields that
-  goes for the buttons too. While a finger is there, the rows stay. If they moved in the 0.4 seconds before it came down,
-  as when the line about the connection comes or goes, the row counts that lay there before, and none if that one is
-  gone. A part of a message, such as a reaction, only counts if the message hasn't moved. `aulora_screens::aim` decides
-  this for both phones, and `touches` tells it where the rows are.
+- **A tap counts for the row that was meant,** in lists, conversations, boards and the emojis. Pages with fields and
+  forms follow it with their buttons too. While a finger is there, the rows stay. If they moved in the 0.4 seconds
+  before it came down, as when the line about the connection comes or goes, the row counts that lay there before, and
+  none if that one is gone. A part of a message, such as a reaction, only counts if the message hasn't moved.
+  `aulora_screens::aim` decides this for both phones, and `touches` tells it where the rows are.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
 - **Signing out** ends the connection first and asks before unsent work would go.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each

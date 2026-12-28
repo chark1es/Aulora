@@ -2,7 +2,6 @@
 //! its fields, its buttons, and rows below them. Others can change the same text meanwhile.
 //! `aulora-screens` puts both together, and says when a field needs another text.
 use std::cell::{Cell, OnceCell, RefCell};
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 
 use aulora_screens::aim;
@@ -285,13 +284,6 @@ define_class!(
     }
 );
 
-/// A button has no name of its own but its words.
-fn named(button: &Button) -> i64 {
-    let mut hash = DefaultHasher::new();
-    button.label.hash(&mut hash);
-    hash.finish().cast_signed()
-}
-
 fn symbol(format: Format) -> &'static str {
     match format {
         Format::Bold => "bold",
@@ -467,7 +459,7 @@ impl Field {
 }
 
 impl Aimed for PageScreen {
-    /// The buttons below the fields too. One of them can replace what somebody else wrote, and
+    /// The buttons below the fields are among them. One can replace what somebody else wrote, and
     /// they move with every line that comes above them.
     fn stands(&self) -> Vec<aim::Place> {
         let table = self.isViewLoaded().then(|| self.tableView()).flatten();
@@ -476,15 +468,10 @@ impl Aimed for PageScreen {
         };
         let name = |at: usize| self.ivars().view.borrow().rows.get(at).map(|row| row.id);
         let mut all = touches::places(&table, ROWS, name);
-        let buttons = self.parts().map(|parts| parts.buttons.borrow().clone());
-        all.extend(buttons.into_iter().flatten().map(|(own, button)| {
-            let rect = button.convertRect_toView(button.bounds(), None);
-            aim::Place {
-                id: named(&own),
-                top: rect.origin.y,
-                bottom: rect.origin.y + rect.size.height,
-            }
-        }));
+        if let Some(parts) = self.parts() {
+            let buttons = parts.buttons.borrow().clone();
+            all.extend(touches::page(&parts.cell, &buttons));
+        }
         all
     }
 
@@ -501,10 +488,8 @@ impl Aimed for PageScreen {
             };
         }
         let buttons = self.parts().map(|parts| parts.buttons.borrow().clone());
-        let mut buttons = buttons.into_iter().flatten();
-        let button = buttons.find(|(own, button)| named(own) == id && button.isEnabled());
         Instead {
-            tap: button.map(|(own, _)| own.action),
+            tap: buttons.and_then(|buttons| touches::button(id, &buttons)),
             ..Instead::default()
         }
     }

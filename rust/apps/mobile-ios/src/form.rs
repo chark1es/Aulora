@@ -1,6 +1,7 @@
 //! Text, fields and buttons, in a column that scrolls.
 use std::cell::{Cell, OnceCell, RefCell};
 
+use aulora_screens::aim;
 use aulora_screens::view::{Action, Button, Kind, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
@@ -14,20 +15,24 @@ use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIButton, UIButtonConfiguration,
     UIContentSizeCategoryAdjusting, UIFontTextStyleBody, UIFontTextStyleSubheadline,
     UIKeyboardType, UILabel, UILayoutConstraintAxis, UIReturnKeyType, UIScrollView,
-    UIScrollViewKeyboardDismissMode, UIStackView, UITextAutocapitalizationType,
-    UITextAutocorrectionType, UITextBorderStyle, UITextContentType, UITextContentTypeName,
-    UITextContentTypeNewPassword, UITextContentTypeOneTimeCode, UITextContentTypePassword,
-    UITextContentTypeURL, UITextContentTypeUsername, UITextField, UITextFieldDelegate, UIView,
-    UIViewController,
+    UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextContentType,
+    UITextContentTypeName, UITextContentTypeNewPassword, UITextContentTypeOneTimeCode,
+    UITextContentTypePassword, UITextContentTypeURL, UITextContentTypeUsername, UITextField,
+    UITextFieldDelegate, UIView, UIViewController,
 };
 
 use crate::app;
 use crate::screen::{self, Place};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
 
 struct Parts {
+    /// Everything, one below the other.
+    column: Retained<UIStackView>,
+    touches: Touches,
     text: Retained<UILabel>,
     fields: Vec<(Kind, Retained<UITextField>)>,
     status: Retained<UILabel>,
@@ -80,6 +85,23 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for Form {}
+
+    unsafe impl UIScrollViewDelegate for Form {
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, _: &UIScrollView) {
+            self.has_gone();
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn let_go(&self, _: &UIScrollView, _: bool) {
+            self.has_gone();
+        }
+
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn rests(&self, _: &UIScrollView) {
+            self.has_gone();
+        }
+    }
 
     unsafe impl UITextFieldDelegate for Form {
         /// Goes to the next field, and from the last one on.
@@ -139,6 +161,25 @@ fn prepare(field: &UITextField, kind: Kind) {
         _ => UITextAutocapitalizationType::None,
     };
     input::set_capitals(field, capitals);
+}
+
+impl Aimed for Form {
+    fn stands(&self) -> Vec<aim::Place> {
+        let Some(parts) = self.ivars().parts.get() else {
+            return vec![];
+        };
+        let buttons = parts.buttons.borrow().clone();
+        touches::page(&parts.column, &buttons)
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        let parts = self.ivars().parts.get();
+        let buttons = parts.map(|parts| parts.buttons.borrow().clone());
+        Instead {
+            tap: buttons.and_then(|buttons| touches::button(id, &buttons)),
+            ..Instead::default()
+        }
+    }
 }
 
 impl Form {
@@ -221,6 +262,13 @@ impl Form {
         }
     }
 
+    /// Somebody scrolls, or has.
+    fn has_gone(&self) {
+        if let Some(parts) = self.ivars().parts.get() {
+            parts.touches.moved();
+        }
+    }
+
     fn act(&self, action: &Action) {
         app::act(action, &self.typed());
     }
@@ -284,6 +332,8 @@ impl Form {
 
         self.place(&column, limits);
         let parts = Parts {
+            touches: Touches::on(self, &column, mtm),
+            column,
             text,
             fields,
             status,
@@ -304,6 +354,8 @@ impl Form {
         for view in [&*scroll as &UIView, column] {
             view.setTranslatesAutoresizingMaskIntoConstraints(false);
         }
+        // SAFETY: UIKit holds the delegate weakly, and this controller owns the view.
+        unsafe { scroll.setDelegate(Some(ProtocolObject::from_ref(self))) };
         root.addSubview(&scroll);
         scroll.addSubview(column);
         let safe = root.safeAreaLayoutGuide();
@@ -355,10 +407,12 @@ impl Form {
             label.setText(words.map(NSString::from_str).as_deref());
             label.setHidden(words.is_none());
         };
+        parts.touches.before();
         say(&parts.text, shape.text.as_deref());
         say(&parts.status, status.as_deref());
         let have = parts.buttons.borrow().clone();
-        if !have.iter().map(|(button, _)| button).eq(&shape.buttons) {
+        let is_other = !have.iter().map(|(button, _)| button).eq(&shape.buttons);
+        if is_other && !parts.touches.holds() {
             for (_, old) in have {
                 old.removeFromSuperview();
             }
@@ -381,7 +435,11 @@ impl Form {
 
     fn button(&self, own: &Button) -> Retained<UIButton> {
         let means = own.action.clone();
-        let tap = weakly(self, move |form: &Self| form.act(&means));
+        let tap = weakly(self, move |form: &Self| {
+            if let Some(means) = touches::tap(Some(means.clone())) {
+                form.act(&means);
+            }
+        });
         button(own, tap, self.mtm())
     }
 }

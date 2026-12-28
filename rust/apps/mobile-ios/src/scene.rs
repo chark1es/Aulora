@@ -25,6 +25,7 @@ use crate::ring::Card;
 use crate::screen::{self, Place};
 use crate::sound::Bell;
 use crate::talk::Talk;
+use crate::touches;
 
 define_class!(
     // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
@@ -242,6 +243,7 @@ impl Window {
         if *self.line.borrow() == line {
             return;
         }
+        touches::everything_moves();
         self.line.replace(line.clone());
         let mtm = self.deck.mtm();
         let bar = line.map(|(account, words)| {

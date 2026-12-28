@@ -5,24 +5,27 @@
 //! The table also keeps its rows while a finger is on it, because UIKit forgets a touch when the
 //! rows are loaded again.
 use std::cell::{Cell, RefCell};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
 
 use aulora_screens::aim::{Aim, Meant, Place};
-use aulora_screens::view::Action;
+use aulora_screens::view::{Action, Button};
 use aulora_ui_uikit::turn;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_foundation::NSInteger;
 use objc2_ui_kit::{
-    NSIndexPathUIKitAdditions, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UILongPressGestureRecognizer, UITableView,
+    NSIndexPathUIKitAdditions, UIButton, UIGestureRecognizer, UIGestureRecognizerDelegate,
+    UIGestureRecognizerState, UILongPressGestureRecognizer, UITableView, UIView,
 };
 
 use crate::app;
 
 /// UIKit chooses a row a moment after the finger is gone, so the rows stay for that long.
 const AFTER: u64 = 150;
+/// The name of everything above the buttons of a page. No row has it.
+const ABOVE: i64 = i64::MIN;
 
 /// What a touch counts for if the rows moved right before it. Without a `tap` it does nothing,
 /// such as if that row is gone.
@@ -34,7 +37,7 @@ pub struct Instead {
     pub emojis: Vec<String>,
 }
 
-/// A screen with such a table.
+/// A screen with such a table, or with buttons that move.
 pub trait Aimed: Message + 'static {
     /// Where its rows are now, with [`places`].
     fn stands(&self) -> Vec<Place>;
@@ -52,6 +55,21 @@ thread_local! {
     static ENDED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// A table has other rows by now, and keeps the old ones for a finger.
     static WAITS: Cell<bool> = const { Cell::new(false) };
+    /// Those of all screens that are there.
+    static ALL: RefCell<Vec<Weak<Finger>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Something comes or goes above every screen, such as the line about a call.
+pub fn everything_moves() {
+    let all = ALL.with_borrow_mut(|all| {
+        all.retain(|finger| finger.load().is_some());
+        all.clone()
+    });
+    for finger in all {
+        if let Some(finger) = finger.load() {
+            finger.before();
+        }
+    }
 }
 
 /// What a tap does on something that does `now`: a row, or a part of one that can be tapped by
@@ -116,6 +134,47 @@ pub fn places(
     places.collect()
 }
 
+fn place(id: i64, view: &UIView) -> Place {
+    let rect = view.convertRect_toView(view.bounds(), None);
+    Place {
+        id,
+        top: rect.origin.y,
+        bottom: rect.origin.y + rect.size.height,
+    }
+}
+
+/// A button has no name of its own but its words.
+fn named(button: &Button) -> i64 {
+    let mut hash = DefaultHasher::new();
+    button.label.hash(&mut hash);
+    hash.finish().cast_signed()
+}
+
+/// Where the `buttons` at the end of `page` are, which are as wide as that. Whatever is above them
+/// has a place too, such as a text: whoever taps its last line to write there means no button that
+/// has just moved up.
+pub fn page(page: &UIView, buttons: &[(Button, Retained<UIButton>)]) -> Vec<Place> {
+    if page.window().is_none() {
+        return vec![];
+    }
+    let below = buttons
+        .iter()
+        .map(|(own, button)| place(named(own), button));
+    let below: Vec<_> = below.collect();
+    let mut above = place(ABOVE, page);
+    if let Some(first) = below.first() {
+        above.bottom = first.top;
+    }
+    std::iter::once(above).chain(below).collect()
+}
+
+/// What the button with this name does. Nothing while it can't be pressed.
+pub fn button(id: i64, buttons: &[(Button, Retained<UIButton>)]) -> Option<Action> {
+    let mut all = buttons.iter();
+    let own = all.find(|(own, button)| named(own) == id && button.isEnabled());
+    own.map(|(own, _)| own.action.clone())
+}
+
 struct FingerIvars {
     aim: RefCell<Aim>,
     /// Since when the rows may be elsewhere, and nobody has looked where.
@@ -172,6 +231,11 @@ define_class!(
 );
 
 impl Finger {
+    fn before(&self) {
+        self.look();
+        self.ivars().changed.set(Some(Instant::now()));
+    }
+
     /// Tells where the rows are now, and since when.
     fn look(&self) {
         let places = (self.ivars().places)();
@@ -189,7 +253,7 @@ fn state(touch: &UIGestureRecognizer) -> UIGestureRecognizerState {
     unsafe { msg_send![touch, state] }
 }
 
-/// The table holds the recognizer, and that holds its target and its delegate weakly.
+/// The table or the page holds the recognizer, and that holds its target and its delegate weakly.
 pub struct Touches {
     finger: Retained<Finger>,
     touch: Retained<UILongPressGestureRecognizer>,
@@ -198,7 +262,7 @@ pub struct Touches {
 impl Touches {
     /// Sees every finger on the table, and changes nothing for anything else there. It holds the
     /// screen weakly, because that holds this.
-    pub fn on(screen: &impl Aimed, table: &UITableView, mtm: MainThreadMarker) -> Self {
+    pub fn on(screen: &impl Aimed, table: &UIView, mtm: MainThreadMarker) -> Self {
         let (own, other) = (Weak::new(screen), Weak::new(screen));
         let finger = Finger::alloc(mtm).set_ivars(FingerIvars {
             aim: RefCell::default(),
@@ -224,13 +288,13 @@ impl Touches {
         touch.setDelaysTouchesEnded(false);
         touch.setDelegate(Some(ProtocolObject::from_ref(&*finger)));
         table.addGestureRecognizer(&touch);
+        ALL.with_borrow_mut(|all| all.push(Weak::from_retained(&finger)));
         Self { finger, touch }
     }
 
     /// Call it before anything changes that can move the rows, also if it is above the table.
     pub fn before(&self) {
-        self.finger.look();
-        self.finger.ivars().changed.set(Some(Instant::now()));
+        self.finger.before();
     }
 
     /// Somebody has moved them, or wanted others in their place, and has seen where they are.
