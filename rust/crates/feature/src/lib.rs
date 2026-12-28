@@ -468,7 +468,8 @@ impl Access {
         cx.spawn(async move |_| stored.await.map(|()| id))
     }
 
-    /// The same for a command that a shared crate has put together, with an ID of its own.
+    /// The same for a command that a shared crate has put together already, with an ID from
+    /// [`Accounts::new_id`].
     pub fn order(&self, posting: Posting, cx: &mut App) -> Task<Result<(), String>> {
         if self.workspace(cx).is_none() {
             return Task::ready(Err(GONE.into()));
