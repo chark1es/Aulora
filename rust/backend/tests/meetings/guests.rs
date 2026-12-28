@@ -293,10 +293,8 @@ async fn a_lobby_and_a_call_take_only_so_many() {
         hall.run(&owner, &admit(at)).await.unwrap();
     }
     // Two for the last place.
-    let both = tokio::join!(
-        hall.run(&owner, &admit(MAX_GUESTS - 1)),
-        hall.run(&owner, &admit(MAX_GUESTS))
-    );
+    let (one, two) = (admit(MAX_GUESTS - 1), admit(MAX_GUESTS));
+    let both = tokio::join!(hall.run(&owner, &one), hall.run(&owner, &two));
     let let_in = [both.0.is_ok(), both.1.is_ok()];
     assert_eq!(let_in.iter().filter(|ok| **ok).count(), 1);
     let guests = "SELECT count(*) FROM guests WHERE status = 'admitted'";
