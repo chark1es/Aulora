@@ -4,9 +4,11 @@ use aulora_backend::{
     import, issue_setup_token, modules,
     operations::{self, cli},
     page_worker, recover_factor, seed_owner, spawn_workers, start, start_serving, stopped,
+    stopping,
 };
 use sqlx::PgPool;
 use std::{net::SocketAddr, path::Path, process::ExitCode, time::Duration};
+use tokio::sync::oneshot;
 
 /// The server starts this program again for each file that it reads, with this argument.
 /// That process gets no settings and must not look for any.
@@ -16,11 +18,16 @@ fn main() -> anyhow::Result<ExitCode> {
     match args.split_first() {
         Some((first, limits)) if first == WORKER => Ok(document_worker(limits)),
         Some((first, _)) if first == PAGE_WORKER => Ok(page_worker()),
-        _ => serve().map(|()| ExitCode::SUCCESS),
+        _ => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let result = runtime.block_on(serve());
+            // Dropping it would wait for every thread, however long its work takes.
+            runtime.shutdown_timeout(stopping::THREADS);
+            result.map(|()| ExitCode::SUCCESS)
+        }
     }
 }
 
-#[tokio::main]
 async fn serve() -> anyhow::Result<()> {
     // Nosemgrep: only fixed words, an address, a backup's name and an ID are accepted.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,13 +79,20 @@ async fn serve() -> anyhow::Result<()> {
             (_, said) => eprintln!("warning: {said}"),
         }
     });
-    axum::serve(
+    let (asked, told) = oneshot::channel();
+    let serving = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(stopped())
-    .await?;
-    pool.close().await;
+    .with_graceful_shutdown(async move {
+        stopped().await;
+        let _ = asked.send(());
+    });
+    let asked = async {
+        let _ = told.await;
+    };
+    stopping::serve(serving.into_future(), asked, stopping::REQUESTS).await?;
+    stopping::close(&pool).await;
     Ok(())
 }
 
