@@ -7,6 +7,8 @@ mod instance;
 mod motion;
 mod people;
 mod picture;
+#[cfg(test)]
+mod services;
 mod session;
 mod sign_in;
 mod spare;

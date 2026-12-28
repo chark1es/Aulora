@@ -1,5 +1,7 @@
 //! Connected accounts and GitHub in a whole window, with the keyboard alone.
-use super::*;
+use crate::{chat::tests::Stage, desktop::tests::type_in};
+use gpui::TestAppContext;
+use serde_json::{Value, json};
 
 const HERE: &str = "chat.example.org";
 
@@ -13,16 +15,10 @@ fn connection(state: &str) -> Value {
     }])
 }
 
-fn go(stage: &Stage, route: &str, cx: &mut TestAppContext) {
-    let link = format!("aulora://open/{}/{route}", stage.server(cx));
-    cx.update(|cx| stage.desktop.follow(&link, cx));
-    cx.run_until_parked();
-}
-
 #[gpui::test]
 fn an_account_is_connected_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    go(&stage, "connections", cx);
+    stage.go("connections", cx);
     stage.answer("connections.list", &connection("notConnected"), cx);
     assert!(stage.page(cx).contains("Not connected"));
     stage.tab_to("Connect", cx);
@@ -40,7 +36,7 @@ fn an_account_is_connected_with_the_keyboard_alone(cx: &mut TestAppContext) {
 fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.answer("connections.list", &connection("active"), cx);
-    go(&stage, "github/pull/ridgeline~maps~7", cx);
+    stage.go("github/pull/ridgeline~maps~7", cx);
     let detail = json!({
         "item": {
             "repository": "ridgeline/maps", "number": 7, "kind": "pull", "title": "Faster maps",
