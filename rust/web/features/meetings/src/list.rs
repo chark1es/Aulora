@@ -30,9 +30,7 @@ pub fn list(shell: Shell, library: Part) -> AnyView {
         <div class="page">
             <h1>"Meetings"</h1>
             <Show when=|| has(Addon::ScheduledCalls)>{planned(book())}</Show>
-            <Show when=|| {
-                has(Addon::Transcription) && workspace().can(Permission::ViewTranscripts)
-            }>{piece(shell, library, "of-day")}</Show>
+            <Show when=crate::reads>{piece(shell, library, "of-day")}</Show>
         </div>
     }
     .into_any()

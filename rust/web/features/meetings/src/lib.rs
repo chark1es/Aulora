@@ -134,6 +134,11 @@ pub fn transcribes() -> bool {
     has(Addon::Transcription) && workspace().can(Permission::StartTranscription)
 }
 
+/// Whether this person may read transcripts. Tracks it.
+pub fn reads() -> bool {
+    has(Addon::Transcription) && workspace().can(Permission::ViewTranscripts)
+}
+
 /// Opens the form for a new meeting, over every view. Without a start, it begins at the
 /// next half hour. For the calendar too, which knows the start and the length.
 pub fn plan(starts_at: Option<i64>, minutes: Option<i64>) {

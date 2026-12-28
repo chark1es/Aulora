@@ -276,6 +276,22 @@ withHall("words that GitHub refuses come back to be sent again", async ({ page, 
   await expect(field).toHaveValue("");
 });
 
+withHall("nobody says that a comment is there or not if nobody knows", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "unsure" });
+  hall.github.comments = page1([comment(1, "Looks good"), comment(2, "Ship it")]);
+  await button(page, "Comment").click();
+  await expect(view(page).getByText("your comment may be there already")).toBeVisible();
+  // They can look here, and send it again or not.
+  const comments = view(page).getByRole("article").getByRole("article");
+  await expect(comments.filter({ hasText: "Ship it" })).toBeVisible();
+  await expect(field).toHaveValue("Ship it");
+});
+
 withHall("what someone may no longer see goes from the page", async ({ page, hall }) => {
   await hall.opens();
   await start(page, "/github/ridgeline/maps/pull/7");

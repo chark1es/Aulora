@@ -8,7 +8,7 @@ use aulora_api::{
         GetQueue, GetSent, Installation, Installations, Page, Queue, Repositories, Repository, Sent,
     },
 };
-use aulora_client_connections::github::Pages;
+use aulora_client_connections::github::{Pages, UNSURE};
 use aulora_web_connections::{hides, links, page_owner};
 use aulora_web_shell::Shell;
 use aulora_web_workspace::workspace;
@@ -224,10 +224,15 @@ impl Hub {
             self.waits.update_value(|waits| own = waits.remove(&id));
             if own {
                 self.sent.set(Some((id, found)));
-            } else if let Sent::Failed { message } = found {
-                // Its page was closed meanwhile, or it was written in another tab.
-                self.shell
-                    .tell(format!("Your comment on GitHub wasn’t sent. {message}"));
+                return;
+            }
+            // Its page was closed meanwhile, or it was written in another tab.
+            match found {
+                Sent::Failed { message } => self
+                    .shell
+                    .tell(format!("Your comment on GitHub wasn’t sent. {message}")),
+                Sent::Unsure => self.shell.tell(UNSURE),
+                Sent::Sending | Sent::Sent { .. } => {}
             }
         });
     }

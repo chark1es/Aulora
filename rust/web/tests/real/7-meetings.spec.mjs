@@ -97,6 +97,27 @@ test("somebody without an invitation knocks, and a host answers from anywhere", 
   await expect(rail.getByRole("link", { name: /1 for you/ })).toHaveCount(0);
 });
 
+test("a meeting has one note, and the button says who can read it", async ({ owner, member }) => {
+  const rio = await member("Rio Hale");
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+  const meeting = await planned(owner, "Bridge plans", { people: [rio.user] });
+  const page = await owner.open(`/meetings/${meeting}`);
+  await expect(view(page).getByText("Everyone who may see notes can read it")).toBeVisible();
+  const theirs = await rio.open(`/meetings/${meeting}`);
+  await expect(button(view(theirs), "Make a note")).toBeVisible();
+  await button(view(page), "Make a note").click();
+  await expect(page).toHaveURL(/\/notes\/./);
+  const note = page.url();
+  // Rio finds the same one.
+  await button(view(theirs), "Open the note").click();
+  await expect(theirs).toHaveURL(note);
+  await page.goBack();
+  await expect(heading(page)).toHaveText("Bridge plans");
+  await expect(view(page).getByText("Everyone who may see notes can read it")).toHaveCount(0);
+  await button(view(page), "Open the note").click();
+  await expect(page).toHaveURL(note);
+});
+
 test("a host changes a meeting, closes its door and cancels it", async ({ owner, member }) => {
   const nell = await member("Nell Ortiz");
   const meeting = await planned(owner, "Gear chek", { people: [nell.user] });

@@ -81,6 +81,8 @@ pub struct Facts {
     pub powers: fn(&Id, Option<&Id>) -> Powers,
     /// Whether this person may start and stop transcripts.
     pub transcribes: fn() -> bool,
+    /// Whether this person may read them.
+    pub reads: fn() -> bool,
 }
 
 struct Connection {
@@ -121,6 +123,9 @@ pub struct Desk {
     /// This person's voice on its way into a transcript.
     writer: StoredValue<Option<Rc<dyn Writer>>, LocalStorage>,
     pub scribing: RwSignal<Scribing>,
+    /// The last transcript of the present call, or of the one before, with that call.
+    /// People read it afterwards.
+    pub written: RwSignal<Option<(Id, Id)>>,
     /// The microphone as the call sends it.
     own_voice: StoredValue<Option<MediaStream>, LocalStorage>,
     /// What the stage shows, and how large.
@@ -249,6 +254,7 @@ impl Desk {
             arrived: StoredValue::new(None),
             writer: StoredValue::new_local(None),
             scribing: RwSignal::new(Scribing::Off),
+            written: RwSignal::new(None),
             own_voice: StoredValue::new_local(None),
             shown: StoredValue::new(BTreeMap::new()),
             sharer: StoredValue::new(String::new()),
@@ -304,6 +310,21 @@ impl Desk {
             let joins = desk.loading.get() || desk.read(Session::is_joining) == Some(true);
             rooms::stand(present.flatten(), joins, desk.off().map(Off::sentence));
         });
+        on_change(move || {
+            let now = desk.read(|session| {
+                let call = session.call()?.id.clone();
+                Some((call, session.transcript().cloned()))
+            });
+            let Some((call, transcript)) = now.flatten() else {
+                return;
+            };
+            let was = desk.written.get_untracked();
+            let other = was.as_ref().is_some_and(|(of, _)| *of != call);
+            let next = transcript.map(|transcript| (call, transcript));
+            if (next.is_some() || other) && next != was {
+                desk.written.set(next);
+            }
+        });
         let wish = rooms::own().wish;
         on_change(move || {
             // Not before this tab has a name for the server.
@@ -336,6 +357,7 @@ impl Desk {
         }
         self.stream.set_value(None);
         self.session.set_value(None);
+        self.written.set(None);
         let connections = self.connections.try_update_value(std::mem::take);
         for connection in connections.into_iter().flatten() {
             connection.line.leave();

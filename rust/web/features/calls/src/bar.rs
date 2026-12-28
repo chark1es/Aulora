@@ -12,7 +12,44 @@ use leptos::{ev::KeyboardEvent, html::Button, prelude::*};
 
 pub fn bar(desk: Desk) -> AnyView {
     let here = move || desk.read(|session| session.link().is_some()) == Some(true);
-    view! { <Show when=here>{present(desk)}</Show> }.into_any()
+    view! {
+        <Show when=here fallback=move || after(desk)>
+            {present(desk)}
+        </Show>
+    }
+    .into_any()
+}
+
+/// Where the transcript of the present or the last call is, for whoever may read it.
+fn written(desk: Desk) -> Option<Route> {
+    let (_, transcript) = desk.written.get()?;
+    (desk.facts.reads)().then_some(Route::Transcript(transcript))
+}
+
+/// The transcript of the call that is over, until someone puts this away.
+fn after(desk: Desk) -> AnyView {
+    let open = move |_| {
+        if let Some(route) = untrack(|| written(desk)) {
+            desk.written.set(None);
+            desk.shell.go(&route);
+        }
+    };
+    view! {
+        <Show when=move || written(desk).is_some()>
+            <section class="call-bar" aria-label="Last call">
+                <p class="call-place" role="status">
+                    "Your last call was transcribed."
+                </p>
+                <button class="button" type="button" on:click=open>
+                    "Open the transcript"
+                </button>
+                <button class="button" type="button" on:click=move |_| desk.written.set(None)>
+                    "Close"
+                </button>
+            </section>
+        </Show>
+    }
+    .into_any()
 }
 
 /// Who speaks now, by name. The bar is small, so it names two.
@@ -89,7 +126,7 @@ fn present(desk: Desk) -> AnyView {
     let deaf = move || is(|session| session.media().deafened);
     let films = move || is(|session| session.media().camera);
     let shares = move || is(|session| session.media().sharing);
-    let written = move || is(|session| session.transcript().is_some());
+    let runs = move || is(|session| session.transcript().is_some());
     let out = move || desk.scribing.get() == Scribing::KeptOut;
     let alone = move || {
         let now = desk.clock.get();
@@ -107,7 +144,7 @@ fn present(desk: Desk) -> AnyView {
                 </Show>
                 <span class="hint">{move || state(desk)}</span>
             </p>
-            <Show when=written>
+            <Show when=runs>
                 <span class="tag">{move || desk.scribing.get().tag().to_owned()}</span>
             </Show>
             <Show
@@ -146,7 +183,7 @@ fn present(desk: Desk) -> AnyView {
             >
                 "Deafen"
             </button>
-            <Show when=move || written() && desk.scribing.get() != Scribing::Off>
+            <Show when=move || runs() && desk.scribing.get() != Scribing::Off>
                 <button
                     class="button"
                     type="button"
@@ -180,11 +217,19 @@ fn present(desk: Desk) -> AnyView {
                 <button
                     class="button"
                     type="button"
-                    aria-pressed=move || written().to_string()
+                    aria-pressed=move || runs().to_string()
                     on:click=move |_| desk.transcribe()
                 >
                     "Transcribe"
                 </button>
+            </Show>
+            <Show when=move || written(desk).is_some()>
+                <a
+                    class="button"
+                    href=move || written(desk).map_or(String::new(), |route| route.to_string())
+                >
+                    "Open the transcript"
+                </a>
             </Show>
             <Show when=move || {
                 call().is_some_and(|call| (desk.facts.invites)(&call.id, call.channel.as_ref()))

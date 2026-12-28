@@ -676,6 +676,28 @@ test("a call goes on when a transcript starts in the middle", async ({ page, ser
   expect(await quiet(calls)).not.toContain(true);
 });
 
+test("the transcript of a call is a click away, during the call and after it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls, 0, { transcript: "t" });
+  const link = bar(page).getByRole("link", { name: "Open the transcript" });
+  await expect(link).toHaveAttribute("href", "/transcripts/t");
+  // Somebody stops it. What was written stays.
+  await calls.change(calls.call(seated()));
+  await expect(bar(page)).not.toContainText("Being transcribed");
+  await expect(link).toBeVisible();
+  await calls.change(calls.call([], { status: "ended", endedBecause: "ended" }));
+  const last = page.getByRole("region", { name: "Last call" });
+  await expect(last).toContainText("Your last call was transcribed.");
+  await expect(bar(page)).toHaveCount(0);
+  await button(last, "Open the transcript").click();
+  await expect(page).toHaveURL(/\/transcripts\/t$/);
+  await expect(last).toHaveCount(0);
+});
+
 /** In a call with a transcript, speaking without a pause. */
 async function dictate(page, server, rust) {
   const calls = await arrive(page, server, rust);

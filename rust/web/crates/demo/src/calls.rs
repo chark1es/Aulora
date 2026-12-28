@@ -225,6 +225,7 @@ pub fn begin(shell: Shell) {
         invite: |_, _| {},
         powers: |_, _| MODERATES.get(),
         transcribes: || true,
+        reads: || true,
     };
     aulora_web_calls::begin(shell, facts, ENGINE, VOICE);
 }

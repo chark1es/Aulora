@@ -15,7 +15,9 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     day::read_moment,
-    github::{Said, change, check, mergeable, no_lines, size, state, talk, threads, verdict},
+    github::{
+        Said, UNSURE, change, check, mergeable, no_lines, size, state, talk, threads, verdict,
+    },
     patch::{self, lines},
     words::ago,
 };
@@ -378,17 +380,22 @@ fn composer(thread: Thread) -> AnyView {
             .try_update(Option::take)
             .flatten()
             .map(|(_, words)| words);
-        match sent {
-            Sent::Failed { message } => {
-                problem.set(Some(message));
-                if text.with_untracked(String::is_empty) {
-                    text.set(words.unwrap_or_default());
-                }
+        let why = match sent {
+            Sent::Failed { message } => message,
+            // They see here whether it is there.
+            Sent::Unsure => {
+                thread.commented();
+                UNSURE.to_owned()
             }
-            _ => {
+            Sent::Sending | Sent::Sent { .. } => {
                 shell.say("Your comment is on GitHub");
                 thread.commented();
+                return;
             }
+        };
+        problem.set(Some(why));
+        if text.with_untracked(String::is_empty) {
+            text.set(words.unwrap_or_default());
         }
     });
     let send = move |event: leptos::ev::SubmitEvent| {
