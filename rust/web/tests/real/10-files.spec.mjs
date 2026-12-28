@@ -123,6 +123,22 @@ test("a channel's files are for whoever sees the channel", async ({ owner, membe
   await expect(heading(hers)).toHaveText("Not available");
 });
 
+test("a file goes to a channel that its owner sees and hasn't joined", async ({
+  member,
+  newChannel,
+}) => {
+  const nora = await member("Nora Lind");
+  const channel = await newChannel("lookout");
+  const page = await nora.open("/drive");
+  const id = await added(page, text(fresh("Weather"), "Wind from the north"));
+  await press(view(page), "Name, place and people");
+  const where = page.getByRole("dialog").getByRole("combobox", { name: "Channel" });
+  await where.selectOption(channel);
+  const place = async () => (await nora.ask("files.open", { file: id })).file.place;
+  await expect.poll(place).toEqual({ kind: "channel", id: channel });
+  await expect(where).toHaveValue(channel);
+});
+
 test("two versions of the same moment are both kept", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open("/drive");
