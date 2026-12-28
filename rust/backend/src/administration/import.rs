@@ -20,8 +20,8 @@ const MOVED: [&str; 4] = [
 
 const RELAY: &str = "the push relay in the panel stays behind: 1.x only showed it, and here it \
                      could stop push that works. PUSH_RELAY_URL and PUSH_RELAY_TOKEN count";
-const NIGHTS: &str = "the switch for nightly backups stays behind: it never stopped them. \
-                      BACKUP_ENABLED does";
+const NIGHTS: &str = "the switch for nightly backups stays behind. Here BACKUP_ENABLED turns \
+                      them off";
 
 pub(super) fn importers(module: Module) -> Module {
     module.import::<Overrides>().import::<Limits>()

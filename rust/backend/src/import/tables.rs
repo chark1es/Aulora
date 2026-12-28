@@ -62,6 +62,10 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
         "backups",
         Behind("the list of the old stack's backups, which only the old stack can restore"),
     ),
+    (
+        "backupRunner",
+        Behind("when the old stack's backup runner last checked in"),
+    ),
     ("licenseReportKeys", Parts(&["admin"])),
     ("licenseActivity", Parts(&["admin"])),
     ("licenseUsageMonths", Parts(&["admin"])),
