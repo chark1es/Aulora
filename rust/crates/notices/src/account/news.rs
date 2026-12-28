@@ -258,9 +258,9 @@ impl One {
     pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
         let root = view.root;
         let account = cx.accounts.account(self.number);
-        let channel = account.and_then(|own| own.lists().channel(&root.channel));
-        let Some(channel) = channel else { return };
-        let joined = channel.joined || channel.kind.is_direct();
+        if account.is_none_or(|own| own.lists().channel(&root.channel).is_none()) {
+            return;
+        }
         let news = view.replies.messages.into_iter();
         let news: Vec<Message> = news.filter(|one| is_news(one, &self.me)).collect();
         // What names this person comes before what only came last.
@@ -273,7 +273,8 @@ impl One {
                 // They have seen it elsewhere.
                 true if !mentioned => continue,
                 true => Reason::Mention,
-                false if joined && view.following => Reason::Message,
+                // That is enough. Nobody has to join a channel for one of its threads.
+                false if view.following => Reason::Message,
                 false => continue,
             };
             self.reply(&root.channel, &root.id, reason, message, cx);

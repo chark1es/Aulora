@@ -272,6 +272,19 @@ fn a_reply_is_announced_to_those_who_follow_the_thread() {
 }
 
 #[test]
+fn a_followed_thread_needs_no_joined_channel() {
+    let mut app = App::world(|world| world.channels[0]["joined"] = json!(false));
+    let root = app.say("general", "theo", "who comes?");
+    app.world.threads.insert(root.clone(), 0);
+    app.write("general", "nina", "me", |message| {
+        message.thread = Some(id(&root));
+    });
+    app.pass(3_000);
+    // Nothing of the channel itself.
+    assert_eq!(app.sees(), [("Nina Finch in a thread in #general", "me")]);
+}
+
+#[test]
 fn whoever_wants_everything_of_a_channel_hears_of_all_its_replies() {
     // For the whole workspace it isn't enough, as with pushes.
     let mut app = App::world(|world| {
