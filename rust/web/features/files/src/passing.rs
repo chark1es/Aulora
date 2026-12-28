@@ -1,6 +1,6 @@
-//! A move or a share that lets others read a file. A picture can say where it was taken, and
-//! so can its older versions. The server looks at it first, and until the person has answered,
-//! nothing changes. The rule is in `aulora-client-files`.
+//! A move or a share that lets others read a file. A picture, a film or a sound can say where
+//! it was made, and so can its older versions. The server looks at it first, and until the
+//! person has answered, nothing changes. The rule is in `aulora-client-files`.
 use crate::saving::{Changes, new_file, once};
 use aulora_api::files::{Action, CopyClean, File, FilePlace, GetTells, Move, Person, Share, Told};
 use aulora_client_files::{
@@ -13,7 +13,7 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, set_back};
 use leptos::{prelude::*, task::spawn_local};
 
-const UNSEEN: &str = "Nothing was shared, because nobody could look at this picture.";
+const UNSEEN: &str = "Nothing was shared, because nobody could look at this file.";
 
 #[derive(Clone, Debug)]
 pub enum Pass {
@@ -76,7 +76,7 @@ impl Passing {
         passing
     }
 
-    /// Whether the server looks at the picture now, or makes the copy.
+    /// Whether the server looks at the file now, or makes the copy.
     pub fn waits(&self) -> bool {
         let looks = |held: &Option<Held>| held.as_ref().is_some_and(|held| held.told.is_none());
         self.held.with(looks) || self.changes.any()
@@ -195,7 +195,7 @@ impl Passing {
         let me = self.shell.user().get_untracked();
         people.retain(|person| Some(&person.user) != me.as_ref());
         let said = format!(
-            "There are two files now: “{name}” for the others, without what the picture told, and \
+            "There are two files now: “{name}” for the others, without what the file told, and \
              yours, which stays as it is."
         );
         let work = Work::CopyClean(CopyClean {

@@ -162,16 +162,27 @@ test("two versions of the same moment are both kept", async ({ owner, member }) 
   expect(both.map((one) => one.body).sort()).toEqual(["From Mira", "From Theo"]);
 });
 
-test("a sound plays in its file, also after its address has ended", async ({ owner }) => {
-  const page = await owner.open("/drive");
-  const waves = { name: fresh("Waves", "wav"), mimeType: "audio/wav", buffer: quiet(2) };
-  // As the server answers for an address that is some minutes old.
-  const old = (route) => route.fulfill({ status: 403 });
-  await owner.context.route(/\/v2\/files\/content\//, old, { times: 1 });
-  await added(page, waves);
-  const player = view(page).getByLabel(waves.name, { exact: true });
-  await expect.poll(() => player.evaluate((sound) => Math.round(sound.duration))).toBe(2);
-  await expect(view(page).getByText(/can't be played here/)).toHaveCount(0);
+test.describe("with an address that has ended", () => {
+  // It could ask for the address by itself, and the test couldn't answer.
+  test.use({ serviceWorkers: "block" });
+
+  test("a sound plays in its file all the same", async ({ owner, browserName }) => {
+    const page = await owner.open("/drive");
+    const waves = { name: fresh("Waves", "wav"), mimeType: "audio/wav", buffer: quiet(2) };
+    // As the server answers for an address that is some minutes old.
+    let refused = 0;
+    const old = (route) => {
+      refused += 1;
+      return route.fulfill({ status: 403 });
+    };
+    await owner.context.route(/\/v2\/files\/content\//, old, { times: 1 });
+    await added(page, waves);
+    const player = view(page).getByLabel(waves.name, { exact: true });
+    await expect.poll(() => player.evaluate((sound) => Math.round(sound.duration))).toBe(2);
+    await expect(view(page).getByText(/can't be played here/)).toHaveCount(0);
+    // Not every browser lets a test see what its player asks for.
+    if (browserName === "chromium") expect(refused).toBe(1);
+  });
 });
 
 test("a file of any other kind has its name, its size and Save", async ({ owner }) => {
@@ -516,7 +527,8 @@ test("a whole folder is added at once", async ({ owner }) => {
     [`Plan ${mark}.txt`]: "Over the ridge",
     [`Days/Plan ${mark}.txt`]: "Day by day",
     [`Days/Food ${mark}.md`]: "# Tar",
-    "Days/film.mp4": "The server takes none of these",
+    [`Days/Film ${mark}.mp4`]: "Kept as it is, whatever is in it",
+    "Days/Thumbs.db": "The system left this",
     ".git/config.txt": "Nobody sees it",
   });
   try {
@@ -525,9 +537,9 @@ test("a whole folder is added at once", async ({ owner }) => {
     await expect(link(page, `Plan ${mark}.txt`)).toBeVisible();
     await expect(line).toHaveCount(0);
     // The list hears of the last one a moment after the server has it.
-    await expect(view(page).getByRole("link").filter({ hasText: mark })).toHaveCount(3);
+    await expect(view(page).getByRole("link").filter({ hasText: mark })).toHaveCount(4);
     const names = await view(page).getByRole("link").allTextContents();
-    expect(names.filter((name) => /^(film|config)/.test(name))).toEqual([]);
+    expect(names.filter((name) => /^(Thumbs|config)/.test(name))).toEqual([]);
     await link(page, `Plan ${mark} (Days).txt`).click();
     await expect(content(page)).toHaveText("Day by day");
     await page.goBack();
@@ -535,7 +547,7 @@ test("a whole folder is added at once", async ({ owner }) => {
     forget();
   }
 
-  const empty = await pickFolder(page, `Films ${mark}`, { "film.mp4": "Nothing else" });
+  const empty = await pickFolder(page, `Albums ${mark}`, { "Thumbs.db": "Nothing else" });
   empty.forget();
   await expect(view(page).getByText("There is no file in it that can be added.")).toBeVisible();
 });
@@ -579,34 +591,45 @@ test("a folder for a channel asks once, and its photos lose their place", async 
   }
 });
 
-test("a folder goes on by itself, and says what couldn't be added", async ({ owner }) => {
-  const page = await owner.open("/drive");
-  const mark = randomUUID().slice(0, 8);
-  const name = (at) => `Day ${mark} ${String(at).padStart(2, "0")}.txt`;
-  const files = Object.fromEntries(Array.from({ length: 5 }, (_, at) => [name(at), `Day ${at}`]));
-  // The server looks into it, and it is no picture.
-  files[`Broken ${mark}.png`] = "No picture";
-  // The server takes no more from this person for a while.
-  await stage(owner.context, "full", { user: owner.user, ms: 8_000 });
-  const { line, forget } = await pickFolder(page, `Diary ${mark}`, files);
-  try {
-    await expect(line).toContainText("0 of 6 files, ");
-    await expect(line).toContainText("only so many files at a time. This waits, and goes on");
-    await stage(owner.context, "outage", { on: true });
-    await expect(line).toContainText("The server doesn't answer. This waits, and goes on");
-    await stage(owner.context, "outage", { on: false });
-    await expect(line).toContainText("5 of 6 files were added", { timeout: 60_000 });
-    await expect(line).not.toContainText("This waits");
-    await line.getByText("1 couldn't be added").click();
-    await expect(line.getByRole("listitem")).toContainText(`Broken ${mark}.png: `);
-    // Trying again is only about that one.
-    await press(line, "Try again");
-    await expect(line).toContainText("5 of 6 files were added");
-    await line.getByRole("button", { name: `Remove Diary ${mark}` }).click();
-    await expect(line).toHaveCount(0);
-  } finally {
-    forget();
-  }
+test.describe("with a server that refuses one", () => {
+  // It would send the files, and the test couldn't answer for one of them.
+  test.use({ serviceWorkers: "block" });
+
+  test("a folder goes on by itself, and says what couldn't be added", async ({ owner }) => {
+    const page = await owner.open("/drive");
+    const mark = randomUUID().slice(0, 8);
+    const name = (at) => `Day ${mark} ${String(at).padStart(2, "0")}.txt`;
+    const files = Object.fromEntries(Array.from({ length: 5 }, (_, at) => [name(at), `Day ${at}`]));
+    // The server takes every kind, so the test refuses one in its place.
+    const broken = `Broken ${mark}.txt`;
+    files[broken] = "Not this one";
+    await owner.context.route("**/v2/files/create", (route) => {
+      if (route.request().postDataJSON().name !== broken) return route.fallback();
+      const json = { code: "invalid", message: "Not this one.", retryAfterMs: null };
+      return route.fulfill({ status: 400, json });
+    });
+    // The server takes no more from this person for a while.
+    await stage(owner.context, "full", { user: owner.user, ms: 8_000 });
+    const { line, forget } = await pickFolder(page, `Diary ${mark}`, files);
+    try {
+      await expect(line).toContainText("0 of 6 files, ");
+      await expect(line).toContainText("only so many files at a time. This waits, and goes on");
+      await stage(owner.context, "outage", { on: true });
+      await expect(line).toContainText("The server doesn't answer. This waits, and goes on");
+      await stage(owner.context, "outage", { on: false });
+      await expect(line).toContainText("5 of 6 files were added", { timeout: 60_000 });
+      await expect(line).not.toContainText("This waits");
+      await line.getByText("1 couldn't be added").click();
+      await expect(line.getByRole("listitem")).toContainText(`${broken}: Not this one.`);
+      // Trying again is only about that one.
+      await press(line, "Try again");
+      await expect(line).toContainText("5 of 6 files were added");
+      await line.getByRole("button", { name: `Remove Diary ${mark}` }).click();
+      await expect(line).toHaveCount(0);
+    } finally {
+      forget();
+    }
+  });
 });
 
 test("single files wait too while the server takes no more", async ({ owner }) => {

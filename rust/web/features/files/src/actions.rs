@@ -238,7 +238,7 @@ pub fn dialog(shell: Shell) -> AnyView {
             </Show>
             <Show when=move || passing.waits()>
                 <p class="hint" role="status">
-                    "Looking at what the picture says…"
+                    "Looking at what the file says…"
                 </p>
             </Show>
             <div class="actions">

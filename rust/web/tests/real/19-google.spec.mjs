@@ -64,7 +64,7 @@ test("picked files, one's documents and notices are in one place", async ({ owne
     "/v2/files/drive/picked": [
       pick("Tides.docx", "link"),
       pick("Crew", "google"),
-      pick("Song.mp3", "nothing", { seen: { name: "Song.mp3", can: "nothing", why: "Sound can’t be used here." } }),
+      pick("Song.mp3", "nothing", { seen: { name: "Song.mp3", can: "nothing", why: "It is too large." } }),
     ],
     "/v2/query/files.google": () => documents,
     "/v2/query/files.notices": [
@@ -91,7 +91,7 @@ test("picked files, one's documents and notices are in one place", async ({ owne
   await press(lists, "Google Drive");
   const picks = list(page, "Picked files");
   await expect(picks.getByRole("listitem")).toHaveCount(3);
-  await expect(picks).toContainText("Sound can’t be used here.");
+  await expect(picks).toContainText("It is too large.");
   await expect(list(page, "Notices")).toContainText("Two people changed Tides.docx.");
 
   await press(picks, "Put it on your list: Crew");
