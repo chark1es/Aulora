@@ -5,6 +5,7 @@ pub mod document;
 pub mod here;
 pub mod markup;
 pub mod mentions;
+pub mod order;
 pub mod outbox;
 pub mod rights;
 pub mod text;

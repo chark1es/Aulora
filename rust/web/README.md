@@ -109,6 +109,11 @@ The shell drops all views when the session ends, keeps the five most recent ones
 are hidden, moves focus to a new view's heading, and purges what was cached for a stream that this
 account may no longer read. `place.visible` says whether anyone sees the view.
 
+[`Menu`](crates/ui/src/menu.rs) from `aulora-web-ui` is the menu of a right click, of the context-menu key
+and of a long press. It only repeats what a button or a dialog offers, so make one list of actions for both.
+The browser keeps its own menu for fields, links and pictures, for selected text, and with Shift held.
+[`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
+
 Use these from the features that are there already:
 
 | | |
@@ -171,6 +176,11 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
   second. Each hit is read from the server before it is shown.
 
+- **The list.** Channels and categories [move](features/chat/src/arrange.rs) by dragging, with Alt and the
+  arrow keys, and from the menu. [`arranged()`](features/workspace/src/order.rs) shows a move at once and
+  takes it back if the server refuses it. A folded group still shows what is open and what is unread. Which
+  ones are folded is stored like a draft: encrypted, for this account in this browser.
+
 A quote isn't stored with its words, because the quoted message can be deleted without an event about
 the message that quotes it.
 
@@ -183,6 +193,8 @@ the message that quotes it.
   dialog. All three make the same move, and a screen reader hears where the card went.
 - **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
   at a time. After a conflict it goes over the card as it is by then.
+- **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
+  whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
   changed it, their text stands beside it.
 
@@ -194,7 +206,7 @@ the message that quotes it.
 - **The library.** One [list](features/notes/src/shelf.rs) of all notes makes every view of it. A note goes
   into a folder by dragging or in its dialog.
 - **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
-  change its text as typing does, so the browser's undo takes them back. It saves after a pause, and what
+  change its text as typing does, so the browser's undo takes them back. The keys are those of 1.x. It saves after a pause, and what
   isn't saved is a draft.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
@@ -244,7 +256,8 @@ else changes the same text meanwhile, both stand there, and the person chooses.
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
-`parse::<f64>()`, which brings 13 kB of tables. `tests/weigh.sh` shows what a part consists of.
+`parse::<f64>()`, which brings 13 kB of tables. Whoever needs one field of a large answer takes `ask_as` and
+reads only that: the titles of links on a card cost 11 kB when their code could read whole meetings and files. `tests/weigh.sh` shows what a part consists of.
 
 | Part | Limit, Brotli |
 | --- | --- |
@@ -271,6 +284,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
 | Later: lists of files | 30 kB (now 24 kB) |
 | Later: one file | 35 kB (now 29 kB) |
+| Later: dialogs of channels | 40 kB (not measured yet) |
 | Later: calls | 40 kB (now 36 kB) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
@@ -290,7 +304,7 @@ what someone waits for who opens a page first: the first screen, its part, and w
 first screen doesn't need into a part instead of raising it.
 
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
-administration, and more. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+administration, and more. `on_first_use` draws a dialog that is in one when somebody opens it. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.

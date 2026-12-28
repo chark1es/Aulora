@@ -25,10 +25,16 @@ wasm-bindgen.workspace = true
 workspace = true
 features = [
     "Document",
+    "DomRect",
     "Element",
+    "HtmlElement",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "MouseEvent",
     "Navigator",
+    "Node",
+    "NodeList",
+    "PointerEvent",
     "VisibilityState",
     "Window",
 ]

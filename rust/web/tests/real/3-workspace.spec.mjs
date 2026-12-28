@@ -264,3 +264,33 @@ test("an invite lets someone in, and removal shuts the door", async ({
   await context.close();
   await owner.run("access.update_settings", { inviteOnly: false });
 });
+
+test("the status is set beside the channels", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const theirs = await theo.open(`/people/${owner.user}`);
+  const page = await owner.open("/chat");
+  const list = page.getByRole("navigation", { name: "Channels" });
+  await list.getByRole("button", { name: /^Mira Solen/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Your status" });
+  await dialog.getByRole("combobox", { name: "Status" }).selectOption({ label: "Do not disturb" });
+  await dialog.getByRole("textbox", { name: "Status text" }).fill("On the ridge");
+  await dialog.getByRole("button", { name: "Save the status" }).click();
+  const shown = "Do not disturb · On the ridge";
+  await expect(view(theirs).getByText(shown)).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(list.getByRole("button", { name: `Mira Solen ${shown}` })).toBeVisible();
+  await owner.run("people.set_status", { choice: "automatic" });
+  await owner.run("people.set_status_text", { text: null });
+});
+
+test("a profile says when someone was last online", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  await theo.open("/chat");
+  const page = await owner.open(`/people/${theo.user}`);
+  await expect(view(page).getByText("Online", { exact: true })).toBeVisible();
+  await expect(view(page).getByText(/^Last online /)).toHaveCount(0);
+  // Others can't tell this from having left.
+  await theo.run("people.set_status", { choice: "invisible" });
+  await expect(view(page).getByText("Offline", { exact: true })).toBeVisible();
+  await expect(view(page).getByText(/^Last online .*\d/)).toBeVisible();
+});
