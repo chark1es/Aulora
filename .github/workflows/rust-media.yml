@@ -289,7 +289,8 @@ jobs:
              and not dst net 192.168.0.0/16 and not dst net 127.0.0.0/8' \
             >/dev/null 2>&1 &
           sleep 1
-          target/debug/aulora-m0e smoke --container m0e-livekit
+          # Without a relay, because the SDK would then fall back to that list.
+          env -u TURN_URLS target/debug/aulora-m0e smoke --container m0e-livekit
           sudo pkill -INT tcpdump
           sleep 1
           sudo tcpdump -nn -r "$RUNNER_TEMP/m0e/outside.pcap" 2>/dev/null | tee outside.txt
