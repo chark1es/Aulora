@@ -640,7 +640,7 @@ impl Workspace {
                     .collect()
             });
             self.shell
-                .retain(&streams.iter().map(String::as_str).collect());
+                .retain("chat:", &streams.iter().map(String::as_str).collect());
         }
     }
 
