@@ -5,6 +5,7 @@ for each system, named like Rust's `target_os`. [`notices.py`](../notices.py) wr
 current. Don't change it by hand.
 
 `aulora-notices` reads the file of the system that an app is built for: `Notices::of_this_app()`.
+It is compressed there, to about a seventh.
 
 ## The form
 

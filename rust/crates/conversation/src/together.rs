@@ -6,7 +6,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
-use aulora_account::{Accounts, Chance, Do, Event, Kept as SignedIn, Now as Clock, Saved, Timer};
+use aulora_account::{
+    Accounts, Chance, Do, Event, Kept as SignedIn, Lists, Now as Clock, Saved, Timer, fixtures,
+};
 use aulora_api::{
     Code, Failure, Server,
     chat::{self, ChannelSnapshot},
@@ -273,6 +275,25 @@ impl App {
         self.welcome(epoch);
     }
 
+    /// Mira is in this workspace.
+    fn belongs(&mut self, workspace: Value) {
+        for (stream, data) in [
+            ("user:mira", fixtures::user(true, &[], false)),
+            ("workspace", workspace),
+        ] {
+            let stream = stream.into();
+            self.hear(Server::Snapshot {
+                stream,
+                head: 1,
+                data,
+            });
+        }
+    }
+
+    fn lists(&self) -> &Lists {
+        &self.accounts.account(self.number).unwrap().lists
+    }
+
     /// The server has these messages in a channel, and nothing else happens in it.
     fn has(&mut self, channel: &str, head: i64, window: chat::Window) {
         let window = of(channel, window);
@@ -519,9 +540,30 @@ fn lost_access_hands_the_words_back_and_leaves_nothing() {
 }
 
 #[test]
+fn the_index_takes_its_time_until_someone_searches() {
+    let mut app = App::online();
+    let channels = || vec![(id("c"), Some(60))];
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), true, now));
+    app.has("c", 100, window(50..=60, true, false));
+    app.pass(2_900);
+    assert!(!app.is_asked("chat.archive"));
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), true, now));
+    app.pass(100);
+    assert!(app.is_asked("chat.archive"));
+    app.answer("chat.archive", &json!({"messages": [], "before": 50}));
+    app.pass(1_000);
+    assert!(!app.is_asked("chat.archive"));
+    app.call(|talks, accounts, now| talks.read_ahead(accounts, channels(), false, now));
+    app.pass(1_000);
+    assert!(app.is_asked("chat.archive"));
+}
+
+#[test]
 fn the_search_finds_what_nobody_has_opened() {
     let mut app = App::online();
-    app.call(|talks, accounts, now| talks.read_ahead(accounts, vec![(id("c"), Some(60))], now));
+    app.call(|talks, accounts, now| {
+        talks.read_ahead(accounts, vec![(id("c"), Some(60))], false, now)
+    });
     let follows = |app: &App| {
         let mut frames = app.frames.iter();
         frames.any(|frame| frame["type"] == "subscribe" && frame["stream"] == "chat:c")
@@ -544,15 +586,10 @@ fn the_search_finds_what_nobody_has_opened() {
     app.answer("chat.messages", &json!([old]));
     let search = app.talks.search();
     assert_eq!(search.messages, [old]);
-    assert!(search.is_done && !search.is_busy && !search.has_more());
+    assert!(search.is_done && !search.is_busy);
 
     // Someone who isn't in the workspace any more keeps none of it.
-    let member = json!({"member": true, "directs": [], "more": false, "preferences": []});
-    app.hear(Server::Snapshot {
-        stream: "user:mira".into(),
-        head: 1,
-        data: member,
-    });
+    app.belongs(fixtures::workspace(&[], &[]));
     let error = Failure {
         code: Code::Denied,
         message: "No.".into(),
@@ -562,6 +599,63 @@ fn the_search_finds_what_nobody_has_opened() {
     app.hear(Server::Closed { stream, error });
     let search = app.talks.search();
     assert!(search.messages.is_empty() && !search.is_done);
+}
+
+#[test]
+fn a_message_can_name_what_the_workspace_has() {
+    let mut app = App::online();
+    let role = |name: &str, mentionable: bool| {
+        json!({"id": name, "name": name, "color": null, "position": 1, "permissions": "0",
+            "hoisted": false, "mentionable": mentionable})
+    };
+    let mut workspace = fixtures::workspace(
+        &[json!({"id": "teams", "name": "Teams", "position": 0})],
+        &[fixtures::channel("general", "text", 0)],
+    );
+    let everyone = aulora_api::access::EVERYONE;
+    workspace["roles"] = json!([
+        role(everyone, true),
+        role("design", true),
+        role("quiet", false)
+    ]);
+    app.belongs(workspace);
+    let readers = ["mira", "nina"].map(id);
+    let asks = app.accounts.ask_names(app.number, readers.to_vec());
+    app.carry(asks);
+    let people = json!([
+        fixtures::person("mira", "Mira Solen", None),
+        fixtures::person("nina", "Nina Solberg", Some("Nina")),
+    ]);
+    app.answer("people.by_id", &people);
+
+    let words = |list: &[(Id, String)]| -> Vec<String> {
+        list.iter().map(|(_, name)| name.clone()).collect()
+    };
+    let names = nameable(app.lists(), Some(&readers), false);
+    // Also oneself. The role that everyone has goes by another way.
+    assert_eq!(words(&names.people), ["Mira Solen", "Nina"]);
+    assert_eq!(words(&names.roles), ["design"]);
+    assert_eq!(words(&names.channels), ["general"]);
+    assert_eq!(words(&names.categories), ["Teams"]);
+    assert!(!names.everyone && !names.here);
+    assert!(
+        nameable(app.lists(), Some(&[]), true).people.is_empty(),
+        "nobody can read this"
+    );
+    assert_eq!(nameable(app.lists(), None, true).people.len(), 2);
+
+    let mentions = chat::Mentions {
+        users: vec![id("nina"), id("gone")],
+        roles: vec![id("quiet")],
+        channels: vec![id("general"), id("secret")],
+        here: true,
+        ..chat::Mentions::default()
+    };
+    let names = named(app.lists(), &mentions);
+    assert_eq!(words(&names.people), ["Nina"]);
+    assert_eq!(words(&names.roles), ["quiet"]);
+    assert_eq!(words(&names.channels), ["general"]);
+    assert!(names.categories.is_empty() && names.here && !names.everyone);
 }
 
 #[test]

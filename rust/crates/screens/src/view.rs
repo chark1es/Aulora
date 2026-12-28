@@ -16,6 +16,8 @@ pub enum Kind {
     Name,
     Code,
     Invite,
+    /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
+    Search,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
+            Self::Search => "Search messages",
         }
     }
 
@@ -58,7 +61,15 @@ pub enum Action {
     /// Asks first.
     EndSession(u64, String),
     OpenChannel(u64, Id),
+    OpenSearch(u64),
+    MoreResults(u64),
+    /// A message with those around it: the channel, and then the message.
+    OpenMessage(u64, Id, Id),
     Message(Room, Id, Does),
+    /// What others made that is in the app.
+    OpenLicences(u64),
+    /// One of those, by its place in the list.
+    OpenLicence(u64, usize),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
 }
@@ -94,6 +105,8 @@ pub enum Spot {
     Workspaces,
     Channels(u64),
     Devices(u64),
+    Licences(u64),
+    Search(u64),
 }
 
 impl Spot {
@@ -101,7 +114,10 @@ impl Spot {
     pub fn account(self) -> Option<u64> {
         match self {
             Self::Workspaces => None,
-            Self::Channels(number) | Self::Devices(number) => Some(number),
+            Self::Channels(number)
+            | Self::Devices(number)
+            | Self::Licences(number)
+            | Self::Search(number) => Some(number),
         }
     }
 }
@@ -149,8 +165,11 @@ pub struct Open {
 pub struct Row {
     /// Stays the row's own while others come and go.
     pub id: i64,
+    /// Empty for a paragraph of a longer text, which is in `detail`.
     pub title: String,
     pub detail: String,
+    /// When it was, in Unix milliseconds. The app writes it as the phone does.
+    pub at: Option<i64>,
     pub is_heading: bool,
     /// Something in it waits for this person.
     pub badge: Option<Badge>,
@@ -162,8 +181,8 @@ impl Row {
     /// What a screen reader says for the whole row.
     pub fn spoken(&self) -> String {
         let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
-        let detail = Some(self.detail.as_str()).filter(|detail| !detail.is_empty());
-        let parts = [Some(self.title.as_str()), waits, detail];
+        let filled = |text| Some(text).filter(|text: &&str| !text.is_empty());
+        let parts = [filled(&self.title), waits, filled(&self.detail)];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }

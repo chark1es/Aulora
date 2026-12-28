@@ -635,20 +635,30 @@ impl Talks {
 
     // The search.
 
-    /// Fills the index of the search. See [`Index::run`].
+    /// Fills the index of the search. See [`Index::run`] and [`Index::set_slow`].
     pub fn read_ahead(
         &mut self,
         accounts: &mut Accounts,
         channels: Vec<(Id, Option<i64>)>,
+        slow: bool,
         now: Clock,
     ) -> Step {
         let mut step = Step::default();
         if self.epoch.is_some() {
             let clock = self.clock(accounts, now);
             let open: BTreeSet<Id> = self.talks.keys().cloned().collect();
+            self.index.set_slow(slow, clock);
             let (fills, wake) = self.index.run(channels, open, clock);
             self.fill(accounts, fills, wake, now, &mut step);
         }
+        self.finish(step, now)
+    }
+
+    /// Stops that, such as when nobody searches any more. What is in the index stays.
+    pub fn rest(&mut self, accounts: &mut Accounts, now: Clock) -> Step {
+        let mut step = Step::default();
+        let fills = self.index.stop();
+        self.fill(accounts, fills, None, now, &mut step);
         self.finish(step, now)
     }
 

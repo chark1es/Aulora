@@ -19,6 +19,7 @@ const EMAIL: &str = "Email";
 const SECRET: &str = "Password";
 const INVITE: &str = "Invite link or code";
 const MESSAGE: &str = "Message";
+const SEARCH: &str = "Search messages";
 const CHANNEL: &str = "north-ridge";
 
 fn open(phone: &Phone) -> Outcome {
@@ -110,7 +111,7 @@ fn send(phone: &Phone, text: &str) -> Outcome {
 pub fn writes(phone: &Phone) -> Outcome {
     const FIRST: &str = "The hut is open until October.";
     const SECOND: &str = "Then I’ll book it";
-    const THIRD: &str = "For two nights";
+    const THIRD: &str = "For two nights, @Mira Solen";
     signed_in(phone)?;
     open_channel(phone)?;
     said(phone, "Mira Solen", FIRST)?;
@@ -129,8 +130,15 @@ pub fn writes(phone: &Phone) -> Outcome {
     phone.picture("choices")?;
     phone.press("Reply")?;
     phone.find(&format!("Replying to You: {SECOND}"))?;
+    // The last word is a name that isn't finished.
+    phone.set_text(MESSAGE, "For two nights, @mir")?;
+    phone.press("@Mira Solen, person")?;
+    let done = phone.until("the whole name", 10, || {
+        Ok(Some(field(phone, MESSAGE)?).filter(|text| text.starts_with(THIRD)))
+    })?;
+    ensure!(done.trim_end() == THIRD, "the field holds “{done}”");
     phone.picture("reply")?;
-    send(phone, THIRD)?;
+    press_button(phone, "Send")?;
     let reply = said(phone, "You", THIRD)?;
     ensure!(
         reply
@@ -152,7 +160,18 @@ pub fn writes(phone: &Phone) -> Outcome {
     }
     phone.until("the draft", 20, || {
         Ok((field(phone, MESSAGE)? == "And the maps").then_some(()))
-    })
+    })?;
+
+    // The search looks on the phone, and leads back to the message.
+    phone.press("Back")?;
+    press_button(phone, "Search")?;
+    field(phone, SEARCH)?;
+    phone.set_text(SEARCH, "october")?;
+    let found = phone.find_start(&format!("Mira Solen · {CHANNEL}, {FIRST}, "))?;
+    phone.picture("search")?;
+    phone.press(found.label())?;
+    said(phone, "Mira Solen", FIRST)?;
+    field(phone, MESSAGE).map(drop)
 }
 
 /// Everything that Theo sees, in the order of the list.
@@ -267,6 +286,16 @@ pub fn signs_out(phone: &Phone) -> Outcome {
         let found = nodes.iter().any(|n| n.label().ends_with(", This phone"));
         Ok(found.then_some(()))
     })?;
+    // What others made is listed there too, with the words of each licence.
+    phone.press("Licences, What others made that is in this app")?;
+    let first = phone.find_start("androidx.activity:activity, ")?;
+    phone.press(first.label())?;
+    phone.find_start("About the text, This package names its licence and brings no text")?;
+    phone.picture("licence")?;
+    for _ in 0..2 {
+        phone.press("Back")?;
+        phone.settled()?;
+    }
     press_button(phone, "Sign out")?;
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;
