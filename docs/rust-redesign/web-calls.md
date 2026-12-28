@@ -1,7 +1,7 @@
 # Calls and meetings on the web: plan
 
-Written 28 December 2026, against `rust/web-chat` (`cfbe6ef5`) and the server on `rust/meetings-calendar`. No
-code yet. Where this disagrees with [the architecture](architecture.md), the architecture wins.
+Written 28 December 2026, against `rust/web-chat` (`cfbe6ef5`) and the server on `rust/meetings-calendar`. Of the
+code, only the trial of the engine exists. Where this disagrees with [the architecture](architecture.md), the architecture wins.
 
 ## Which LiveKit client
 
@@ -11,11 +11,16 @@ code yet. Where this disagrees with [the architecture](architecture.md), the arc
 | LiveKit's Rust SDK | — | Links the native WebRTC library and has no build for browsers |
 | **A small client of our own, in Rust** | Not known. Limit 60 kB, checked in step 1 | The browser does media, codecs, echo and congestion. What remains is one WebSocket, the peer connections, and coming back after a loss |
 
-**Our own, if the trial in step 1 passes.** It needs about 15 of LiveKit's message kinds: no data channels, no
-end-to-end encryption, no regions. It sends VP8, and shows VP9 and AV1 from others where the browser can. The
-deployment pins LiveKit 1.14.1, so the protocol changes only when we change it. The risk is in reconnects and in
-differences between browsers. If the trial fails, `livekit-client` takes its place behind the same interface, and
-is loaded in the same way.
+**Decided: our own, if it passes a trial that can fail it.** It needs about 15 of LiveKit's message kinds: no
+data channels and no regions. 1.x encrypts media only as WebRTC always does, so there is nothing more to carry
+over. It sends VP8, and shows VP9 and AV1 from others where the browser can. The deployment pins LiveKit 1.14.1, so
+the protocol changes only when we change it. The risk is in reconnects and in differences between browsers.
+
+The trial is [its own workflow](../../.github/workflows/rust-web-call.yml) with
+[these scenarios](../../rust/web/tests/call/trial.mjs), each done three times against the real LiveKit, in
+Chromium, Firefox and Safari itself, and between two of them. If something basic isn't reliable, `livekit-client`
+takes its place behind [the same interface](../../rust/web/crates/call/src/call.rs), loaded on demand, and the pages
+don't change.
 
 ## What is downloaded, and when
 
@@ -103,13 +108,13 @@ is sent, and can keep their voice out.
 - **An update of the client** waits until the call is over.
 - **Only what is seen is received.** A tile asks for the size that it has, and a hidden page gets no video.
 - **Tracks stop as soon as they aren't used,** so that the browser's recording mark tells the truth.
+- **A guest's token stays until the tab closes,** in `sessionStorage` with the browser's ID, so that a reload in the
+  middle of a call doesn't mean knocking again. Leaving, being removed and being refused delete both.
 - Diagnostics get no names, tokens or addresses.
 
 ## Order of work
 
-1. **Trial of the engine:** two browsers and a real LiveKit, sound and picture both ways, mute, a lost network,
-   forced relay, a removed person, a new room. In Chromium and Firefox, and in Safari on a device. Passes under
-   60 kB, or `livekit-client` is taken.
+1. **Trial of the engine,** as above. It passes under 60 kB, or `livekit-client` is taken.
 2. **Shared rules** in `client-calls`, with the desktop engine moved onto them.
 3. **Joining, ringing, call bar, devices.** Voice only. Waits for the split of the client.
 4. **Guest page.** Early, because its limit is the tightest.
@@ -121,7 +126,7 @@ Each step is one PR with tests for refusal, retry, two tabs, a restart, a takeov
 
 **Tests.** The [stage](../../rust/web/tests/real/stage.mjs) gets a LiveKit container, as the job `calls` has. Chromium
 and Firefox have devices that aren't real, and a test reads from the receiver whether sound and pictures arrive.
-Whether Playwright's WebKit can do calls has to be found out in step 1.
+Playwright's WebKit isn't Safari, so the trial drives Safari on a Mac through WebDriver.
 
 **Only real devices show:** Safari on a Mac and an iPhone, Bluetooth, a phone call that interrupts, echo between
 two machines in one room, battery, and a strict company network.
@@ -135,16 +140,32 @@ two machines in one room, battery, and a strict company network.
 - **`budget.mjs`** has to know the new parts. Now it counts every Wasm file that doesn't begin with `guest` as
   the first download.
 
-## Not in this plan
+## Features of 1.x that come after the first call
 
-From 1.x: noise suppression beyond the browser's own, voice isolation, backgrounds, picture in picture, and
-turning the camera down on a bad network. Each would be a part of its own that loads later.
+Nothing of 1.x is left out for lack of time. The rows are those of the [feature audit](feature-audit.md). The size
+is the work: S is days, M about a week, L more. "Order" is within this table, and each is loaded when it is first
+turned on.
 
-## To decide
+| Order | Row | What | Needs | Size | Waits for a decision |
+| --- | --- | --- | --- | --- | --- |
+| With step 3 | V10 | Choice of devices and resolution, echo cancellation, automatic gain, mirroring, join defaults | The browser's own constraints, and `Call.speaker` where a browser has it | M | No |
+| With step 5 | V08 | Resolution, rate and sound of a share | The engine has it | S | No |
+| 1 | V14 | Camera down and then off on a bad network, with undo | `getStats` every 3 seconds, in the engine | S | No |
+| 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own in Rust. `Call.send` takes its track | M | No |
+| 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
+| 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
+| 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
+| 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |
+| 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
 
-1. **Our own client, or `livekit-client` at once?** Our own keeps to D5 and to the sizes. The other is ready now,
-   and costs guests about 170 kB in all instead of about 100.
-2. **May the guest page remember its token until the tab closes?** Now it stores nothing, and a check makes sure
-   of that. Then a reload in the middle of a call means knocking again. 1.x brought people back. I'd allow the
-   token and the browser's ID in `sessionStorage`, and delete both on leaving.
-3. **Which of the parts that aren't in this plan** does the first release need?
+So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
+runtime is Q1 as well, but on the server.
+
+Not on the web, by the audit's own matrix: the system's sound without a tab, calls in the background, and the peer
+mesh, which LiveKit replaces on every client (V05, V07).
+
+## Decided
+
+1. Our own client, after the trial.
+2. The guest page may keep its token until the tab closes.
+3. Every feature of 1.x is built. Only what the audit leaves open waits.
