@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 use aulora_account::{Accounts, Do, Now as Clock, Told};
 use aulora_api::{Code, Command, Failure, Id, Query};
 use aulora_api_client::{Link, News, Reader};
+use aulora_client_chat::outbox::Posted;
 
-use crate::{Asker, Back, Boards, Changer, Job, Now, Out, Read, Say, Want};
+use crate::{Asker, Back, Boards, Changer, Job, Now, Out, Post, Read, Say, Want};
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
@@ -24,6 +25,10 @@ pub struct Step {
     pub wake: Option<u64>,
     /// Read these parts of files away from the main thread, for [`Boards::read`].
     pub reads: Vec<Read>,
+    /// For the outbox of this account, with [`Talks`](aulora_conversation::Talks): `post`,
+    /// `retry` under a new ID, and `discard`. Tell [`Carrier::written`] what `Say::Written`
+    /// says.
+    pub posts: Vec<Post>,
     /// Nobody needs these any more, by [`Picked::source`](crate::Picked::source).
     pub frees: Vec<String>,
 }
@@ -169,6 +174,23 @@ impl Carrier {
         self.carry(accounts, outs, now)
     }
 
+    /// Whether the outbox has a new card or a comment, by the ID of its posting.
+    pub fn written(
+        &mut self,
+        accounts: &mut Accounts,
+        id: &Id,
+        result: Result<(), String>,
+        now: Clock,
+    ) -> Step {
+        self.with(accounts, now, |boards, now| boards.written(id, result, now))
+    }
+
+    /// Everything that the outbox has now, as `Talks::posted` says it. Call it once after a
+    /// start, and after each `Say::Posted`.
+    pub fn posted(&mut self, accounts: &mut Accounts, all: &[Posted], now: Clock) -> Step {
+        self.with(accounts, now, |boards, now| boards.posted(all, now))
+    }
+
     /// What came of a job.
     pub fn back(&mut self, accounts: &mut Accounts, back: Back, now: Clock) -> Step {
         self.with(accounts, now, |boards, now| boards.back(back, now))
@@ -234,6 +256,7 @@ impl Carrier {
                     Want::Names(people) => {
                         step.dos.extend(accounts.ask_names(self.number, people));
                     }
+                    Want::Post(post) => step.posts.push(post),
                     Want::Read(read) => step.reads.push(read),
                     Want::Free(source) => step.frees.push(source),
                 }

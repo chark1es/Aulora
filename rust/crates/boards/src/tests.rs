@@ -22,6 +22,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Link, News};
 use aulora_client_board::{Change, Filter, Slot, Step, Writing};
+use aulora_client_chat::outbox::Posted;
 use aulora_storage::{
     Account, Clock, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys,
 };
@@ -238,6 +239,8 @@ struct Rig {
     says: Vec<Say>,
     wake: Option<u64>,
     ids: u32,
+    /// The outbox of the account, which outlives the app.
+    outbox: Vec<Posted>,
 }
 
 impl Rig {
@@ -254,6 +257,7 @@ impl Rig {
             says: vec![],
             wake: None,
             ids: 0,
+            outbox: vec![],
         };
         this.take(first);
         this
@@ -365,6 +369,47 @@ impl Rig {
             stream: stream.into(),
             error: failure(Code::Denied, "Not here."),
         });
+    }
+
+    /// The outbox takes what is for it, and says what it has then.
+    fn posts(&mut self) {
+        for want in std::mem::take(&mut self.wants) {
+            match want {
+                Want::Post(Post::New(one)) => {
+                    self.outbox.push(Posted {
+                        id: one.id.clone(),
+                        stream: one.stream,
+                        name: one.name,
+                        args: one.args,
+                        failed: None,
+                    });
+                    self.call(|boards, now| boards.written(&one.id, Ok(()), now));
+                }
+                Want::Post(Post::Again(failed)) => {
+                    let at = self.outbox.iter().position(|own| own.id == failed);
+                    let mut again = self.outbox.remove(at.unwrap());
+                    (again.id, again.failed) = (id(&format!("{failed}-again")), None);
+                    self.outbox.push(again);
+                }
+                Want::Post(Post::GiveUp(gone)) => self.outbox.retain(|own| own.id != gone),
+                other => self.wants.push(other),
+            }
+        }
+        self.tells();
+    }
+
+    fn tells(&mut self) {
+        let all = self.outbox.clone();
+        self.call(|boards, now| boards.posted(&all, now));
+    }
+
+    /// The server has the first one, or refuses it.
+    fn takes(&mut self, refused: Option<&str>) {
+        match refused {
+            None => drop(self.outbox.remove(0)),
+            why => self.outbox[0].failed = why.map(str::to_owned),
+        }
+        self.tells();
     }
 
     fn cut(&mut self) {
@@ -920,56 +965,82 @@ fn a_change_without_a_connection_waits_and_says_so() {
 // Comments.
 
 #[test]
-fn a_comment_stays_in_its_field_until_the_server_has_it() {
+fn a_comment_leaves_its_field_at_once_and_is_never_lost() {
     let mut rig = Rig::ready();
     rig.open_card();
     let send = |rig: &mut Rig| {
         rig.call(|boards, now| boards.comment(&id("c1"), vec![id("noor")], now));
+        rig.posts();
     };
     send(&mut rig);
-    rig.sends_nothing();
+    assert!(rig.outbox.is_empty(), "there is nothing to say");
     rig.write(Spot::Comment, "@Noor the long one");
     send(&mut rig);
     send(&mut rig);
-    let (act, sent) = rig.sent();
-    rig.sends_nothing();
-    let Act::AddComment(sent) = sent else {
-        panic!("{sent:?}");
-    };
-    assert_eq!(sent.mentions, [id("noor")]);
-    rig.refuses(act, Code::RateLimited, "Slow down.");
-    let refused = FormState::Refused("Slow down.".into());
-    assert_eq!(rig.state(&Spot::Comment), Some(&refused));
-    send(&mut rig);
-    let (act, _) = rig.sent();
-    rig.done(act, "k2");
+    assert_eq!(rig.outbox.len(), 1);
+    assert_eq!(rig.outbox[0].name, "board.add_comment");
+    assert_eq!(rig.outbox[0].stream, "board:b");
+    assert_eq!(rig.outbox[0].args["mentions"], json!(["noor"]));
     assert_eq!(rig.sheet().text(&Spot::Comment), "");
-    assert_eq!(rig.state(&Spot::Comment), None);
+    assert_eq!(rig.sheet().coming()[0].text, "@Noor the long one");
+    assert!(!rig.boards.is_busy(), "the app can end now");
+
+    // It ends, and the comment is there again, with nothing left in the field.
+    rig.waits(500);
+    rig.restart();
+    rig.tells();
+    rig.enter();
+    rig.open();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    rig.arrives("card:c1", 2, whole(card()));
+    assert_eq!(rig.sheet().coming().len(), 1);
+    assert_eq!(rig.sheet().text(&Spot::Comment), "");
+    rig.takes(Some("Slow down."));
+    let refused = rig.sheet().coming()[0].clone();
+    assert_eq!(refused.problem.as_deref(), Some("Slow down."));
+    rig.call(|boards, now| boards.send_again(refused.number, now));
+    rig.posts();
+    assert_eq!(rig.sheet().coming().len(), 1);
+    assert_eq!(rig.sheet().coming()[0].problem, None);
+    rig.takes(None);
+    assert!(rig.sheet().coming().is_empty());
 }
 
 #[test]
-fn a_comment_that_was_on_its_way_when_the_app_ended_is_not_sent_twice() {
-    for arrived in [true, false] {
-        let mut rig = Rig::ready();
-        rig.open_card();
-        rig.write(Spot::Comment, "The long one");
-        rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
-        rig.waits(500);
-        rig.restart();
-        rig.enter();
-        rig.open();
-        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
-        assert_eq!(rig.state(&Spot::Comment), Some(&FormState::Unsure));
-        let mut now = whole(card());
-        if arrived {
-            now.comments
-                .comments
-                .insert(0, comment("k2", "mira", "The long one"));
-        }
-        rig.arrives("card:c1", 2, now);
-        let left = (!arrived).then_some(&FormState::Unsure);
-        assert_eq!(rig.state(&Spot::Comment), left);
-    }
+fn words_that_this_device_can_not_store_say_so() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "The long one");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    assert!(rig.boards.is_busy(), "nobody has it yet");
+    let Some(Want::Post(Post::New(posting))) = rig.wants.pop() else {
+        panic!("{:?}", rig.wants);
+    };
+    let why = Err("The disk is full.".to_owned());
+    rig.call(|boards, now| boards.written(&posting.id, why, now));
+    let one = rig.sheet().coming()[0].clone();
+    assert_eq!(one.problem.as_deref(), Some("The disk is full."));
+    rig.call(|boards, now| boards.give_up(one.number, now));
+    assert!(rig.sheet().coming().is_empty());
+}
+
+#[test]
+fn a_refusal_that_nobody_sees_is_told() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "The long one");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    rig.posts();
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    rig.quiet();
+    rig.takes(Some("Slow down."));
+    assert_eq!(
+        rig.told(),
+        ["Comment on “Card c1” wasn’t saved. Slow down."]
+    );
+    // It waits there for a decision.
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(rig.sheet().coming().len(), 1);
 }
 
 #[test]
@@ -1061,6 +1132,69 @@ fn when_access_ends_everything_goes_and_the_words_come_back_once() {
 }
 
 #[test]
+fn words_on_a_card_that_is_closed_come_back_too() {
+    let write = |rig: &mut Rig| {
+        rig.open_card();
+        rig.write(Spot::Notes, "Bring tar");
+        rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    };
+    let words = |what: &'static str| vec![(what, "Bring tar")];
+    // The board closes while someone looks at it.
+    let mut rig = Rig::ready();
+    write(&mut rig);
+    rig.write(Spot::Comment, "Nobody has it open, so this goes nowhere");
+    // Something else can empty the store before this hears of it.
+    let _ = rig.store.purge(&["board:b"]);
+    rig.closes("board:b");
+    assert_eq!(rig.rescued(), words("Description on “Card c1”"));
+    rig.quiet();
+    rig.closes("board:b");
+    assert!(rig.rescued().is_empty(), "only once");
+
+    // It goes while the device is off, and nobody opens it afterwards.
+    let mut rig = Rig::ready();
+    write(&mut rig);
+    rig.restart();
+    rig.hear(News::Link(Link::Online));
+    rig.arrives("boards", 8, vec![listed("other")]);
+    assert_eq!(rig.rescued(), words("Description on a card"));
+    rig.restart();
+    rig.closes("workspace");
+    assert!(rig.rescued().is_empty());
+
+    // The card is deleted, with the board open and not.
+    let mut rig = Rig::ready();
+    write(&mut rig);
+    let deleted = CardChange {
+        id: id("c1"),
+        card: None,
+    };
+    rig.event("board:b", 2, "card", deleted);
+    assert_eq!(rig.rescued().len(), 1);
+    let mut rig = Rig::ready();
+    write(&mut rig);
+    rig.restart();
+    rig.open();
+    let mut without = snapshot();
+    without.cards.remove(0);
+    rig.hears_board(9, without);
+    assert_eq!(rig.rescued().len(), 1);
+}
+
+#[test]
+fn what_is_in_the_outbox_goes_with_the_access_and_its_words_come_back() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "The long one");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    rig.posts();
+    rig.closes("board:b");
+    assert_eq!(rig.rescued(), [("Comment on “Card c1”", "The long one")]);
+    rig.posts();
+    assert!(rig.outbox.is_empty());
+}
+
+#[test]
 fn a_board_that_comes_back_opens_again_by_itself() {
     let mut rig = Rig::ready();
     rig.closes("board:b");
@@ -1132,17 +1266,16 @@ fn new_cards_can_be_typed_one_after_the_other() {
     add(&mut rig, "Paint");
     add(&mut rig, "https://github.com/acme/app/issues/12");
     assert_eq!(rig.boards.board(&id("b")).unwrap().text(&spot), "");
-    assert_eq!(rig.column("todo")[2], "Paint");
-    let (first, _) = rig.sent();
-    let (second, sent) = rig.sent();
-    let Act::CreateCard(sent) = sent else {
-        panic!("{sent:?}");
-    };
-    assert_eq!(sent.title, "acme/app #12");
+    rig.posts();
+    assert_eq!(rig.column("todo")[2..], ["Paint", "acme/app #12"]);
     let link = "https://github.com/acme/app/issues/12";
-    assert_eq!(sent.github_link.as_deref(), Some(link));
-    rig.done(second, "c5");
-    rig.refuses(first, Code::Conflict, "That column is full.");
+    assert_eq!(rig.outbox[1].args["githubLink"], link);
+    // The app ends, and both are still there.
+    rig.restart();
+    rig.tells();
+    rig.open();
+    assert_eq!(rig.column("todo").len(), 4);
+    rig.takes(Some("That column is full."));
     let open = rig.boards.board(&id("b")).unwrap();
     let rows = open.rows("todo", &Filter::default());
     let Key::New(number) = rows[2].key else {
@@ -1150,10 +1283,10 @@ fn new_cards_can_be_typed_one_after_the_other() {
     };
     let problem = open.new_card(number).unwrap().problem.as_deref();
     assert_eq!(problem, Some("That column is full."));
-    rig.call(|boards, now| boards.retry_card(&id("b"), number, now));
-    let (act, _) = rig.sent();
-    rig.refuses(act, Code::Conflict, "That column is full.");
-    rig.call(|boards, now| boards.drop_card(&id("b"), number, now));
+    rig.call(|boards, now| boards.give_up(number, now));
+    rig.posts();
+    assert_eq!(rig.column("todo"), ["c1", "c2", "acme/app #12"]);
+    rig.takes(None);
     assert_eq!(rig.column("todo"), ["c1", "c2"]);
 }
 

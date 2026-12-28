@@ -1,7 +1,7 @@
 //! What people say about a card, and what happened to it.
 
 use aulora_api::{Id, board::Comment};
-use aulora_boards::{FormState, Sheet, Spot};
+use aulora_boards::{FormState, NewComment, Sheet, Spot};
 use aulora_client_chat::{
     Names,
     markup::{self, Block},
@@ -20,7 +20,7 @@ use jiff::tz::TimeZone;
 
 use crate::{
     card::CardView,
-    desk::{Colors, col, moment, row, small},
+    desk::{Colors, col, moment, read_as, row, small},
 };
 
 /// What a card keeps for its comments.
@@ -242,10 +242,62 @@ impl CardView {
                 }),
             )
         });
+        let coming = sheet.coming().iter();
+        let coming: Vec<Div> = coming
+            .map(|one| self.coming_comment(one, &names, cx))
+            .collect();
+        let nothing = nothing.filter(|_| coming.is_empty());
         part.children(writes.then(|| self.write(sheet, w, cx)))
+            .children(coming)
             .children(nothing)
             .children(all)
             .children(older)
+    }
+
+    /// One's own comment that the server doesn't have yet.
+    fn coming_comment(&self, one: &NewComment, names: &Names, cx: &Context<Self>) -> Div {
+        let colors = self.desk.colors(cx);
+        let number = one.number;
+        let id = |part: &str| self.desk.id(&format!("coming.{part}.{number}"));
+        let failed = one.problem.is_some();
+        let state = one.problem.clone();
+        let state = state.unwrap_or_else(|| "Not sent yet. It leaves by itself.".to_owned());
+        let plain = markup::plain(&markup::parse(&one.text, names));
+        let button = |part: &str, words: &'static str| {
+            kit::button(colors, id(part), words, Kind::Quiet, true)
+                .aria_label(format!("{words}: {plain}"))
+        };
+        col()
+            .w_full()
+            .gap_1()
+            .p_3()
+            .rounded(kit::space(1))
+            .border_1()
+            .border_color(kit::color(colors.control))
+            .child(read_as(
+                id("text"),
+                format!("Your comment. {plain}"),
+                said(&id("words"), &one.text, names, colors, &self.desk.host),
+            ))
+            .child(kit::status(colors, id("state"), state, failed))
+            .when(failed, |x| {
+                x.child(
+                    row()
+                        .gap_2()
+                        .child(button("again", "Try again").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let desk = this.desk.clone();
+                                desk.with(cx, |boards, now| boards.send_again(number, now));
+                            },
+                        )))
+                        .child(button("drop", "Discard").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let desk = this.desk.clone();
+                                desk.with(cx, |boards, now| boards.give_up(number, now));
+                            },
+                        ))),
+                )
+            })
     }
 
     /// The field for a new comment, with whom it can name above it.

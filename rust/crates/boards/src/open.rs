@@ -11,15 +11,16 @@ use aulora_client_board::{Filter, Live, tracked_ms};
 
 use crate::{BoardSpot, Form, Fresh, Setting, forms::Forms};
 
-/// A card that isn't on the server yet. Show it at the end of its column.
+/// A card that isn't on the server yet. Show it at the end of its column. It is there again
+/// after a restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewCard {
     /// Names it until the app ends.
     pub number: u64,
     pub column: String,
     pub title: String,
-    /// Why the server didn't take it. Offer to try again, and to throw it away. Nothing
-    /// while it is on its way.
+    /// Why the server didn't take it. Offer [`Boards::send_again`](crate::Boards::send_again)
+    /// and [`Boards::give_up`](crate::Boards::give_up). Nothing while it is on its way.
     pub problem: Option<String>,
 }
 
@@ -265,10 +266,7 @@ impl Open {
 
     /// Whether something here would be lost, or have no one to hear its answer.
     pub(crate) fn is_busy(&self) -> bool {
-        !self.waits.is_empty()
-            || !self.changing.is_empty()
-            || !self.making.is_empty()
-            || self.forms.is_saving()
+        !self.waits.is_empty() || !self.changing.is_empty() || self.forms.is_saving()
     }
 }
 

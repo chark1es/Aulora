@@ -11,6 +11,7 @@ mod card;
 mod carrier;
 mod edits;
 mod forms;
+mod mail;
 mod open;
 mod search;
 mod settings;
@@ -26,9 +27,9 @@ use aulora_api::{
     Command, Id, Query,
     attachments::{Discard, Finish, Get, GetProgress, Start},
     board::{
-        AddComment, ArchiveBoard, ArchiveCard, AttachFile, Comments, CreateBoard, CreateCard,
-        DeleteBoard, DeleteCard, DeleteComment, DetachFile, EditComment, GetCard, MoveCard,
-        SearchCards, ShareBoard, StartTimer, StopTimer, UpdateBoard, UpdateCard,
+        ArchiveBoard, ArchiveCard, AttachFile, Comments, CreateBoard, DeleteBoard, DeleteCard,
+        DeleteComment, DetachFile, EditComment, GetCard, MoveCard, SearchCards, ShareBoard,
+        StartTimer, StopTimer, UpdateBoard, UpdateCard,
     },
 };
 
@@ -37,9 +38,10 @@ pub use aulora_conversation::{Added, Asker, Changer, Going, Now, Picked};
 pub use self::{
     boards::Boards,
     cabinet::{Back, Cabinet, Job},
-    card::{FileInfo, Sheet},
+    card::{FileInfo, NewComment, Sheet},
     carrier::{Carrier, Step},
     forms::{Form, FormState},
+    mail::Post,
     open::{Key, NewCard, Open, Row},
     search::Search,
     settings::Setting,
@@ -119,6 +121,8 @@ pub enum Want {
     Ask { ask: u64, question: Question },
     /// Change something, and tell [`Boards::done`] what came of it.
     Change { act: u64, act_on: Box<Act> },
+    /// Do this with the outbox of the account, the one that its messages use.
+    Post(Post),
     /// Find out what these people are called, and draw their names again then.
     Names(Vec<Id>),
     /// Read a part of a file that someone added, away from the main thread, for
@@ -246,7 +250,7 @@ kinds! {
 kinds! {
     /// Give it to [`Accounts::change`](aulora_account::Accounts::change) with [`Act::give`].
     Act, Changer, change:
-    AddComment, ArchiveBoard, ArchiveCard, AttachFile, CreateBoard, CreateCard, DeleteBoard,
+    ArchiveBoard, ArchiveCard, AttachFile, CreateBoard, DeleteBoard,
     DeleteCard, DeleteComment, DetachFile, Discard, EditComment, Finish, MoveCard, ShareBoard,
     Start, StartTimer, StopTimer, UpdateBoard, UpdateCard
 }

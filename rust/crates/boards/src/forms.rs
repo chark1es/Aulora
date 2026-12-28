@@ -184,6 +184,13 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.kept = kept;
     }
 
+    /// What someone would miss of a text that [`Self::keep`] once gave.
+    pub(crate) fn kept_words(kept: String) -> Vec<(S, String)> {
+        let mut forms = Self::default();
+        forms.found(kept);
+        forms.rescue()
+    }
+
     fn text(&self) -> String {
         let worth = |form: &Form| form.writing.text != form.writing.base;
         let lines = self.all.iter().filter(|(_, form)| worth(form));

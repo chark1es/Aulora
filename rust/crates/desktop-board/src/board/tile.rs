@@ -302,14 +302,14 @@ impl BoardView {
                         .gap_2()
                         .child(button("again", "Try again").on_click(cx.listener(
                             move |this, _, _, cx| {
-                                let (desk, id) = (this.desk.clone(), this.id.clone());
-                                desk.with(cx, |boards, now| boards.retry_card(&id, number, now));
+                                let desk = this.desk.clone();
+                                desk.with(cx, |boards, now| boards.send_again(number, now));
                             },
                         )))
                         .child(button("drop", "Discard").on_click(cx.listener(
                             move |this, _, _, cx| {
-                                let (desk, id) = (this.desk.clone(), this.id.clone());
-                                desk.with(cx, |boards, now| boards.drop_card(&id, number, now));
+                                let desk = this.desk.clone();
+                                desk.with(cx, |boards, now| boards.give_up(number, now));
                             },
                         ))),
                 )

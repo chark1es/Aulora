@@ -285,9 +285,13 @@ fn a_comment_is_sent_and_leaves_an_empty_field(cx: &mut TestAppContext) {
     stage.press("enter", cx);
     let args = sent(&mut stage, "board.add_comment", cx);
     assert_eq!(args["args"]["body"], "I have a ladder");
-    assert!(stage.page(cx).contains("Saving…"));
+    // It stands there until the server has it, and the field is empty for the next one.
+    let page = stage.page(cx);
+    assert!(page.contains("Your comment. I have a ladder") && page.contains("Not sent yet."));
     done(&stage, &args, json!("k1"), cx);
-    assert!(!stage.page(cx).contains("I have a ladder"));
+    stage.wait("the end of sending", cx, |this, cx| {
+        !this.page(cx).contains("I have a ladder")
+    });
 }
 
 #[gpui::test]

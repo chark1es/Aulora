@@ -25,6 +25,8 @@ use crate::{
     cabinet::{Came, Edit, Kept, KeptCard, Piece, Words, Work, pieces},
     card_stream,
     edits::{Doing, Edits},
+    forms::Forms,
+    mail::Mail,
     open::Sent,
     uploads::Sending,
     words,
@@ -83,6 +85,11 @@ pub struct Boards {
     pub(crate) edits: BTreeMap<Id, Edits>,
     searches: BTreeMap<u64, Search>,
     pub(crate) uploads: Vec<Sending>,
+    /// New cards and comments that the server doesn't have yet.
+    pub(crate) mail: Vec<Mail>,
+    /// Every text that someone hasn't finished, as the store keeps it, also on boards and cards
+    /// that nobody has open. When access ends, the store is empty before anyone can ask it.
+    left: BTreeMap<(Id, Words), String>,
     asks: BTreeMap<u64, Asked>,
     pub(crate) acts: BTreeMap<u64, (Doing, Box<Act>)>,
     /// Parts of files on their way: which upload, and which part of it.
@@ -118,6 +125,8 @@ impl Boards {
             edits: BTreeMap::new(),
             searches: BTreeMap::new(),
             uploads: vec![],
+            mail: vec![],
+            left: BTreeMap::new(),
             asks: BTreeMap::new(),
             acts: BTreeMap::new(),
             puts: BTreeMap::new(),
@@ -204,11 +213,13 @@ impl Boards {
     }
 
     /// Whether something would be lost if the app ended now: changes without an answer, and
-    /// files on their way. Texts that someone writes are kept, and don't count.
+    /// files on their way. Texts that someone writes are kept, and so are new cards and
+    /// comments. They don't count.
     pub fn is_busy(&self) -> bool {
         let counts = |doing: &Doing| !matches!(doing, Doing::Discard);
         self.acts.values().any(|(doing, _)| counts(doing))
             || !self.edits.is_empty()
+            || self.has_loose_mail()
             || self.boards.values().any(Open::is_busy)
             || self.uploads.iter().any(|own| !own.has_failed())
     }
@@ -229,6 +240,7 @@ impl Boards {
             Open::new(board.clone())
         });
         own.holds += 1;
+        self.deliver();
     }
 
     pub(crate) fn release(&mut self, board: &Id) {
@@ -252,6 +264,7 @@ impl Boards {
         let mut sheet = Sheet::new(card.clone());
         sheet.holds = 1;
         self.cards.insert(card.clone(), sheet);
+        self.deliver();
         self.follow(&card_stream(card), None);
         let has = |open: &&Open| open.card(card).is_some();
         let known = self.boards.values().find(has).map(|open| open.id.clone());
@@ -539,7 +552,13 @@ impl Boards {
             pieces: found.iter().cloned().map(Piece::Listed).collect(),
         });
         // Whatever went while this device was away.
-        let boards = found.iter().map(|board| board.id.clone()).collect();
+        let boards: Vec<Id> = found.iter().map(|board| board.id.clone()).collect();
+        for board in self.known() {
+            // One that is open closes with its own stream.
+            if !boards.contains(&board) && !self.boards.contains_key(&board) {
+                self.lose_board(&board);
+            }
+        }
         self.store(Work::Retain(boards));
         self.list = found;
         self.sort();
@@ -571,11 +590,9 @@ impl Boards {
         self.out.say(Say::List);
         if there {
             self.back_again(&board);
-        } else if self.boards.contains_key(&board) {
+        } else {
             // Its own stream closes too, which comes to the same.
             self.lose_board(&board);
-        } else {
-            self.store(Work::Purge(board));
         }
     }
 
@@ -609,7 +626,18 @@ impl Boards {
             at: now.server,
             pieces: pieces(&found),
         });
+        // Cards that went while nobody looked.
+        let here = |card: &Id| found.cards.iter().any(|own| own.id == *card);
+        let left = self.left.keys().filter(|(own, _)| own == board);
+        let gone = left.filter_map(|(_, of)| match of {
+            Words::Card(card) if !here(card) => Some(card.clone()),
+            _ => None,
+        });
+        let gone: Vec<Id> = gone.collect();
         self.show_board(board, found, (Fresh::Now, head), now);
+        for card in gone {
+            self.lose_left(board, &card);
+        }
         // The snapshot took the whole cards with it.
         for sheet in self.cards.values_mut() {
             if sheet.board.as_ref() == Some(board) && sheet.detail.is_some() {
@@ -641,6 +669,7 @@ impl Boards {
         open.seq = seq;
         let mut people: Vec<Id> = vec![];
         let mut edit = Edit::Nothing;
+        let mut deleted = None;
         if let Some(live) = &mut open.live {
             match (kind, data) {
                 ("board", Some(data)) => {
@@ -656,6 +685,7 @@ impl Boards {
                     if let Ok(change) = CardChange::deserialize(data) {
                         edit = Edit::from(&change);
                         let card = change.id.clone();
+                        deleted = change.card.is_none().then(|| card.clone());
                         people.extend(change.card.iter().flat_map(|c| c.assignees.clone()));
                         live.card_changed(change);
                         open.touch(&card);
@@ -675,6 +705,10 @@ impl Boards {
             seq,
             edit,
         });
+        // One that is open hands its words back when its own stream closes.
+        if let Some(card) = deleted {
+            self.lose_left(board, &card);
+        }
         self.name_all(people.iter());
         self.out.say(Say::Board(board.clone()));
         self.go_settings(board, now);
@@ -684,6 +718,9 @@ impl Boards {
     /// was writing, once.
     fn lose_board(&mut self, board: &Id) {
         self.store(Work::Purge(board.clone()));
+        self.hand_back_board(board);
+        let left = self.left.keys().filter(|(own, _)| own == board);
+        let left: Vec<Words> = left.map(|(_, of)| of.clone()).collect();
         for (view, search) in &mut self.searches {
             if search.forget(board) {
                 self.out.say(Say::Search(*view));
@@ -697,6 +734,9 @@ impl Boards {
             .filter(own)
             .map(|s| s.id.clone())
             .collect();
+        for of in left {
+            rescued.extend(self.take_left(board, &of));
+        }
         for card in cards {
             rescued.extend(self.empty_card(&card, words::BOARD_GONE));
         }
@@ -713,11 +753,6 @@ impl Boards {
                 what: words::of_board(&spot, about),
                 text,
             }));
-            let making = std::mem::take(&mut open.making);
-            rescued.extend(making.into_iter().map(|new| Rescued {
-                what: words::of_board(&crate::BoardSpot::NewCard(new.column), about),
-                text: new.title,
-            }));
             open.fresh = Fresh::Gone(words::BOARD_GONE.to_owned());
             open.live = None;
             open.sent = Sent::Nothing;
@@ -729,14 +764,81 @@ impl Boards {
         self.rescue(rescued);
     }
 
-    fn rescue(&mut self, rescued: Vec<Rescued>) {
+    /// Every board that anything is known of here.
+    fn known(&self) -> BTreeSet<Id> {
+        let listed = self.list.iter().map(|board| &board.id);
+        let left = self.left.keys().map(|(board, _)| board);
+        let mail = self.mail.iter().map(Mail::board);
+        let all = self.boards.keys().chain(listed).chain(left).chain(mail);
+        all.cloned().collect()
+    }
+
+    /// The words that someone left there. Nothing if it is open, because then its fields have
+    /// them.
+    fn take_left(&mut self, board: &Id, of: &Words) -> Vec<Rescued> {
+        let Some(kept) = self.left.remove(&(board.clone(), of.clone())) else {
+            return vec![];
+        };
+        let open = self.boards.get(board);
+        match of {
+            Words::Board => {
+                if open.is_some_and(|open| open.loaded) {
+                    return vec![];
+                }
+                let texts = Forms::<crate::BoardSpot>::kept_words(kept);
+                let texts = texts.into_iter().map(|(spot, text)| Rescued {
+                    what: words::of_board(&spot, None),
+                    text,
+                });
+                texts.collect()
+            }
+            Words::Card(card) => {
+                if self.cards.get(card).is_some_and(|sheet| sheet.loaded) {
+                    return vec![];
+                }
+                let title = open.and_then(|open| open.card(card));
+                let title = title.map(|card| card.title.clone());
+                let texts = Forms::<crate::Spot>::kept_words(kept);
+                let texts = texts.into_iter().map(|(spot, text)| Rescued {
+                    what: words::of_card(&spot, title.as_deref()),
+                    text,
+                });
+                texts.collect()
+            }
+        }
+    }
+
+    /// A card is deleted that nobody has open. What someone was writing there comes back too.
+    fn lose_left(&mut self, board: &Id, card: &Id) {
+        let of = Words::Card(card.clone());
+        let rescued = self.take_left(board, &of);
+        if !rescued.is_empty() {
+            self.keep_words(board.clone(), of, String::new());
+            self.rescue(rescued);
+        }
+        if !self.cards.contains_key(card) {
+            self.hand_back_card(card);
+        }
+    }
+
+    fn keep_words(&mut self, board: Id, of: Words, text: String) {
+        let place = (board.clone(), of.clone());
+        if text.is_empty() {
+            self.left.remove(&place);
+        } else {
+            self.left.insert(place, text.clone());
+        }
+        self.store(Work::Words { board, of, text });
+    }
+
+    pub(crate) fn rescue(&mut self, rescued: Vec<Rescued>) {
         if !rescued.is_empty() {
             self.out.say(Say::Rescue(rescued));
         }
     }
 
     fn lose_all(&mut self) {
-        for board in self.boards.keys().cloned().collect::<Vec<_>>() {
+        for board in self.known() {
             self.lose_board(&board);
         }
         for card in self.cards.keys().cloned().collect::<Vec<_>>() {
@@ -797,7 +899,6 @@ impl Boards {
             return;
         };
         sheet.meet(now.ticks);
-        self.settle_unsure(card, now);
     }
 
     fn card_event(&mut self, card: &Id, seq: i64, kind: &str, data: Option<&Value>, now: Now) {
@@ -846,14 +947,11 @@ impl Boards {
         let rescued = self.empty_card(card, words::CARD_GONE);
         if let Some(board) = board {
             // If the board went too, this does nothing any more.
-            self.store(Work::Words {
-                board,
-                of: Words::Card(card.clone()),
-                text: String::new(),
-            });
+            self.keep_words(board, Words::Card(card.clone()), String::new());
         }
         self.stop_uploads(|upload| upload.card == *card);
         self.rescue(rescued);
+        self.hand_back_card(card);
     }
 
     fn empty_card(&mut self, card: &Id, why: &str) -> Vec<Rescued> {
@@ -968,7 +1066,10 @@ impl Boards {
     /// What came of a [`Want::Store`].
     pub fn back(&mut self, back: Back, now: Now) -> Out {
         match back.0 {
-            Came::List(kept) => {
+            Came::List { kept, words } => {
+                for (board, of, text) in words {
+                    self.left.entry((board, of)).or_insert(text);
+                }
                 let from = kept.as_ref().map(|kept| kept.cursor);
                 if let Some(kept) = kept
                     && self.fresh == Fresh::Loading
@@ -1070,9 +1171,8 @@ impl Boards {
         self.ids.push(id);
     }
 
-    pub(crate) fn new_id(&mut self) -> Result<String, String> {
-        let id = self.ids.pop().ok_or(words::UNSAVED)?;
-        Ok(id.to_string())
+    pub(crate) fn fresh_id(&mut self) -> Result<Id, String> {
+        self.ids.pop().ok_or_else(|| words::UNSAVED.to_owned())
     }
 
     pub(crate) fn store(&mut self, work: Work) {
@@ -1134,7 +1234,10 @@ impl Boards {
             }
         }
         for job in jobs {
-            self.store(job);
+            match job {
+                Work::Words { board, of, text } => self.keep_words(board, of, text),
+                job => self.store(job),
+            }
         }
     }
 

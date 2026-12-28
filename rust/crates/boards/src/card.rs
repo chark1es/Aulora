@@ -44,6 +44,17 @@ impl From<Attachment> for FileInfo {
     }
 }
 
+/// A comment that isn't on the server yet. Show it above the others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewComment {
+    /// Names it until the app ends, for [`Boards::send_again`](crate::Boards::send_again) and
+    /// [`Boards::give_up`](crate::Boards::give_up).
+    pub number: u64,
+    pub text: String,
+    /// Why the server didn't take it. Nothing while it is on its way.
+    pub problem: Option<String>,
+}
+
 /// One card, for all views that show it.
 #[derive(Debug)]
 pub struct Sheet {
@@ -60,6 +71,7 @@ pub struct Sheet {
     /// Only a part of the comments is kept on this device, and the server hasn't said more.
     pub(crate) cut: bool,
     pub(crate) forms: Forms<Spot>,
+    pub(crate) coming: Vec<NewComment>,
     /// Asking for older comments.
     pub(crate) loading: bool,
     /// Nothing for a file that is gone, or not for this person.
@@ -82,6 +94,7 @@ impl Sheet {
             shown: None,
             cut: false,
             forms: Forms::default(),
+            coming: vec![],
             loading: false,
             files: BTreeMap::new(),
             loaded: false,
@@ -113,6 +126,11 @@ impl Sheet {
             .as_ref()
             .map(Detail::comments)
             .unwrap_or_default()
+    }
+
+    /// One's own comments that aren't on the server yet, in their order.
+    pub fn coming(&self) -> &[NewComment] {
+        &self.coming
     }
 
     /// Whether there are older comments than those. Then offer to load them.

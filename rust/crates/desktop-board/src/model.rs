@@ -16,8 +16,9 @@ use aulora_api::{
     attachments::{Get, PART, Variant},
 };
 use aulora_boards::{
-    Boards, Cabinet, Carrier, FileInfo, Now, Out, Picked, Read, Rescued, Say, Step,
+    Boards, Cabinet, Carrier, FileInfo, Now, Out, Picked, Post, Read, Rescued, Say, Step,
 };
+use aulora_client_chat::outbox::Posted;
 use aulora_feature::Access;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription,
@@ -86,7 +87,9 @@ pub struct Model {
     saving: BTreeMap<Id, Saving>,
     /// Words that can't be saved any more, until someone has dealt with them.
     rescued: Vec<Rescued>,
-    _hears: Subscription,
+    /// What the outbox had when it was last different.
+    posted: Vec<Posted>,
+    _hears: [Subscription; 2],
 }
 
 impl Model {
@@ -102,6 +105,7 @@ impl Model {
                 carrier.told(accounts, told, now)
             });
         });
+        let watches = access.watch(cx, Self::look_at_outbox);
         let mut this = Self {
             access,
             carrier: None,
@@ -110,7 +114,8 @@ impl Model {
             disk,
             saving: BTreeMap::new(),
             rescued: vec![],
-            _hears: hears,
+            posted: vec![],
+            _hears: [hears, watches],
         };
         let number = this.access.number();
         let made = this.access.run(cx, |accounts, now| {
@@ -126,6 +131,7 @@ impl Model {
             this.carrier = Some(carrier);
             this.follow(step, cx);
         }
+        this.look_at_outbox(cx);
         this
     }
 
@@ -206,6 +212,9 @@ impl Model {
         if !step.jobs.is_empty() {
             self.keep(step.jobs, cx);
         }
+        for post in step.posts {
+            self.post(post, cx);
+        }
         for read in step.reads {
             self.read(read, cx);
         }
@@ -223,6 +232,34 @@ impl Model {
             })
         });
         cx.notify();
+    }
+
+    /// New cards and comments go the way of messages, which survives a crash.
+    fn post(&self, post: Post, cx: &mut Context<Self>) {
+        match post {
+            Post::New(posting) => {
+                let id = posting.id.clone();
+                let stored = self.access.order(posting, cx);
+                cx.spawn(async move |this, cx| {
+                    let result = stored.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.with(cx, |boards, now| boards.written(&id, result, now));
+                    });
+                })
+                .detach();
+            }
+            Post::Again(id) => self.access.try_again(id, cx),
+            Post::GiveUp(id) => self.access.give_up(id, cx),
+        }
+    }
+
+    fn look_at_outbox(&mut self, cx: &mut Context<Self>) {
+        let posted = self.access.posted(cx);
+        if self.posted != posted {
+            self.posted = posted.to_vec();
+            let posted = self.posted.clone();
+            self.with(cx, |boards, now| boards.posted(&posted, now));
+        }
     }
 
     /// Hands work to the thread of the store.

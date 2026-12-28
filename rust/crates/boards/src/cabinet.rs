@@ -30,6 +30,9 @@ const ALL: usize = 2000;
 /// How many whole cards of a board are kept. The oldest go first.
 const KEPT_CARDS: usize = 40;
 
+/// The draft in the stream of the list that says where texts are.
+const PLACES: &str = "places";
+
 const fn custom(number: u8) -> Collection {
     match Collection::custom(number) {
         Some(collection) => collection,
@@ -125,7 +128,7 @@ pub(crate) struct Kept<T> {
 }
 
 /// Where words are kept.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Words {
     Board,
     Card(Id),
@@ -149,7 +152,10 @@ impl Job {
     pub fn without_store(&self) -> Option<Back> {
         let words = String::new();
         let came = match &self.0 {
-            Work::OpenList => Came::List(None),
+            Work::OpenList => Came::List {
+                kept: None,
+                words: vec![],
+            },
             Work::Open(board) => Came::Board {
                 board: board.clone(),
                 kept: None,
@@ -215,7 +221,11 @@ pub struct Back(pub(crate) Came);
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Came {
-    List(Option<Kept<Vec<BoardSummary>>>),
+    List {
+        kept: Option<Kept<Vec<BoardSummary>>>,
+        /// Every text that someone hasn't finished.
+        words: Vec<(Id, Words, String)>,
+    },
     Board {
         board: Id,
         kept: Option<Box<Kept<BoardSnapshot>>>,
@@ -348,6 +358,8 @@ fn read(store: &Store, stream: &str) -> Option<Kept<Vec<Piece>>> {
 pub struct Cabinet {
     /// The revision of each draft, by stream and slot.
     words: BTreeMap<(String, String), u64>,
+    /// Where there are any. It is kept too, because the store can't list them.
+    places: BTreeSet<(Id, Words)>,
 }
 
 impl Cabinet {
@@ -367,7 +379,8 @@ impl Cabinet {
                         })
                         .collect(),
                 });
-                Came::List(kept)
+                let words = self.unfinished(store);
+                Came::List { kept, words }
             }
             Work::Open(board) => {
                 let stream = board_stream(&board);
@@ -434,7 +447,18 @@ impl Cabinet {
                 store.history(&stream, i64::MAX, &[put(CARDS, key, kept.at, &kept)])
             }
             Work::Words { board, of, text } => {
-                self.write(store, board_stream(&board), of.slot(), &text)
+                self.write(store, board_stream(&board), of.slot(), &text)?;
+                let place = (board, of);
+                let changed = if text.is_empty() {
+                    self.places.remove(&place)
+                } else {
+                    self.places.insert(place)
+                };
+                if !changed {
+                    return Ok(());
+                }
+                let places = serde_json::to_string(&self.places).unwrap_or_default();
+                self.write(store, LIST.to_owned(), PLACES.to_owned(), &places)
             }
             Work::Retain(boards) => {
                 let streams: Vec<String> = boards.iter().map(board_stream).collect();
@@ -459,6 +483,21 @@ impl Cabinet {
             }
             Work::OpenList | Work::Open(_) | Work::OpenCard { .. } | Work::Find { .. } => Ok(()),
         }
+    }
+
+    fn unfinished(&mut self, store: &Store) -> Vec<(Id, Words, String)> {
+        let places = self.text(store, LIST.to_owned(), PLACES.to_owned());
+        let places: BTreeSet<(Id, Words)> = serde_json::from_str(&places).unwrap_or_default();
+        let mut found = vec![];
+        for (board, of) in places {
+            let text = self.text(store, board_stream(&board), of.slot());
+            // Its board can have gone since.
+            if !text.is_empty() {
+                self.places.insert((board.clone(), of.clone()));
+                found.push((board, of, text));
+            }
+        }
+        found
     }
 
     fn text(&mut self, store: &Store, stream: String, slot: String) -> String {
