@@ -207,6 +207,48 @@ async fn alerts_follow_the_same_policy_as_reads() {
     env.drop_database().await;
 }
 
+/// What a job may still do for somebody, who has no session there.
+#[tokio::test]
+async fn a_member_reads_and_edits_only_while_everything_still_stands() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    create(&env.files, &mira, F).await;
+    let may = async |member: &str, file: &str| {
+        let host = env.files.host();
+        let mut db = env.pool.acquire().await.unwrap();
+        let reads = host.reads(&mut db, file, member).await.unwrap();
+        (reads, host.edits(&mut db, file, member).await.unwrap())
+    };
+    let grant = "UPDATE file_grants SET editor=false WHERE member='theo'";
+    sqlx::query(grant).execute(&env.pool).await.unwrap();
+    assert_eq!(may("mira", F).await, (true, true));
+    assert_eq!(may("theo", F).await, (true, false));
+    for (member, file) in [("observer", F), ("outsider", F), ("mira", MISSING)] {
+        assert_eq!(may(member, file).await, (false, false), "{member} {file}");
+    }
+    for (change, back) in [
+        (
+            "UPDATE members SET workspace='elsewhere' WHERE name='mira'",
+            "UPDATE members SET workspace='w' WHERE name='mira'",
+        ),
+        (
+            "UPDATE members SET revoked_at=now() WHERE name='mira'",
+            "UPDATE members SET revoked_at=NULL WHERE name='mira'",
+        ),
+        (
+            "UPDATE file_grants SET revoked_at=now() WHERE member='mira'",
+            "UPDATE file_grants SET revoked_at=NULL WHERE member='mira'",
+        ),
+    ] {
+        sqlx::query(change).execute(&env.pool).await.unwrap();
+        assert_eq!(may("mira", F).await, (false, false), "{change}");
+        assert_eq!(may("theo", F).await, (true, false), "{change}");
+        sqlx::query(back).execute(&env.pool).await.unwrap();
+        assert_eq!(may("mira", F).await, (true, true), "{back}");
+    }
+    env.drop_database().await;
+}
+
 #[tokio::test]
 async fn an_unauthorized_replay_reveals_no_receipt() {
     let env = Env::new().await;

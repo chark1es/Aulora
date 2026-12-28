@@ -161,6 +161,8 @@ async fn add(db: &mut PgConnection, actor: &Actor, new: &NewFile<'_>) -> Result<
     Ok(())
 }
 
+/// The same for a member without a session: live, in the file's workspace, and with a
+/// grant that still stands.
 async fn granted(
     db: &mut PgConnection,
     file: &str,
@@ -169,6 +171,7 @@ async fn granted(
 ) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM file_grants g JOIN members m ON m.name=g.member
+         JOIN files f ON f.id=g.file_id AND f.workspace=m.workspace
          WHERE g.file_id=$1 AND g.member=$2 AND (g.editor OR NOT $3) AND g.revoked_at IS NULL
          AND m.revoked_at IS NULL)",
     )
