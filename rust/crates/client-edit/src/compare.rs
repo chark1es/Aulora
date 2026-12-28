@@ -71,10 +71,10 @@ struct Unit {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Region {
-    current: Range<usize>,
-    other: Range<usize>,
-    by: By,
+pub(crate) struct Region {
+    pub current: Range<usize>,
+    pub other: Range<usize>,
+    pub by: By,
 }
 
 impl Region {
@@ -121,6 +121,16 @@ pub struct Comparison {
     other: Vec<Unit>,
     regions: Vec<Region>,
     rows: Vec<Row>,
+}
+
+/// A text as it is read out, and not all of a long one.
+pub(crate) fn quoted(text: &str) -> String {
+    let text = text.replace('\n', ". ");
+    match text.char_indices().nth(SPOKEN) {
+        _ if text.is_empty() => "nothing".to_owned(),
+        Some((end, _)) => format!("“{}…”", &text[..end]),
+        None => format!("“{text}”"),
+    }
 }
 
 fn other(side: Side) -> Side {
@@ -303,10 +313,10 @@ fn anchors(a: &[u32], b: &[u32], left: &Range<usize>, right: &Range<usize>) -> V
     run
 }
 
-type Hunk = (Range<usize>, Range<usize>);
+pub(crate) type Hunk = (Range<usize>, Range<usize>);
 
 /// Where two lists differ.
-fn hunks(a: &[u32], b: &[u32]) -> Vec<Hunk> {
+pub(crate) fn hunks(a: &[u32], b: &[u32]) -> Vec<Hunk> {
     let (mut from, mut to) = (0, 0);
     let mut all = vec![];
     for (at, there) in pairs(a, b).into_iter().chain([(a.len(), b.len())]) {
@@ -319,7 +329,7 @@ fn hunks(a: &[u32], b: &[u32]) -> Vec<Hunk> {
 }
 
 /// Changes of both sides against the version that they come from, put together where they touch.
-fn together(current: &[Hunk], other: &[Hunk]) -> Vec<Region> {
+pub(crate) fn together(current: &[Hunk], other: &[Hunk]) -> Vec<Region> {
     let (mut mine, mut theirs) = (current.iter().peekable(), other.iter().peekable());
     // How far each side has moved on against the old version, before and after this place.
     let (mut here, mut there) = ((0, 0), (0, 0));
@@ -634,14 +644,7 @@ impl Comparison {
             By::Both => "Both versions have changed this.",
             By::Unknown => "The versions differ here.",
         };
-        let read = |side| {
-            let text = self.text(change, side).replace('\n', ". ");
-            match text.char_indices().nth(SPOKEN) {
-                _ if text.is_empty() => "nothing".to_owned(),
-                Some((end, _)) => format!("“{}…”", &text[..end]),
-                None => format!("“{text}”"),
-            }
-        };
+        let read = |side| quoted(&self.text(change, side));
         let taken = match pick {
             Some(Side::Current) => "The current one is taken.",
             Some(Side::Other) => "The other one is taken.",

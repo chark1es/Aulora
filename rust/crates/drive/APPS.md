@@ -55,6 +55,7 @@ Nothing is chosen beforehand, and going away means no.
 | **They add a file where others can read it** (`others_read`), or over one that others read | Look at the original first, with `aulora-client-clean`. Give what it says to `Telling`, and show `Telling::ask` until it is `None` | Send what `Telling::takes` says. No byte leaves before that |
 | **They move or share a picture that is here** | `Say::Asks` with the number of the change. Show `Drive::asks` | `Drive::answer`. After `Take::Clean`, `Say::Saved` names the copy: say that there are two files now |
 | **They have typed something, and others were faster** | `Sheet::stop`, and what they did | `go_on`, or `save_beside` |
+| **The same in a Google document** | `Doc::stop`, and once `Doc::is_beside` says yes, both beside each other with `aulora_client_edit::meanwhile` | `go_on_doc` with the steps that they chose |
 | **Two versions wait** | That they do. Deciding is for the desktop in 2.0. For another app: `Drive::read_both` and the version that both come from, then `aulora_client_edit::compare` | `Drive::decide` |
 | **They link a file with Google Drive** | `Google::terms` in full, and `link::depth` of `Google::history`: how many versions there are, and how many more Aulora can keep. `Drive::ask_terms` asks for both | `link_pick` |
 | **A link has stopped** | The reasons in `DriveLink`, and `link::offers` | `decide_link` |

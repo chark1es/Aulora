@@ -1721,6 +1721,71 @@ fn an_edit_goes_into_the_tab_that_somebody_had_on_screen() {
 }
 
 #[test]
+fn what_was_typed_stands_beside_how_the_document_reads_since_then() {
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let other = json!({"id": "t2", "title": "Tab 2", "level": 0});
+    let read = |revision: &str, text: &str| Ok(read_google(revision, &tab, &page(text)));
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    assert!(!app.doc().is_beside());
+    let moved = json!({"is": "moved", "revision": "r2", "why": "Somebody else was faster."});
+    app.answer("EditGoogle", Ok(moved.clone()));
+    // What is on screen is from before that, so it says nothing about the others.
+    assert!(app.doc().stop().is_some() && app.doc().is_whole());
+    assert!(!app.doc().is_beside());
+    // This time nobody answers, but the next look at it does.
+    app.answer("ReadGoogle", no(Code::Unavailable));
+    assert!(!app.doc().is_beside());
+    app.passes(60_000);
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    app.answer("ReadGoogle", read("r2", "red tiles"));
+    assert!(app.doc().is_beside());
+
+    // Others go on while somebody chooses, and it stays the newest one.
+    app.passes(60_000);
+    app.answer("OpenGoogle", Ok(opened_google("document", 3)));
+    app.answer("ReadGoogle", read("r3", "green tiles"));
+    assert!(app.doc().is_beside() && app.doc().unsaved().is_some());
+
+    // Another tab says nothing about this one.
+    app.call(|drive, now| drive.show_tab(&id("plan"), "t2".into(), now));
+    app.answer(
+        "ReadGoogle",
+        Ok(read_google("r3", &other, &page("green tiles"))),
+    );
+    assert!(app.doc().is_whole() && !app.doc().is_beside());
+    app.call(|drive, now| drive.show_tab(&id("plan"), "t1".into(), now));
+    app.answer("ReadGoogle", read("r3", "green tiles"));
+    assert!(app.doc().is_beside());
+
+    // What they chose leaves for that version, and for no older one.
+    let edits = Edits::Word(vec![WordEdit::Type {
+        paragraph: 0,
+        seen: "green tiles".into(),
+        start: 0,
+        end: 5,
+        new: "blue".into(),
+    }]);
+    let chosen = edits.clone();
+    app.call(|drive, now| drive.go_on_doc(&id("plan"), Some(chosen), now));
+    app.passes(1_000);
+    assert!(app.doc().stop().is_none() && !app.doc().is_beside());
+    let sent = app.wants.iter().find_map(|want| match want {
+        Want::Send { order, .. } => match &**order {
+            Order::EditGoogle(edit) => Some(edit.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let sent = serde_json::to_value(sent.expect("it leaves")).unwrap();
+    assert_eq!(sent["revision"], json!("r3"), "{sent}");
+    // Somebody was faster once more, and nothing of it is lost.
+    app.answer("EditGoogle", Ok(moved));
+    assert_eq!(app.doc().unsaved(), Some(edits));
+}
+
+#[test]
 fn what_google_never_answered_and_what_others_wrote_waits_over_a_restart() {
     let unsure = json!({"is": "unsure", "revision": "r2"});
     let review = json!({"is": "saved", "revision": "r2", "merged": true, "checked": true,

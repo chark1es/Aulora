@@ -540,6 +540,76 @@ fn a_sheet_looks_as_its_file_says(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_was_typed_while_others_were_faster_is_taken_change_by_change(cx: &mut TestAppContext) {
+    let read = |revision: &str, lines: &[&str]| {
+        json!({"revision": revision, "canEdit": true, "tab": "t1", "parts": 1,
+            "tabs": [{"id": "t1", "title": "Tab 1", "level": 0}], "content": lines_of(lines)})
+    };
+    let moved = json!({"is": "moved", "revision": null, "why": "Somebody else was faster."});
+    let step = |stage: &mut Stage, revision: &str, cx: &mut TestAppContext| {
+        stage.wait("what was chosen", cx, |this, _| {
+            this.question("google/edit").is_some()
+        });
+        let sent = stage.question("google/edit").unwrap().clone();
+        assert_eq!(sent["revision"], json!(revision), "{sent}");
+        sent["change"]["edits"]["steps"].clone()
+    };
+    let mut stage = open_document(cx);
+    press_on(&stage, "Change: Tiles", cx);
+    type_in(stage.window, " and slate", cx);
+    stage.press("enter", cx);
+    std::thread::sleep(Duration::from_millis(1_600));
+    cx.executor().advance_clock(Duration::from_millis(1_600));
+    stage.answer("google/edit", &moved, cx);
+    // Until it is known how the document reads now, there is nothing to compare.
+    says(&mut stage, "Your change isn’t in the document.", cx);
+    assert!(!stage.page(cx).contains("Yours beside how it is now"));
+    let now = read("r2", &["Plan", "Tiles or wood"]);
+    stage.answer("google/read", &now, cx);
+    says(&mut stage, "Change 1 of 1, Paragraph 2.", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Others have changed this too. Choose one."));
+    assert!(page.contains("Now: “ or wood”. Yours: “ and slate”. Nothing is chosen yet."));
+    assert!(page.contains("One change has no choice yet."));
+    assert!(page.contains("Copy what I typed"));
+
+    tab_until(&stage, "Yours beside how it is now", cx);
+    stage.press("right", cx);
+    says(&mut stage, "Everything is chosen.", cx);
+    press_on(&stage, "Save what is chosen", cx);
+    let own = json!([{"change": "type", "paragraph": 1, "seen": "Tiles or wood", "start": 6,
+        "end": 13, "new": "and slate"}]);
+    assert_eq!(step(&mut stage, "r2", cx), own);
+
+    // Somebody is faster once more. What nobody else has touched is chosen already.
+    stage.answer("google/edit", &moved, cx);
+    let now = read("r3", &["Plan", "Tiles or stone"]);
+    stage.answer("google/read", &now, cx);
+    says(&mut stage, "Change 2 of 2, Paragraph 2.", cx);
+    tab_until(&stage, "Yours beside how it is now", cx);
+    stage.press("left", cx);
+    says(&mut stage, "It stays as it is now.", cx);
+    stage.press("up", cx);
+    says(&mut stage, "Change 1 of 2, Paragraph 2.", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("Now: “or”. Yours: “and”. Yours is taken.")
+    );
+    press_on(&stage, "Save what is chosen", cx);
+    let own = json!([{"change": "type", "paragraph": 1, "seen": "Tiles or stone", "start": 6,
+        "end": 8, "new": "and"}]);
+    assert_eq!(step(&mut stage, "r3", cx), own);
+    let saved = json!({"is": "saved", "revision": "r4", "merged": false, "checked": true,
+        "review": []});
+    stage.answer("google/edit", &saved, cx);
+    let now = read("r4", &["Plan", "Tiles and stone"]);
+    stage.answer("google/read", &now, cx);
+    says(&mut stage, "Change: Tiles and stone", cx);
+    assert!(!stage.page(cx).contains("Yours beside how it is now"));
+}
+
+#[gpui::test]
 fn cells_of_a_google_sheet_come_once_somebody_is_there(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.go("drive/google/plan", cx);

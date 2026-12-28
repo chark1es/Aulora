@@ -11,6 +11,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | [`look`](src/look.rs) | What a file holds as lines and tables, and which step a change of a line, a cell or a text is |
 | [`find`](src/find.rs) | Where words are in a text, in lines and in cells, and how far somebody is among them |
 | [`compare`](src/compare.rs) | Two versions side by side: where they differ, who has changed it since the version that both come from, and the steps that make one of both |
+| [`meanwhile`](src/meanwhile.rs) | What somebody typed into a Google document while others were faster, beside how it reads now, and the steps for what they choose |
 | [`grid`](src/grid.rs) | Where the rows and columns of a table are: sizes, hidden ones, those that stay in sight, cells shown as one, and where scrolling and the keyboard lead |
 | [`canvas`](src/canvas.rs) | The shapes of a slide: which one is under the pointer, how it moves, grows, turns and is painted, by the pointer or the keyboard, and what to say about it |
 | [`format`](src/format.rs) | How a whole line or cell looks: bold and the like, headings, lists, and which side it is on |
@@ -46,3 +47,18 @@ nobody can say who has changed something, so every place needs a choice.
    everything that isn't compared. Otherwise it is `Decision::Edited`: the server puts the steps over one side.
 4. Name exactly the two versions that were compared. If either has moved on, the server changes nothing. Compare the
    newest ones then, and `carry` the choices over: they stay where both sides still say the same.
+
+## What was typed while others were faster
+
+A Google document has no versions here, but each step names the words that it was made for. `Meanwhile::new` takes the
+steps that weren't saved and the document as it is now. Read that after the saving stopped: `Doc::is_beside` says when.
+
+1. Begin with `first_picks`. What nobody else has touched is chosen. Where others have changed the same words, or where
+   it isn't certain that it is the same paragraph, somebody has to say. What only others have changed is no choice and
+   always stays.
+2. Read out `spoken`, and mark what `marks` says in both texts.
+3. Show `there`, which is in the document already, and `rest`, which has no place any more. Offer to copy the rest: it is
+   gone once somebody goes on.
+4. Give `steps` to `Drive::go_on_doc`. If somebody is faster once more, nothing is saved and it all comes back.
+5. If the document is read again meanwhile, make a new one, `recall` the old one and `carry` the choices over. A sheet is
+   here in pieces, and so a choice for a cell stays when somebody scrolls away from it.

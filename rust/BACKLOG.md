@@ -136,8 +136,11 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **What the comparison doesn't take over:** formats, pictures and widths, which stay as in the version that the new one
   begins with, and paragraphs more or less in a table, lines more or less on a slide and whole sheets. For those somebody
   has to begin with the version that has them, or keep one as a whole.
-- **Google documents** have no two versions in Aulora. If somebody else was faster there, the app shows what was typed
-  beside the document as it is now, without marks.
+- **Google documents beyond the desktop.** If somebody else was faster there, the desktop shows what was typed beside how
+  it reads now, and takes single changes. The browser and the phones show it without marks. What to compare is in
+  `aulora-client-edit` (`meanwhile`).
+- **What that doesn't take over:** formats, and whole paragraphs, rows, slides and tabs that were added, moved or deleted.
+  It says what was done, and somebody does it again.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
