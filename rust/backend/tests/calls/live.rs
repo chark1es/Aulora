@@ -3,7 +3,7 @@
 //! file. Without media nobody gets further than the signalling connection, which
 //! is where LiveKit checks tokens.
 use crate::{
-    livekit::{KEY, SECRET, sign},
+    livekit::{KEY, SECRET, claims, sign},
     world::{Person, World},
 };
 use aulora_api::{Id, calls::*};
@@ -137,18 +137,18 @@ async fn a_real_livekit_follows_the_same_rules() {
     .await;
     // A token that nobody signed, or that has run out.
     let now = world.state().now() / 1000;
-    let claims = |exp: i64| {
+    let forged = |exp: i64| {
         json!({
             "iss": KEY, "sub": "mira#9", "nbf": exp - 600, "exp": exp,
             "video": {"room": room, "roomJoin": true},
         })
     };
     assert!(
-        connect(&sign("another-secret", &claims(now + 600)))
+        connect(&sign("another-secret", &forged(now + 600)))
             .await
             .is_none()
     );
-    assert!(connect(&sign(SECRET, &claims(now - 120))).await.is_none());
+    assert!(connect(&sign(SECRET, &forged(now - 120))).await.is_none());
 
     // Someone leaves. Their connection ends, and their token is worth nothing.
     let (_, second) = world.join(&theo, &call.id).await;
@@ -185,10 +185,11 @@ async fn a_real_livekit_follows_the_same_rules() {
         silenced: true,
     };
     world.run(&ears, &silence).await.unwrap();
+    let identity = claims(&sam_token)["sub"].clone();
     until(&world, "the silence", async || {
         let listed = admin("ListParticipants", &room).await;
         let people = listed["participants"].as_array().unwrap().clone();
-        let seat = people.iter().find(|p| p["identity"] == sam.seat(fourth));
+        let seat = people.iter().find(|p| p["identity"] == identity);
         let sources = seat.map(|p| p["permission"]["can_publish_sources"].clone());
         sources == Some(json!(["CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO"]))
     })

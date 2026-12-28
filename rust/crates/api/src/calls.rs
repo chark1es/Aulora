@@ -15,17 +15,6 @@ pub const STAYS_PER_MINUTE: u32 = 12;
 /// How long people are rung.
 pub const RING_MS: i64 = 60_000;
 
-/// The LiveKit identity of a seat. Clients play only identities that are in the
-/// newest [`Call`], so an old token is never heard.
-pub fn identity(user: &Id, generation: i64) -> String {
-    format!("{user}#{generation}")
-}
-
-pub fn parse_identity(identity: &str) -> Option<(Id, i64)> {
-    let (user, generation) = identity.rsplit_once('#')?;
-    Some((Id::new(user)?, generation.parse().ok()?))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CallKind {
@@ -77,8 +66,15 @@ pub struct Rights {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Participant {
+    /// The account, or for a guest their session.
     pub user: Id,
     pub generation: i64,
+    /// Who this seat is in LiveKit. Play only identities that are in the newest
+    /// [`Call`], so that an old token is never heard. It says nothing about the
+    /// account, because guests see it too.
+    pub identity: String,
+    /// Only for a guest. Show it as what a stranger typed, with a badge.
+    pub guest: Option<String>,
     pub joined_at: i64,
     pub media: Media,
     /// A moderator took the microphone away. Only a moderator gives it back, and
@@ -115,6 +111,9 @@ pub struct Call {
     pub alone_deadline: Option<i64>,
     pub alone_timeout_seconds: Option<i64>,
     pub ended_because: Option<EndedBecause>,
+    /// This call is being transcribed. Say so to the person at all times, and send
+    /// their sound only after [`NOTICE_MS`](crate::transcripts::NOTICE_MS).
+    pub transcript: Option<Id>,
     /// The server can't reach LiveKit. A client that is connected to it sends
     /// [`ReportConnected`] now, and every minute for as long as this is true.
     pub report: bool,
@@ -349,16 +348,6 @@ requests! { Query:
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn identities_round_trip() {
-        let user = Id::new("jd7_a-9").unwrap();
-        assert_eq!(identity(&user, 7), "jd7_a-9#7");
-        assert_eq!(parse_identity("jd7_a-9#7"), Some((user, 7)));
-        for bad in ["", "user", "#3", "user#", "user#x", "a#b#3"] {
-            assert_eq!(parse_identity(bad), None, "{bad}");
-        }
-    }
 
     #[test]
     fn nothing_secret_is_printed() {

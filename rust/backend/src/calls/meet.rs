@@ -1,0 +1,272 @@
+//! What meetings, guests and transcripts do with calls. They decide who may; this
+//! keeps seats, rooms and LiveKit in line.
+//!
+//! Lock a meeting before its call. Nothing in here locks a meeting.
+use super::{
+    enter::{self, Arrival, Arriving, Opening},
+    grant,
+    moderate::{self, Endings},
+    seat,
+    store::{self, Leaving},
+    stream,
+    watch::CallInfo,
+};
+use crate::{Ctx, Env, Error, Result, State, access};
+use aulora_api::{
+    Id,
+    calls::{Call, CallKind, EndedBecause, Entry, Granted, Relay, SeatState, SetMedia},
+};
+use sqlx::PgConnection;
+use std::collections::HashSet;
+
+/// What is fixed about a call that hasn't ended.
+pub(crate) async fn live_call(db: &mut PgConnection, call: &Id) -> Result<Option<CallInfo>> {
+    let call = store::find(db, call).await?;
+    Ok(call.filter(|call| !call.over()).map(|call| call.info()))
+}
+
+/// Which of these calls haven't ended.
+pub(crate) async fn live_among(db: &mut PgConnection, calls: &[Id]) -> Result<HashSet<Id>> {
+    let rows = store::named(db, calls).await?;
+    let live = rows.into_iter().filter(|row| !row.over());
+    Ok(live.map(|row| row.id).collect())
+}
+
+/// The live call of a channel.
+pub(crate) async fn call_in(db: &mut PgConnection, channel: &Id) -> Result<Option<Id>> {
+    store::live_in(db, channel).await
+}
+
+/// Takes the caller into a live call. `None` if it has ended. Check `Connect`
+/// with `access::require` first.
+pub(crate) async fn enter_call(
+    ctx: &mut Ctx,
+    call: &Id,
+    client: &Id,
+    takeover: bool,
+) -> Result<Option<Entry>> {
+    if enter::is_off(ctx, CallKind::Voice).await? {
+        return Ok(Some(Entry::Off));
+    }
+    match enter::arrive(ctx, client, takeover).await? {
+        Arrival::Welcome(who) => enter::join(ctx, call, &who).await,
+        Arrival::Elsewhere(entry) => Ok(Some(entry)),
+    }
+}
+
+/// Starts a call with this ID that rings nobody. `None` if the channel has got one
+/// in the meantime. Whatever `CallWatch::admit` looks at has to be written before.
+pub(crate) async fn open_call(
+    ctx: &mut Ctx,
+    call: &Id,
+    channel: Option<&Id>,
+    client: &Id,
+    takeover: bool,
+) -> Result<Option<Entry>> {
+    if enter::is_off(ctx, CallKind::Voice).await? {
+        return Ok(Some(Entry::Off));
+    }
+    let who = match enter::arrive(ctx, client, takeover).await? {
+        Arrival::Welcome(who) => who,
+        Arrival::Elsewhere(entry) => return Ok(Some(entry)),
+    };
+    let opening = Opening {
+        id: call.clone(),
+        channel,
+        kind: CallKind::Voice,
+        ring: None,
+    };
+    enter::create(ctx, &opening, &who).await
+}
+
+/// Ends a call for everyone, if it is still live.
+pub(crate) async fn finish_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
+    let row = store::lock(ctx.db(), call).await?;
+    let Some(mut row) = row.filter(|row| !row.over()) else {
+        return Ok(());
+    };
+    store::end(ctx, &mut row, EndedBecause::Finished).await?;
+    store::save(ctx, &mut row).await
+}
+
+/// Asks about everyone in a call again, after `CallWatch::admit` has other
+/// answers. `ctx.access_changed` does the same for all calls.
+pub(crate) async fn recheck_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
+    Endings::check(ctx, call, None).await
+}
+
+/// Counts down for someone who is alone, or stops that, after
+/// `CallWatch::holds_open` has another answer.
+pub(crate) async fn settle_call(ctx: &mut Ctx, call: &Id) -> Result<()> {
+    let row = store::lock(ctx.db(), call).await?;
+    let Some(mut row) = row.filter(|row| !row.over()) else {
+        return Ok(());
+    };
+    let before = row.clone();
+    let changed = moderate::recheck(ctx, &mut row, None).await?;
+    store::settle(ctx, &mut row).await?;
+    if changed || row != before {
+        store::save(ctx, &mut row).await?;
+    }
+    Ok(())
+}
+
+/// Says in the call that it is being transcribed, or no longer. Returns false if
+/// the call has ended.
+pub(crate) async fn set_transcript(
+    ctx: &mut Ctx,
+    call: &Id,
+    transcript: Option<&Id>,
+) -> Result<bool> {
+    let row = store::lock(ctx.db(), call).await?;
+    let Some(mut row) = row.filter(|row| !row.over()) else {
+        return Ok(false);
+    };
+    if row.transcript.as_ref() != transcript {
+        row.transcript = transcript.cloned();
+        store::save(ctx, &mut row).await?;
+    }
+    Ok(true)
+}
+
+/// Everyone with a seat, and whether they are a guest.
+pub(crate) async fn people_in(db: &mut PgConnection, call: &Id) -> Result<Vec<(Id, bool)>> {
+    let seats = store::seats(db, &[call]).await?;
+    Ok(seats
+        .into_iter()
+        .map(|seat| (seat.is_guest(), seat.user))
+        .map(|(guest, user)| (user, guest))
+        .collect())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seating {
+    Seated,
+    Full,
+    Ended,
+}
+
+/// Gives a guest a seat. `guest` is their session, and `CallWatch::admit_guest`
+/// has to admit it already.
+pub(crate) async fn seat_guest(
+    ctx: &mut Ctx,
+    call: &Id,
+    guest: &Id,
+    client: &Id,
+    name: &str,
+) -> Result<Seating> {
+    let sealed = ctx
+        .state
+        .keys()
+        .seal_string(&stream::guest_context(guest), name)
+        .map_err(anyhow::Error::from)?;
+    let settings = access::settings(ctx.db()).await?;
+    let who = Arriving {
+        user: guest.clone(),
+        client: client.clone(),
+        session: None,
+        guest_name: Some(sealed),
+        room_for: settings.max_call_participants as usize,
+    };
+    Ok(match enter::join(ctx, call, &who).await? {
+        Some(Entry::Joined { .. }) => Seating::Seated,
+        Some(_) => Seating::Full,
+        None => Seating::Ended,
+    })
+}
+
+/// Ends the seat of a guest. With `barred` they may no longer hear the call.
+pub(crate) async fn unseat_guest(ctx: &mut Ctx, guest: &Id, barred: bool) -> Result<()> {
+    let Some((mut call, seat)) = guest_seat(ctx, guest).await? else {
+        return Ok(());
+    };
+    let leaving = match barred {
+        true => Leaving::Barred,
+        false => Leaving::Free,
+    };
+    store::vacate(ctx, &mut call, &seat, leaving).await?;
+    store::settle(ctx, &mut call).await?;
+    store::save(ctx, &mut call).await
+}
+
+/// Locks the call that a guest is in.
+async fn guest_seat(ctx: &mut Ctx, guest: &Id) -> Result<Option<(store::Row, store::Seat)>> {
+    let Some(seat) = store::seat_of(ctx.db(), guest).await? else {
+        return Ok(None);
+    };
+    if !seat.is_guest() {
+        return Ok(None);
+    }
+    let held = seat::hold_as(ctx, guest, None, &seat.call, seat.generation).await?;
+    Ok(held.ok())
+}
+
+/// The call as this guest sees it, with accounts in it. Never send it to them as
+/// it is. `None` without a seat.
+pub(crate) async fn guest_call(
+    state: &State,
+    db: &mut PgConnection,
+    guest: &Id,
+    now: i64,
+) -> Result<Option<Call>> {
+    let seat = store::seat_of(db, guest).await?;
+    let Some(seat) = seat.filter(store::Seat::is_guest) else {
+        return Ok(None);
+    };
+    let row = store::find(db, &seat.call)
+        .await?
+        .ok_or_else(Error::not_found)?;
+    stream::one(state, db, row, guest, now).await.map(Some)
+}
+
+/// A guest's way into LiveKit. Read `now` before the snapshot of `db`.
+pub(crate) async fn guest_grant(
+    state: &State,
+    db: &mut PgConnection,
+    guest: &Id,
+    now: i64,
+) -> Result<Granted> {
+    let seat = store::seat_of(db, guest).await?;
+    match seat.filter(store::Seat::is_guest) {
+        Some(seat) => grant::grant(state, db, &seat, now).await,
+        None => Ok(Granted::Gone),
+    }
+}
+
+/// As in 1.x, a guest signs in to the relay under a name that isn't an account.
+pub(crate) fn guest_relay(env: &Env, guest: &Id, now: i64) -> Option<Relay> {
+    grant::relay_for(env, &format!("guest:{guest}"), now)
+}
+
+/// Only the microphone, the speakers and the camera: a guest shares no screen.
+pub(crate) async fn guest_media(
+    ctx: &mut Ctx,
+    guest: &Id,
+    muted: Option<bool>,
+    deafened: Option<bool>,
+    camera: Option<bool>,
+) -> Result<SeatState> {
+    let Some((call, seat)) = guest_seat(ctx, guest).await? else {
+        return Ok(SeatState::Gone);
+    };
+    let wanted = SetMedia {
+        call: call.id.clone(),
+        generation: seat.generation,
+        muted,
+        deafened,
+        camera,
+        sharing: None,
+    };
+    seat::apply(ctx, call, seat, &wanted).await?;
+    Ok(SeatState::Held)
+}
+
+pub(crate) async fn guest_connected(ctx: &mut Ctx, guest: &Id) -> Result<SeatState> {
+    match guest_seat(ctx, guest).await? {
+        Some((call, seat)) => {
+            seat::connected(ctx, &call, seat).await?;
+            Ok(SeatState::Held)
+        }
+        None => Ok(SeatState::Gone),
+    }
+}

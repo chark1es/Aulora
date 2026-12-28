@@ -2,12 +2,11 @@
 //!
 //! Whoever holds a seat may use it. Nothing about access is asked again here,
 //! because a change that takes it away ends the seat in the same transaction.
-use super::store::{self, Leaving, Row, Seat};
-use crate::{
-    Ctx, Error, Handle, Result,
-    access::{self, Permission},
-    limit,
+use super::{
+    store::{self, Leaving, Row, Seat},
+    watch,
 };
+use crate::{Ctx, Error, Handle, Result, access, limit};
 use aulora_api::{
     Id,
     calls::{
@@ -29,16 +28,25 @@ async fn hold(ctx: &mut Ctx, call: &Id, generation: i64) -> Result<Result<(Row, 
         let caller = ctx.caller()?;
         (caller.user.clone(), caller.session.to_string())
     };
+    hold_as(ctx, &user, Some(session), call, generation).await
+}
+
+/// The same for whoever this is. A guest has no session of an account.
+pub(super) async fn hold_as(
+    ctx: &mut Ctx,
+    user: &Id,
+    session: Option<String>,
+    call: &Id,
+    generation: i64,
+) -> Result<Result<(Row, Seat), SeatState>> {
     let row = store::lock(ctx.db(), call).await?;
     let Some(row) = row.filter(|row| !row.over()) else {
         return Ok(Err(SeatState::Gone));
     };
-    let seat = store::seat_of(ctx.db(), &user).await?;
+    let seat = store::seat_of(ctx.db(), user).await?;
     Ok(match seat.filter(|seat| seat.call == *call) {
         None => Err(SeatState::Gone),
-        Some(seat) if seat.generation == generation && seat.session.as_ref() == Some(&session) => {
-            Ok((row, seat))
-        }
+        Some(seat) if seat.generation == generation && seat.session == session => Ok((row, seat)),
         Some(_) => Err(SeatState::Taken),
     })
 }
@@ -71,17 +79,18 @@ impl Handle for DeclineCall {
 
 impl Handle for EndCall {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        let (user, now) = (ctx.user()?, ctx.now);
-        let call = store::find(ctx.db(), &self.call).await?;
-        let scope = call.ok_or_else(Error::not_found)?.scope();
-        let member = access::require(ctx.db(), &user, Permission::Connect, &scope, now).await?;
+        let (state, user, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
+        let (_, member) = store::reach(ctx, &self.call).await?;
         let call = store::lock(ctx.db(), &self.call).await?;
         let Some(mut call) = call.filter(|call| !call.over()) else {
             return Ok(());
         };
         let seat = store::seat_of(ctx.db(), &user).await?;
         let own = call.initiator == user || seat.is_some_and(|seat| seat.call == call.id);
-        if !own && !member.permissions.ends_calls() {
+        if !own
+            && !member.permissions.ends_calls()
+            && !watch::hosted(&state, ctx.db(), &call, &user, now).await?
+        {
             return Err(Error::denied());
         }
         store::end(ctx, &mut call, EndedBecause::Finished).await?;
@@ -120,59 +129,71 @@ impl Handle for StayInCall {
 
 impl Handle for ReportConnected {
     async fn run(self, ctx: &mut Ctx) -> Result<SeatState> {
-        let (call, seat) = match hold(ctx, &self.call, self.generation).await? {
-            Ok(held) => held,
+        match hold(ctx, &self.call, self.generation).await? {
+            Ok((call, seat)) => connected(ctx, &call, seat).await?,
             Err(state) => return Ok(state),
-        };
-        let now = ctx.now;
-        if call.asked.is_some() && seat.reported_at.is_none_or(|at| now - at >= REPORT_MS) {
-            let seat = Seat {
-                reported_at: Some(now),
-                ..seat
-            };
-            store::put_seat(ctx.db(), &seat).await?;
         }
         Ok(SeatState::Held)
     }
 }
 
+/// Notes that this seat's app reaches LiveKit, if anyone asked.
+pub(super) async fn connected(ctx: &mut Ctx, call: &Row, seat: Seat) -> Result<()> {
+    let now = ctx.now;
+    if call.asked.is_none() || seat.reported_at.is_some_and(|at| now - at < REPORT_MS) {
+        return Ok(());
+    }
+    let seat = Seat {
+        reported_at: Some(now),
+        ..seat
+    };
+    store::put_seat(ctx.db(), &seat).await
+}
+
 impl Handle for SetMedia {
     async fn run(self, ctx: &mut Ctx) -> Result<SeatState> {
-        let (mut call, seat) = match hold(ctx, &self.call, self.generation).await? {
-            Ok(held) => held,
+        match hold(ctx, &self.call, self.generation).await? {
+            Ok((call, seat)) => apply(ctx, call, seat, &self).await?,
             Err(state) => return Ok(state),
-        };
-        for (wanted, allowed) in [
-            (self.muted == Some(false), seat.rights.speak),
-            (self.camera == Some(true), seat.rights.camera),
-            (self.sharing == Some(true), seat.rights.share),
-        ] {
-            if wanted && !allowed {
-                return Err(Error::denied());
-            }
         }
-        let mut next = seat.clone();
-        next.media.muted = self.muted.unwrap_or(seat.media.muted);
-        next.media.deafened = self.deafened.unwrap_or(seat.media.deafened);
-        next.media.camera = self.camera.unwrap_or(seat.media.camera);
-        next.media.sharing = self.sharing.unwrap_or(seat.media.sharing);
-        if next == seat {
-            return Ok(SeatState::Held);
+        Ok(SeatState::Held)
+    }
+}
+
+/// Changes what a seat says about its own media.
+pub(super) async fn apply(
+    ctx: &mut Ctx,
+    mut call: Row,
+    seat: Seat,
+    wanted: &SetMedia,
+) -> Result<()> {
+    for (wanted, allowed) in [
+        (wanted.muted == Some(false), seat.rights.speak),
+        (wanted.camera == Some(true), seat.rights.camera),
+        (wanted.sharing == Some(true), seat.rights.share),
+    ] {
+        if wanted && !allowed {
+            return Err(Error::denied());
         }
-        store::put_seat(ctx.db(), &next).await?;
-        if next.media.sharing && !seat.media.sharing {
-            sqlx::query(
-                "UPDATE call_seats SET sharing = false WHERE call_id = $1 AND user_id <> $2",
-            )
+    }
+    let mut next = seat.clone();
+    next.media.muted = wanted.muted.unwrap_or(seat.media.muted);
+    next.media.deafened = wanted.deafened.unwrap_or(seat.media.deafened);
+    next.media.camera = wanted.camera.unwrap_or(seat.media.camera);
+    next.media.sharing = wanted.sharing.unwrap_or(seat.media.sharing);
+    if next == seat {
+        return Ok(());
+    }
+    store::put_seat(ctx.db(), &next).await?;
+    if next.media.sharing && !seat.media.sharing {
+        sqlx::query("UPDATE call_seats SET sharing = false WHERE call_id = $1 AND user_id <> $2")
             .bind(call.id.as_str())
             .bind(seat.user.as_str())
             .execute(ctx.db())
             .await?;
-            call.sharer = Some(seat.user);
-        } else if !next.media.sharing && call.sharer.as_ref() == Some(&seat.user) {
-            call.sharer = None;
-        }
-        store::save(ctx, &mut call).await?;
-        Ok(SeatState::Held)
+        call.sharer = Some(seat.user);
+    } else if !next.media.sharing && call.sharer.as_ref() == Some(&seat.user) {
+        call.sharer = None;
     }
+    store::save(ctx, &mut call).await
 }

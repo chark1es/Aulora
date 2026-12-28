@@ -2,11 +2,12 @@
 //! access changes.
 use super::{
     CALLS,
-    store::{self, Leaving, Row},
+    store::{self, Leaving, Row, Who},
+    watch,
 };
 use crate::{
     Cleanup, Ctx, Error, Handle, Result,
-    access::{self, Member, Permission},
+    access::{self, Permission},
     stored_id,
 };
 use aulora_api::{
@@ -15,30 +16,47 @@ use aulora_api::{
 };
 use serde_json::json;
 
-/// Checks the moderator, then locks the call. `None` if it has ended.
+/// What a moderator wants to do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Power {
+    Silence,
+    Remove,
+}
+
+/// Checks the moderator, then locks the call. `None` if it has ended. Taking
+/// something back needs no rank.
 async fn moderate(
     ctx: &mut Ctx,
     call: &Id,
     user: &Id,
-    permission: Permission,
-    allowed: fn(&Member) -> bool,
-    strict: bool,
+    power: Power,
+    imposing: bool,
 ) -> Result<Option<Row>> {
-    let (actor, now) = (ctx.user()?, ctx.now);
-    let found = store::find(ctx.db(), call).await?;
-    let found = found.ok_or_else(Error::not_found)?;
-    let scope = found.scope();
-    let member = access::require(ctx.db(), &actor, permission, &scope, now).await?;
-    if !allowed(&member) {
+    let (state, actor, now) = (ctx.state.clone(), ctx.user()?, ctx.now);
+    let (found, member) = store::reach(ctx, call).await?;
+    let held = match power {
+        Power::Silence => member.has(Permission::ModerateAudio),
+        // Whoever may end the call for everyone may end it for one person.
+        Power::Remove => member.permissions.ends_calls(),
+    };
+    // The host of a meeting runs it without any permission.
+    if !held && !watch::hosted(&state, ctx.db(), &found, &actor, now).await? {
         return Err(Error::denied());
     }
     if member.channel_kind().is_some_and(|kind| kind.is_direct()) {
         return Err(Error::invalid("A conversation has no moderators."));
     }
-    if strict {
+    let seat = store::seat_of(ctx.db(), user).await?;
+    let guest = seat.is_some_and(|seat| seat.is_guest() && seat.call == *call);
+    if imposing && !guest {
         // Someone without access has no seat to act on.
+        let scope = found.scope();
         let target = access::allowed(ctx.db(), user, Permission::Connect, &scope, now).await?;
-        if !member.outranks(&target) {
+        let above = match held {
+            true => !member.outranks(&target),
+            false => target.permissions.contains(Permission::Administrator) || actor == *user,
+        };
+        if above {
             return Err(Error::new(
                 Code::Denied,
                 "Their highest role isn't below yours.",
@@ -65,8 +83,8 @@ async fn note(ctx: &mut Ctx, call: &Row, user: &Id, silenced: bool, removed: boo
 
 impl Handle for Silence {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        let permission = Permission::ModerateAudio;
-        let call = moderate(ctx, &self.call, &self.user, permission, |_| true, true).await?;
+        let power = Power::Silence;
+        let call = moderate(ctx, &self.call, &self.user, power, self.silenced).await?;
         let mut call = call.ok_or_else(Error::not_found)?;
         let (silenced, removed) = store::limits(ctx.db(), &call.id, &self.user).await?;
         let seat = store::seat_of(ctx.db(), &self.user).await?;
@@ -81,7 +99,7 @@ impl Handle for Silence {
         note(ctx, &call, &self.user, self.silenced, removed).await?;
         if let Some(seat) = seat {
             let (state, now) = (ctx.state.clone(), ctx.now);
-            let rights = store::rights(&state, ctx.db(), &call, &self.user, now).await?;
+            let rights = store::rights(&state, ctx.db(), &call, Who::of(&seat), now).await?;
             store::limit(ctx, &mut call, &seat, rights).await?;
         }
         store::save(ctx, &mut call).await?;
@@ -94,10 +112,8 @@ impl Handle for Silence {
 
 impl Handle for RemoveFromCall {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        // Whoever may end the call for everyone may end it for one person.
-        let ends: fn(&Member) -> bool = |member| member.permissions.ends_calls();
-        let connect = Permission::Connect;
-        let call = moderate(ctx, &self.call, &self.user, connect, ends, self.removed).await?;
+        let power = Power::Remove;
+        let call = moderate(ctx, &self.call, &self.user, power, self.removed).await?;
         let mut call = call.ok_or_else(Error::not_found)?;
         let (silenced, removed) = store::limits(ctx.db(), &call.id, &self.user).await?;
         if removed == self.removed {
@@ -131,7 +147,7 @@ pub(super) async fn recheck(ctx: &mut Ctx, call: &mut Row, only: Option<&Id>) ->
         if !asked(&seat.user) {
             continue;
         }
-        match store::rights(&state, ctx.db(), call, &seat.user, now).await {
+        match store::rights(&state, ctx.db(), call, Who::of(&seat), now).await {
             Ok(rights) => changed |= store::limit(ctx, call, &seat, rights).await?,
             Err(Error::Failure(_)) => {
                 store::vacate(ctx, call, &seat, Leaving::Barred).await?;
@@ -144,7 +160,7 @@ pub(super) async fn recheck(ctx: &mut Ctx, call: &mut Row, only: Option<&Id>) ->
         if !asked(&user) {
             continue;
         }
-        match store::rights(&state, ctx.db(), call, &user, now).await {
+        match store::rights(&state, ctx.db(), call, Who::Member(&user), now).await {
             Ok(_) => {}
             Err(Error::Failure(_)) => {
                 changed |= store::stop_ringing(ctx, call, &user, "missed").await?;
@@ -159,7 +175,7 @@ pub(super) async fn recheck(ctx: &mut Ctx, call: &mut Row, only: Option<&Id>) ->
 pub(super) struct Endings;
 
 impl Endings {
-    async fn check(ctx: &mut Ctx, call: &Id, only: Option<&Id>) -> Result<()> {
+    pub async fn check(ctx: &mut Ctx, call: &Id, only: Option<&Id>) -> Result<()> {
         let call = store::lock(ctx.db(), call).await?;
         let Some(mut call) = call.filter(|call| !call.over()) else {
             return Ok(());

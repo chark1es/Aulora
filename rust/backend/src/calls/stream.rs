@@ -4,17 +4,34 @@ use super::{
     store::{self, Row},
     watch,
 };
-use crate::{Answer, Error, Event, Result, Stream, View, access, stored_id};
+use crate::{Answer, Error, Event, Result, State, Stream, View, access, stored_id};
 use aulora_api::{
     Id,
     calls::{Call, CallChange, CallKind, Calls, GetCall, Participant},
 };
+use aulora_crypto::{Context, scope};
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 
+pub(super) fn guest_context(guest: &Id) -> Context {
+    Context::new(scope::GUEST_PARTICIPANT).record(guest.as_str())
+}
+
+fn guest_name(state: &State, guest: &Id, sealed: &str) -> String {
+    // One name that can't be opened must not hide the call.
+    let name = state.keys().open_string(&guest_context(guest), sealed);
+    name.unwrap_or_else(|_| "Guest".into())
+}
+
 /// The calls as this account sees them. Whether it may is for the caller to ask.
-async fn show(db: &mut PgConnection, rows: Vec<Row>, viewer: &Id, now: i64) -> Result<Vec<Call>> {
+async fn show(
+    state: &State,
+    db: &mut PgConnection,
+    rows: Vec<Row>,
+    viewer: &Id,
+    now: i64,
+) -> Result<Vec<Call>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -32,10 +49,16 @@ async fn show(db: &mut PgConnection, rows: Vec<Row>, viewer: &Id, now: i64) -> R
     for seat in store::seats(db, &ids).await? {
         let own = seat.user == *viewer;
         let key = (seat.call.to_string(), seat.user.to_string());
+        let guest = seat
+            .guest_name
+            .as_deref()
+            .map(|name| guest_name(state, &seat.user, name));
         participants
-            .entry(seat.call)
+            .entry(seat.call.clone())
             .or_default()
             .push(Participant {
+                identity: seat.identity(),
+                guest,
                 user: seat.user,
                 generation: seat.generation,
                 joined_at: seat.joined_at,
@@ -66,6 +89,7 @@ async fn show(db: &mut PgConnection, rows: Vec<Row>, viewer: &Id, now: i64) -> R
             alone_deadline: row.alone.map(|(_, deadline)| deadline),
             alone_timeout_seconds: row.alone.map(|(since, deadline)| (deadline - since) / 1000),
             ended_because: row.ended.map(|(_, because)| because),
+            transcript: row.transcript,
             report: row.asked.is_some(),
             server_now: now,
         })
@@ -73,8 +97,14 @@ async fn show(db: &mut PgConnection, rows: Vec<Row>, viewer: &Id, now: i64) -> R
 }
 
 /// One call for someone who has just entered it.
-pub(super) async fn one(db: &mut PgConnection, row: Row, viewer: &Id, now: i64) -> Result<Call> {
-    let mut calls = show(db, vec![row], viewer, now).await?;
+pub(super) async fn one(
+    state: &State,
+    db: &mut PgConnection,
+    row: Row,
+    viewer: &Id,
+    now: i64,
+) -> Result<Call> {
+    let mut calls = show(state, db, vec![row], viewer, now).await?;
     calls.pop().ok_or_else(Error::not_found)
 }
 
@@ -120,7 +150,7 @@ async fn all(view: &mut View) -> Result<Value> {
     let settings = access::settings(db).await?;
     Ok(serde_json::to_value(Calls {
         available: store::available(&state, &settings, CallKind::Voice),
-        calls: show(db, rows, &user, now).await?,
+        calls: show(&state, db, rows, &user, now).await?,
     })?)
 }
 
@@ -165,8 +195,8 @@ impl Stream for Feed {
             .collect::<Result<Vec<_>>>()?;
         let rows = store::named(view.db(), &wanted).await?;
         let rows = visible(view, rows).await?;
-        let now = view.now;
-        let mut calls: HashMap<Id, Call> = show(view.db(), rows, &user, now)
+        let (state, now) = (view.state.clone(), view.now);
+        let mut calls: HashMap<Id, Call> = show(&state, view.db(), rows, &user, now)
             .await?
             .into_iter()
             .map(|call| (call.id.clone(), call))
@@ -198,7 +228,8 @@ impl Answer for GetCall {
         access::browse(view).await?;
         let rows = store::named(view.db(), &[self.call]).await?;
         let row = visible(view, rows).await?.pop();
-        let (user, now) = (view.caller.user.clone(), view.now);
-        one(view.db(), row.ok_or_else(Error::not_found)?, &user, now).await
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        let row = row.ok_or_else(Error::not_found)?;
+        one(&state, view.db(), row, &user, now).await
     }
 }
