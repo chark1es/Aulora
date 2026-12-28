@@ -167,6 +167,7 @@ impl Style {
         Ok(shape)
     }
 
+    /// For prose, which autofill has no business with.
     pub fn field<'local>(
         &self,
         env: &mut Env<'local>,
@@ -176,7 +177,7 @@ impl Style {
         input_type: jint,
         ime_options: jint,
     ) -> Result<EditText<'local>> {
-        let edit = EditText::new(env, context)?;
+        let edit: EditText = ProseField::new(env, context)?.into();
         let field: &TextView = edit.as_ref();
         self.dress(env, field, Size::Copy, self.palette.text, &self.body)?;
         field.set_input_type(env, input_type)?;

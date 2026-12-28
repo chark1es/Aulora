@@ -100,10 +100,11 @@ pub fn keeps_focus(phone: &Phone) -> Outcome {
         let node = nodes.iter().find(|node| node.focused);
         Ok(node.map(|node| node.label().to_owned()))
     };
+    // One look, because a second one for the message could see something else.
+    let now = focused()?;
     ensure!(
-        focused()?.as_ref() == Some(&label),
-        "focus is on {:?} and not on “{label}”",
-        focused()?
+        now.as_ref() == Some(&label),
+        "right after moving it, focus is on {now:?} and not on {label:?}"
     );
     let recycled = phone.counter("rows_recycled")?;
     for _ in 0..60 {

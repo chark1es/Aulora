@@ -259,9 +259,26 @@ impl Phone {
         })
     }
 
+    /// Makes the next look at the screen a new one. Android gives tests a copy of each
+    /// node, which it renews only when it hears of a change. So right after an action,
+    /// such as moving the focus, the copy can still show how things were before.
+    fn forget(&self, env: &mut Env) {
+        // Android 14 brought this. Before that, a copy only expires by itself.
+        let cleared = env.call_method(
+            self.automation.as_obj(),
+            jni_str!("clearCache"),
+            jni_sig!(() -> jboolean),
+            &[],
+        );
+        if cleared.is_err() {
+            env.exception_clear();
+        }
+    }
+
     /// Visits every window that belongs to one of `packages`, or every window.
     fn visit(&self, package: Option<&str>, visit: &mut Visit) -> Outcome<bool> {
         android(|env| {
+            self.forget(env);
             let windows = self.automation.get_windows(env)?;
             for index in 0..windows.size(env)? {
                 let window = windows.get(env, index)?;
@@ -511,8 +528,12 @@ impl Phone {
 
     /// Leaves a line in the device's log, which the run keeps as evidence.
     pub fn note(&self, line: &str) -> Outcome {
-        let line = line.replace(' ', "_");
-        self.shell(&format!("log -t AuloraEvidence {line}"))?;
+        // The log cuts a line off after about 4,000 bytes.
+        let line: Vec<char> = line.replace(' ', "_").chars().collect();
+        for part in line.chunks(1000) {
+            let part: String = part.iter().collect();
+            self.shell(&format!("log -t AuloraEvidence {part}"))?;
+        }
         Ok(())
     }
 
@@ -637,17 +658,7 @@ impl Phone {
     /// Where the keyboard is, if it is shown.
     fn keyboard(&self) -> Outcome<Option<Bounds>> {
         android(|env| {
-            // The bounds could be from before it moved. Android 14 brought this, and
-            // before that they expire by themselves.
-            let cleared = env.call_method(
-                self.automation.as_obj(),
-                jni_str!("clearCache"),
-                jni_sig!(() -> jboolean),
-                &[],
-            );
-            if cleared.is_err() {
-                env.exception_clear();
-            }
+            self.forget(env);
             let windows = self.automation.get_windows(env)?;
             for index in 0..windows.size(env)? {
                 let window = windows.get(env, index)?;

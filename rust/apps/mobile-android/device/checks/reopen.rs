@@ -12,15 +12,20 @@ const HALF: u64 = 50;
 /// One reference leaked each time would be 100. Android's own few come and go.
 const MOST: u64 = 10;
 
-/// An activity of Android's own, with no code, in a process of its own. Whatever
-/// grows there too is not the app's doing.
-const BLANK: &str = "dev.spwnd.aulora.rustspike.device/android.app.Activity";
-const BLANK_PROCESS: &str = "dev.spwnd.aulora.rustspike.device:blank";
-
-/// Everyone who may hold on to something that an activity shared: Android itself,
-/// what draws around the app, and the keyboard, which is in this process.
-const OTHERS: &str = "system_server com.android.systemui com.google.android.apps.nexuslauncher \
-                      dev.spwnd.aulora.rustspike.device";
+/// Two activities to compare with, each in a process of its own. Android's own does
+/// nothing at all. The other has one plain text field, set up like the app's.
+const CONTROLS: [(&str, &str, &str); 2] = [
+    (
+        "blank",
+        "dev.spwnd.aulora.rustspike.device/android.app.Activity",
+        "dev.spwnd.aulora.rustspike.device:blank",
+    ),
+    (
+        "text field",
+        "dev.spwnd.aulora.rustspike.device/.FieldActivity",
+        "dev.spwnd.aulora.rustspike.device:field",
+    ),
+];
 
 /// The global references that the VM holds for one process.
 struct Held {
@@ -29,11 +34,16 @@ struct Held {
     classes: BTreeMap<String, u64>,
 }
 
+/// Has every process collect its garbage. An object that an activity shared stays
+/// referenced here until the process that it was shared with has done so.
+fn collect(phone: &Phone) -> Outcome {
+    phone.shell("su 0 sh /data/local/tmp/settle.sh")?;
+    Ok(())
+}
+
+/// Counts after a collection in this process alone.
 fn held(phone: &Phone, process: &str) -> Outcome<Held> {
     const DUMP: &str = "/data/local/tmp/aulora.hprof";
-    phone.shell(&format!(
-        "su 0 sh /data/local/tmp/settle.sh {OTHERS} {process}"
-    ))?;
     let pid = phone.pid(process)?;
     let pid = pid.ok_or_else(|| format!("{process} isn’t running"))?;
     let answer = phone.shell(&format!("su 0 sh /data/local/tmp/globals.sh {pid}"))?;
@@ -53,50 +63,58 @@ fn held(phone: &Phone, process: &str) -> Outcome<Held> {
     Ok(Held { total, classes })
 }
 
-/// The classes whose count changed, the most grown first.
-fn changes(all: &[Held; 3]) -> String {
+/// Before, halfway and after opening it 100 times, and after everyone else has
+/// collected too. The first two are also from after such a collection, so the last
+/// is the one to compare with the first.
+type Trial = [Held; 4];
+
+/// Every class whose count changed, the most grown first.
+fn changes(all: &Trial) -> String {
     let count = |held: &Held, class: &str| held.classes.get(class).copied().unwrap_or(0);
     let mut rows: Vec<_> = all
         .iter()
         .flat_map(|held| held.classes.keys())
         .map(|class| (class, all.each_ref().map(|held| count(held, class))))
-        .filter(|(_, [first, middle, last])| first != middle || middle != last)
+        .filter(|(_, counts)| counts.iter().any(|count| *count != counts[0]))
         .collect();
-    rows.sort_by_key(|(class, [first, _, last])| {
+    rows.sort_by_key(|(class, [first, _, _, last])| {
         (first.cast_signed() - last.cast_signed(), *class)
     });
     rows.dedup();
-    let mut out = all
-        .each_ref()
-        .map(|held| held.total.to_string())
-        .join(" → ");
-    for (class, counts) in rows.iter().take(25) {
+    let mut out = all.each_ref().map(|held| held.total.to_string()).join("/");
+    for (class, counts) in &rows {
         let _ = write!(out, "; {class} {}", counts.map(|n| n.to_string()).join("/"));
     }
     out
 }
 
-/// Counts what `process` holds before, halfway and after opening it 100 times.
 fn trial(
     phone: &Phone,
     process: &str,
     open: impl Fn(u64) -> Outcome,
     rest: impl Fn() -> Outcome,
-) -> Outcome<[Held; 3]> {
+) -> Outcome<Trial> {
     // Classes load once, and each keeps a reference.
     for turn in 0..8 {
         open(turn)?;
     }
     rest()?;
+    collect(phone)?;
     let before = held(phone, process)?;
-    let half = |start: u64| -> Outcome<Held> {
+    let half = |start: u64| -> Outcome {
         for turn in start..start + HALF {
             open(turn).map_err(|error| format!("time {turn}: {error}"))?;
         }
-        rest()?;
-        held(phone, process)
+        rest()
     };
-    Ok([before, half(0)?, half(HALF)?])
+    half(0)?;
+    collect(phone)?;
+    let halfway = held(phone, process)?;
+    half(HALF)?;
+    let uncollected = held(phone, process)?;
+    collect(phone)?;
+    let after = held(phone, process)?;
+    Ok([before, halfway, uncollected, after])
 }
 
 fn cycle(phone: &Phone, turn: u64) -> Outcome {
@@ -153,22 +171,24 @@ pub fn hundred(phone: &Phone) -> Outcome {
     });
     gone.map_err(|_| format!("{left} activities are still in memory"))?;
 
-    let blank = trial(
-        phone,
-        BLANK_PROCESS,
-        |_| {
-            phone.shell(&format!("am start -W -f 0x10008000 -n {BLANK}"))?;
+    // Four counts for each: at 0, 50 and 100 times, and again at 100 once everyone
+    // has collected.
+    let ours = changes(&app);
+    phone.note(&format!("reopened, app: {ours}"))?;
+    let mut controls = String::new();
+    for (name, component, process) in CONTROLS {
+        let open = |_: u64| -> Outcome {
+            phone.shell(&format!("am start -W -f 0x10008000 -n {component}"))?;
             Ok(())
-        },
-        || Ok(()),
-    )?;
-    let (ours, control) = (changes(&app), changes(&blank));
-    phone.note(&format!("reopened, 1 activity left, 0 late. app: {ours}"))?;
-    phone.note(&format!("reopened, blank activity: {control}"))?;
-    let [first, _, last] = &app;
+        };
+        let found = changes(&trial(phone, process, open, || Ok(()))?);
+        phone.note(&format!("reopened, {name}: {found}"))?;
+        let _ = write!(controls, " With only a {name}: {found}.");
+    }
+    let [first, _, _, last] = &app;
     ensure!(
         last.total < first.total + MOST,
-        "global references grew: {ours}. In a blank activity: {control}"
+        "global references grew: {ours}.{controls}"
     );
     // The app's own classes have no excuse at all.
     for (class, count) in &last.classes {

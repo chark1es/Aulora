@@ -41,6 +41,10 @@ bind! { Context => "android.content.Context",
         fn get_system_service(name: JString) -> JObject,
     },
 }
+bind! { Activity => "android.app.Activity",
+    is_instance_of = { Context },
+    methods { fn set_content_view(view: View) },
+}
 bind! { Resources => "android.content.res.Resources",
     methods { fn get_display_metrics() -> DisplayMetrics },
 }
@@ -136,6 +140,7 @@ bind! { ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
 
 bind! { View => "android.view.View",
     methods {
+        fn request_focus() -> jboolean,
         fn set_background_color(color: jint),
         fn set_minimum_height(height: jint),
     },
@@ -159,9 +164,15 @@ bind! { TextView => "android.widget.TextView",
     constructors { fn new(context: Context) },
     methods {
         fn set_gravity(gravity: jint),
+        fn set_ime_options(options: jint),
+        fn set_input_type(kind: jint),
         fn set_text(text: JCharSequence),
         fn set_text_color(color: jint),
     },
+}
+bind! { EditText => "android.widget.EditText",
+    is_instance_of = { TextView, View },
+    constructors { fn new(context: Context) },
 }
 bind! { Region => "android.graphics.Region",
     methods { fn set(left: jint, top: jint, right: jint, bottom: jint) -> jboolean },

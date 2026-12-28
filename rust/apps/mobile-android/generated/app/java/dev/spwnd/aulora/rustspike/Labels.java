@@ -2,14 +2,10 @@
 package dev.spwnd.aulora.rustspike;
 
 public final class Labels extends android.view.View.AccessibilityDelegate {
-    private final long session;
-    private final int screen;
     private final java.lang.CharSequence click;
     private final java.lang.CharSequence hold;
-    public Labels(long session, int screen, java.lang.CharSequence click, java.lang.CharSequence hold) {
+    public Labels(java.lang.CharSequence click, java.lang.CharSequence hold) {
         super();
-        this.session = session;
-        this.screen = screen;
         this.click = click;
         this.hold = hold;
     }

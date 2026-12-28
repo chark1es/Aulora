@@ -109,7 +109,7 @@ struct Stub {
     /// Android constructs activities and services itself, so they number their
     /// own session and load the library.
     system: bool,
-    /// What the constructor takes after the session and screen.
+    /// What the constructor takes, after the session and screen if it calls back.
     takes: &'static [Param],
     methods: &'static [Method],
     /// Java that Rust never needs to see.
@@ -119,6 +119,11 @@ struct Stub {
 }
 
 impl Stub {
+    /// A class that never calls Rust doesn't need to know who made it.
+    fn calls_back(&self) -> bool {
+        !self.methods.is_empty()
+    }
+
     /// Whether it compiles against the Android SDK alone.
     fn platform_only(&self) -> bool {
         let types = self.methods.iter().flat_map(|m| m.params).map(|p| p.ty);

@@ -2,11 +2,7 @@
 package dev.spwnd.aulora.rustspike;
 
 public final class RowHolder extends androidx.recyclerview.widget.RecyclerView.ViewHolder {
-    private final long session;
-    private final int screen;
-    public RowHolder(long session, int screen, android.view.View row) {
+    public RowHolder(android.view.View row) {
         super(row);
-        this.session = session;
-        this.screen = screen;
     }
 }

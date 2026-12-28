@@ -2,6 +2,7 @@
 
 use super::{androidx::*, *};
 
+const CONTEXT: Type = Type("android.content.Context", "Context");
 const INTENT: Type = Type("android.content.Intent", "Intent");
 const BACK: Type = Type(
     "android.window.OnBackInvokedCallback",
@@ -250,6 +251,18 @@ const STUBS: &[Stub] = &[
             event("onBackInvoked", &[]),
         ],
         module: "back",
+        ..LISTENER
+    },
+    // A text field for messages and searches, never for passwords or addresses.
+    // Android would otherwise send the whole screen to the autofill service whenever
+    // one gets the focus. Since Android 14 that can happen even to a field that is
+    // marked as unimportant for autofill, but not to one without a type.
+    Stub {
+        class: "ProseField",
+        parent: Type("android.widget.EditText", "EditText"),
+        interface: false,
+        takes: &[pass(CONTEXT, "context")],
+        fixed: "    @Override public int getAutofillType() { return AUTOFILL_TYPE_NONE; }\n",
         ..LISTENER
     },
     // Tells accessibility services what a row is and what its actions do.

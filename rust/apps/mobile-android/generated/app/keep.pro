@@ -15,6 +15,7 @@
 -keep class dev.spwnd.aulora.rustspike.Later { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.BackListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.BackGestureListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.ProseField { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.Labels { <init>(...); native <methods>; }
 -keep class androidx.recyclerview.widget.RecyclerView {
     <init>(android.content.Context);

@@ -241,7 +241,7 @@ jni::bind_java_type! {
         ViewHolder => "androidx.recyclerview.widget.RecyclerView$ViewHolder",
     },
     is_instance_of = { ViewHolder },
-    constructors { fn new(session: jlong, screen: jint, row: View) },
+    constructors { fn new(row: View) },
 }
 
 jni::bind_java_type! {
@@ -457,10 +457,20 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub ProseField => "dev.spwnd.aulora.rustspike.ProseField",
+    type_map = {
+        Context => "android.content.Context",
+        EditText => "android.widget.EditText",
+    },
+    is_instance_of = { EditText },
+    constructors { fn new(context: Context) },
+}
+
+jni::bind_java_type! {
     pub Labels => "dev.spwnd.aulora.rustspike.Labels",
     type_map = {
         AccessibilityDelegate => "android.view.View$AccessibilityDelegate",
     },
     is_instance_of = { AccessibilityDelegate },
-    constructors { fn new(session: jlong, screen: jint, click: JCharSequence, hold: JCharSequence) },
+    constructors { fn new(click: JCharSequence, hold: JCharSequence) },
 }

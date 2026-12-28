@@ -130,6 +130,8 @@ write the function that the build then asks for.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
   claim any height, so 120 dp always stay for the message field and the reply above it.
   When the keyboard leaves less than 160 dp, the title makes room until it closes.
+- Autofill ignores the search and message fields, and is never shown what is around them.
+  A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can
   preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
   gesture.

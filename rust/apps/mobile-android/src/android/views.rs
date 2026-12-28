@@ -109,7 +109,6 @@ bind! { Button => "android.widget.Button",
 }
 bind! { EditText => "android.widget.EditText",
     is_instance_of = { TextView, View },
-    constructors { fn new(context: Context) },
     methods { fn set_selection(index: jint) },
 }
 

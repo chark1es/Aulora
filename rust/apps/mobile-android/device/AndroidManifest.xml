@@ -10,11 +10,16 @@
     <application
         android:extractNativeLibs="false"
         android:label="Aulora device tests">
-        <!-- Does nothing, for comparison with the app when it is reopened. -->
+        <!-- For comparison with the app when it is reopened. The first does nothing, and
+             the second has one plain text field. -->
         <activity
             android:name="android.app.Activity"
             android:exported="true"
             android:process=":blank" />
+        <activity
+            android:name=".FieldActivity"
+            android:exported="true"
+            android:process=":field" />
         <service
             android:name=".ScriptedKeyboard"
             android:exported="true"

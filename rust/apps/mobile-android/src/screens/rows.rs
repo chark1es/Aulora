@@ -26,20 +26,13 @@ fn full_width(env: &mut Env, row: &View) -> Result<()> {
 }
 
 /// What the row's click and long press do, for a screen reader.
-fn describe(
-    env: &mut Env,
-    session: &Session,
-    screen: jint,
-    row: &View,
-    click: &str,
-    hold: Option<&str>,
-) -> Result<()> {
+fn describe(env: &mut Env, row: &View, click: &str, hold: Option<&str>) -> Result<()> {
     let click = env.new_string(click)?;
     let hold = match hold {
         Some(hold) => env.new_string(hold)?,
         None => JString::null(),
     };
-    let labels = Labels::new(env, session.id, screen, &click, &hold)?;
+    let labels = Labels::new(env, &click, &hold)?;
     row.set_accessibility_delegate(env, &labels)
 }
 
@@ -76,7 +69,7 @@ pub fn new_conversation<'local>(
     view.set_id(env, id)?;
     let click = ButtonListener::new(env, session.id, screen)?;
     view.set_on_click_listener(env, &click)?;
-    describe(env, session, screen, view, "Open", None)?;
+    describe(env, view, "Open", None)?;
     let touch = style.row_feedback(env)?;
     view.set_foreground(env, &touch)?;
     Ok(row.into())
@@ -121,7 +114,7 @@ pub fn new_message<'local>(
     view.set_on_click_listener(env, &click)?;
     let copy = CopyListener::new(env, session.id, screen)?;
     view.set_on_long_click_listener(env, &copy)?;
-    describe(env, session, screen, view, "Reply", Some("Copy message"))?;
+    describe(env, view, "Reply", Some("Copy message"))?;
     // In front, because the background marks the search result.
     let touch = style.row_feedback(env)?;
     view.set_foreground(env, &touch)?;

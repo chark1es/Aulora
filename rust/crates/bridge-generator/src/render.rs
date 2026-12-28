@@ -104,9 +104,11 @@ impl Bridge {
         );
         let _ = writeln!(out, "    is_instance_of = {{ {parents} }},");
         if !stub.system {
+            let owner = ["session: jlong".into(), "screen: jint".into()];
             let params = join(
-                ["session: jlong".into(), "screen: jint".into()]
+                owner
                     .into_iter()
+                    .filter(|_| stub.calls_back())
                     .chain(stub.takes.iter().map(rust_param)),
             );
             let _ = writeln!(out, "    constructors {{ fn new({params}) }},");
@@ -158,7 +160,10 @@ impl Bridge {
 fn constructor(stub: &Stub) -> String {
     let class = stub.class;
     let kept = || stub.takes.iter().filter(|p| !p.forward);
-    let mut out = String::from("    private final long session;\n    private final int screen;\n");
+    let mut out = String::new();
+    if stub.calls_back() {
+        out += "    private final long session;\n    private final int screen;\n";
+    }
     for param in kept() {
         let _ = writeln!(
             out,
@@ -170,6 +175,7 @@ fn constructor(stub: &Stub) -> String {
     let params = join(
         ["long session".into(), "int screen".into()]
             .into_iter()
+            .filter(|_| stub.calls_back())
             .chain(stub.takes.iter().map(java_param)),
     );
     let inherited = join(
@@ -180,8 +186,11 @@ fn constructor(stub: &Stub) -> String {
     );
     let _ = write!(
         out,
-        "    public {class}({params}) {{\n        super({inherited});\n        this.session = session;\n        this.screen = screen;\n"
+        "    public {class}({params}) {{\n        super({inherited});\n"
     );
+    if stub.calls_back() {
+        out += "        this.session = session;\n        this.screen = screen;\n";
+    }
     for param in kept() {
         let _ = writeln!(out, "        this.{0} = {0};", param.name);
     }

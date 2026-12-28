@@ -47,7 +47,7 @@ pub fn on_create_view_holder<'local>(
         }
         None => screens::empty_row(env, &parent)?,
     };
-    screens::holder(env, id, screen, &row)
+    RowHolder::new(env, &row)
 }
 
 pub fn on_bind_view_holder<'local>(

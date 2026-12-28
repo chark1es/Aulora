@@ -34,6 +34,16 @@ const STUBS: &[Stub] = &[
         module: "tests",
         ..LISTENER
     },
+    // A plain text field in a process of its own, to compare the app with.
+    Stub {
+        class: "FieldActivity",
+        parent: Type("android.app.Activity", "Activity"),
+        interface: false,
+        system: true,
+        methods: &[step("onCreate", &[pass(BUNDLE, "state")])],
+        module: "field",
+        ..LISTENER
+    },
     // A keyboard that types what the tests say, through Android's own input
     // connection to the app.
     Stub {

@@ -16,7 +16,7 @@ use jni::{
 };
 
 use crate::{
-    android::{OnApplyWindowInsetsListener, RowHolder, View, ViewGroup},
+    android::{OnApplyWindowInsetsListener, View, ViewGroup},
     diagnostics::Alive,
     model::Route,
     session::Session,
@@ -144,14 +144,4 @@ pub fn show(env: &mut Env, session: &Session) -> Result<()> {
     session.present(screen.clone());
     screen.fill(env, session)?;
     session.activity.set_content_view(env, screen.root())
-}
-
-/// Wraps a row for the list.
-pub fn holder<'local>(
-    env: &mut Env<'local>,
-    session: jlong,
-    screen: jint,
-    row: &View,
-) -> Result<RowHolder<'local>> {
-    RowHolder::new(env, session, screen, row)
 }

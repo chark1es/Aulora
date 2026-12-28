@@ -49,6 +49,9 @@ fn an_adapter_subclass_answers_with_its_own_row_type() {
     assert!(row.contains("super(row);"));
     let labels = source(&APP, "Labels");
     assert!(labels.contains("super();") && labels.contains("this.hold = hold;"));
+    // Neither calls back, so neither says who made it.
+    assert!(!row.contains("session") && !labels.contains("session"));
+    assert!(APP.rust().contains("fn new(row: View)"));
 }
 
 #[test]
