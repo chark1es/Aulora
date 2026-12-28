@@ -353,7 +353,7 @@ fn found(
         list.heading("People");
         let time = people::time(account, now);
         for person in met.iter().take(most) {
-            people::profile(account, people, person, time, list);
+            people::person_row(account, people, person, time, list);
         }
         if scope.is_some() {
             people::more(number, people, Of::Found, list);
