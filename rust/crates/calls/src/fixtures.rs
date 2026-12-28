@@ -69,9 +69,13 @@ impl Limit {
     }
 }
 
-/// The grants that someone came into the room with.
+/// The grants that someone came into the room with, and what each connection was told about the
+/// microphone: the token of its grant, and whether it is muted.
 #[derive(Clone, Default)]
-pub struct Room(pub Arc<Mutex<Vec<Grant>>>);
+pub struct Room(
+    pub Arc<Mutex<Vec<Grant>>>,
+    pub Arc<Mutex<Vec<(String, bool)>>>,
+);
 
 struct Nothing;
 impl AudioSink for Nothing {
@@ -91,13 +95,22 @@ impl Transport for Room {
         _: Arc<dyn RemoteMedia>,
         events: UnboundedSender<LinkEvent>,
     ) -> BoxFuture<'static, Result<Arc<dyn Connection>, TransportError>> {
+        let seated = Seated {
+            _events: events,
+            token: grant.token.clone(),
+            told: Arc::clone(&self.1),
+        };
         self.0.lock().unwrap().push(grant);
-        Box::pin(async move { Ok(Arc::new(Seated(events)) as Arc<dyn Connection>) })
+        Box::pin(async move { Ok(Arc::new(seated) as Arc<dyn Connection>) })
     }
 }
 
-/// Keeps the way for events open, as a connection does.
-struct Seated(#[allow(dead_code)] UnboundedSender<LinkEvent>);
+struct Seated {
+    /// Keeps the way for events open, as a connection does.
+    _events: UnboundedSender<LinkEvent>,
+    token: String,
+    told: Arc<Mutex<Vec<(String, bool)>>>,
+}
 
 impl Connection for Seated {
     fn publish_microphone(
@@ -124,7 +137,9 @@ impl Connection for Seated {
     fn unpublish(&self, _: Source) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
-    fn set_muted(&self, _: bool) {}
+    fn set_muted(&self, muted: bool) {
+        self.told.lock().unwrap().push((self.token.clone(), muted));
+    }
     fn set_deafened(&self, _: bool) {}
     fn admit(&self, _: HashSet<SeatIdentity>) {}
     fn show(&self, _: &TrackKey, _: Option<(u32, u32)>) {}
