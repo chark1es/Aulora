@@ -50,7 +50,6 @@ stubs! {
     Storage = "files", "_storage";
     ServerFiles = "files", "server";
     ServerAdmin = "admin", "server";
-    InstanceFiles = "files", "instanceSettings";
     InstancePeople = "people", "instanceSettings";
     InstanceAdmin = "admin", "instanceSettings";
     Overrides = "admin", "envOverrides";
@@ -260,6 +259,8 @@ impl World {
                 "attachment_objects" => "- 'key' - 'sha256'",
                 "attachment_parts" => "- 'key'",
                 "attachment_import_name" => "- 'salt'",
+                "invites" => "- 'code_mac'",
+                "invite_secret" => "- 'sealed'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

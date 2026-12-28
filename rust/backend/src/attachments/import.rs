@@ -6,7 +6,6 @@ use super::{
     places,
     storage::Storage,
     store::{self, BLURHASH, DIMENSIONS, MIME, NAME},
-    upload::{DEFAULT_MAX, MOST},
 };
 use crate::{
     Error, Module, Result,
@@ -30,7 +29,6 @@ pub(super) fn importers(module: Module) -> Module {
         .import::<Messages>()
         .import::<Avatars>()
         .import::<Logo>()
-        .import::<Limits>()
         .import::<Objects>()
 }
 
@@ -450,59 +448,6 @@ impl Import for Logo {
             .await?;
             if !same {
                 to.differs(&id, "the logo isn't the same");
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The largest upload. 1.x used this row before `UPLOAD_MAX_BYTES` as soon as it was there.
-struct Limits;
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SettingsRow {
-    max_upload_bytes: Ms,
-}
-
-impl SettingsRow {
-    /// As far as this server takes files at all.
-    fn max(&self) -> i64 {
-        let most = i64::try_from(MOST).unwrap_or(i64::MAX);
-        match self.max_upload_bytes.0 {
-            // 1.x never let anybody save this. It would refuse every file.
-            ..1024 => i64::try_from(DEFAULT_MAX).unwrap_or(most),
-            max => max.min(most),
-        }
-    }
-}
-
-impl Import for Limits {
-    const FEATURE: &'static str = FEATURE;
-    const TABLE: &'static str = "instanceSettings";
-    type Row = SettingsRow;
-
-    async fn store(to: &mut Target, rows: Vec<Old<SettingsRow>>) -> Result<()> {
-        for Old { id, row, .. } in rows {
-            let set =
-                sqlx::query("UPDATE attachment_limits SET max_bytes = $1 WHERE max_bytes IS NULL")
-                    .bind(row.max())
-                    .execute(to.db())
-                    .await?;
-            if set.rows_affected() == 0 {
-                to.leave(&id, "1.x used the first row of settings only");
-            }
-        }
-        Ok(())
-    }
-
-    async fn compare(to: &mut Target, rows: Vec<Old<SettingsRow>>) -> Result<()> {
-        for Old { id, row, .. } in rows {
-            let max: Option<i64> = sqlx::query_scalar("SELECT max_bytes FROM attachment_limits")
-                .fetch_one(to.db())
-                .await?;
-            if max != Some(row.max()) {
-                to.differs(&id, "the largest upload isn't the same");
             }
         }
         Ok(())

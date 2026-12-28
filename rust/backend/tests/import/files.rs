@@ -395,12 +395,6 @@ async fn verification_reads_every_byte_again() {
             "server",
             "server1",
         ),
-        (
-            "UPDATE attachment_limits SET max_bytes = 5000",
-            "UPDATE attachment_limits SET max_bytes = 26214400",
-            "instanceSettings",
-            "is1",
-        ),
     ] {
         world.sql(change).await;
         let report = world.verify(0).await.unwrap();

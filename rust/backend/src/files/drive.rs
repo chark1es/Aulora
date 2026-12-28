@@ -140,6 +140,12 @@ pub(super) async fn sync(state: &State) -> Result<&Syncing> {
     if state.files().grants.get().is_none() {
         return Err(Error::invalid("Google Drive isn't set up on this server."));
     }
+    // The adapter doesn't use the server's client, which would reach nobody here.
+    if state.held().is_some() {
+        return Err(Error::conflict(
+            "This is a restored copy, so it doesn't reach Google Drive until it goes live.",
+        ));
+    }
     state
         .files()
         .sync
@@ -222,6 +228,10 @@ const SHORT_MS: i64 = 3_000;
 /// cut off, do no harm.
 async fn turn(state: &State, poll: bool) -> Result<()> {
     if state.files().grants.get().is_none() || state.env().get("S3_ENDPOINT_URL").is_none() {
+        return Ok(());
+    }
+    // A restored copy leaves Drive to the real server.
+    if state.held().is_some() {
         return Ok(());
     }
     let sync = sync(state).await?;

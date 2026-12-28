@@ -28,6 +28,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
+| Invite codes were stored as a plain SHA-256. Anyone with a copy of the database could check guesses of a typed code, such as `welcome-team`. | They are stored under a secret of the server, so a copy confirms nothing. Imported codes keep working. | Nobody. **Backups of 1.x still hold the plain hashes** of codes that work in 2.0. | After the move, revoke typed codes that are still open and make new ones, or let the old backups expire. Generated links and codes are too long to guess. |
 | Any signed-in owner session could promote or demote owners. | The session must have been confirmed in the last ten minutes. | Owners, who are asked for their password or second factor. | Nothing. |
 | Moving a channel needed `ManageChannels` in the channel only. | It is also needed in the target category, or in the workspace when moving out of all categories. | Managers of single categories. | Grant `ManageChannels` in both. |
 | A role that an identity provider's group created started at the top. | It starts at the bottom. Neither has permissions. | New roles only. Existing ones keep their place. | Move the role up. |
@@ -57,6 +58,49 @@ These were checked because they may look like changes.
 - A bot holds exactly its grants and never the rights of everyone.
 - All 200 decisions of the M0c answer key.
 
+## Calls
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Two people were connected directly, and LiveKit was optional. | Every call goes through LiveKit. Without it calls are off. | Servers without LiveKit | Install with `--calls`, or run a LiveKit and set `LIVEKIT_*` |
+| Everyone in a call could speak. `Speak` was in the role editor and did nothing. | Without `Speak` one can only listen. | People to whom a role or an override denies it. New workspaces give it to everyone | Nothing, if nobody was denied it. The server can list everyone it affects, by role and override |
+| A timeout, a kick or a lost channel didn't end a running call. | The person is out at once, and their token is refused. | People who lose access during a call | Nothing |
+| Calls went on after a channel was archived or calls were turned off. | They end. Without video, cameras go off. | People in such a call | Nothing |
+
+### Different
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| The app sent a heartbeat every few seconds, and lost its seat after 45 without one. | LiveKit says who is there. A lost app keeps its seat for 75 seconds, because apps try to come back for a minute. | Others see someone who crashed for up to two minutes | Nothing |
+| Signing out left the call running. | It ends the seat, also when the session is ended from another device. | People who sign out during a call | Nothing |
+| Whoever started a ringing call and opened it again had answered it. | It goes on ringing. | People whose app restarts while it rings | Nothing |
+| A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
+| Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
+| Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
+| A call could last without its media server. | It ends after five minutes, if neither the server nor any app in it reaches LiveKit. | People in a call during a long outage | Nothing |
+
+### New
+
+| What | Who may |
+| --- | --- |
+| Taking someone's microphone away for the rest of the call, and giving it back | `ModerateAudio`, over people with a lower role |
+| Putting someone out for the rest of the call, and letting them back in | Whoever may end the call, over people with a lower role |
+
+Both are in the audit log, and so is a moderator's end of a call that they aren't in. Conversations have
+no moderators.
+
+### The same as 1.x
+
+- One call for each voice channel or conversation, one seat for each person, and one share at a time.
+- Ringing for 60 seconds. The first answer stops it for everyone in a group.
+- Taking a call over from another of your devices has to be confirmed first.
+- Five minutes alone, Stay, and `AULORA_CALL_ALONE_TIMEOUT_SECONDS`.
+- Participants, the person who started it, and holders of `MuteMembers` or `MoveMembers` can end a call.
+- Relay sign-ins, with the same variables and limits.
+- No history of calls. An import brings none.
+
 ## Identity
 
 | 1.x | 2.0 | Who notices | What an operator can do |
@@ -73,6 +117,33 @@ These were checked because they may look like changes.
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
+
+## Connected accounts and GitHub
+
+Google Calendar is new in 2.0, so nothing changes there.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| People pasted a personal access token. | They connect through the operator's GitHub App. Pasted tokens aren't imported. | **Everyone who connected GitHub** has to do it once more. Links on cards stay. | Register a GitHub App from the server settings, with one button there and one at GitHub. Without one nobody can browse GitHub. Ask people to delete their old token on GitHub, because Aulora can't. |
+| A token reached every repository that it was made for. | The app sees only repositories whose owners installed it there. | People with repositories of an organization that hasn't installed the app. | Ask the organization to install it. |
+| All repositories came as one list, the last changed first. | The list is grouped by the account that owns them. | People who browse. | Nothing. |
+| Browsing needed the Board addon and `ViewKanban`. | GitHub is a section of its own. Every member can connect. | People without the Board. They can do more. | Leave out the settings to switch GitHub off. |
+| Disconnecting deleted the token here. | It also revokes the grant at GitHub. | Nobody. | Nothing. |
+| Someone in a timeout could browse, and couldn't connect. | The same. They can't comment either. | Nobody. | Nothing. |
+| Linking an item from the browser shared its title without another question. | The person first sees what becomes visible, with a warning for private repositories. | People who link private items. | Nothing. |
+
+## Installing and running a server
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Setup finished without mail. | It finishes once a relay has accepted a test mail. | Operators without a relay. | Set up any SMTP relay, or Resend. |
+| An update kept the server running, and only the web page could go back. | The server is away while it is backed up and updated. If the new version doesn't start, the old one and its data come back. | Everyone, for a few minutes. | Update at a quiet time. |
+| Backups ran only with the `backups` profile, and a request from the app did nothing but leave a note. | They run by default, and the runner answers requests. | Operators, who need disk space for them. | `BACKUP_ENABLED=false`, or fewer with `BACKUP_RETENTION`. |
+| A restored server went on sending mail, notifications and webhooks. | It sends nothing until `aulora go-live`, and everyone signs in again. The same goes for a server whose public address changed. | Operators who restore or move a server. | Run `auloractl go-live` after checking it. |
+| Postgres, MinIO and the Convex dashboard were open on the machine's ports. | Only the proxy is. | Scripts that connected to them. | Use `docker compose exec`, or publish a port in `compose.override.yaml`. |
+| The bundled Vault kept its keys in memory and lost them on a restart. | It keeps them on disk and has to be unsealed after a restart. | Operators who used `--profile ekm`. | `auloractl vault unseal`. |
+| The bundled relay needed 49160–49200/udp open and `TURN_EXTERNAL_IP` behind NAT. | It needs only 3478, and 5349/tcp for TLS. | Operators with a relay. | Close the range in the firewall and remove the setting. |
+| Installing meant cloning the repository, and updates built images on the machine if none were published. | `auloractl` needs only Docker and signed releases. | Operators with local changes to the source. | Build the images and use `--local-images`. |
 
 ## Import
 
@@ -203,3 +274,101 @@ New: people can unfollow a thread, or follow one that they haven't replied in.
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 
 Message alignment (D03) is still kept on the device and needs nothing from the server.
+
+## Board
+
+Nobody loses a board, card or comment that they could read.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A running timer stopped only when the addon was turned off, when its card or board was archived, or when its owner was removed from a private board. After a kick or a lost role it ran on. | It stops as soon as its owner couldn't start it any more, also during a timeout. The time until then counts. | People with a running timer who lose a role or get a timeout. They start it again afterwards. | Nothing. |
+| Moving a card, archiving it or commenting on it made an open editor refuse to save. | Only a change of the card's own fields does. | Editors, who see fewer conflicts. | Nothing. |
+| A card couldn't be moved inside a column that was over its limit. | It can. The limit counts only cards that come in. | People who sort a full column. | Nothing. |
+| A removed attachment, or an upload that no card ever showed, stayed stored until its board was deleted. | It is deleted when no card shows it. | People who kept a download address. | Nothing. |
+| Nobody was told about assignments or comments. | The person who is assigned or mentioned is told, and so are the author and the people of a card when someone comments. Only if they can see the board. | Members of boards. | Nothing. |
+| The audit log held names of boards and titles of cards in readable form. | It holds IDs. Imported entries stay as they are. | Readers of the audit log. | Nothing. |
+| Saving a board failed if anyone on its list had left the workspace. | Only newly added people are checked. | Managers of private boards. | Nothing. |
+| Search looked only at the open board, in the client. | It can also search every board that one sees. | Nobody loses anything. | Nothing. |
+
+## Notes
+
+Nobody loses a note or a revision that they could read.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Search looked at the newest 300 notes and didn't say so. | It goes on to older notes page by page, and says when there are more. | People with over 300 notes find more. | Nothing. |
+| Saving a note without a change added a revision. | It doesn't. | Readers of a history. | Nothing. |
+| The history came with the text of all its revisions. | It is a list, and each revision is read by its number. | Scripts that read it. | Nothing. |
+
+A search still finds whole words and the start of words only, and all bodies stay sealed.
+
+## Limits
+
+Board and note limits are those of 1.x. They count characters where 1.x counted UTF-16 units, so a text
+with emoji can be longer. A request that saves a note may have 1 MB, so that 100,000 characters fit in
+every script. All others keep the limit of 256 KB.
+
+## Bots and webhooks
+
+### Can break something that works today
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| `bot.call` in the SDKs reached every Convex function. | The bridge for 1.x has the eight functions behind the SDKs' own methods. Everything else is refused by name. | Bots that use `bot.call`, or speak to Convex without an SDK. | Search the bots' code for `call(` before the move. [The bots guide](../../rust/backend/src/bots/README.md#programs-with-the-old-sdks) says what replaces it. |
+| Bots called the address of Convex. | They call `/bots/v1` at the workspace's address. | Everyone who runs a bot elsewhere. | Set `AULORA_CONVEX_URL` and `AULORA_SITE_URL`. The token stays the same. |
+| The server ran every bot that was switched on. | It runs none until the operator sets `AULORA_HOSTED_BOTS` and a person deploys a revision. | Everyone with a hosted bot. It stands still after the move. | Decide whether this server runs bots, then deploy each of them once. |
+| A saved file ran within seconds. | Saving makes a revision. It runs after someone deploys it. | People who edit bots. | Nothing. |
+| An AI client could switch bots on and restart them, so what it wrote ran at once. | It writes drafts, and a person deploys them. It can still switch a bot off. | People who work on bots through MCP. | Deploy the revision that the client names. |
+
+### Stricter
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| After a token was changed or revoked, the bot could go on for up to an hour. | Its sessions end at once. | Nobody with a working program. The SDKs get a new session by themselves. | Nothing. |
+| Any channel ID could be put into a bot's list. | Only channels that one sees. Those already in the list can stay. | Managers of bots outside a private channel. | Someone in the channel adds it. |
+| A bot's list of channels had their overrides and people. | It hasn't. | Bots that read them. | Nothing. |
+| Logs showed what a program printed. | Values of its variables and Aulora's tokens are blacked out. | People who print secrets to look at them. | Nothing. |
+
+### More forgiving
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Messages of a deleted bot lost its name. | They keep it. | Everyone. | Nothing. |
+| A bot that was away for more than an hour didn't learn that it had missed events. | The new address says so. The bridge can't. | New programs. | Nothing. |
+| The list of webhooks needed `ManageWebhooks` in the workspace. | It shows those of every channel where one holds the right. | Managers of single channels. | Nothing. |
+
+### The same as 1.x
+
+- API tokens, MCP tokens and webhook addresses go on working after the import.
+- A bot starts switched off and without any right. It can't start a conversation.
+- The payloads, limits and answers of webhooks, and that they name nobody.
+- The limits of files, variables and logs, and the runner's protocol.
+- Someone who manages bots can switch on, restart or delete one that holds more than they do.
+
+## Administration
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Backups could fail for months, and only the backup list said so. | Owners get a mail when one fails or none was made for two days, and again each week. | Owners | Repair the backups. With `BACKUP_ENABLED=false` nobody gets mail. |
+| The push relay's switch, address and server ID in the panel did nothing. Only the environment counted. | They work. The address and the token are saved together. | Owners who use the panel. **The import leaves the old values behind:** they did nothing, and now they could stop push that works. | Set `PUSH_RELAY_URL` and `PUSH_RELAY_TOKEN` as before, or enter them in the app. |
+| An `http` address was accepted for the push relay. | An owner can enter only `https`. The deployment can still set `http`. | Owners with a relay on a private network | `PUSH_RELAY_URL` in the deployment |
+| A switch in the panel turned off the note about nightly backups, and not the backups. | It is gone. | Owners who used it | `BACKUP_ENABLED=false` |
+| `AULORA_ICE_SERVERS` could be set. | It is gone. LiveKit tells apps which servers to use, and `TURN_URLS` adds relays. | Operators with their own STUN server | `TURN_URLS`, or LiveKit's own settings |
+| `TURN_URLS` took any text. | Every entry must start with `turn:` or `turns:`. | Owners who mistyped one | Nothing |
+| Changing a variable needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
+| The channel count included conversations. | It doesn't. | Owners, who see a smaller number | Nothing |
+| Every number was exact. | Above 5,000 rows it can be half an hour old. | Owners of large workspaces | Nothing |
+
+## Licensing
+
+The key, the requests, the signed answers, who counts and what an expired license means are as in 1.x.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Anyone who could read the database could read the key. | It is sealed. | Nobody | Nothing |
+| Changing or removing the key needed an owner's session. | It also needs a password or code from the last ten minutes. | Owners | Nothing |
+| Saving the same key again made it invalid until the next answer. | It keeps its state. | Nobody | Nothing |
+| The panel said nothing about a failed validation until the old one had expired. | It says at once what went wrong. | Owners | Nothing |
+| An answer that a license had expired could show as a connection problem. | It shows as expired. | Owners of an expired license | Renew it |
+| The last report of a month could be sent before the month's last message was stored. | It waits five minutes. | Nobody | Nothing |
+| With more than 24 licenses over time, the newest ones weren't reported. | Finished licenses no longer take a place. | Nobody so far | Nothing |

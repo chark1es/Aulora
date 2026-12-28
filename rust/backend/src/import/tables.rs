@@ -54,10 +54,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ),
     // The server and its settings.
     ("server", Parts(&["identity", "access", "files", "admin"])),
-    (
-        "instanceSettings",
-        Parts(&["identity", "files", "people", "admin"]),
-    ),
+    ("instanceSettings", Parts(&["identity", "people", "admin"])),
     ("envOverrides", Parts(&["identity", "admin"])),
     ("emailSettings", Parts(&["identity"])),
     ("encryptionKeys", Parts(&["import"])),

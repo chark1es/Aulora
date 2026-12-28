@@ -42,8 +42,8 @@ deleted, and of each reaction. An error refuses the change. Keep it short, and e
 | --- | --- |
 | Attachments | [Connected](../attachments/messages.rs), with `ATTACHMENTS`, which only one feature sets. A `Message` has only the IDs. `attachments.get` describes the files. Without such a feature nothing can be attached |
 | Notifications | On `Posted`, enqueue a job. In the job, `recall` returns the message and whom it names, or `None` if it was deleted. Ask `readers_of` who may be told. `channels` and `categories` call the people there, and `here` only those who are online |
-| Webhooks | `post` with `Post::Text`. Check the secret and the limit first. The author needs a row in `users`, and isn't a member. It never names anyone |
-| Bots | `send` checks the rights of the bot and does everything that `chat.send` does |
+| Webhooks | `post` with `Post::Text`, as [webhooks](../webhooks/README.md) do. It never names anyone |
+| Bots | They send the same commands as people, see [bots](../bots/README.md). A hook writes down what they may ask about |
 | Calls, meetings | `post` with `Post::Line`, a kind of your own and the ID that it speaks of. Clients draw it. People can't edit or pin it |
 | GitHub cards | On `Posted` and `Edited`, look for links in `body` and enqueue a job. Store the card by message ID. Emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
 | Licence | Count the author on `Posted` |

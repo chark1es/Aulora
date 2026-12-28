@@ -61,13 +61,6 @@ CREATE TABLE attachment_uses (
 );
 CREATE INDEX attachment_uses_attachment ON attachment_uses (attachment_id);
 
--- What an owner set. Null means the server's own setting.
-CREATE TABLE attachment_limits (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    max_bytes bigint CHECK (max_bytes >= 1024)
-);
-INSERT INTO attachment_limits DEFAULT VALUES;
-
 CREATE VIEW stored_objects_attachments AS
     SELECT o.key, o.sha256, o.bytes FROM attachment_objects o
     WHERE o.state = 'stored' AND EXISTS (SELECT FROM attachment_parts p WHERE p.key = o.key);

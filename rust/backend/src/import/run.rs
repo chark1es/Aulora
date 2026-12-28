@@ -29,11 +29,25 @@ use std::{
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
 /// What a migration writes by itself, and how to see that nobody used it.
-const SEEDED: [(&str, &str); 6] = [
+const SEEDED: [(&str, &str); 12] = [
     ("workspace", "id IS NOT NULL"),
+    // The first server that starts writes its address here.
+    (
+        "installation",
+        "origin IS NOT NULL OR held_since IS NOT NULL",
+    ),
+    ("host_updates", "seen_at IS NOT NULL OR request IS NOT NULL"),
     ("setup", "claimed_at IS NOT NULL OR token_hash IS NOT NULL"),
-    ("attachment_limits", "max_bytes IS NOT NULL"),
     ("attachment_import_name", "false"),
+    ("bot_event_places", "last > 0 OR pruned > 0"),
+    ("bot_runner", "seen_at IS NOT NULL"),
+    // One row each, which a server fills in and an import may.
+    ("checkup", "first_at IS NOT NULL OR at IS NOT NULL"),
+    ("storage_limits", "quota_bytes IS NOT NULL"),
+    (
+        "license",
+        "key_hash IS NOT NULL OR attempted_at IS NOT NULL",
+    ),
     ("file_gate", "restored OR NOT writes_open"),
     ("file_policy", "generation > 0"),
 ];

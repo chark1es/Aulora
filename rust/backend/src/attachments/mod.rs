@@ -22,7 +22,7 @@ pub(crate) use serve::describe;
 pub(crate) use store::{Holder, attach, copy, held, release};
 pub(crate) use sweep::{GRACE_MS, NoBackup};
 #[allow(unused_imports)]
-pub(crate) use upload::{max_bytes, set_max_bytes};
+pub(crate) use upload::max_bytes;
 
 use crate::{Ctx, Error, Handle, Module, Result, State, access, people};
 use aulora_api::{

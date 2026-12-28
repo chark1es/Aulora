@@ -6,7 +6,9 @@ use super::{
     storage::{Fault, Storage},
     store::{self, BLURHASH, DIMENSIONS, MIME, NAME, Row, lock, seal},
 };
-use crate::{Address, Answer, Caller, Ctx, Error, Handle, Result, State, View, limit, new_id};
+use crate::{
+    Address, Answer, Caller, Ctx, Error, Handle, Result, State, View, administration, limit, new_id,
+};
 use aulora_api::{
     Code, Id,
     attachments::{
@@ -23,43 +25,19 @@ use axum::{
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
-/// As in 1.x.
-pub(super) const DEFAULT_MAX: u64 = 25 * 1024 * 1024;
 /// The most that anybody can allow. A file's parts are counted in 32 bits, and a
 /// larger one would keep a backup busy for hours.
-pub(super) const MOST: u64 = 16 * 1024 * 1024 * 1024;
+const MOST: u64 = 16 * 1024 * 1024 * 1024;
 
 fn mebibytes(bytes: u64) -> String {
     format!("{} MB", bytes.div_ceil(1024 * 1024))
 }
 
-/// The largest file that this server takes.
+/// The largest file that this server takes: what an owner saved, or else the
+/// deployment's setting, and never more than the proxy lets through.
 pub(crate) async fn max_bytes(state: &State, db: &mut PgConnection) -> Result<u64> {
-    let set: Option<i64> = sqlx::query_scalar("SELECT max_bytes FROM attachment_limits")
-        .fetch_one(db)
-        .await?;
-    let configured = || state.env().get("UPLOAD_MAX_BYTES")?.parse().ok();
-    let max = set
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .or_else(configured)
-        .filter(|bytes| *bytes > 0);
-    Ok(max.unwrap_or(DEFAULT_MAX).min(MOST))
-}
-
-/// Sets the largest file, or goes back to the server's own setting. The caller has
-/// checked that an owner asks.
-#[allow(dead_code)] // The administration package calls this.
-pub(crate) async fn set_max_bytes(db: &mut PgConnection, bytes: Option<u64>) -> Result<()> {
-    if bytes.is_some_and(|bytes| !(1024..=MOST).contains(&bytes)) {
-        return Err(Error::invalid(
-            "The upload limit has to be between 1 KB and 16 GB.",
-        ));
-    }
-    sqlx::query("UPDATE attachment_limits SET max_bytes = $1")
-        .bind(bytes.map(|bytes| bytes as i64))
-        .execute(db)
-        .await?;
-    Ok(())
+    let limits = administration::limits(state, db).await?;
+    Ok(limits.max_upload_bytes.unsigned_abs().min(MOST))
 }
 
 /// The variables of 1.x: this many uploads in each window.

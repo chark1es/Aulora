@@ -68,9 +68,8 @@ once it has been picked again.
 `file_notice` on `user:<id>`. A notice names versions and reasons, never content.
 
 **Operations.** `stored_objects_files` lists the objects that a backup needs. On a restored copy that is
-held, the Drive jobs must not run: the adapter doesn't use `state.outbound()`, so a client that reaches
-nobody doesn't stop it. Once the installer is merged, `turn` and `sync` in `drive.rs` have to ask
-`state.held()` first.
+held, the Drive jobs don't run: the adapter doesn't use `state.outbound()`, so a client that reaches
+nobody wouldn't stop it. `turn` and `sync` in `drive.rs` ask `state.held()` first.
 
 ## After a restore
 

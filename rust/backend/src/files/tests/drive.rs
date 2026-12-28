@@ -296,6 +296,37 @@ async fn a_connection_ends_after_a_look_and_comes_back_file_by_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_restored_copy_leaves_drive_to_the_real_server() {
+    let google = Google::start().await;
+    let Some((world, _)) = linked(&google).await else {
+        return;
+    };
+    settle(&world).await;
+    world
+        .sql("UPDATE installation SET held_since = 1, held_reason = 'a test holds it'")
+        .await;
+    let (pool, settings) = (
+        world.server.state.pool().clone(),
+        world.server.state.settings().clone(),
+    );
+    let (_, copy) = crate::start(pool, settings, crate::modules())
+        .await
+        .unwrap();
+    use_grants(&copy, std::sync::Arc::new(OneConnection));
+    google.write("drive-file", &pdf("theirs"), "account-theo");
+    assert_eq!(code(sync(&copy).await.map(drop)), Code::Conflict);
+    world.server.advance(60 * 1000);
+    while crate::run_next(&copy).await.unwrap() {}
+    assert_eq!(world.read("mira", 1).await, pdf("one"));
+    let failed = "SELECT count(*) FROM jobs WHERE kind = 'files.drive' AND error IS NOT NULL";
+    assert_eq!(world.count(failed).await, 0);
+    // The real one goes on.
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("theirs"));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_version_that_was_lost_stops_its_link_until_the_file_is_saved_again() {
     let google = Google::start().await;
     let Some((world, link)) = linked(&google).await else {

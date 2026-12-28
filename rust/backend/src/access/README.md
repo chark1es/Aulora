@@ -15,14 +15,18 @@ Who may do what in the workspace. The rules are those of 1.x
 | `viewers_of(db, channel, now)` | Everyone who sees that a channel exists. |
 | `readable_channels(db, user, now)` | Where someone can read messages. The scope of a search. |
 | `visible_channels(db, user, now)` | Every channel and conversation that someone sees, with their rights there. |
+| `members_among(db, users, now)` | Several people at once, with their rights in the workspace. Ask `member.may(..)` of each. |
 | `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
 | `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
 | `enter(db, user, scope, now)`, or `look` in a query | What needs no permission, only that they see the place. `participates` also refuses a timeout. |
 | `browse(view)` | A list that every member may read. |
 | `change(db)` | A command that changes policy. Call it first, then `allowed`. |
+| `browse(view)` | What any member may read. |
+| `settings(db)` | The workspace's switches and limits. |
 
 `require` returns a `Member`. Ask `member.has(..)` for a second permission in the same place and
-`member.may_grant(..)` before handing permissions out.
+`member.may_grant(..)` before handing permissions out. `member.outranks(..)` says whether one member may
+moderate another.
 
 - What someone can't see is `not_found`. What they see and may not do is `denied`.
 - A timeout refuses everything except reading. An archived channel refuses new content.
@@ -54,8 +58,15 @@ passed on as stored, so send only IDs.
   or an owner sets it.
 - **The last owner.** Deleting an account and ending its membership share one transaction. The
   reservations and the repair job of 1.x aren't needed.
-- **Invite codes** are made by the client. The server stores a hash, also in the receipt, so a
-  database copy has no working code.
+- **Invite codes** are made by the client, and people choose some of them. `invites.code_mac` is
+  HMAC-SHA256 of the SHA-256 of the normalized code, so a copy of the database can neither show a
+  code nor confirm a guess. It does show the hint, which is the last two to four characters.
+  - The secret is in `invite_secret`, sealed under `access.invite-codes`. It is random and never
+    rotates, because an invite can outlive a key version. A sweep to a new key must include
+    `invite_secret.sealed`. If its key is lost, every open invite is lost with it.
+  - The receipt of a command keeps a digest that covers the code. Migration 0301 keys that one.
+  - 1.x stored the plain SHA-256, so an import runs it through `CodeKey::mac`. Old copies of a 1.x
+    database still confirm guesses. Revoke typed codes that were imported if that matters.
 - **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
   got the same conversation back without being in it.
 

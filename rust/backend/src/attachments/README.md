@@ -39,7 +39,7 @@ Call these after your own checks. Each works in your transaction.
 | `copy(ctx, ids)` | Forwarding: new attachments of the caller's own, with the same stored bytes. Attach them next. |
 | `describe(state, db, reader, ids, now)` | What one reader sees, with addresses. For a stream's `hydrate`. |
 | `take(state, user, id, max)` | All bytes of the caller's own upload, for a feature that stores them itself. Not in a transaction. |
-| `max_bytes`, `set_max_bytes` | The limit an owner sets. Administration checks that an owner asks. |
+| `max_bytes` | The largest file. An owner sets it in [administration](../administration/README.md), which keeps it. |
 
 A `Holder` is your feature's name and the ID of your row. A file stays in the place where it was
 attached first, and whoever reads that place reads the file. In a channel that starts with the message and
@@ -52,11 +52,9 @@ ends with it.
 - **Pictures of people:** upload for `Place::Profile`, then `attachments.setAvatar`. People keeps which
   picture a profile shows, and the sweep asks it. A replaced picture goes with the next sweep, and a
   removed one within a day.
-- **The board** keeps a table of its own of what its cards show. So it doesn't use `attach`, and
-  [`places.rs`](places.rs) has a function for each question of the uploads: `finished`, `shown`,
-  `deleted` and `released`. For the board they still say "nobody", and name the function to call. The
-  branch for `Place::Board` in `check` needs `may_upload` and `may_download`. Until then no upload for a
-  board starts.
+- **The board** keeps a table of its own of what its cards show. So it doesn't use `attach`, and answers
+  for its files in [`places.rs`](places.rs): `check`, `finished`, `shown`, `deleted` and `released`. A
+  file that a card lets go of goes with the next sweep, and an upload that no card shows within a day.
 - **The logo** is finished: `attachments.setLogo`, and `GET /v2/workspace/logo` for anybody.
 
 **Backups.** A feature that puts objects into the bucket has a view `stored_objects_<feature>` with

@@ -10,6 +10,7 @@ use crate::{
     Caller, Error, Result, State,
     attachments::{link, serve, take},
     command::in_epoch,
+    http,
 };
 use aulora_api::{
     Code, Id,
@@ -43,7 +44,7 @@ pub(super) trait Act: Action {
 async fn run<A: Act>(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(args): Json<Value>,
+    http::Body(args): http::Body<Value>,
 ) -> Result<Json<A::Output>> {
     // Serde's message can quote the input, which may be private.
     let action: A = serde_json::from_value(args)

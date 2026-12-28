@@ -25,22 +25,28 @@ thrown away.
    | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
-4. Create a database that no server has started on. Set the
-   [two database roles](../../rust/crates/crypto/README.md#database-roles) as for the server.
+4. Write the new server's settings without starting it: `auloractl install --no-start`. See
+   [the deployment guide](../../rust/deploy/README.md#moving-from-aulora-1).
 5. Import, then verify:
 
    ```sh
-   aulora import /export --digest <sha256>
-   aulora import --verify /export
+   auloractl import <folder> --digest <sha256>
+   auloractl import <folder> --verify
    ```
 
-   Both print a report. `--json` prints all of it, with every ID.
-6. Start `aulora` where only you can reach it. Sign in, read some history and send a test mail. New
-   accounts can't join before a test mail was accepted.
+   Both print a report. `--json` prints all of it, with every ID. `auloractl` runs `aulora import` in a
+   container of its own and keeps the server and the backups stopped.
+6. Start the server with `auloractl install` where only you can reach it. Sign in, read some history and
+   send a test mail. New accounts can't join before a test mail was accepted.
 7. Send traffic to the new server. Keep the old one frozen and offline until you no longer need it.
+8. Revoke typed invite codes that are still open, such as `welcome-team`, and make new ones. The export
+   and old backups hold hashes that confirm a guess, so otherwise delete those copies first.
 
-Don't let Compose start the server between steps 4 and 6. A server that starts on the empty database
-makes it unusable for the import.
+Don't start the server yourself between steps 4 and 6, for example with `docker compose up`. A server that
+starts on the empty database makes it unusable for the import.
+
+Without `auloractl`, run `aulora import` with a database that no server has started on and with the
+[two database roles](../../rust/crates/crypto/README.md#database-roles) as for the server.
 
 **If it stops,** run the same command again. It continues after the last committed batch, or with the
 file that it was copying. Each start checks the whole export again before it goes on, which can take
@@ -94,7 +100,8 @@ database.
 
 `--rehearsal` accepts any 1.x build and goes on without the missing importers. All other checks stay.
 Such a database never becomes a real server. To look at it, start the server with
-`AULORA_OPEN_REHEARSAL=1`. It then runs no jobs, so it sends no mail and calls nobody by itself.
+`AULORA_OPEN_REHEARSAL=1`. It then runs no jobs and is held like a restored copy, so it sends no mail and
+reaches no other service. The same holds while it is verified.
 
 ## How it works
 
@@ -164,7 +171,7 @@ impl Import for Reactions {
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
 permissions, bans, invites, the audit log, the key registry, files with their bytes, which message has
-which files, profile pictures, the logo and the largest upload.
+which files, profile pictures and the logo.
 
 | Feature | Still has to import |
 | --- | --- |
@@ -175,7 +182,7 @@ which files, profile pictures, the logo and the largest upload.
 | github | `kanbanGithub` |
 | notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
 | bots | Code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
-| admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
+| admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the storage limits and the rest of `envOverrides` and `instanceSettings` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
 counts its rows. A table that isn't in `tables.rs` stops the import.

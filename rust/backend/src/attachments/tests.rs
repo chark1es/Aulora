@@ -348,11 +348,10 @@ async fn size_type_and_place_are_checked_by_the_server() {
         .start("mira", Place::Own, "image/png", &[0; 1001])
         .await;
     assert_eq!(code(too_large), Code::Invalid);
-    // An owner's limit wins over the server's.
-    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
-    set_max_bytes(ctx.db(), Some(2000)).await.unwrap();
-    assert!(set_max_bytes(ctx.db(), Some(10)).await.is_err());
-    ctx.commit().await.unwrap();
+    // The limit that an owner saved in administration wins over the server's.
+    world
+        .sql("UPDATE storage_limits SET quota_bytes = 0, max_upload_bytes = 2000")
+        .await;
     world
         .start("mira", Place::Own, "image/png", &[0; 1001])
         .await
@@ -1050,5 +1049,90 @@ async fn a_picture_stays_while_somebody_or_the_workspace_shows_it() {
     world.server.advance(DAY);
     world.sweep().await;
     assert!(world.see("mira", &next).await.is_none());
+    world.server.close().await;
+}
+
+/// The board keeps its own list of what its cards show, and answers for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_a_board_lives_as_long_as_a_card_shows_it() {
+    use aulora_api::board::{AttachFile, CreateBoard, CreateCard, DetachFile, GetCard, ShareBoard};
+    let Some(world) = world().await else {
+        return;
+    };
+    let rights: i64 = (1 << 30) | (1 << 31);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = permissions | {rights};
+             UPDATE workspace SET settings = '{{\"addons\":[\"kanban\"]}}'"
+        ))
+        .await;
+    let new = CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: vec![id("mira"), id("vera")],
+    };
+    let board = world.run("owner", new).await.unwrap();
+    let new = CreateCard {
+        board: board.clone(),
+        column: "todo".into(),
+        title: "Plan".into(),
+        github_link: None,
+    };
+    let card = world.run("mira", new).await.unwrap();
+    let place = || Place::Board(board.clone());
+    let refused = world.start("theo", place(), "image/png", PNG).await;
+    assert_eq!(code(refused), Code::NotFound);
+    let file = world.upload("mira", place(), "image/png", PNG).await;
+    let spare = world.upload("mira", place(), "image/png", PNG).await;
+    let attach = AttachFile {
+        card: card.clone(),
+        file: file.clone(),
+    };
+    world.run("mira", attach).await.unwrap();
+    let (caller, _) = world.server.sign_in("vera").await;
+    let shown = world.ask(&caller, GetCard { card: card.clone() }).await;
+    assert_eq!(shown.unwrap().files, std::slice::from_ref(&file));
+    assert!(world.see("vera", &file).await.is_some());
+    assert!(world.see("theo", &file).await.is_none());
+
+    // Nobody can take it from the card behind the board's back.
+    let discard = |id: &Id| Discard { id: id.clone() };
+    let refused = world.run("mira", discard(&file)).await;
+    assert_eq!(code(refused), Code::Conflict);
+    // After a day only what a card shows is left.
+    for _ in 0..2 {
+        world.server.advance(DAY + HOUR);
+        world.sweep().await;
+        assert!(world.see("mira", &file).await.is_some());
+        assert!(world.see("mira", &spare).await.is_none());
+    }
+    assert_eq!(world.count("SELECT count(*) FROM board_files").await, 1);
+
+    // Whoever leaves the board loses its files too.
+    let share = ShareBoard {
+        board: board.clone(),
+        revision: 0,
+        private: true,
+        members: vec![id("mira")],
+    };
+    world.run("owner", share).await.unwrap();
+    assert!(world.see("vera", &file).await.is_none());
+
+    // Taken off the card, it goes with the next sweep and without another day.
+    let detach = DetachFile {
+        card,
+        file: file.clone(),
+    };
+    world.run("mira", detach).await.unwrap();
+    world.server.advance(HOUR);
+    world.sweep().await;
+    assert!(world.see("mira", &file).await.is_none());
+    let left = "SELECT (SELECT count(*) FROM board_files)
+        + (SELECT count(*) FROM board_files_released)";
+    assert_eq!(world.count(left).await, 0);
+    // An upload that is given up is forgotten by the board as well.
+    let file = world.upload("mira", place(), "image/png", PNG).await;
+    world.run("mira", discard(&file)).await.unwrap();
+    assert_eq!(world.count(left).await, 0);
     world.server.close().await;
 }
