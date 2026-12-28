@@ -10,7 +10,7 @@ mod tests;
 mod wakes;
 
 #[allow(unused_imports)] // For chat, calls, meetings, the board and bots.
-pub(crate) use spread::{Audience, Notice, notify, withdraw};
+pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
 use crate::{Cleanup, Ctx, Module, Result};
 use aulora_api::{Id, notifications as api};

@@ -239,6 +239,9 @@ impl World {
                 "invite_secret" => "- 'sealed'",
                 // A sequence goes on after a batch that was thrown away.
                 "bot_logs" => "- 'n'",
+                "notes" => "- 'preview'",
+                // Counts on after a batch that was undone.
+                "card_files" => "- 'place'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

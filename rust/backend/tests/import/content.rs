@@ -662,6 +662,176 @@ pub fn guest_code() -> String {
     format!("agu_{}", "0123456789abcdef".repeat(4))
 }
 
+/// Boards with everything that 1.x kept about them. `sam` may do anything there,
+/// and `mira` may not even look any more.
+fn boards(export: &mut Export, root: &Root) {
+    let mut board = |id: &str, version: &str, members: &[&str], extra: Value| {
+        let content = json!({
+            "name": format!("Board {id}"), "description": "",
+            "columns": [{"id": "todo", "name": "To do", "wipLimit": 3}, {"id": "done", "name": "Done"}],
+            "labels": [{"id": "bug", "name": "Bug", "color": "#ff0000"}],
+        });
+        let mut row = json!({
+            "contentCiphertext": root.seal(version, "kanban.board", id, &content.to_string()),
+            "private": false, "memberIds": members, "creatorId": "owner", "archived": false,
+            "updatedAt": 11.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("kanbanBoards", id, row);
+    };
+    board("kb1", "1", &["owner"], json!({}));
+    // Made by someone who is gone, and with them on its list.
+    board(
+        "kb2",
+        "2",
+        &["mira", "deleted"],
+        json!({"private": true, "creatorId": "former-boss"}),
+    );
+    // Deleted just before the freeze.
+    board(
+        "kb3",
+        "2",
+        &["owner"],
+        json!({"deleted": true, "archived": true}),
+    );
+
+    let mut card = |id: &str, board: &str, version: &str, extra: Value| {
+        let content = json!({
+            "title": format!("Card {id}"), "notes": "Private plans",
+            "checklist": [{"id": "x", "text": "Check", "done": true}],
+            "githubLinks": ["https://github.com/acme/app/issues/1"],
+        });
+        let mut row = json!({
+            "boardId": board, "columnId": "todo", "position": 0.0, "labelIds": [],
+            "contentCiphertext": root.seal(version, "kanban.card", id, &content.to_string()),
+            "assigneeIds": [], "priority": "none", "fileIds": [], "creatorId": "mira",
+            "archived": false, "trackedMs": 0.0, "updatedAt": 12.0, "revision": 0.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("kanbanCards", id, row);
+    };
+    card(
+        "kc1",
+        "kb1",
+        "1",
+        json!({
+            "labelIds": ["bug"], "assigneeIds": ["sam", "former-boss"], "priority": "high",
+            "startAt": 100.0, "dueAt": 200.0, "estimateMinutes": 90.5, "revision": 4.0,
+            "fileIds": ["f2", "gone-file", "f3"], "trackedMs": 100.0, "timerUserId": "sam",
+            "timerStartedAt": (FROZEN - 5_000) as f64,
+        }),
+    );
+    // Left running by someone who may not use boards any more.
+    card(
+        "kc2",
+        "kb2",
+        "2",
+        json!({
+            "trackedMs": 1.0, "timerUserId": "mira", "timerStartedAt": (FROZEN - 7_000) as f64,
+        }),
+    );
+    card(
+        "kc3",
+        "kb1",
+        "2",
+        json!({"archived": true, "position": 1.0, "columnId": "done"}),
+    );
+    card("kc4", "kb3", "2", json!({}));
+    for (id, card, author) in [
+        ("kco1", "kc1", "mira"),
+        ("kco2", "kc1", "former-boss"),
+        ("kco3", "kc4", "mira"),
+        ("kco4", "gone-card", "mira"),
+    ] {
+        let sealed = root.seal("1", "kanban.comment", id, "Looks good");
+        let row = json!({
+            "cardId": card, "authorId": author, "bodyCiphertext": sealed, "updatedAt": 5e12,
+        });
+        export.row("kanbanComments", id, row);
+    }
+    let line = root.seal("2", "kanban.activity", "ka1", "Created card");
+    let row = json!({"cardId": "kc1", "actorId": "mira", "bodyCiphertext": line, "at": 13.0});
+    export.row("kanbanActivity", "ka1", row);
+    for id in ["f2", "f3"] {
+        let row = json!({
+            "storageId": "object1", "sealedStorageId": "upload1", "uploaderId": "mira",
+            "sizeBytes": 4.0, "keyVersion": "1", "kanbanBoardId": "kb1",
+        });
+        export.row("files", id, row);
+    }
+}
+
+fn notes(export: &mut Export, root: &Root) {
+    // The inner folder comes first.
+    for (id, parent) in [
+        ("nf2", Some("nf1")),
+        ("nf1", None),
+        ("nf3", Some("gone-folder")),
+    ] {
+        let mut row = json!({
+            "nameCiphertext": root.seal("1", "workspaceNote.folder", id, "Plans"),
+            "position": 0.0, "creatorId": "mira", "createdAt": 1.0, "updatedAt": 2.0,
+        });
+        if let Some(parent) = parent {
+            row["parentId"] = parent.into();
+        }
+        export.row("noteFolders", id, row);
+    }
+    export.row(
+        "noteTags",
+        "nt1",
+        json!({
+            "nameCiphertext": root.seal("2", "workspaceNote.tag", "nt1", "Draft"),
+            "color": "#aabbcc", "creatorId": "mira", "createdAt": 3.0,
+        }),
+    );
+    let mut page = |id: &str, extra: Value| {
+        let seal = |text: &str| root.seal("2", "workspaceNote.page", id, text);
+        let mut row = json!({
+            "titleCiphertext": seal("Launch"), "bodyCiphertext": seal("# First line\nSecond"),
+            "tagIds": [], "creatorId": "mira", "lastEditorId": "mira", "archived": false,
+            "createdAt": 4.0, "updatedAt": 5.0, "revision": 0.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("notePages", id, row);
+    };
+    page(
+        "np1",
+        json!({
+            "folderId": "nf2", "tagIds": ["nt1", "gone-tag"], "revision": 2.0,
+            "lastEditorId": "former-boss",
+        }),
+    );
+    page("np2", json!({"folderId": "gone-folder", "archived": true}));
+    let snapshot = |id: &str, body: &str| {
+        let text = json!({"title": "Launch", "body": body, "folderId": null, "tagIds": []});
+        root.seal("1", "workspaceNote.revision", id, &text.to_string())
+    };
+    // Not in the order in which they were made.
+    for (id, note, action, at, made) in [
+        ("nr3", "np1", "updated", 30.0, 3.0),
+        ("nr1", "np1", "created", 10.0, 1.0),
+        ("nr2", "np1", "renamed", 20.0, 2.0),
+        ("nr4", "np2", "created", 10.0, 1.0),
+        ("nr5", "gone-note", "created", 10.0, 1.0),
+    ] {
+        let mut row = json!({
+            "noteId": note, "actorId": "former-boss", "action": action, "at": at,
+            "afterCiphertext": snapshot(id, "after"),
+        });
+        if action != "created" {
+            row["beforeCiphertext"] = snapshot(id, "before").into();
+        }
+        export.row("noteRevisions", id, row);
+        export.change("noteRevisions", id, |row| {
+            row["_creationTime"] = (FROZEN as f64 - 1e6 + made).into();
+        });
+    }
+}
+
 pub fn keys(export: &mut Export) {
     for (version, status) in export.versions.clone() {
         let mut row = json!({
@@ -691,6 +861,8 @@ pub fn workspace() -> Export {
     conversation(&mut export, &root);
     meetings(&mut export, &root);
     programs(&mut export, &root);
+    boards(&mut export, &root);
+    notes(&mut export, &root);
     keys(&mut export);
     export
 }

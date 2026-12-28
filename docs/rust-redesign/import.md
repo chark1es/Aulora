@@ -160,15 +160,14 @@ impl Import for Reactions {
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
 permissions, bans, invites, the audit log, the key registry, messages, threads, reactions, read marks,
-scheduled calls, guest links, transcripts and their settings, bots with their code and tokens, and webhooks.
+scheduled calls, guest links, transcripts and their settings, bots with their code and tokens, webhooks,
+boards with their cards, comments and activity, and notes with their folders, tags and revisions.
 
 | Feature | Still has to import |
 | --- | --- |
-| files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
+| files | `_storage`, `files` (the board only notes which are its own), the logo in `server`, the limits in `instanceSettings` |
 | people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
-| board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
-| notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
 | admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report

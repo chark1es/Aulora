@@ -102,7 +102,8 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
         "broadcastMentionJobs",
         Behind("each message says by itself that it calls everyone"),
     ),
-    ("files", Parts(&["files"])),
+    // The board notes which files are its own.
+    ("files", Parts(&["files", "board"])),
     ("typing", Behind("it lasts for seconds")),
     // People.
     ("userNotes", Parts(&["people"])),

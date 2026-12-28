@@ -42,8 +42,8 @@ pub const COMMAND: &str = "/v2/command";
 pub const QUERY: &str = "/v2/query";
 /// The largest frame that a client may send.
 pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
-/// The largest frame with a command that carries a whole note, so that 100,000
-/// characters fit in any script. The server decides by the start of the frame:
+/// The largest frame with a command that is [`Command::LARGE`], so that a note of
+/// 100,000 characters fits in any script. The server decides by the start of the frame:
 /// `args` has to come last, and once, as [`Call`] writes it.
 pub const MAX_LARGE_FRAME: usize = 1024 * 1024;
 /// The largest frame that the server sends.
@@ -55,6 +55,10 @@ pub const EPOCH_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 pub trait Command: Serialize + DeserializeOwned + Send + 'static {
     /// `feature.action`, for example `chat.send`.
     const NAME: &'static str;
+    /// It carries a whole document, so its frame may have [`MAX_LARGE_FRAME`]
+    /// bytes. Every other frame ends at [`MAX_CLIENT_FRAME`]. The server
+    /// refuses a larger one, and a client can tell before it sends.
+    const LARGE: bool = false;
     type Output: Serialize + DeserializeOwned + Send;
 }
 
@@ -168,6 +172,12 @@ mod tests {
             serde_json::to_value(Discovery::default()).unwrap(),
             serde_json::json!({"apiVersion":2,"syncPath":"/v2/sync","configPath":"/v2/config"})
         );
+    }
+
+    #[test]
+    fn only_what_carries_a_whole_note_is_large() {
+        const { assert!(notes::CreateNote::LARGE && notes::UpdateNote::LARGE) };
+        const { assert!(!notes::CreateFolder::LARGE && !board::UpdateCard::LARGE) };
     }
 
     #[test]

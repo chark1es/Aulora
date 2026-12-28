@@ -11,7 +11,11 @@ use aulora_api::{Id, notifications::NoticeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::task::JoinSet;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -35,6 +39,8 @@ const LONGEST_PAUSE_MS: i64 = 60 * 60 * 1000;
 pub(crate) struct Audience {
     /// Named by hand or through a role, or it is only for them.
     pub people: Vec<Id>,
+    /// Those who only follow the card. See [`told_since`].
+    pub followers: Vec<Id>,
     /// Everyone who has joined the channel of the notice.
     pub members: bool,
     /// Everyone who has joined one of these, as `#channel` mentions do.
@@ -112,6 +118,24 @@ pub(crate) async fn notify(ctx: &mut Ctx, notice: &Notice) -> Result<()> {
     ctx.enqueue(&job, Some(id.as_str()), now).await
 }
 
+/// The followers whom a notice about this subject named since then. Leave them
+/// out of the next one, so that a lively card doesn't wake them every minute.
+pub(crate) async fn told_since(
+    db: &mut PgConnection,
+    subject: &Id,
+    since: i64,
+) -> Result<HashSet<Id>> {
+    let told: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT f FROM notices n, jsonb_array_elements_text(n.audience->'followers') f
+         WHERE n.subject = $1 AND n.created_at > $2",
+    )
+    .bind(subject.as_str())
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    told.into_iter().map(stored_id).collect()
+}
+
 /// Takes back what these messages, calls, meetings or cards announced, for
 /// everyone or only for some. Wakes that haven't left aren't sent, and a device
 /// that was woken learns from `GetWake` that there is nothing to show.
@@ -142,6 +166,7 @@ pub(crate) async fn withdraw(ctx: &mut Ctx, subjects: &[Id], people: Option<&[Id
 /// A stored notice.
 pub(super) struct Stored {
     pub kind: NoticeKind,
+    pub subject: Id,
     pub channel: Option<Id>,
     pub sender: Option<String>,
     pub audience: Audience,
@@ -152,6 +177,7 @@ pub(super) struct Stored {
 }
 
 type Row = (
+    String,
     String,
     Option<String>,
     Option<String>,
@@ -165,7 +191,7 @@ type Row = (
 /// Locks a notice. `None` if it was taken back or has ended.
 async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Stored>> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT kind, channel_id, sender, audience, withdrawn, expires_at, reached, spread
+        "SELECT kind, subject, channel_id, sender, audience, withdrawn, expires_at, reached, spread
          FROM notices WHERE id = $1 AND NOT done AND expires_at > $2 FOR UPDATE",
     )
     .bind(notice.as_str())
@@ -173,9 +199,10 @@ async fn open(db: &mut PgConnection, notice: &Id, now: i64) -> Result<Option<Sto
     .fetch_optional(db)
     .await?;
     row.map(
-        |(kind, channel, sender, audience, withdrawn, expires_at, reached, spread)| {
+        |(kind, subject, channel, sender, audience, withdrawn, expires_at, reached, spread)| {
             Ok(Stored {
                 kind: parse_kind(&kind)?,
+                subject: stored_id(subject)?,
                 channel: channel.map(stored_id).transpose()?,
                 sender,
                 audience: serde_json::from_value(audience)?,

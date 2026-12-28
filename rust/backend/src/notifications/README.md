@@ -35,14 +35,15 @@ it does nothing. **Name generously:** each person is checked again just before t
 | Calls | `RingStopped(people)` | `withdraw(ctx, &[call], Some(people))` |
 | Calls | `Ended { missed, .. }` | First `withdraw(ctx, &[call], None)`, then `MissedCall` for `missed` |
 | Meetings | It is planned, changed or cancelled, it opens, or someone knocks | `Meeting`, with `people` and without a channel. Done, in [`meetings.rs`](meetings.rs) |
-| Board | Someone is assigned or named | `Card`, with `people` and without a channel |
+| Board | Someone is assigned or named | `Card`, with `people` and without a channel. Connected |
+| Board | A comment on a card | `Card`, with `followers` that `told_since` doesn't name. Connected |
 | Bots | They post messages | Nothing of their own: chat sends the notice |
 
 `Posted` belongs to chat and `CallMoment` to calls. Neither was merged when this was written, so the two
 adapters are still missing. Each is one `impl` of `MessageHook` or `CallWatch` in this module.
 
-**Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` needs
-`ViewKanban`, and the others need to see the channel, or without one to be a member. A meeting with a
+**Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` asks
+`board::may_see_card`, and the others need to see the channel, or without one to be a member. A meeting with a
 narrower circle must name only the people in it.
 
 ## Who is woken
@@ -52,7 +53,8 @@ narrower circle must name only the people in it.
    only for those who are connected, not hiding it, and away from the device.
 3. The level, mute and broadcast setting of the channel, then of the workspace. Someone who is only in a
    mentioned channel hears of it by the settings of that channel.
-4. Do Not Disturb silences broadcasts, and more if the person wants that.
+4. Do Not Disturb silences broadcasts and comments on cards that one follows, and more if the person
+   wants that.
 5. Whoever may see it at that moment.
 
 ## Delivery

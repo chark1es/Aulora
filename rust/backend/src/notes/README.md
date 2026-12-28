@@ -47,11 +47,13 @@ reader of the database what the notes say. So a search opens the notes themselve
 
 ## Import from 1.x
 
-Every row fits with its ID, and sealed values move as they are.
+[`import.rs`](import.rs) takes every row with its ID and times, and moves sealed values as they are.
 
 | 1.x | Here |
 | --- | --- |
-| `noteFolders` | `note_folders`. The parent's foreign key can be deferred. |
+| `noteFolders` | `note_folders`. A folder whose parent is gone is at the top. |
 | `noteTags` | `note_tags` |
-| `notePages` | `notes`. Open the body once to fill `preview` with `pages::preview`. |
-| `noteRevisions` | `note_revisions`. 1.x stored no number. The newest row of a note has the note's revision, and each older one has one less. |
+| `notePages` | `notes`, with a `preview` made from the text |
+| `noteRevisions` | `note_revisions`. 1.x stored no number. The newest row gets the note's revision, and each older one has one less. |
+
+Verification compares every row, and that the numbers of each note follow each other.

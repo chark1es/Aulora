@@ -1,15 +1,20 @@
 //! Tells people that something on a board concerns them. 1.x told nobody.
 //!
-//! The notice goes on the person's own stream in the same transaction, with IDs
-//! only. The notifications feature decides about badges, mail and push.
+//! The notice goes on the person's own stream in the same transaction, for the
+//! devices that are connected. The notifications feature wakes the others, by
+//! each person's preferences. Both carry IDs only.
 use super::{Board, texts_of};
 use crate::{
     Ctx, Result,
     access::{self, Permission},
+    notifications::{self, Audience},
 };
-use aulora_api::{Id, board::Notice};
+use aulora_api::{Id, board::Notice, notifications::NoticeKind};
 
-#[derive(Clone, Copy)]
+/// Comments wake a person once in this time for each card. The app shows all.
+const PAUSE_MS: i64 = 60 * 60 * 1000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     /// They were put on a card.
     Assigned,
@@ -39,6 +44,7 @@ pub(super) async fn tell(
 ) -> Result<()> {
     let (actor, now) = (ctx.user()?, ctx.now);
     let people = access::members_among(ctx.db(), &texts_of(&people), now).await?;
+    let mut told = Vec::new();
     for person in people {
         if *person.user() == actor || !person.has(Permission::ViewKanban) || !board.shows(&person) {
             continue;
@@ -51,6 +57,38 @@ pub(super) async fn tell(
         };
         let data = serde_json::to_value(notice)?;
         ctx.emit(format!("user:{}", person.user()), kind.name(), data);
+        told.push(person.user().clone());
     }
-    Ok(())
+    wake(ctx, kind, card, actor, told).await
+}
+
+/// Wakes the devices of whoever isn't looking. An assignment and a mention are
+/// for that person. A comment is only something that they follow, which is the
+/// quietest that there is.
+async fn wake(ctx: &mut Ctx, kind: Kind, card: &Id, actor: Id, mut told: Vec<Id>) -> Result<()> {
+    let to = if kind == Kind::Commented {
+        let since = ctx.now - PAUSE_MS;
+        let lately = notifications::told_since(ctx.db(), card, since).await?;
+        told.retain(|user| !lately.contains(user));
+        Audience {
+            followers: told,
+            ..Audience::default()
+        }
+    } else {
+        Audience {
+            people: told,
+            ..Audience::default()
+        }
+    };
+    if to == Audience::default() {
+        return Ok(());
+    }
+    let notice = notifications::Notice {
+        kind: NoticeKind::Card,
+        subject: card.clone(),
+        channel: None,
+        from: Some(actor),
+        to,
+    };
+    notifications::notify(ctx, &notice).await
 }
