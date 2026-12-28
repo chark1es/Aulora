@@ -41,6 +41,9 @@ struct Loss {
     call: bool,
     /// Unfinished forms and message edits.
     work: bool,
+    /// Unsent messages, which all windows share. `crates/account` will store
+    /// them, and then this goes away.
+    drafts: bool,
 }
 
 /// What the reader is about to close.
@@ -61,9 +64,10 @@ impl Loss {
             return Self::default();
         }
         Self {
-            // Another window keeps the call.
+            // Another window keeps the call and the drafts.
             call: has.call && last,
             work: has.work,
+            drafts: has.drafts && last,
         }
     }
 
@@ -73,6 +77,12 @@ impl Loss {
         self,
         ending: Ending,
     ) -> Option<(&'static str, Option<&'static str>, &'static str)> {
+        let detail = match (self.work, self.drafts) {
+            (true, true) => Some("Unsent messages and unfinished changes will be lost."),
+            (true, false) => Some("Unfinished forms and message edits will be lost."),
+            (false, true) => Some("Unsent messages will be lost."),
+            (false, false) => None,
+        };
         let (question, answer) = match (self.call, ending) {
             _ if self == Self::default() => return None,
             (true, Ending::App) => ("Leave the call and quit Aulora?", "Leave and quit"),
@@ -90,9 +100,6 @@ impl Loss {
                 "Discard and close",
             ),
         };
-        let detail = self
-            .work
-            .then_some("Unfinished forms and message edits will be lost.");
         Some((question, detail, answer))
     }
 }
@@ -241,6 +248,7 @@ impl Desktop {
         let has = Loss {
             call: self.call(cx).active,
             work: shell.read(cx).unsaved(cx),
+            drafts: shell.read(cx).unsent(),
         };
         let ending = if last {
             Ending::LastWindow
@@ -255,6 +263,7 @@ impl Desktop {
         Loss {
             call: self.call(cx).active,
             work: self.shells().iter().any(|it| it.read(cx).unsaved(cx)),
+            drafts: self.shells().iter().any(|it| it.read(cx).unsent()),
         }
     }
 
@@ -532,7 +541,11 @@ mod tests {
 
     #[test]
     fn only_a_loss_needs_a_question() {
-        let loss = |call, work| Loss { call, work };
+        let loss = |call, work| Loss {
+            call,
+            work,
+            drafts: false,
+        };
         // The last window, closing quits, what there is and what would go.
         for (last, quits, has, lost) in [
             (true, true, loss(true, false), loss(true, false)),
@@ -546,6 +559,17 @@ mod tests {
         ] {
             assert_eq!(Loss::closing(last, quits, has), lost);
         }
+        let drafts = Loss {
+            drafts: true,
+            ..Loss::default()
+        };
+        assert_eq!(Loss::closing(true, true, drafts), drafts);
+        for (last, quits) in [(true, false), (false, true), (false, false)] {
+            // The other windows and the next one have them too.
+            assert_eq!(Loss::closing(last, quits, drafts), Loss::default());
+        }
+        let (_, detail, _) = drafts.question(Ending::App).unwrap();
+        assert_eq!(detail, Some("Unsent messages will be lost."));
         for ending in [Ending::Window, Ending::LastWindow, Ending::App] {
             assert_eq!(loss(false, false).question(ending), None);
             let (question, detail, _) = loss(true, true).question(ending).unwrap();

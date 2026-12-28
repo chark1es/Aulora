@@ -32,6 +32,13 @@ impl Shell {
         tabs.any(|(_, tab)| self.unsaved_in(tab, cx))
     }
 
+    /// Whether a message is written and not sent, on any server. Windows share
+    /// these, so only the end of the app loses them.
+    pub fn unsent(&self) -> bool {
+        let mut drafts = self.views.drafts.values();
+        drafts.any(|draft| !draft.trim().is_empty())
+    }
+
     /// Whether closing the tab loses work that is nowhere else.
     pub(crate) fn unsaved_in(&self, tab: Tab, cx: &App) -> bool {
         if self.views.screens.contains_key(&tab) {

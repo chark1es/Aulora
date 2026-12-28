@@ -24,6 +24,8 @@ The measurements above still decide whether it is enough.
   keyboard layout (I-15) needs scancodes that GPUI 0.3 doesn't pass on.
 - **Servers** can only be added to the end of a running shell's profile. Removing
   or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
+- **Unsent messages** in the sample live only in memory, so quitting asks before
+  it loses them. That question goes away once `account` stores drafts.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
 - **The tray icon** is a simple drawing of the mark. Release packaging should
   supply the real one.

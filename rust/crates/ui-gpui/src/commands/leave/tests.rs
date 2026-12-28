@@ -85,6 +85,17 @@ fn a_message_edit_counts_also_after_its_tab_has_moved_on() {
     });
     v.run_until_parked();
     check_close(&mut v, &s, DESIGN);
+    // Quitting would lose the draft, though.
+    v.update(|w, cx| {
+        assert!(s.read(cx).unsent());
+        s.update(cx, |s, cx| {
+            s.visit(GENERAL, false, false, false, w, cx);
+            let tab = s.workspace.current().active();
+            put(&s.editor(tab).clone(), "", cx);
+        });
+    });
+    v.run_until_parked();
+    v.update(|_, cx| assert!(!s.read(cx).unsent()));
 }
 
 #[test]
